@@ -1,0 +1,253 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Db;
+using Nethermind.JsonRpc.TraceStore.Ots;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
+using NUnit.Framework;
+
+namespace Nethermind.JsonRpc.TraceStore.Test;
+
+public class PackedHistoryPendingBlocksTests
+{
+    private static readonly TraceAddressIndex.Checkpoint Anchor = new(0, 0, TestItem.KeccakA, TestItem.KeccakA);
+    private static Dictionary<Address, HashSet<int>> Groups() => new() { [TestItem.AddressA] = [0, 1], [TestItem.AddressB] = [1] };
+    private static Block Block(int number = 1, byte fork = 0) => Build.A.Block.WithNumber(number).WithParentHash(Anchor.Hash)
+        .WithExtraData([fork]).WithTransactions(
+            Build.A.Transaction.WithHash(TestItem.KeccakB).TestObject, Build.A.Transaction.WithHash(TestItem.KeccakC).TestObject).TestObject;
+    private static byte[] Key(Block block) => [(byte)'p', .. block.Hash!.Bytes];
+
+    [Test]
+    public void Reopen_preserves_exact_positions_and_prunes_only_finalized_heights([Values] bool empty)
+    {
+        using FaultDb db = new();
+        Block first = Block(), fork = Block(1, 1), second = Block(2);
+        using (PackedHistoryPendingBlocks journal = new(db, Anchor))
+            foreach (Block block in new[] { first, fork, second }) journal.Stage(block, empty ? [] : Groups(), CancellationToken.None);
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor);
+        foreach (Block block in new[] { first, fork, second })
+        {
+            Assert.That(reopened.ContainsValidated(block, CancellationToken.None), Is.True);
+            Assert.That(reopened.FindPositions(block, TestItem.AddressA, CancellationToken.None), Is.EqualTo(empty ? Array.Empty<int>() : new[] { 0, 1 }));
+            Assert.That(reopened.FindPositions(block, TestItem.AddressF, CancellationToken.None), Is.Empty);
+        }
+        reopened.Prune(1, CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Read(first, CancellationToken.None), Is.Null);
+            Assert.That(reopened.Read(fork, CancellationToken.None), Is.Null);
+            Assert.That(reopened.ContainsValidated(second, CancellationToken.None), Is.True);
+            Assert.That(db.Get(Key(first)), Is.Null);
+        }
+    }
+
+    [Test]
+    public void Full_transaction_position_width_roundtrips()
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Transaction[] txs = PackedHistoryFixture.Transactions(65536, Anchor.Hash);
+        Block block = Build.A.Block.WithNumber(1).WithParentHash(Anchor.Hash).WithTransactions(txs).TestObject;
+        journal.Stage(block, new() { [TestItem.AddressA] = [0, 65535] }, CancellationToken.None);
+        Assert.That(journal.FindPositions(block, TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 65535 }));
+    }
+
+    [Test]
+    public void Serialized_block_roundtrip_preserves_staged_transaction_identity()
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Block original = Build.A.Block.WithNumber(1).WithParentHash(Anchor.Hash)
+            .WithTransactions(PackedHistoryFixture.Transactions(2, Anchor.Hash)).TestObject;
+        journal.Stage(original, Groups(), CancellationToken.None);
+        BlockDecoder decoder = new();
+        RlpReader reader = new(decoder.Encode(original));
+        Block restored = decoder.Decode(ref reader) ?? throw new AssertionException("Missing decoded block");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restored, Is.Not.SameAs(original));
+            Assert.That(restored.Transactions[0], Is.Not.SameAs(original.Transactions[0]));
+            Assert.That(restored.Hash, Is.EqualTo(original.Hash));
+            Assert.That(Array.ConvertAll(restored.Transactions, tx => tx.Hash),
+                Is.EqualTo(Array.ConvertAll(original.Transactions, tx => tx.Hash)));
+            Assert.That(journal.FindPositions(restored, TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+        }
+    }
+
+    [Test]
+    public void Duplicate_hash_is_idempotent_but_cannot_change_memberships()
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Block block = Block();
+        journal.Stage(block, Groups(), CancellationToken.None);
+        int syncs = db.SyncCalls;
+        journal.Stage(block, Groups(), CancellationToken.None);
+        Assert.That(db.SyncCalls, Is.EqualTo(syncs));
+        Assert.Throws<InvalidDataException>(() => journal.Stage(block, [], CancellationToken.None));
+    }
+
+    [Test]
+    public void Changed_transaction_order_or_identity_is_rejected_even_after_cache_hit(
+        [Values("parent", "number", "count", "hash", "missing-hash", "order")] string mismatch)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Block original = Block();
+        journal.Stage(original, Groups(), CancellationToken.None);
+        Assert.That(journal.ContainsValidated(original, CancellationToken.None), Is.True);
+        Block altered = original.WithReplacedHeader(original.Header.Clone());
+        if (mismatch == "parent") altered.Header.ParentHash = TestItem.KeccakD;
+        if (mismatch == "number") altered.Header.Number++;
+        if (mismatch == "count") altered = altered.WithReplacedBody(altered.Body.WithChangedTransactions(original.Transactions[..1]));
+        if (mismatch is "hash" or "missing-hash") altered = altered.WithReplacedBody(altered.Body.WithChangedTransactions(
+            [new Transaction { Hash = mismatch == "hash" ? TestItem.KeccakD : null }, original.Transactions[1]]));
+        if (mismatch == "order") altered = altered.WithReplacedBody(altered.Body.WithChangedTransactions([original.Transactions[1], original.Transactions[0]]));
+        Assert.Throws<InvalidDataException>(() => journal.Read(altered, CancellationToken.None));
+        Assert.That(journal.FindPositions(original, TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+    }
+
+    [Test]
+    public void Malformed_record_never_certifies_coverage(
+        [Values("missing", "length", "digest", "magic", "parent", "proof", "count", "position", "position-order", "offset", "address-order", "trailing")] string corruption)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Block block = Block();
+        journal.Stage(block, Groups(), CancellationToken.None);
+        byte[] bytes = db.Get(Key(block)) ?? throw new AssertionException("Missing staged record");
+        if (corruption == "missing") db.Set(Key(block), null);
+        else if (corruption == "length") db.Set(Key(block), [.. bytes, 0]);
+        else
+        {
+            switch (corruption)
+            {
+                case "digest": bytes[^1] ^= 1; break;
+                case "magic": bytes[0] ^= 1; break;
+                case "parent": bytes[40] ^= 1; break;
+                case "proof": bytes[84] ^= 1; break;
+                case "count": BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(76), -1); break;
+                case "position":
+                    int payload = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(140));
+                    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(payload), 2); break;
+                case "position-order":
+                    int directory = 116;
+                    int groups = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(76));
+                    while (directory < 116 + groups * 28 && BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(directory + 20)) < 2)
+                        directory += 28;
+                    Assert.That(directory, Is.LessThan(116 + groups * 28), "The fixture needs a group with two positions to corrupt");
+                    int start = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(directory + 24));
+                    ushort first = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(start));
+                    ushort secondPosition = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(start + 2));
+                    Assert.That(first, Is.LessThan(secondPosition));
+                    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(start), secondPosition);
+                    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(start + 2), first); break;
+                case "offset": BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(140), int.MaxValue); break;
+                case "address-order":
+                    int second = 144;
+                    bytes.AsSpan(116, 20).CopyTo(bytes.AsSpan(second, 20)); break;
+                case "trailing": BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(76), 0); break;
+            }
+            if (corruption != "digest") SHA256.HashData(bytes.AsSpan(0, bytes.Length - 32), bytes.AsSpan(bytes.Length - 32));
+            db.Set(Key(block), bytes);
+        }
+        Assert.Throws<InvalidDataException>(() => journal.ContainsValidated(block, CancellationToken.None));
+    }
+
+    [Test]
+    public void Anchor_mismatches_fail_closed([Values("genesis", "hash", "from", "to")] string mismatch)
+    {
+        using FaultDb db = new();
+        using (PackedHistoryPendingBlocks journal = new(db, Anchor)) journal.Stage(Block(), Groups(), CancellationToken.None);
+        TraceAddressIndex.Checkpoint changed = Anchor with
+        {
+            Genesis = mismatch == "genesis" ? TestItem.KeccakB : Anchor.Genesis,
+            Hash = mismatch == "hash" ? TestItem.KeccakB : Anchor.Hash,
+            From = mismatch == "from" ? 1 : 0, To = mismatch == "to" || mismatch == "from" ? 1 : 0
+        };
+        Assert.Throws<InvalidDataException>(() => new PackedHistoryPendingBlocks(db, changed));
+    }
+
+    [Test]
+    public void Capacity_is_recoverable_and_does_not_poison([Values] bool bytesBudget)
+    {
+        using FaultDb db = new();
+        using (PackedHistoryPendingBlocks initial = new(db, Anchor)) { }
+        int count = bytesBudget ? 8 : PackedHistoryPendingBlocks.MaxBlocks;
+        byte[] manifest = new byte[count * 40];
+        for (int i = 0; i < count; i++)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(manifest.AsSpan(i * 40 + 28), i + 1);
+            BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(i * 40 + 32), 1);
+            BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(i * 40 + 36), bytesBudget ? 128 * 1024 * 1024 : 148);
+        }
+        db.Set("pk64-tail/v2/manifest"u8, manifest);
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        Assert.Throws<PackedHistoryPendingBlocks.CapacityException>(() => journal.Stage(Block(2), Groups(), CancellationToken.None));
+        Assert.That(journal.IsPoisoned, Is.False);
+        journal.Prune(1, CancellationToken.None);
+        journal.Stage(Block(2), Groups(), CancellationToken.None);
+        Assert.That(journal.ContainsValidated(Block(2), CancellationToken.None), Is.True);
+    }
+
+    [Test]
+    public void Cancelled_precommit_is_retryable([Values] bool staged)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor);
+        if (staged) journal.Stage(Block(), Groups(), CancellationToken.None);
+        using CancellationTokenSource cancellation = new(); cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => journal.Stage(Block(), Groups(), cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => journal.Prune(1, cancellation.Token));
+        Assert.That(journal.IsPoisoned, Is.False);
+        journal.Stage(Block(), Groups(), CancellationToken.None);
+        Assert.That(journal.FindPositions(Block(), TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+    }
+
+    [Test]
+    public void Batch_or_sync_failure_poison_until_reopen([Values] bool prune, [Values] bool sync)
+    {
+        using FaultDb db = new();
+        PackedHistoryPendingBlocks journal = new(db, Anchor);
+        journal.Stage(Block(), Groups(), CancellationToken.None);
+        db.FailBatch = !sync; db.FailSync = sync;
+        Assert.Throws<IOException>(() => { if (prune) journal.Prune(1, CancellationToken.None); else journal.Stage(Block(2), Groups(), CancellationToken.None); });
+        Assert.Throws<InvalidDataException>(() => journal.Read(Block(), CancellationToken.None));
+        db.FailBatch = db.FailSync = false;
+        journal.Dispose();
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor);
+        Assert.That(reopened.ContainsValidated(Block(), CancellationToken.None), Is.EqualTo(!prune || !sync));
+        Assert.That(reopened.ContainsValidated(Block(2), CancellationToken.None), Is.EqualTo(!prune && sync));
+    }
+
+    internal sealed class FaultDb : MemDb, IDb
+    {
+        internal bool FailBatch, FailSync;
+        internal int SyncCalls;
+        public void SyncWal() { SyncCalls++; if (FailSync) throw new IOException("Injected pending WAL sync failure"); }
+        public override IWriteBatch StartWriteBatch() => new FaultBatch(new InMemoryWriteBatch(this), () => FailBatch);
+    }
+    private sealed class FaultBatch(IWriteBatch inner, Func<bool> fail) : IWriteBatch
+    {
+        private int _writes;
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (fail() && ++_writes == 2) throw new IOException("Injected pending batch staging failure");
+            inner.Set(key, value, flags);
+        }
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => inner.Merge(key, value, flags);
+        public void Clear() => inner.Clear();
+        public void Dispose() => inner.Dispose();
+    }
+}

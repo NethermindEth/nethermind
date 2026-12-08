@@ -124,8 +124,8 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         }
     }
 
-    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash, bool IncludesRewards);
-    internal sealed record Candidates(Checkpoint Coverage, int[] Blocks, Hash256[] Hashes, Hash256 FirstParent);
+    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash, bool IncludesRewards = false);
+    internal sealed record Candidates(Checkpoint Coverage, int[] Blocks, Hash256[] Hashes, Hash256 FirstParent, int[][]? Positions = null);
     internal readonly record struct CanonicalCoverage(Checkpoint Coverage, Hash256 FirstParent);
     internal readonly record struct CandidateBatch(int[] Blocks, Hash256[] Hashes, bool HasMore);
     internal readonly record struct PostingSource(Address Address, bool IsReward);

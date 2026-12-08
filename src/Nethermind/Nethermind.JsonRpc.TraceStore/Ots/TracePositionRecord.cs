@@ -153,7 +153,7 @@ internal static class TracePositionRecord
         return matches;
     }
 
-    private static void HashTransactions(Block block, Span<byte> destination, CancellationToken ct)
+    internal static void HashTransactions(Block block, Span<byte> destination, CancellationToken ct)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (Transaction transaction in block.Transactions)

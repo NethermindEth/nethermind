@@ -15,22 +15,44 @@ using Nethermind.JsonRpc.Modules;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
-/// <summary>Serves the account-history OTS subset without requiring historical state.</summary>
+/// <summary>Serves account history from certified positions and stored or requested archive traces.</summary>
 /// <remarks>
-/// Searches scan stored traces one block at a time outside certified address-index coverage.
+/// Searches scan or replay traces one block at a time outside certified address-index coverage.
 /// Sparse searches outside coverage can time out. Missing history never
 /// becomes an empty page or a claim that the end of an address's history has been reached.
 /// </remarks>
-public sealed class OtsRpcModule(
-    [KeyFilter(TraceStorePlugin.DbName)] IDb traceStore,
-    ITraceSerializer<ParityLikeTxTrace> serializer,
-    IBlockFinder blockFinder,
-    IReceiptFinder receiptFinder,
-    ISpecProvider specProvider,
-    ITraceStoreConfig traceStoreConfig,
-    IJsonRpcConfig rpcConfig,
-    TraceAddressIndex? addressIndex = null) : IOtsRpcModule
+public sealed class OtsRpcModule : IOtsRpcModule
 {
+    private readonly Func<BlockHeader, CancellationToken, SearchResult<List<ParityLikeTxTrace>>> _readTraces;
+    private readonly IBlockFinder blockFinder;
+    private readonly IReceiptFinder receiptFinder;
+    private readonly ISpecProvider specProvider;
+    private readonly IJsonRpcConfig rpcConfig;
+    private readonly TraceAddressIndex? addressIndex;
+    private readonly PackedHistory? _packedHistory;
+
+    /// <summary>Serves stored traces and optional certified address-index positions.</summary>
+    public OtsRpcModule([KeyFilter(TraceStorePlugin.DbName)] IDb traceStore,
+        ITraceSerializer<ParityLikeTxTrace> serializer, IBlockFinder blockFinder, IReceiptFinder receiptFinder,
+        ISpecProvider specProvider, ITraceStoreConfig traceStoreConfig, IJsonRpcConfig rpcConfig,
+        TraceAddressIndex? addressIndex = null)
+        : this((header, _) => OtsTraceReader.Read(traceStore, serializer, traceStoreConfig, header),
+            blockFinder, receiptFinder, specProvider, rpcConfig, addressIndex, null)
+    {
+    }
+
+    internal OtsRpcModule(Func<BlockHeader, CancellationToken, SearchResult<List<ParityLikeTxTrace>>> readTraces,
+        IBlockFinder blockFinder, IReceiptFinder receiptFinder, ISpecProvider specProvider,
+        IJsonRpcConfig rpcConfig, TraceAddressIndex? addressIndex, PackedHistory? packedHistory)
+    {
+        _readTraces = readTraces;
+        this.blockFinder = blockFinder;
+        this.receiptFinder = receiptFinder;
+        this.specProvider = specProvider;
+        this.rpcConfig = rpcConfig;
+        this.addressIndex = addressIndex;
+        _packedHistory = packedHistory;
+    }
     private const int MaxPageSize = 25;
     private const string ChainChanged = "Canonical chain changed during OTS search; retry the request.";
 
@@ -70,7 +92,7 @@ public sealed class OtsRpcModule(
 
         // Precompile calls can be absent from postings, including in blocks that candidates would skip.
         bool canIndex = !specProvider.GenesisSpec.IsPrecompile(address) && !specProvider.GetSpec(head.Header).IsPrecompile(address);
-        if (canIndex && addressIndex is not null)
+        if (canIndex && (addressIndex is not null || _packedHistory is not null))
         {
             foreach (ForkActivation activation in specProvider.TransitionActivations)
                 if (specProvider.GetSpec(activation).IsPrecompile(address))
@@ -80,8 +102,21 @@ public sealed class OtsRpcModule(
                 }
         }
         // Each certified candidate has a match, so pageSize + 1 blocks suffice including lookahead.
-        TraceAddressIndex.Candidates? candidates = number == 0 || !canIndex ? null : addressIndex?.FindCandidates(address,
-            backwards ? 1 : number, backwards ? number : head.Number, backwards, pageSize + 1, ct);
+        TraceAddressIndex.Candidates? candidates = null;
+        if (number != 0 && canIndex)
+        {
+            ulong from = backwards ? 1 : number, to = backwards ? number : head.Number;
+            if (_packedHistory is not null)
+            {
+                SearchResult<TraceAddressIndex.Candidates>? packed = _packedHistory.FindCandidates(address, from, to, backwards, pageSize, ct);
+                if (packed is { } found)
+                {
+                    if (found.IsError) return ResultWrapper<OtsSearchResult>.Fail(found);
+                    candidates = found.Object;
+                }
+            }
+            else candidates = addressIndex?.FindCandidates(address, from, to, backwards, pageSize + 1, ct);
+        }
         int nextCandidate = 0;
         bool crossedCoverage = false;
         while (number > 0 && number <= head.Number)
@@ -130,11 +165,23 @@ public sealed class OtsRpcModule(
             if (block.Transactions.Length != 0)
             {
                 SearchResult<bool[]> matches;
-                if (indexed && addressIndex!.TryMatchPositions(block, address, ct) is { } positions)
+                if (indexed && candidates?.Positions is { } packedPositions)
+                {
+                    bool[] selected = new bool[block.Transactions.Length];
+                    foreach (int position in packedPositions[nextCandidate - 1])
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if ((uint)position >= (uint)selected.Length)
+                            return ResultWrapper<OtsSearchResult>.Fail("Packed history position exceeds transaction count.", ErrorCodes.ResourceUnavailable);
+                        selected[position] = true;
+                    }
+                    matches = new(selected);
+                }
+                else if (indexed && addressIndex!.TryMatchPositions(block, address, ct) is { } positions)
                     matches = positions;
                 else
                 {
-                    SearchResult<List<ParityLikeTxTrace>> stored = ReadTraces(block.Header);
+                    SearchResult<List<ParityLikeTxTrace>> stored = ReadTraces(block.Header, ct);
                     if (stored.IsError) return ResultWrapper<OtsSearchResult>.Fail(stored);
                     matches = MatchTransactions(block, stored.Object!, address, ct);
                 }
@@ -164,7 +211,7 @@ public sealed class OtsRpcModule(
 
         ct.ThrowIfCancellationRequested();
         if (!blockFinder.IsMainChain(head.Header) || (highestScanned is not null && !blockFinder.IsMainChain(highestScanned.Header))
-            || (candidates is not null && !addressIndex!.IsCanonical(candidates.Coverage)))
+            || (candidates is not null && !(_packedHistory?.IsCanonical(candidates.Coverage) ?? addressIndex?.IsCanonical(candidates.Coverage) ?? false)))
             return ResultWrapper<OtsSearchResult>.Fail(ChainChanged, ErrorCodes.ResourceUnavailable);
 
         Hash256? checkedBlock = null;
@@ -269,7 +316,7 @@ public sealed class OtsRpcModule(
         SearchResult<Block> search = blockFinder.SearchForBlock(new BlockParameter(blockHash.Object!, requireCanonical: true));
         if (search.IsError) return ResultWrapper<List<OtsTraceEntry>>.Fail(search);
         Block block = search.Object!;
-        SearchResult<List<ParityLikeTxTrace>> stored = ReadTraces(block.Header);
+        SearchResult<List<ParityLikeTxTrace>> stored = ReadTraces(block.Header, ct);
         if (stored.IsError) return ResultWrapper<List<OtsTraceEntry>>.Fail(stored);
 
         foreach (ParityLikeTxTrace trace in stored.Object!)
@@ -335,7 +382,6 @@ public sealed class OtsRpcModule(
         ?? (ReferenceEquals(action, root) && action.CallType == "init" && action.From is not null && !transaction.IsMessageCall
             ? ContractAddress.From(action.From, transaction.Nonce) : null);
 
-    private SearchResult<List<ParityLikeTxTrace>> ReadTraces(BlockHeader header) =>
-        OtsTraceReader.Read(traceStore, serializer, traceStoreConfig, header);
+    private SearchResult<List<ParityLikeTxTrace>> ReadTraces(BlockHeader header, CancellationToken ct) => _readTraces(header, ct);
 
 }

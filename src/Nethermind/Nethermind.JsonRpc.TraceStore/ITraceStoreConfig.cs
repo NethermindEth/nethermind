@@ -8,7 +8,7 @@ namespace Nethermind.JsonRpc.TraceStore;
 
 public interface ITraceStoreConfig : IConfig
 {
-    [ConfigItem(Description = "Whether to enable the TraceStore plugin. If enabled, traces come from the database whenever possible.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether to persist execution traces and serve them from the database whenever possible. Experimental packed OTS indexing can operate independently with this disabled.", DefaultValue = "false")]
     public bool Enabled { get; set; }
 
     /// <summary>RocksDB options appended to global defaults for stored traces. Empty by default.</summary>
@@ -26,7 +26,7 @@ public interface ITraceStoreConfig : IConfig
     public ParityTraceTypes TraceTypes { get; set; }
 
     /// <summary>Whether to enable persistent trace-address indexing for OTS and <c>trace_filter</c>. Defaults to false.</summary>
-    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history and `trace_filter` address queries. Requires BlocksToKeep=0 and TraceTypes including Trace. Uncovered history is scanned.", DefaultValue = "false")]
+    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history and `trace_filter` address queries. Legacy indexing requires BlocksToKeep=0 and TraceTypes including Trace. Experimental packed OTS indexing instead collects main execution memberships independently of TraceStore.Enabled; uncovered archive history is replayed on request.", DefaultValue = "false")]
     bool AddressIndexEnabled { get; set; }
 
     /// <summary>The first indexed block number, inclusive. Defaults to 1.</summary>
@@ -34,7 +34,7 @@ public interface ITraceStoreConfig : IConfig
     int AddressIndexFromBlock { get; set; }
 
     /// <summary>The indexing delay behind the head, measured in blocks. Defaults to 64.</summary>
-    [ConfigItem(Description = "The number of blocks behind the head at which trace-address indexing stops. This is not a finality guarantee.", DefaultValue = "64")]
+    [ConfigItem(Description = "The number of blocks behind the head at which legacy trace-address indexing stops. Experimental packed OTS publication uses proven finality instead, with durable recent memberships served separately.", DefaultValue = "64")]
     int AddressIndexLag { get; set; }
 
     /// <summary>Whether to clear only the address index on startup. Defaults to false.</summary>

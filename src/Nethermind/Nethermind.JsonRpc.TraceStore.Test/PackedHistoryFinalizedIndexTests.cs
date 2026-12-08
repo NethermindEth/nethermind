@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Nethermind.Core;
+using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Db;
+using Nethermind.JsonRpc.TraceStore.Ots;
+using NUnit.Framework;
+
+namespace Nethermind.JsonRpc.TraceStore.Test;
+
+public class PackedHistoryFinalizedIndexTests
+{
+    private static readonly Block Genesis = Build.A.Block.Genesis.TestObject;
+    private static readonly TraceAddressIndex.Checkpoint Anchor = new(0, 0, Genesis.Hash!, Genesis.Hash!);
+    private static Block Child(Block parent, int transactions)
+    {
+        Transaction[] txs = PackedHistoryFixture.Transactions(transactions,
+            parent.Hash ?? throw new AssertionException("Synthetic parent must have a hash"));
+        return Build.A.Block.WithParent(parent).WithTransactions(txs).TestObject;
+    }
+    private static Dictionary<Address, HashSet<int>> Groups(int count) => count == 0 ? []
+        : new() { [TestItem.AddressA] = Enumerable.Range(0, count).ToHashSet() };
+
+    [Test]
+    public void Append_requires_observed_finality_and_reopen_preserves_chunked_positions([Values(1, 5000, 65536)] int count)
+    {
+        using FaultColumns db = new();
+        Block block = Child(Genesis, count), empty = Child(block, 0);
+        using (PackedHistoryFinalizedIndex index = new(db, Anchor))
+        {
+            Assert.Throws<InvalidDataException>(() => index.Append(block, Groups(count), CancellationToken.None));
+            index.ObserveFinality(empty.Header, CancellationToken.None);
+            index.Append(block, Groups(count), CancellationToken.None);
+            index.Append(empty, [], CancellationToken.None);
+            Assert.That(index.Current.To, Is.EqualTo(2));
+        }
+        using PackedHistoryFinalizedIndex reopened = new(db, Anchor);
+        ulong[] ids = db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAll()
+            .SelectMany(pair => PackedHistoryReader.Decode(pair.Value ?? throw new AssertionException("Missing chunk"))).Order().ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ids, Is.EqualTo(Enumerable.Range(0, count).Select(i => (1ul << 16) | (uint)i)));
+            Assert.That(reopened.Current.To, Is.EqualTo(2));
+            Assert.That(db.GetColumnDb(PackedHistoryFinalizedColumns.Meta).GetAllKeys().Any(key => key.Length == 5 && key[0] == (byte)'u'), Is.False,
+                "Finalized history must not retain packed rollback lists");
+        }
+    }
+
+    [Test]
+    public void Precommit_cancellation_is_retryable_but_cancellation_inside_atomic_commit_does_not_interrupt_publication([Values] bool duringCommit)
+    {
+        using FaultColumns db = new();
+        using PackedHistoryFinalizedIndex index = new(db, Anchor);
+        Block block = Child(Genesis, 1);
+        index.ObserveFinality(block.Header, CancellationToken.None);
+        using CancellationTokenSource cancellation = new();
+        if (duringCommit) db.BeforeBatch = cancellation.Cancel;
+        else cancellation.Cancel();
+        if (duringCommit)
+        {
+            index.Append(block, Groups(1), cancellation.Token);
+            Assert.That(index.Current.To, Is.EqualTo(1));
+        }
+        else
+        {
+            Assert.Throws<OperationCanceledException>(() => index.Append(block, Groups(1), cancellation.Token));
+            Assert.That(index.Current.To, Is.Zero);
+            index.Append(block, Groups(1), CancellationToken.None);
+            Assert.That(index.Current.To, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Batch_and_sync_failure_fail_closed_until_reopen([Values] bool sync)
+    {
+        using FaultColumns db = new();
+        PackedHistoryFinalizedIndex index = new(db, Anchor);
+        Block block = Child(Genesis, 1);
+        index.ObserveFinality(block.Header, CancellationToken.None);
+        db.FailBatch = !sync; db.FailSync = sync;
+        Assert.Throws<IOException>(() => index.Append(block, Groups(1), CancellationToken.None));
+        Assert.Throws<InvalidDataException>(() => _ = index.Current);
+        Assert.That(index.IsPoisoned, Is.True);
+        index.Dispose(); db.FailBatch = db.FailSync = false;
+        using PackedHistoryFinalizedIndex reopened = new(db, Anchor);
+        Assert.That(reopened.Current.To, Is.EqualTo(sync ? 1 : 0));
+        if (!sync) reopened.Append(block, Groups(1), CancellationToken.None);
+        Assert.That(reopened.Current.To, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Corrupt_or_mismatched_checkpoint_and_watermark_fail_closed(
+        [Values("genesis", "anchor", "checkpoint", "watermark", "identity", "repaired")] string corruption)
+    {
+        using FaultColumns db = new();
+        Block block = Child(Genesis, 1);
+        using (PackedHistoryFinalizedIndex index = new(db, Anchor))
+        {
+            index.ObserveFinality(block.Header, CancellationToken.None);
+            index.Append(block, Groups(1), CancellationToken.None);
+        }
+        TraceAddressIndex.Checkpoint anchor = corruption switch
+        {
+            "genesis" => Anchor with { Genesis = TestItem.KeccakB, Hash = TestItem.KeccakB },
+            "anchor" => new(0, 1, Anchor.Genesis, TestItem.KeccakB), _ => Anchor
+        };
+        IDb meta = db.GetColumnDb(PackedHistoryFinalizedColumns.Meta);
+        if (corruption == "checkpoint") meta.Set("pk64-finalized/v1/current"u8, [1]);
+        if (corruption == "watermark") meta.Set("pk64-finalized/v1/observed-finality"u8, [1]);
+        if (corruption == "identity") meta.Set(PackedHistoryFixture.BlockKey(1), new byte[63]);
+        db.Repaired = corruption == "repaired";
+        Assert.Throws<InvalidDataException>(() => new PackedHistoryFinalizedIndex(db, anchor));
+    }
+
+    private sealed class FaultColumns : IColumnsDb<PackedHistoryFinalizedColumns>
+    {
+        private readonly MemColumnsDb<PackedHistoryFinalizedColumns> _inner = new();
+        internal bool FailBatch, FailSync, Repaired;
+        internal Action? BeforeBatch;
+        public bool WasRepairedOnOpen => Repaired;
+        public IEnumerable<PackedHistoryFinalizedColumns> ColumnKeys => _inner.ColumnKeys;
+        public IDb GetColumnDb(PackedHistoryFinalizedColumns key) => _inner.GetColumnDb(key);
+        public IColumnsWriteBatch<PackedHistoryFinalizedColumns> StartWriteBatch()
+        {
+            BeforeBatch?.Invoke(); return new FaultBatch(_inner.StartWriteBatch(), FailBatch);
+        }
+        public IColumnDbSnapshot<PackedHistoryFinalizedColumns> CreateSnapshot() => _inner.CreateSnapshot();
+        public void Flush(bool onlyWal = false) => _inner.Flush(onlyWal);
+        public void SyncWal() { if (FailSync) throw new IOException("Injected finalized sync failure"); }
+        public void Dispose() => _inner.Dispose();
+    }
+    private sealed class FaultBatch(IColumnsWriteBatch<PackedHistoryFinalizedColumns> inner, bool fail) : IColumnsWriteBatch<PackedHistoryFinalizedColumns>
+    {
+        private int _writes;
+        public IWriteBatch GetColumnBatch(PackedHistoryFinalizedColumns key)
+        {
+            if (fail && ++_writes == 2) throw new IOException("Injected finalized batch failure");
+            return inner.GetColumnBatch(key);
+        }
+        public void Clear() => inner.Clear();
+        public void Dispose() => inner.Dispose();
+    }
+}
