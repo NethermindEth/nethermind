@@ -86,7 +86,7 @@ public class DataFeedTests
 
         lifetime.Cancel();
 
-        Assert.That(async () => await feed.WaitAsync(TimeSpan.FromSeconds(1)), Throws.Nothing);
+        await feed.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.That(SubscriberCounts(dataFeed), Is.All.EqualTo(0));
     }
 

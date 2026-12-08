@@ -36,8 +36,7 @@ public sealed class PortfolioViewerConfigurer(
 
     public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
     {
-        if (!urlCollection.Values.Any(static url =>
-                !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
+        if (!urlCollection.Values.Any(static url => !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
 
         ConfigureCore(services);
     }

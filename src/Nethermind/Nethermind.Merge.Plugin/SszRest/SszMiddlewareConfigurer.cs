@@ -13,6 +13,7 @@ using Nethermind.Core.Authentication;
 using Nethermind.Logging;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Merge.Plugin.SszRest.Handlers;
@@ -35,8 +36,7 @@ public sealed class SszMiddlewareConfigurer(IComponentContext ctx) : IJsonRpcSer
 
     public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
     {
-        if (!urlCollection.Values.Any(static url =>
-                url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
+        if (!urlCollection.Values.Any(static url => url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
 
         ConfigureCore(services);
     }
