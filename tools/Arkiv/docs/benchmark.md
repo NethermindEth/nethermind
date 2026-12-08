@@ -17,8 +17,10 @@ the account trie's root is `0x385d7382…bd58`, which would make block 0 a diffe
 `tools/benchmark.sh` starts one client from an empty datadir with networking off and `tools/engine_feed.py` sends it
 the same `engine_newPayloadV4` stream, one `engine_forkchoiceUpdatedV3` after each payload. Its output directory must
 be absent, empty, or one an earlier run made (it holds a `.arkiv-benchmark` marker); `BENCHMARK_REPLACE=1` replaces any
-other directory. A file, the root, and a directory that is or contains an input (payloads, client, genesis, the tools)
-are refused, and nothing is removed before the inputs check out. The payloads are Rabdi's own blocks (from `eth_getBlockByNumber`, converted by
+other directory. A file, the root, and a directory holding any entry an input is reached through (the input itself, a
+directory on its path, or a link on the way, for the payloads, the Runner directory and its `nethermind.dll`, the
+arkiv-reth binary, the genesis file and the tools) are refused, and nothing is removed before the inputs check out.
+The Runner needs a regular `nethermind.dll`; the arkiv-reth binary must also be executable. The payloads are Rabdi's own blocks (from `eth_getBlockByNumber`, converted by
 `src/native/arkiv-ffi/examples/payloads.rs`, each re-hashed to its block hash). A run fails at the first `newPayload`
 or `forkchoiceUpdated` not answered `VALID`, so every block was fully executed and validated
 by both clients. Reported: wall time, newPayload latency percentiles (round trip from the feeder), peak RSS (`VmHWM`,

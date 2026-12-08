@@ -111,8 +111,9 @@ It dials the watchers in `p2p.yaml` (devp2p for Nethermind, libp2p for Lighthous
 peers (each is posted again until Lighthouse's API takes it, every `REGISTER_DELAY` seconds, 5, up to
 `REGISTER_ATTEMPTS` times, 120; `cl.log` says whether all were registered or which were given up on), and syncs from
 genesis: every block is executed, nothing is restored from a snapshot. It writes the start time to
-`DATA_DIR/started.txt` at the first start; `tools/Arkiv/tools/sync_monitor.sh DATA_DIR` appends a timestamped sample
-of the node to `DATA_DIR/monitor.csv` every 30 s until stopped (it stops with an error if a sample cannot be written),
+`DATA_DIR/started.txt` at the first start; `tools/Arkiv/tools/sync_monitor.sh DATA_DIR [INTERVAL]` appends a
+timestamped sample of the node to `DATA_DIR/monitor.csv` every INTERVAL seconds (30; a decimal such as 0.5, .5 or 1.
+works) until stopped (it stops with an error if a sample cannot be written),
 and `python3 tools/Arkiv/tools/sync_report.py DATA_DIR` summarises the sync from both files, with the head reached at
 the first sample in which Lighthouse reports distance 0, not syncing and not optimistic (the execution height at that
 point is null if Nethermind did not answer in that sample).
@@ -485,4 +486,5 @@ report). It exits 1 when anything mismatched or failed (a call that failed on ei
 it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
 `--no-live` drops the live section. Recorded errors are compared as data; a query vector the node answers -32006 below
 its head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
-parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped.
+parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. A failed lookup of
+the node's head is retried, never taken for a held block; if no lookup succeeds, the run fails.
