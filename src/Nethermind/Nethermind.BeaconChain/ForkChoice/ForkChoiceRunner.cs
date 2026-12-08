@@ -271,7 +271,7 @@ public sealed class ForkChoiceRunner
         if (anchorBlock.StateRoot != SszRoots.HashTreeRoot(anchorState))
             throw new ForkChoiceException("Anchor block state root does not match the anchor state");
         // Every block state lookup picks the provider by slot, so a Gloas-epoch root must never be a Fulu node.
-        if (SignedBeaconBlockCodec.IsGloasSlot(anchorBlock.Slot, spec))
+        if (spec.IsGloasSlot(anchorBlock.Slot))
             throw new ForkChoiceException($"Anchor block at slot {anchorBlock.Slot} is in a Gloas epoch; it must be a {nameof(BeaconBlockGloas)}");
 
         return new AnchorNode(
@@ -291,7 +291,7 @@ public sealed class ForkChoiceRunner
         // specs/gloas/fork-choice.md get_forkchoice_store: assert anchor_block.state_root == hash_tree_root(anchor_state).
         if (anchorBlock.StateRoot != SszRoots.HashTreeRoot(anchorState))
             throw new ForkChoiceException("Anchor block state root does not match the anchor state");
-        if (!SignedBeaconBlockCodec.IsGloasSlot(anchorBlock.Slot, spec))
+        if (!spec.IsGloasSlot(anchorBlock.Slot))
             throw new ForkChoiceException($"Anchor block at slot {anchorBlock.Slot} is before the Gloas fork; it must be a {nameof(BeaconBlock)}");
 
         return new AnchorNode(
@@ -922,7 +922,7 @@ public sealed class ForkChoiceRunner
         return _protoArray.GetAncestor(GetHead(), dependentSlot) == _protoArray.GetAncestor(parentRoot, dependentSlot);
     }
 
-    private bool IsGloasSlot(ulong slot) => _spec.GetEpoch(slot) >= _spec.GloasForkEpoch;
+    private bool IsGloasSlot(ulong slot) => _spec.IsGloasSlot(slot);
 
     /// <summary>
     /// The spec's <c>on_attestation</c>: validates the attestation against the store, indexes and
