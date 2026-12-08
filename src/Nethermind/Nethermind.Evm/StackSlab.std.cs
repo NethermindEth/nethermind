@@ -206,6 +206,14 @@ internal sealed unsafe partial class StackSlab : IDisposable
 
     internal static StackSlab? CurrentThreadSlab => _threadSlab;
 
+    /// <summary>Installs <paramref name="slab"/> as the calling thread's slab and returns the slab it replaces.</summary>
+    internal static StackSlab? ExchangeThreadSlabForTest(StackSlab? slab)
+    {
+        StackSlab? prior = _threadSlab;
+        _threadSlab = slab;
+        return prior;
+    }
+
     /// <summary>
     /// Acquires the calling thread's stack slab for a transaction, or returns <see langword="null"/> when
     /// unsupported, already claimed by an enclosing transaction on this thread, or virtual reservation fails.

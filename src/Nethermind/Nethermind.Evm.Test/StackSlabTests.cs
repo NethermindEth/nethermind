@@ -1273,6 +1273,101 @@ public class StackSlabTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Child_refused_slab_commit_after_attachment_matches_managed_execution()
+    {
+        // A child frame attached past the reservation must run on StackPool backing, and its own child must still start
+        // above the parent's live words, which stay on the slab across both calls.
+        int pageSize = Environment.SystemPageSize;
+        using StackSlab slab = StackSlab.TryCreate(StackPool.StackLength, pageSize, pageSize)
+            ?? throw new InvalidOperationException("Could not reserve a test slab.");
+        int parentWords = (slab.ReservedBytes - StackPool.StackLength) / EvmStack.WordSize + 1;
+        // The stack overflows once it would reach MaxStackSize words, and 64 KiB pages leave too little room below that.
+        Assume.That(parentWords + 7, Is.LessThan(EvmStack.MaxStackSize), "the parent's live words and CALL arguments must fit on its stack");
+
+        Address grandchildAddr = new("0x00000000000000000000000000000000000000A4");
+        Address childAddr = TestItem.AddressE;
+        Address parentAddr = TestItem.AddressF;
+        List<byte> grandchildCode = [];
+        for (int i = 0; i < 16; i++)
+        {
+            grandchildCode.Add((byte)Instruction.PUSH32);
+            grandchildCode.AddRange(Enumerable.Repeat((byte)0xFF, 32));
+        }
+        grandchildCode.Add((byte)Instruction.STOP);
+        DeployContract(grandchildAddr, grandchildCode.ToArray());
+
+        List<byte> childCode = [];
+        AppendEmptyCall(childCode, grandchildAddr);
+        childCode.Add((byte)Instruction.POP);
+        childCode.Add((byte)Instruction.STOP);
+        DeployContract(childAddr, childCode.ToArray());
+
+        List<byte> parentCode = [];
+        for (uint i = 1; i <= parentWords; i++)
+        {
+            PushUint(parentCode, i);
+        }
+        AppendEmptyCall(parentCode, childAddr);
+        parentCode.Add((byte)Instruction.POP);
+        parentCode.AddRange(Enumerable.Repeat((byte)Instruction.ADD, parentWords - 1));
+        AppendReturnTopWord(parentCode);
+        DeployContract(parentAddr, parentCode.ToArray());
+        PrepareMachineContexts(Machine);
+
+        // Holding the thread's slab keeps the reference run on StackPool backing throughout.
+        StackSlab? held = StackSlab.TryAcquire();
+        TopLevelOutcome managed;
+        try
+        {
+            managed = ExecuteContract(parentAddr, [], NullTxTracer.Instance);
+        }
+        finally
+        {
+            held?.ReleaseTransaction();
+        }
+
+        using TopLevelScope<EthereumGasPolicy> parentScope = RentTopLevel(parentAddr, gas: 30_000_000);
+        VmState<EthereumGasPolicy> parent = parentScope.State;
+        bool grandchildStarted = false;
+        bool parentOnSlab = false;
+        bool? childOnSlab = null;
+        using HookedVirtualMachine vm = new(Machine.BlockHashProvider, SpecProvider, LimboLogs.Instance, onFrameInit: (m, state) =>
+        {
+            if (state.Env.CallDepth == 2)
+            {
+                grandchildStarted = true;
+                parentOnSlab = parent.IsSlabBacked;
+                childOnSlab = m.FrameCache[1]?.IsSlabBacked;
+            }
+        });
+        PrepareMachineContexts(vm);
+
+        StackSlab? prior = StackSlab.ExchangeThreadSlabForTest(slab);
+        TransactionSubstate substate;
+        try
+        {
+            substate = vm.ExecuteTransaction<OffFlag>(parent, TestState, NullTxTracer.Instance);
+        }
+        finally
+        {
+            StackSlab.ExchangeThreadSlabForTest(prior);
+        }
+
+        UInt256 expectedSum = (UInt256)(ulong)(parentWords * (parentWords + 1L) / 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(managed.IsError || managed.ShouldRevert, Is.False);
+            Assert.That(substate.IsError || substate.ShouldRevert, Is.False);
+            Assert.That(grandchildStarted, Is.True);
+            Assert.That(parentOnSlab, Is.True, "the parent must keep its live words on the slab");
+            Assert.That(childOnSlab, Is.False, "the child's commit past the reservation must be refused");
+            Assert.That(new UInt256(managed.Output.Span, isBigEndian: true), Is.EqualTo(expectedSum));
+            Assert.That(substate.Output.ToArray(), Is.EqualTo(managed.Output.ToArray()),
+                "the parent's live words must match managed execution after the refused child and its grandchild return");
+        }
+    }
+
+    [Test]
     public void Concurrent_TryCommitUpTo_serializes_growth_and_pressure_accounting()
     {
         int granularity = StackSlab.DefaultCommitGranularity;
@@ -2115,6 +2210,19 @@ public class StackSlabTests : VirtualMachineTestsBase
         VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(gas), ExecutionType.TRANSACTION, env, in accessTracker, TestState.TakeSnapshot());
         return new TopLevelScope<EthereumGasPolicy>(state, env, accessTracker);
+    }
+
+    private static void AppendEmptyCall(List<byte> code, Address target)
+    {
+        // retSize, retOffset, argsSize, argsOffset and value are all zero.
+        for (int i = 0; i < 5; i++)
+        {
+            PushUint(code, 0);
+        }
+        code.Add((byte)Instruction.PUSH20);
+        code.AddRange(target.Bytes);
+        PushUint(code, 50_000);
+        code.Add((byte)Instruction.CALL);
     }
 
     private static void AppendReturnTopWord(List<byte> code)
