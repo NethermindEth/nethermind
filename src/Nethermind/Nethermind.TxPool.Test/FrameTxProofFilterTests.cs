@@ -81,7 +81,7 @@ internal class FrameTxProofFilterTests
             return tx;
         }, FrameTxValidation.ProofClaimDoesNotHold);
 
-        // A precompile-verified frame pays its verifier's warm access and the precompile's gas from its own limit.
+        // A protocol-verified frame pays its verifier's warm access and the verifier's gas from its own limit.
         yield return Case("ASecp256k1ProofFrameAtExactlyItsVerificationGasIsAdmissible",
             static () => SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA, Secp256k1ProofGas)), null);
 
