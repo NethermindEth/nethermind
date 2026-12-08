@@ -1841,6 +1841,74 @@ public class ArkivStateSyncTests
         }
     }
 
+    /// <summary>
+    /// A trusted peer names the files of its copy. A file that would land outside the download directory, by a path
+    /// that climbs out of it or by a rooted one, refuses the copy before any chunk is asked for or any file written, and
+    /// the runner goes on polling.
+    /// </summary>
+    [TestCase(true, TestName = "A_copy_naming_a_file_outside_the_download_directory_is_refused(a path that climbs out)")]
+    [TestCase(false, TestName = "A_copy_naming_a_file_outside_the_download_directory_is_refused(a rooted path)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_naming_a_file_outside_the_download_directory_is_refused(bool climbsOut)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        using ArkivChain node = Joiner("node", new MemDb());
+        (ulong, Hash256) before = node.Head;
+        string outside = climbsOut
+            ? Path.Combine(Path.GetDirectoryName(node.IncomingStoreDirectory)!, "outside")
+            : Path.Combine(_directory, "outside");
+        string named = climbsOut ? Path.Combine("..", "outside") : outside;
+        IArkivSyncPeer peer = Serving(server, copy);
+        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = [(named, copy.Files[0].Size), .. copy.Files.Skip(1)] });
+
+        await RunUntil(Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes), () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing asked for");
+            Assert.That(File.Exists(outside), Is.False, "nothing written outside the download directory");
+            Assert.That(node.Head, Is.EqualTo(before), "nothing installed");
+        }
+    }
+
+    /// <summary>
+    /// Nethermind's forward sync starts after its sync pivot, so a copy is taken only of a block past it: a copy of the
+    /// block after the pivot is installed, and a copy of the pivot itself is asked for nothing.
+    /// </summary>
+    [TestCase(19UL, true, TestName = "A_copy_is_taken_only_past_the_sync_pivot(the block after it)")]
+    [TestCase(20UL, false, TestName = "A_copy_is_taken_only_past_the_sync_pivot(the pivot itself)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_copy_is_taken_only_past_the_sync_pivot(ulong pivot, bool taken)
+    {
+        using ArkivChain server = ServingAt(20, out ArkivStoreCopy copy);
+        IArkivSyncPeer peer = Serving(server, copy);
+        TrustedNodesManager trustedNodes = await Trusting(TestItem.PublicKeyA);
+        using ArkivChain node = Joiner("node", new MemDb());
+        (ulong, Hash256) before = node.Head;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.SyncPivot.Returns((pivot, B((int)pivot).Hash!));
+        ArkivStateSyncRunner runner = Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), trustedNodes, tree, Substitute.For<ITreeSyncStore>());
+
+        if (taken)
+        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1));
+            await runner.Run(timeout.Token);
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+        }
+        else
+        {
+            await RunUntil(runner, () => Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)) >= 2);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.EqualTo(taken ? Chunks(copy) : 0));
+            Assert.That(node.Head, Is.EqualTo(taken ? (20UL, B(20).Hash!) : before));
+        }
+    }
+
     /// <summary>A sync mode selector whose mode a test sets; each change is announced as the node's selector announces it.</summary>
     private sealed class SettableSelector(SyncMode mode, Action? onWaitForMode = null) : ISyncModeSelector
     {
