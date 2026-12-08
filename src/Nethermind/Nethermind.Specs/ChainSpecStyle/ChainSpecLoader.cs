@@ -323,34 +323,55 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             throw new InvalidOperationException("Both 'Eip2200Transition' and 'Eip1706Transition' are provided. Please provide either 'Eip2200Transition' or pair of 'Eip1283ReenableTransition' and 'Eip1706Transition' as they have same meaning.");
         }
 
-        RequireCancunAtOrBeforeEip8483(parameters);
+        RequireEip8483Prerequisites(parameters);
     }
 
     /// <summary>
-    /// Rejects an EIP-8483 transition that comes before the timestamp transitions of EIP-4844 and EIP-4788 (Cancun), or without them.
+    /// Rejects an EIP-8483 transition that comes before the transitions of EIP-3855 and EIP-4895 (Shanghai) and of EIP-4844
+    /// and EIP-4788 (Cancun), or without them.
     /// </summary>
     /// <remarks>
-    /// The requests hash EIP-8483 turns on comes after the blob gas and parent beacon block root fields in the header, so a
-    /// header that has it without Cancun encodes those fields as well, and the decoded header fails validation. Both loaders
-    /// call this after fork labels are expanded, so it holds for every label that schedules EIP-8483.
+    /// <para>
+    /// EIP-3855: the registration predeploys execute PUSH0 on every system call, including one that dequeues nothing, so
+    /// without it the call halts on an undefined opcode and the block fails validation.
+    /// </para>
+    /// <para>
+    /// EIP-4895 and EIP-4844: the requests hash EIP-8483 turns on comes after the withdrawals root and blob gas fields in
+    /// the header, so a header that has it without those EIPs encodes them as zero, and the decoded header fails
+    /// validation. EIP-4788 is required with EIP-4844 as the other half of Cancun; a missing parent beacon block root
+    /// encodes as empty and decodes back to null.
+    /// </para>
+    /// <para>
+    /// A block-number EIP-3855 or EIP-4844 transition counts only at block 0, since a later block number can't be ordered
+    /// against the EIP-8483 timestamp.
+    /// </para>
+    /// <para>
+    /// Both loaders call this after fork labels are expanded, so it holds for every label that schedules EIP-8483.
+    /// </para>
     /// </remarks>
-    internal static void RequireCancunAtOrBeforeEip8483(ChainParameters parameters)
+    internal static void RequireEip8483Prerequisites(ChainParameters parameters)
     {
         if (parameters.Eip8483TransitionTimestamp is not { } eip8483Timestamp) return;
 
-        Require("EIP-4844", parameters.Eip4844TransitionTimestamp, eip8483Timestamp);
-        Require("EIP-4788", parameters.Eip4788TransitionTimestamp, eip8483Timestamp);
+        Require("Shanghai (EIP-3855)", parameters.Eip3855Transition, parameters.Eip3855TransitionTimestamp, eip8483Timestamp);
+        Require("Shanghai (EIP-4895)", null, parameters.Eip4895TransitionTimestamp, eip8483Timestamp);
+        Require("Cancun (EIP-4844)", parameters.Eip4844Transition, parameters.Eip4844TransitionTimestamp, eip8483Timestamp);
+        Require("Cancun (EIP-4788)", null, parameters.Eip4788TransitionTimestamp, eip8483Timestamp);
 
-        static void Require(string eip, ulong? cancunTimestamp, ulong eip8483Timestamp)
+        static void Require(string prerequisite, ulong? block, ulong? timestamp, ulong eip8483Timestamp)
         {
-            if (cancunTimestamp is null)
+            if (block == 0) return;
+
+            if (timestamp is null)
             {
-                throw new InvalidDataException($"Unsupported fork ordering: Cancun ({eip}) not enabled, but EIP-8483 enabled at timestamp {eip8483Timestamp}");
+                throw new InvalidDataException(block is null
+                    ? $"Unsupported fork ordering: {prerequisite} not enabled, but EIP-8483 enabled at timestamp {eip8483Timestamp}"
+                    : $"Unsupported fork ordering: {prerequisite} enabled at block {block}, which cannot be ordered against EIP-8483 enabled at timestamp {eip8483Timestamp}");
             }
 
-            if (cancunTimestamp > eip8483Timestamp)
+            if (timestamp > eip8483Timestamp)
             {
-                throw new InvalidDataException($"Unsupported fork ordering: Cancun ({eip}) enabled at timestamp {cancunTimestamp}, but EIP-8483 enabled at timestamp {eip8483Timestamp}");
+                throw new InvalidDataException($"Unsupported fork ordering: {prerequisite} enabled at timestamp {timestamp}, but EIP-8483 enabled at timestamp {eip8483Timestamp}");
             }
         }
     }
