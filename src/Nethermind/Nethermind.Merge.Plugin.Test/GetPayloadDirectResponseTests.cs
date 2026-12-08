@@ -505,15 +505,19 @@ public class GetPayloadDirectResponseTests
         Assert.That(executionPayload.ContainsKey("withdrawals"), Is.EqualTo(expectedPresent));
     }
 
-    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
-        version == 5
-            ? new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
-            : new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
+    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
+    {
+        5 => new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        6 => new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+    };
 
-    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
-        version == 5
-            ? new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
-            : new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
+    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
+    {
+        5 => new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        6 => new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+    };
 
     private static (Block Block, BlobsBundleV2 BlobsBundle, byte[][]? ExecutionRequests) CreatePayloadInputs(
         int txCount,
