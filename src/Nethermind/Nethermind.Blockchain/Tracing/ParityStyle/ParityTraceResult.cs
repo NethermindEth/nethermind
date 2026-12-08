@@ -10,6 +10,8 @@ namespace Nethermind.Blockchain.Tracing.ParityStyle;
 public class ParityTraceResult
 {
     public ulong GasUsed { get; set; }
+    /// <summary>The signed net EIP-8037 state gas of the action and its descendants, from Amsterdam.</summary>
+    public long? StateGasUsed { get; set; }
     public byte[]? Output { get; set; }
     public Address? Address { get; set; }
     public byte[]? Code { get; set; }

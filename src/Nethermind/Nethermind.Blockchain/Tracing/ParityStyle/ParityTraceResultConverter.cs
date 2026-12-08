@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -36,6 +37,11 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
             {
                 reader.Read();
                 value.GasUsed = TypeInfoJsonSerializer.Deserialize<ulong>(ref reader, options);
+            }
+            else if (reader.ValueTextEquals("stateGasUsed"u8))
+            {
+                reader.Read();
+                value.StateGasUsed = ReadSignedQuantity(ref reader);
             }
             else if (reader.ValueTextEquals("output"u8))
             {
@@ -77,6 +83,12 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
         writer.WritePropertyName("gasUsed"u8);
         TypeInfoJsonSerializer.Serialize(writer, value.GasUsed, options);
 
+        if (value.StateGasUsed is { } stateGasUsed)
+        {
+            writer.WritePropertyName("stateGasUsed"u8);
+            WriteSignedQuantity(writer, stateGasUsed);
+        }
+
         if (value.Address is null)
         {
             writer.WritePropertyName("output"u8);
@@ -84,5 +96,31 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
         }
 
         writer.WriteEndObject();
+    }
+
+    /// <summary>Writes a hex quantity with a leading minus sign when negative, such as <c>-0x1</c>.</summary>
+    private static void WriteSignedQuantity(Utf8JsonWriter writer, long value)
+    {
+        Span<char> chars = stackalloc char[19];
+        int length = 0;
+        if (value < 0) chars[length++] = '-';
+        chars[length++] = '0';
+        chars[length++] = 'x';
+        ulong magnitude = value < 0 ? unchecked((ulong)-value) : (ulong)value;
+        magnitude.TryFormat(chars[length..], out int written, "x", CultureInfo.InvariantCulture);
+        writer.WriteStringValue(chars[..(length + written)]);
+    }
+
+    private static long ReadSignedQuantity(ref Utf8JsonReader reader)
+    {
+        string text = reader.GetString() ?? throw new JsonException("Expected a signed hex quantity.");
+        bool negative = text.StartsWith('-');
+        ReadOnlySpan<char> digits = text.AsSpan(negative ? 1 : 0);
+        if (!digits.StartsWith("0x") || !ulong.TryParse(digits[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong magnitude))
+        {
+            throw new JsonException($"Invalid signed hex quantity {text}.");
+        }
+
+        return negative ? unchecked(-(long)magnitude) : checked((long)magnitude);
     }
 }

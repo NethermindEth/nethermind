@@ -349,6 +349,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         action.Value = _tx.Value;
         action.Input = CopyActionInput(_tx.Data);
         action.Gas = _tx.GasLimit;
+        action.StateGasReservoir = TakeNextActionStateGasReservoir();
         action.CallType = _tx.IsMessageCall ? "call" : "init";
         return action;
     }
@@ -409,7 +410,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
             // A step that fails keeps its drop in gas left as its cost, so a cost above the gas before it is ignored.
             if (!_treatGasParityStyle)
-                _currentOperation.Cost = GethLikeTxTracer.GetGasCost(_currentOperation.Cost, gas,
+                _currentOperation.Cost = GethLikeTxTracer.GetGasCost(_currentOperation.Cost, gas + GetSpilledStateGas(_currentOperation.StateGasCost),
                     _executionCost <= _currentOperation.Cost ? _executionCost : null);
             _currentOperation.Push = _currentPushList.ToArray();
             _currentOperation.Used = gas;
@@ -564,6 +565,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         action.Value = value;
         action.Input = CopyActionInput(input);
         action.Gas = gas;
+        action.StateGasReservoir = TakeNextActionStateGasReservoir();
         action.CallType = GetCallType(callType);
         action.Type = GetActionType(callType);
         action.CreationMethod = GetCreateMethod(callType);
@@ -599,7 +601,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
         }
 
         _currentAction.Result.Output = output.AsArray();
-        _currentAction.Result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, _currentAction.Result, gas, reverted: false);
         PopAction();
     }
 
@@ -613,13 +615,14 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
     {
         ParityTraceResult result = _currentAction!.Result!;
         result.Output = output.AsArray();
-        result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, result, gas, reverted: true);
         _currentAction.Error = GetErrorDescription(EvmExceptionType.Revert);
         PopAction();
     }
 
     private void HandleActionError(EvmExceptionType evmExceptionType)
     {
+        _endingActionStateGas = null;
         _currentAction!.Result = null;
         _currentAction.Error = GetErrorDescription(evmExceptionType);
         PopAction();
@@ -635,7 +638,7 @@ public partial class ParityLikeTxTracer : TxTracer, ITraceOperationStart
 
         _currentAction.Result.Address = deploymentAddress;
         _currentAction.Result.Code = deployedCode.AsArray();
-        _currentAction.Result.GasUsed = _currentAction.Gas - gas;
+        SetResultGas(_currentAction, _currentAction.Result, gas, reverted: false);
         PopAction();
     }
 

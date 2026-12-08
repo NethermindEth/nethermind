@@ -562,7 +562,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
+            {
+                state.Vm.TraceOperationRemainingStateGas(in state.Gas);
                 state.Vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in state.Gas));
+            }
 
             // Reaching here means the halt check passed, so the status is None and gas is valid: the exit
             // block returns exactly that, and one copy of it is smaller than two.
@@ -732,7 +735,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 "A handler that stages ReturnData must report a non-None status, or dispatch will continue past the halt");
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
+            {
+                vm.TraceOperationRemainingStateGas(in state.Gas);
                 vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in state.Gas));
+            }
 
             // Each outcome resolves its own successor and transfers from its own site, so the predictor gets
             // a taken entry and a fall-through entry to learn separately. Sharing one lookup would let the

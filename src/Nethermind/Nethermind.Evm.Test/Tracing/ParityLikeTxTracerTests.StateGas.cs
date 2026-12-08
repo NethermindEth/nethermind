@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Buffers;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using Nethermind.Blockchain.Tracing.ParityStyle;
+using Nethermind.Core;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.State;
+using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Serialization.Json;
+using Nethermind.Specs;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test.Tracing;
+
+public partial class ParityLikeTxTracerTests
+{
+    private const ulong AmsterdamReservoir = 200_000;
+
+    private static readonly byte[] StoreToFreshSlotCode = Prepare.EvmCode.PushData(1).PushData(1).Op(Instruction.SSTORE).Done;
+
+    [Test]
+    public void Amsterdam_frame_reports_state_gas_apart_from_execution_gas([Values] bool fromReservoir, [Values] bool reverts)
+    {
+        byte[] code = reverts ? [.. StoreToFreshSlotCode, .. Prepare.EvmCode.Revert(0, 0).Done] : StoreToFreshSlotCode;
+        ulong reservoir = fromReservoir ? AmsterdamReservoir : 0;
+
+        ParityLikeTxTrace trace = TraceAmsterdam(code, reservoir);
+
+        ParityTraceAction action = trace.Action!;
+        ParityVmOperationTrace store = trace.VmTrace!.Operations.Single(static op => op.Pc == 4);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(action.StateGasReservoir, Is.EqualTo(reservoir));
+            Assert.That(action.Result!.StateGasUsed, Is.EqualTo(reverts ? 0 : GasCostOf.SSetState));
+            // Gas used is the execution gas alone, also when the state gas spilled into the execution budget.
+            Assert.That(action.Result.GasUsed, Is.EqualTo(trace.VmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost)));
+            Assert.That(store.StateGasCost, Is.EqualTo(GasCostOf.SSetState));
+            Assert.That(store.StateUsed, Is.EqualTo(fromReservoir ? reservoir - GasCostOf.SSetState : 0UL));
+        }
+    }
+
+    [Test]
+    public void Amsterdam_parent_counts_the_state_gas_of_its_children([Values] bool childReverts)
+    {
+        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
+        byte[] childCode = childReverts ? [.. StoreToFreshSlotCode, .. Prepare.EvmCode.Revert(0, 0).Done] : StoreToFreshSlotCode;
+        TestState.InsertCode(TestItem.AddressC, childCode, SpecProvider.GenesisSpec);
+        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 100_000).Op(Instruction.STOP).Done;
+
+        ParityLikeTxTrace trace = TraceAmsterdam(code, AmsterdamReservoir);
+
+        ParityTraceAction child = trace.Action!.Subtraces.Single();
+        ParityVmTrace childVmTrace = trace.VmTrace!.Operations.Single(static op => op.Sub is not null).Sub;
+        long expected = childReverts ? 0 : GasCostOf.SSetState;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(child.StateGasReservoir, Is.EqualTo(AmsterdamReservoir));
+            Assert.That(child.Result!.StateGasUsed, Is.EqualTo(expected));
+            Assert.That(child.Result.GasUsed, Is.EqualTo(childVmTrace.Operations.Aggregate(0UL, static (sum, op) => sum + op.Cost)));
+            Assert.That(trace.Action.Result!.StateGasUsed, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void Amsterdam_creation_counts_its_code_deposit_as_state_gas()
+    {
+        byte[] deployedCode = [0x00, 0x00, 0x00];
+        byte[] code = Prepare.EvmCode.Create(Prepare.EvmCode.ForInitOf(deployedCode).Done, 0).Op(Instruction.STOP).Done;
+
+        ParityLikeTxTrace trace = TraceAmsterdam(code, AmsterdamReservoir);
+
+        IReleaseSpec spec = SpecProvider.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        CodeDepositHandler.CalculateCost(spec, deployedCode.Length, out _, out long depositStateGas);
+        ParityTraceAction create = trace.Action!.Subtraces.Single();
+        ParityVmOperationTrace createOperation = trace.VmTrace!.Operations.Single(static op => op.Sub is not null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(create.Result!.Code, Is.EqualTo(deployedCode));
+            // The creation charge is the creating operation's, made before the frame is entered.
+            Assert.That(create.Result.StateGasUsed, Is.EqualTo(depositStateGas));
+            Assert.That(createOperation.StateGasCost, Is.EqualTo(GasCostOf.CreateState));
+            Assert.That(trace.Action.Result!.StateGasUsed, Is.EqualTo(GasCostOf.CreateState + depositStateGas));
+        }
+    }
+
+    [Test]
+    public void Amsterdam_call_to_an_account_without_code_reports_zero_state_gas()
+    {
+        (Block block, Transaction tx) = PrepareAmsterdamTx([], 0);
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace);
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+
+        ParityTraceAction action = tracer.BuildResult().Action!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(action.StateGasReservoir, Is.Zero);
+            Assert.That(action.Result!.StateGasUsed, Is.Zero);
+            Assert.That(action.Result.GasUsed, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void State_gas_members_are_absent_before_Amsterdam()
+    {
+        (ParityLikeTxTrace trace, _, _) = ExecuteAndTraceParityCall(MainnetSpecProvider.OsakaActivation, 100_000, StoreToFreshSlotCode);
+
+        string json = new EthereumJsonSerializer().Serialize(trace);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(trace.Action!.StateGasReservoir, Is.Null);
+            Assert.That(trace.Action.Result!.StateGasUsed, Is.Null);
+            Assert.That(trace.VmTrace!.Operations.Select(static op => op.StateGasCost), Is.All.Zero);
+            Assert.That(json, Does.Not.Contain("stateGas").And.Not.Contain("stateUsed"));
+        }
+    }
+
+    [Test]
+    public void Streamed_vm_trace_writes_the_state_gas_of_its_operations()
+    {
+        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
+        TestState.InsertCode(TestItem.AddressC, StoreToFreshSlotCode, SpecProvider.GenesisSpec);
+        // The second SSTORE follows a child frame, and spills what is left of the reservoir after the first two.
+        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 200_000).PushData(1).PushData(2).Op(Instruction.SSTORE)
+            .PushData(1).PushData(3).Op(Instruction.SSTORE).Done;
+        const ulong reservoir = 2 * GasCostOf.SSetState + 1_000;
+
+        using JsonDocument streamed = JsonDocument.Parse(StreamAmsterdamVmTrace(code, reservoir));
+
+        JsonElement[] ops = [.. streamed.RootElement.GetProperty("ops").EnumerateArray()];
+        JsonElement[] stores = [.. ops.Where(static op => op.GetProperty("op").GetString() == "SSTORE")];
+        JsonElement call = ops.Single(static op => op.GetProperty("op").GetString() == "CALL");
+        JsonElement childStore = call.GetProperty("sub").GetProperty("ops").EnumerateArray().Last();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(childStore.GetProperty("stateGasCost").GetInt64(), Is.EqualTo(GasCostOf.SSetState));
+            Assert.That(childStore.GetProperty("ex").GetProperty("stateUsed").GetUInt64(), Is.EqualTo(reservoir - GasCostOf.SSetState));
+            Assert.That(call.TryGetProperty("stateGasCost", out _), Is.False);
+            Assert.That(call.GetProperty("ex").GetProperty("stateUsed").GetUInt64(), Is.EqualTo(reservoir - GasCostOf.SSetState));
+            Assert.That(stores[0].GetProperty("ex").GetProperty("stateUsed").GetUInt64(), Is.EqualTo(1_000UL));
+            // A spilled charge leaves the reservoir empty and stays out of the execution cost.
+            Assert.That(stores[1].GetProperty("stateGasCost").GetInt64(), Is.EqualTo(GasCostOf.SSetState));
+            Assert.That(stores[1].GetProperty("ex").TryGetProperty("stateUsed", out _), Is.False);
+            Assert.That(stores[1].GetProperty("cost").GetUInt64(), Is.EqualTo(stores[0].GetProperty("cost").GetUInt64()));
+        }
+    }
+
+    [TestCase(0L, "0x0")]
+    [TestCase(97920L, "0x17e80")]
+    [TestCase(-97920L, "-0x17e80")]
+    [TestCase(long.MinValue, "-0x8000000000000000")]
+    public void Result_state_gas_used_is_a_signed_quantity(long stateGasUsed, string quantity)
+    {
+        EthereumJsonSerializer serializer = new();
+        ParityTraceResult result = new() { GasUsed = 1, StateGasUsed = stateGasUsed, Output = [] };
+
+        string json = serializer.Serialize(result);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json, Is.EqualTo($$"""{"gasUsed":"0x1","stateGasUsed":"{{quantity}}","output":"0x"}"""));
+            Assert.That(serializer.Deserialize<ParityTraceResult>(json).StateGasUsed, Is.EqualTo(stateGasUsed));
+        }
+    }
+
+    [Test]
+    public void Stored_state_gas_members_round_trip()
+    {
+        EthereumJsonSerializer serializer = new();
+        ParityTraceAction action = new() { CallType = "call", Gas = 2, StateGasReservoir = 3 };
+        ParityVmOperationTrace operation = new() { Cost = 4, StateGasCost = -5, StateUsed = 6, Push = [] };
+
+        ParityTraceAction readAction = serializer.Deserialize<ParityTraceAction>(serializer.Serialize(action));
+        ParityVmOperationTrace readOperation = serializer.Deserialize<ParityVmOperationTrace>(serializer.Serialize(operation));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readAction.StateGasReservoir, Is.EqualTo(3UL));
+            Assert.That(readOperation.StateGasCost, Is.EqualTo(-5L));
+            Assert.That(readOperation.StateUsed, Is.EqualTo(6UL));
+        }
+    }
+
+    /// <param name="reservoir">The state gas the transaction carries above the EIP-7825 cap, which fills its reservoir.</param>
+    private (Block Block, Transaction Tx) PrepareAmsterdamTx(byte[] code, ulong reservoir)
+    {
+        ulong gasLimit = reservoir == 0 ? 1_000_000 : Eip7825Constants.DefaultTxGasLimitCap + reservoir;
+        (_, Transaction tx) = PrepareTx(MainnetSpecProvider.AmsterdamActivation, gasLimit, code);
+        Block block = BuildBlock(MainnetSpecProvider.AmsterdamActivation, SenderRecipientAndMiner.Default, null, 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        return (block, tx);
+    }
+
+    private ParityLikeTxTrace TraceAmsterdam(byte[] code, ulong reservoir)
+    {
+        (Block block, Transaction tx) = PrepareAmsterdamTx(code, reservoir);
+        ParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace);
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+        return tracer.BuildResult();
+    }
+
+    private string StreamAmsterdamVmTrace(byte[] code, ulong reservoir)
+    {
+        (Block block, Transaction tx) = PrepareAmsterdamTx(code, reservoir);
+        ArrayBufferWriter<byte> sink = new();
+        using (Utf8JsonWriter writer = new(sink, new JsonWriterOptions { SkipValidation = true }))
+        {
+            StreamingParityLikeTxTracer tracer = new(
+                block, tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace,
+                writer, pipeWriter: null, CancellationToken.None, fillVmTraceSlot: true);
+            try
+            {
+                _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+                tracer.BuildResult();
+            }
+            finally
+            {
+                tracer.ReleaseResources();
+            }
+        }
+
+        return System.Text.Encoding.UTF8.GetString(sink.WrittenSpan);
+    }
+}

@@ -437,7 +437,10 @@ public static partial class EvmInstructions
             if (chargesNewAccount)
                 vm.CreditStateGasRefund<TEip8037>(ref gas, TGasPolicy.GetNewAccountStateCost());
             if (vm.IsTracingActions)
+            {
+                vm.TraceActionStateGasReservoir(in gas);
                 vm.TxTracer.ReportRejectedAction(0, 0, value, executingAccount, target, default, ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
+            }
             return stack.PushZero<TTracingInst, OnFlag>();
         }
 
@@ -465,6 +468,7 @@ public static partial class EvmInstructions
         if (reportsAction)
         {
             if (TTracingInst.IsActive) vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+            vm.TraceActionStateGasReservoir(in gas);
             vm.TxTracer.ReportAction(0, value, executingAccount, target, default, ExecutionType.CALL);
         }
 

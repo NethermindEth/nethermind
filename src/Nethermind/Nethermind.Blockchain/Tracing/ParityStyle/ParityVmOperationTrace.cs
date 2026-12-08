@@ -25,6 +25,10 @@ public class ParityVmOperationTrace
     public byte[][] Push { get; set; }
     public ParityStorageChangeTrace Store { get; set; }
     public ulong Used { get; set; }
+    /// <summary>The signed EIP-8037 state gas the operation charged before entering any child, negative for a refill.</summary>
+    public long StateGasCost { get; set; }
+    /// <summary>The EIP-8037 state-gas reservoir the operation left.</summary>
+    public ulong StateUsed { get; set; }
     public int Pc { get; set; }
     public ParityVmTrace Sub { get; set; }
 
