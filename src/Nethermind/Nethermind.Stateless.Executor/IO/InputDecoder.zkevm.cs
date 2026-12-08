@@ -57,21 +57,26 @@ internal static partial class InputDecoder
     /// <summary>The bytes of the offsets of its three lists that start an encoded <c>ExecutionWitness</c>.</summary>
     private const int WitnessFixedLength = 3 * sizeof(uint);
 
-    /// <summary>The most headers an <c>ExecutionWitness</c> holds.</summary>
-    private const int MaxWitnessHeaders = 0x100;
-
     /// <remarks>
     /// On ZisK the input decodes as the generated code of <see cref="StatelessInput{TExecutionPayload}"/> and
     /// <see cref="ExecutionWitness"/> decodes it, in the same steps, but for the list of witness state nodes: libziskos's
     /// tries copy and key its nodes, and <see cref="Accelerators.ZiskMptAttach"/> checks the list as decoding does, so
     /// the guest pays for no node twice. Where the tries have no memory for the nodes, <paramref name="input"/> is left
     /// null and the generated code decodes the input.
+    /// <para>
+    /// It must accept and reject exactly the inputs the generated code does, so it changes with that code: a change to
+    /// either container, or to the checks the generator emits for them, is made here too. The header limit is
+    /// <see cref="ExecutionWitness.MaxHeaders"/>, the one the container declares.
+    /// </para>
     /// </remarks>
     static partial void DecodeAttachingStateNodes<TExecutionPayload>(ReadOnlySpan<byte> data, ref StatelessInput<TExecutionPayload>? input)
         where TExecutionPayload : SszExecutionPayload, ISszCodec<TExecutionPayload>, new()
     {
         if (!ZiskFlag.IsActive)
             return;
+
+        // Nothing is attached until the tries take this input's list, whatever an earlier decode attached.
+        ZiskStateAttached = false;
 
         // StatelessInput: the offsets of its new payload request and of its witness, then its chain id.
         ValidateSszMinimumLength(data.Length, InputFixedLength, nameof(StatelessInput<TExecutionPayload>));
@@ -114,10 +119,10 @@ internal static partial class InputDecoder
 
         SszWitnessCodes.Decode(witness.Slice(codesOffset, headersOffset - codesOffset), out SszWitnessCodes[] codes);
         ReadOnlySpan<byte> headerList = witness[headersOffset..];
-        if (headerList.Length >= sizeof(uint) && DecodeSszOffset(headerList) / sizeof(uint) > MaxWitnessHeaders)
-            ThrowInvalidSszData(nameof(ExecutionWitness), $"the header list holds more than {MaxWitnessHeaders} headers.");
+        if (headerList.Length >= sizeof(uint) && DecodeSszOffset(headerList) / sizeof(uint) > ExecutionWitness.MaxHeaders)
+            ThrowInvalidSszData(nameof(ExecutionWitness), $"the header list holds more than {ExecutionWitness.MaxHeaders} headers.");
         SszWitnessHeader.Decode(headerList, out SszWitnessHeader[] headers);
-        ValidateSszListLimit(headers.Length, MaxWitnessHeaders, nameof(ExecutionWitness), nameof(ExecutionWitness.Headers));
+        ValidateSszListLimit(headers.Length, ExecutionWitness.MaxHeaders, nameof(ExecutionWitness), nameof(ExecutionWitness.Headers));
 
         unsafe
         {
@@ -141,6 +146,9 @@ internal static partial class InputDecoder
     /// list. Offsets out of range keep nothing: decoding then fails on them.</remarks>
     private static unsafe void KeepZiskStateList(ReadOnlySpan<byte> data)
     {
+        // Only this input's list is kept, whatever an earlier decode kept.
+        ZiskStateList = null;
+        ZiskStateListLength = 0;
         if (data.Length < WitnessOffsetPosition + sizeof(uint))
             return;
 

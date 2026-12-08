@@ -22,7 +22,11 @@ public partial struct ExecutionWitness
     [SszProgressiveList]
     public SszWitnessCodes[] Codes { get; set; }
 
-    [SszList(0x100)]
+    /// <summary>The most headers <see cref="Headers"/> holds: its list limit, which the ZisK guest's own decoding
+    /// of the input checks too (see <c>InputDecoder.zkevm.cs</c>).</summary>
+    internal const int MaxHeaders = 0x100;
+
+    [SszList(MaxHeaders)]
     public SszWitnessHeader[] Headers { get; set; }
 
     public static ExecutionWitness From(Witness witness)
