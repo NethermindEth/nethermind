@@ -816,6 +816,12 @@ public class StartupTests
     }
 
     [Test]
+    public void Engine_response_is_eligible_for_buffering(
+        [Values(typeof(BlobsV1DirectResponse), typeof(BlobsV2DirectResponse), typeof(GetPayloadV5DirectResponse), typeof(GetPayloadV6DirectResponse))]
+        Type responseType)
+        => Assert.That(typeof(IBoundedStreamableResult).IsAssignableFrom(responseType), Is.True);
+
+    [Test]
     public async Task HttpJsonRpcResponseSink_StreamsBlobsV4DirectResponseBeforeCompletion()
     {
         BlobCellsAndProofs?[] entries = ArrayPool<BlobCellsAndProofs?>.Shared.Rent(1);
