@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="RpcTests.Generator/RpcTests.Generator.csproj" />
+  <Project Path="RpcTests.Generator.Test/Nethermind.RpcTests.Generator.Test.csproj" />
   <Project Path="RpcTests.Monitor/RpcTests.Monitor.csproj" />
 </Solution>
