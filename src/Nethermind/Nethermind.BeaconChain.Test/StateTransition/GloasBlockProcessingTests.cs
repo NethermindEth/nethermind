@@ -5,14 +5,12 @@ using System.Reflection;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Db;
 using Nethermind.Merge.Plugin.SszRest;
 using static Nethermind.BeaconChain.Test.StateTransition.GloasTestFixtures;
 using Withdrawal = Nethermind.Merge.Plugin.SszRest.SszWithdrawal;
@@ -320,7 +318,7 @@ public class GloasBlockProcessingTests
         GloasBlockProcessing.ProcessExecutionPayloadBid(state, bid, SyntheticSpec(), new PubkeyCache(), verifySignature: true);
         SignedExecutionPayloadEnvelope envelope = ValidEnvelope(state, bid.Message!, builderSk, builderIndex: 0);
 
-        PostStateCache cache = new(BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
+        PostStateCache cache = new(BeaconTestServices.CreateBeaconChainStore(), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
         Assert.That(cache.GetGloasBlockState(BlockRootOf(state)), Is.Null, "nothing retained yet");
         Assert.That(() => GloasBlockProcessing.VerifyExecutionPayloadEnvelope(cache, envelope, new AcceptingNotifier(), new PubkeyCache()),
             Throws.TypeOf<BeaconStateException>().With.Message.Contains("post-state is not known"));

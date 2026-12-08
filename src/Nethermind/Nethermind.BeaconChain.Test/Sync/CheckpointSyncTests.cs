@@ -37,7 +37,7 @@ public class CheckpointSyncTests
     public async Task Live_checkpoint_sync_verifies_anchor_and_resumes_from_store_without_http()
     {
         TestLogManager logManager = new(LogLevel.Info);
-        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         store.EnsureSchemaVersion();
         BeaconChainConfig config = new() { CheckpointSyncUrl = "https://beaconstate.ethstaker.cc" };
 
@@ -231,7 +231,7 @@ public class CheckpointSyncTests
     {
         BeaconChainSpec spec = noDefault ? BeaconChainSpec.Mainnet with { CheckpointSyncUrl = null } : BeaconChainSpec.Mainnet;
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = configured }, spec,
-            BeaconTestServices.CreateBeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), LimboLogs.Instance);
+            BeaconTestServices.CreateBeaconChainStore(), LimboLogs.Instance);
 
         Assert.That(sync.CheckpointSyncUrlForLog, Is.EqualTo(expected));
     }
@@ -418,7 +418,7 @@ public class CheckpointSyncTests
             config,
             BeaconChainSpec.Mainnet,
             store,
-            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), BeaconTestServices.CreateCommitteeCacheLru()),
+            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
             engine,
             pool,
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
