@@ -8,8 +8,9 @@
 # el_peak_rss_mb (VmHWM of the process in el.pid); el_db_mb (DATA_DIR/el), golemdb_mb (the GolemDB store, its copies
 # and the arkiv database under it), cl_db_mb (DATA_DIR/cl). Sizes and memory in MiB. A value the node did not give in
 # that sample (an RPC down, a field missing) is left empty. Ports: EL_RPC (8545), CL_HTTP (5052), as for run-rabdi.sh.
-# INTERVAL is a decimal number of seconds: digits with an optional decimal point and fraction, or a point and a
-# fraction (30, 0.5, .5, 1.; 0: no pause). SAMPLES is a whole number (0: until stopped). Anything else is refused
+# An omitted or empty INTERVAL uses 30 seconds; a supplied nonempty INTERVAL must be a decimal number of seconds:
+# digits with an optional decimal point and fraction, or a point and a fraction (0.5, .5, 1.; 0: no pause). An omitted
+# or empty SAMPLES uses 0 (until stopped); a supplied nonempty one must be a whole number. Anything else is refused
 # before the first sample. A sample that cannot be appended, or a pause that fails, stops the monitor with exit 1.
 set -uo pipefail
 [ $# -ge 1 ] && [ $# -le 3 ] || { echo "usage: sync_monitor.sh DATA_DIR [INTERVAL_SECONDS] [SAMPLES]" >&2; exit 2; }
