@@ -15,8 +15,8 @@ namespace Nethermind.Xdc.RPC;
 /// </remarks>
 public sealed class XdcBlockForRpc : BlockForRpc
 {
-    public XdcBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
-        : base(block, includeFullTransactionData, specProvider, skipTxs)
+    public XdcBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+        : base(block, includeFullTransactionData, specProvider, skipTxs, timestampMs)
     {
         XdcBlockHeader header = (XdcBlockHeader)block.Header;
         Validator = header.Validator ?? [];
@@ -48,16 +48,16 @@ public sealed class XdcBlockForRpcFactory(IBlockTimestampMsProvider blockTimesta
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header switch
         {
-            XdcSubnetBlockHeader => new XdcSubnetBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs),
-            XdcBlockHeader => new XdcBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs),
+            XdcSubnetBlockHeader => new XdcSubnetBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
+            XdcBlockHeader => new XdcBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header)),
             _ => base.Create(block, includeFullTransactionData, specProvider, skipTxs)
         };
 
     public override BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
         header switch
         {
-            XdcSubnetBlockHeader subnet => new XdcSubnetBlockHeaderForRpc(subnet, specProvider),
-            XdcBlockHeader xdc => new XdcBlockHeaderForRpc(xdc, specProvider),
+            XdcSubnetBlockHeader subnet => new XdcSubnetBlockHeaderForRpc(subnet, specProvider) { TimestampMs = GetTimestampMs(header) },
+            XdcBlockHeader xdc => new XdcBlockHeaderForRpc(xdc, specProvider) { TimestampMs = GetTimestampMs(header) },
             _ => base.CreateHeader(header, specProvider)
         };
 }

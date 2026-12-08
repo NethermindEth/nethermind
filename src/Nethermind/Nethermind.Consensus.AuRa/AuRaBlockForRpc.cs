@@ -13,8 +13,8 @@ namespace Nethermind.Consensus.AuRa;
 /// </summary>
 public sealed class AuRaBlockForRpc : BlockForRpc
 {
-    public AuRaBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
-        : base(block, includeFullTransactionData, specProvider, skipTxs)
+    public AuRaBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+        : base(block, includeFullTransactionData, specProvider, skipTxs, timestampMs)
     {
         MixHash = null;
         Nonce = null;
@@ -47,11 +47,11 @@ public sealed class AuRaBlockForRpcFactory(IBlockTimestampMsProvider blockTimest
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header is AuRaBlockHeader
-            ? new AuRaBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs)
+            ? new AuRaBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header))
             : base.Create(block, includeFullTransactionData, specProvider, skipTxs);
 
     public override BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
         header is AuRaBlockHeader aura
-            ? new AuRaBlockHeaderForRpc(aura, specProvider)
+            ? new AuRaBlockHeaderForRpc(aura, specProvider) { TimestampMs = GetTimestampMs(header) }
             : base.CreateHeader(header, specProvider);
 }
