@@ -212,9 +212,10 @@ and the message "Execution witnesses are not supported for Arkiv blocks: a block
 which no account-trie witness proves"; the engine methods refuse before they touch the payload, so they import nothing.
 It does not advertise those engine methods or the SSZ witness endpoints in `engine_exchangeCapabilities`, nor the SSZ
 witness resources (`payloads/witness`, `payloads/{payload_id}/witness`) in the SSZ-REST `GET /engine/v1/capabilities`.
-Over SSZ-REST both witness endpoints answer HTTP 404 with the method-not-found problem and the same message, the
-payload witness `GET` before it looks the payload up. It captures no witness as it processes blocks. Plain
-`engine_newPayload` is unchanged.
+Over SSZ-REST an authenticated request to either witness endpoint, at a fork the endpoint serves, answers HTTP 404 with
+the method-not-found problem and the same message, the payload witness `GET` before it looks the payload up; a request
+whose fork header names a fork the endpoint does not serve gets the middleware's HTTP 400 unsupported-fork answer
+first, as on any node. It captures no witness as it processes blocks. Plain `engine_newPayload` is unchanged.
 
 `CheckpointInterval=0` stops the node from making checkpoints, so a reorg below the committed store head can recover only from usable copies already on disk; the bundled Rabdi configurations set 50,000. Operators must choose a checkpoint interval appropriate to their reorg and disk-copy budget. A restore stages a full copy of a checkpoint beside the live store and keeps the old store as a backup during the swap. Both sit beside the store directory and are swapped in by renaming, so the staging copy takes space on the filesystem of the store directory's parent, and the store directory itself can be neither a mount point nor a symbolic link (a start refuses both, see [Configuration](#configuration-arkiv)). Reserve temporary disk in addition to the checkpoint copies.
 Creating a checkpoint copies the live MDBX and immutable files while holding the execution lock, so native writes cannot interleave and produce a mixed-state copy; the pinned store exposes no atomic backup primitive for these files. Block import therefore pauses for the whole copy every `CheckpointInterval` blocks, on the Rabdi configurations too: in the [benchmark](docs/benchmark.md)'s full-chain run the slowest `newPayload`, 2.449 s, included such a copy of a store of about 4 GB.
@@ -238,20 +239,22 @@ earlier, with these ways to regain complete history: at Info for a block importe
 `EntityHistory=false`, and at Warn otherwise.
 
 An `arkiv` database written by an earlier version, before the node tracked entity history, is rebuilt once when it
-records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. The rebuild runs
-synchronously under the execution lock at the first of three points: just before the node commits an executed block to
-the store for the first time (an imported block with `HoldHeadBlock=false`, a held block that a child or a build
-adopts, or a replayed block), right after a store copy is restored, or at the first registered `arkiv_*` state read
-that the canonical-head check above admits. That call, and every other call that needs the execution lock meanwhile
-(block processing included), waits for the whole one-time walk; the read can still answer with an error. A read the
-check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a build preparation over the current
-head, and a call refused before any of the three points (no known ancestry, no usable copy, no body for the first
-block to replay, or a block Arkiv's executor refuses before any block was committed) rebuild nothing; a replay that
-commits some blocks and then finds a later body missing has run it at the first of them, and keeps it. A rebuild run
-for a commit is certified, with the stamp described below, only once that block is committed and recorded: if the
-commit or its record fails, or the process stops before the stamp, nothing is certified, and the next such call, in
-the same run or after a restart, rebuilds again (a start itself rebuilds nothing). One run after a restore or for a
-read is certified at once. Past entity reads are refused
+records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. Opening such a
+database only arms the rebuild; a start itself rebuilds nothing. The rebuild runs synchronously under the execution
+lock at the first of three points: just before the node first attempts to commit an executed block to the store,
+before that block's intent is written (an imported block with `HoldHeadBlock=false`, a held block that a child or a
+build adopts, or a replayed block), even if that commit then fails; right after a store copy is restored; or at the
+first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
+needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
+answer with an error. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
+build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
+usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
+committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
+and the rebuild it ran before the first of them, certified once that block was recorded. A rebuild run for a commit is
+certified, with the stamp described below, only once that block is committed and recorded: if the commit or its record
+fails, or the process stops before the stamp, nothing is certified, the rebuild stays armed, and the next eligible
+operation, in the same run or after a restart, rebuilds again. One run after a restore or for a read is certified at
+once. Past entity reads are refused
 until a rebuild is certified. It deletes every entity-history row, walks the headers reached by parent hash from the
 recorded head down to block 1, and records again the entities of the blocks below the lowest one whose cached result
 is missing or does not reach its header's state root (none when a header is missing). Without such a block the
@@ -263,7 +266,7 @@ first one it removed (with none, no deletion is shown). Its later snapshot scan,
 each key compared with the one before (fewer than two keys show no order). It writes the unknown height alone and
 reads it back, and only then writes the stamp, in a batch of its own. A failed check logs one warning, writes no stamp,
 and leaves past entity reads unavailable until, after a later start over a database that keeps its writes, the next
-such call rebuilds; rows written before the check can still be visible. The read-only overlay
+eligible operation rebuilds; rows written before the check can still be visible. The read-only overlay
 `Init.DiagnosticMode=ReadOnlyDb` gives, which keeps every write in memory over the rows on disk, is refused that way
 before any work. Its cost: a scan that deletes the old history rows; the header walk, decoding each cached result
 there; one write per recorded snapshot; and a second scan,
@@ -274,14 +277,14 @@ scan of the database needs (RocksDB iterates in order; an in-memory database sor
 rebuild logs at Info when it starts and every 100,000 blocks; once certified, at Info when the archive is complete, and
 at Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
 between the height and the stamp, which for a commit comes after the block is recorded, leaves the new height
-unstamped): the next such call, in the same run or after a restart, deletes the rows again, recomputes the height and
-starts over. With `EntityHistory=false` such a database is not rebuilt: its entity history is unknown from block 1,
-with a warning when the start newly sets that height, or moves it down, to block 1 (one already there is kept without a
-message). When the store is past genesis but the `arkiv` database records no head past genesis (one that holds nothing
-at all is refused at the start instead, see [Configuration](#configuration-arkiv)), entity history is unknown from
-block 1 too, whatever the setting, with a warning that names the missing head under the same condition: only when the
-start newly sets that height or moves it down to block 1. To recover complete history, rebuild from genesis or restore
-a verified matching native store and managed archive.
+unstamped): the next eligible operation, in the same run or after a restart, deletes the rows again, recomputes the
+height and starts over. With `EntityHistory=false` such a database is not rebuilt: its entity history is unknown from
+block 1, with a warning when the start newly sets that height, or moves it down, to block 1 (one already there is kept
+without a message). When the store is past genesis but the `arkiv` database records no head past genesis (one that
+holds nothing at all is refused at the start instead, see [Configuration](#configuration-arkiv)), entity history is
+unknown from block 1 too, whatever the setting, with a warning that names the missing head under the same condition:
+only when the start newly sets that height or moves it down to block 1. To recover complete history, rebuild from
+genesis or restore a verified matching native store and managed archive.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
 
@@ -347,11 +350,12 @@ With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync
 GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
 above and builds its local account trie from the store's accounts. Then it executes blocks from there on, as after any
 state sync. The installed block counts as the node's synced state however far its headers moved on during the download
-(a cold search of Nethermind's own finder checks 128 headers down from the head and from the best known header), so
-the node leaves state sync once the store is installed. The node records the installed block, and the block counts
-only while that store is the open one and its block the recorded head: a restart on it fetches nothing again, while a
-start on another store at that location fetches a copy again, and a store the node executed itself is left to
-Nethermind's own search. The node has no entity
+(a cold search of Nethermind's own finder checks 128 candidate headers down from each of the head and the best known
+header, and a warm one can also reach back to the height it found last), so the node leaves state sync once the store
+is installed. The node records the installed block, and the block counts only while that store is the open one and
+its block the recorded head: a restart on it fetches nothing again as long as that block is still on the chain the
+node follows and the node still holds its local account trie, while a start on another store at that location fetches
+a copy again, and a store the node executed itself is left to Nethermind's own search. The node has no entity
 history for the blocks it did not execute (from block 1 on a new node), so past entity lookups at those blocks and
 later ones return `-32006`; later imports do not fill it (see [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only
