@@ -310,16 +310,17 @@ A copy is used only when its block is past the sync pivot, its header is known a
 follows. The node checks that chain before the download, as the install starts, once the install has gathered its
 writes just before it publishes them, and before it finishes syncing; the chain can move in between, and a store
 published at a block that has left it stays until a copy of a block on the followed chain replaces it. An empty chunk
-is asked for up to 3 times, 2 s apart (the peer replaced its copy, or each request expired in its queue) before the
-copy is given up. A copy that failed or was given up is not fetched from the same peer again for up to 5 minutes,
-unless the peer names another copy, and the node tries its other trusted peers meanwhile; it remembers the last 64 such
-failures, so many others can end that wait early. However a file's transfer ends, its outstanding requests are
-cancelled and awaited before the node moves on. A copy dropped because its block left the chain the node follows does
-not count as failed. A copy is fetched and installed only while the node is in state-sync mode: one in flight when the
-node leaves that mode is abandoned, its requests are cancelled and awaited, the store stays as it was, nothing is
-recorded as failed, and the copy is fetched again once the node is back in that mode. The last such check comes once
-the copy's local account trie is built; the swap that installs the store then runs to its end, and a store installed as
-the node leaves the mode is still finished if its block is on the chain the node follows.
+is asked for up to 3 times, 2 s apart (the peer replaced its copy, each request expired in its queue, or the serving
+node could not read the file, which it logs as a warning) before the copy is given up. A copy that failed or was given
+up is not fetched from the same peer again for up to 5 minutes, unless the peer names another copy, and the node tries
+its other trusted peers meanwhile; it remembers the last 64 such failures, so many others can end that wait early.
+However a file's transfer ends, its outstanding requests are cancelled and awaited before the node moves on. A copy
+dropped because its block left the chain the node follows does not count as failed. A copy is fetched and installed
+only while the node is in state-sync mode: one in flight when the node leaves that mode is abandoned, its requests are
+cancelled and awaited, the store stays as it was, nothing is recorded as failed, and the copy is fetched again once
+the node is back in that mode. The last such check comes once the copy's local account trie is built; the swap that
+installs the store then runs to its end, and a store installed as the node leaves the mode is still finished if its
+block is on the chain the node follows.
 
 State sync does not end on a failure of its own outside a copy's handling (reading the block tree or the `arkiv`
 database, say): the node logs `Arkiv state sync failed, and starts over in <n> s` at Error and starts it over, after 2 s
