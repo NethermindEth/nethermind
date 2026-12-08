@@ -93,6 +93,18 @@ public class GethGenesisConfigJson : IHasNamedForks
     public Address[]? ZeroNonceStorageAccounts { get; set; }
 
     /// <summary>
+    /// Nethermind-only: the EIP-8483 validator registration predeploy; <c>null</c> uses
+    /// <see cref="Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress"/>. Read only when EIP-8483 is scheduled.
+    /// </summary>
+    public Address? Eip8483ValidatorContractAddress { get; set; }
+
+    /// <summary>
+    /// Nethermind-only: the EIP-8483 builder registration predeploy; <c>null</c> uses
+    /// <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>. Read only when EIP-8483 is scheduled.
+    /// </summary>
+    public Address? Eip8483BuilderContractAddress { get; set; }
+
+    /// <summary>
     /// Unix timestamp, in seconds, of the beacon chain genesis; <c>null</c> when the chain has no beacon chain.
     /// </summary>
     /// <remarks>

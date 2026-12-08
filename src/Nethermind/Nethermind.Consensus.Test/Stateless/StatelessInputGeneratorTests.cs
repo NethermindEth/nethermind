@@ -312,9 +312,7 @@ public class StatelessInputGeneratorTests
     }
 
     [Test]
-    public void Single_request_group_keeps_its_requests_hash(
-        [Values(ExecutionRequestType.Deposit, ExecutionRequestType.WithdrawalRequest, ExecutionRequestType.ConsolidationRequest,
-            ExecutionRequestType.BuilderDepositRequest, ExecutionRequestType.BuilderExitRequest)] ExecutionRequestType type)
+    public void Single_request_group_keeps_its_requests_hash([Values] ExecutionRequestType type)
     {
         byte[] requests = new byte[1 + type switch
         {
@@ -328,6 +326,14 @@ public class StatelessInputGeneratorTests
         Block block = Build.A.Block.WithParentBeaconBlockRoot(TestItem.KeccakA).WithWithdrawals([]).TestObject;
         block.ExecutionRequests = [requests];
         block.Header.RequestsHash = ExecutionRequestExtensions.CalculateHashFromFlatEncodedRequests(block.ExecutionRequests);
+
+        // The stateless input format has no EIP-8483 request groups yet, so it rejects them by name.
+        if (type is ExecutionRequestType.PqValidatorRegistrationRequest or ExecutionRequestType.PqBuilderRegistrationRequest)
+        {
+            Assert.That(() => NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)),
+                Throws.TypeOf<NotSupportedException>().With.Message.Contains("EIP-8483"));
+            return;
+        }
 
         byte[] encoded = NewPayloadRequest<SszExecutionPayload>.Encode(NewPayloadRequest<SszExecutionPayload>.From(block, SszExecutionPayload.From(block)));
         NewPayloadRequest<SszExecutionPayload>.Decode(encoded, out NewPayloadRequest<SszExecutionPayload> decoded);

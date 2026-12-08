@@ -192,6 +192,9 @@ public static partial class ExecutionRequestExtensions
 
                     builderExitRequests = DecodeRequests(encoded, BuilderExitRequestsBytesSize, type, nameof(ExecutionRequestType.BuilderExitRequest), nameof(requests));
                     break;
+                case ExecutionRequestType.PqValidatorRegistrationRequest:
+                case ExecutionRequestType.PqBuilderRegistrationRequest:
+                    throw new NotSupportedException($"EIP-8483 PQ registration requests (type {type}) are not supported by the stateless request format.");
                 default:
                     throw new ArgumentOutOfRangeException(nameof(requests), type, "Unknown execution request type.");
             }

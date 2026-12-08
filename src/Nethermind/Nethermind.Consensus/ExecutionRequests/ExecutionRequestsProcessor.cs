@@ -28,7 +28,7 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     private const ulong GasLimit = Eip8037Constants.SystemCallGasLimit;
 
     // EIP-7002 WITHDRAWAL_REQUEST_QUEUE_STORAGE_OFFSET: the slots below it hold the excess, count, queue head and
-    // queue tail words. EIP-7251 and the EIP-8282 builder contracts are derived from the same queue template.
+    // queue tail words. The EIP-7251, EIP-8282 and EIP-8483 queue contracts keep the same four words in the same slots.
     private const ulong QueueStorageOffset = 4;
 
     // Canonical ABI layout of the EIP-6110 `DepositEvent(bytes,bytes,bytes,bytes,bytes)` log data: five head
@@ -154,8 +154,9 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
 
         if (spec.PqRegistrationRequestsEnabled)
         {
-            AddQueueContract(builder, spec.Eip8483ValidatorContractAddress!);
-            AddQueueContract(builder, spec.Eip8483BuilderContractAddress!);
+            (Address validatorRegistrations, Address builderRegistrations) = PqRegistrationContracts(spec);
+            AddQueueContract(builder, validatorRegistrations);
+            AddQueueContract(builder, builderRegistrations);
             hasContract = true;
         }
 
@@ -210,11 +211,12 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
 
             if (spec.PqRegistrationRequestsEnabled)
             {
-                ReadRequests(block, state, spec.Eip8483ValidatorContractAddress!, ref requests, ForContract(_pqValidatorRegistrationTransaction, spec.Eip8483ValidatorContractAddress!),
+                (Address validatorRegistrations, Address builderRegistrations) = PqRegistrationContracts(spec);
+                ReadRequests(block, state, validatorRegistrations, ref requests, ForContract(_pqValidatorRegistrationTransaction, validatorRegistrations),
                     ExecutionRequestType.PqValidatorRegistrationRequest,
                     BlockErrorMessages.PqValidatorRegistrationsContractEmpty, BlockErrorMessages.PqValidatorRegistrationsContractFailed);
 
-                ReadRequests(block, state, spec.Eip8483BuilderContractAddress!, ref requests, ForContract(_pqBuilderRegistrationTransaction, spec.Eip8483BuilderContractAddress!),
+                ReadRequests(block, state, builderRegistrations, ref requests, ForContract(_pqBuilderRegistrationTransaction, builderRegistrations),
                     ExecutionRequestType.PqBuilderRegistrationRequest,
                     BlockErrorMessages.PqBuilderRegistrationsContractEmpty, BlockErrorMessages.PqBuilderRegistrationsContractFailed);
             }
@@ -316,6 +318,11 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
         data.AsSpan(dataOffset + AbiWordSize, length).CopyTo(buffer.Slice(bufferOffset, length));
         bufferOffset += length;
     }
+
+    /// <summary>The EIP-8483 registration contracts of a spec that enables EIP-8483; the chainspec and genesis loaders set both whenever they enable it.</summary>
+    private static (Address Validators, Address Builders) PqRegistrationContracts(IReleaseSpec spec) =>
+        (spec.Eip8483ValidatorContractAddress ?? throw new InvalidOperationException("EIP-8483 is enabled without a validator registration contract address."),
+            spec.Eip8483BuilderContractAddress ?? throw new InvalidOperationException("EIP-8483 is enabled without a builder registration contract address."));
 
     /// <summary>Returns the dequeue call for <paramref name="contractAddress"/>, reusing the prehashed template when the chain uses the predeploy.</summary>
     private static SystemCall ForContract(SystemCall template, Address contractAddress) =>

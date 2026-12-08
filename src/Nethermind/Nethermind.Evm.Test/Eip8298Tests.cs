@@ -40,7 +40,13 @@ public class Eip8298Tests : VirtualMachineTestsBase
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.BogotaBlockTimestamp;
-    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8298Enabled = _eip8298Enabled });
+    protected override ISpecProvider SpecProvider => new TestSpecProvider(new OverridableReleaseSpec(Eip7805Prototype.Instance)
+    {
+        IsEip8298Enabled = _eip8298Enabled,
+        IsEip8483Enabled = true,
+        Eip8483ValidatorContractAddress = Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress,
+        Eip8483BuilderContractAddress = Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress
+    });
 
     // Disable access tracing so cold/warm account access is charged per EIP-2929
     // (the default tracer pre-warms accesses, masking the cold cost in gas assertions).
@@ -361,6 +367,8 @@ public class Eip8298Tests : VirtualMachineTestsBase
         yield return new TestCaseData(Eip7251Constants.ConsolidationRequestPredeployAddress, true).SetName("ConsolidationRequests_Halts");
         yield return new TestCaseData(Eip8282Constants.BuilderDepositRequestPredeployAddress, true).SetName("BuilderDeposits_Halts");
         yield return new TestCaseData(Eip8282Constants.BuilderExitRequestPredeployAddress, true).SetName("BuilderExits_Halts");
+        yield return new TestCaseData(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, true).SetName("PqValidatorRegistrations_Halts");
+        yield return new TestCaseData(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, true).SetName("PqBuilderRegistrations_Halts");
         yield return new TestCaseData(Eip6110Constants.MainnetDepositContractAddress, false).SetName("DepositContract_Adopts");
         yield return new TestCaseData(Eip8272Constants.RecentRootAddress, false).SetName("RecentRoot_Adopts");
     }

@@ -11,17 +11,18 @@ namespace Nethermind.Core;
 /// to dequeue validator and builder registration requests.
 /// </summary>
 /// <remarks>
-/// The EIP leaves both addresses TBD. These are the execution-specs ones: the EIP-7997 factory deployments with a
-/// zero salt of the sys-asm 894003a init code, so they change whenever that code does. Chainspecs can override them
-/// with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
+/// The EIP leaves both addresses TBD. These are the execution-specs ones: the EIP-7997 factory deployments of the
+/// sys-asm 894003a init code with the provisional salts <c>0x5f93</c> (validator) and <c>0x137e8</c> (builder), chosen
+/// for <c>0x0000</c>-prefixed addresses, so they change whenever that code does. A chainspec or a geth-style
+/// genesis can override them with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
 /// </remarks>
 public static class Eip8483Constants
 {
-    // 0xF9dEEA4E3482cDaCF690d97a3E82c555b73bDdCC
-    public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0xf9, 0xde, 0xea, 0x4e, 0x34, 0x82, 0xcd, 0xac, 0xf6, 0x90, 0xd9, 0x7a, 0x3e, 0x82, 0xc5, 0x55, 0xb7, 0x3b, 0xdd, 0xcc]);
+    // 0x0000cb477fCdAFcE22307a89f990BFF8f87795Aa
+    public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0xcb, 0x47, 0x7f, 0xcd, 0xaf, 0xce, 0x22, 0x30, 0x7a, 0x89, 0xf9, 0x90, 0xbf, 0xf8, 0xf8, 0x77, 0x95, 0xaa]);
 
-    // 0x17D2091847C9B8fCd5E91A7cC31AeeD4D8E4c8F0
-    public static readonly Address PqBuilderRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x17, 0xd2, 0x09, 0x18, 0x47, 0xc9, 0xb8, 0xfc, 0xd5, 0xe9, 0x1a, 0x7c, 0xc3, 0x1a, 0xee, 0xd4, 0xd8, 0xe4, 0xc8, 0xf0]);
+    // 0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3
+    public static readonly Address PqBuilderRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0x18, 0x97, 0x3c, 0x6a, 0xdd, 0xcd, 0x2a, 0xbd, 0xde, 0x52, 0x1f, 0x97, 0xbc, 0x7b, 0xc5, 0xf4, 0xb9, 0xa3]);
 
     /// <summary> Keccak-256 of the validator registration request predeploy bytecode (sys-asm 894003a). </summary>
     // 0x449d251c4b9f2d82fec3bf7e6bfe6825cd34d987032817584b31b82088df9ea3

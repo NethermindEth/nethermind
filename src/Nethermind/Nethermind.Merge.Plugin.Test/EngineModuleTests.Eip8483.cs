@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Crypto;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool;
@@ -29,10 +28,12 @@ public partial class EngineModuleTests
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Eip8483Prototype.Instance);
         byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 32)];
+        // The genesis predeploys hold the runtime code without the constructor's pre-fork excess, so the fee is the
+        // 1 wei minimum, as in the execution-specs pre-allocation.
         Transaction[] registrations =
         [
-            PqRegistrationTx(TestItem.PrivateKeyA, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, [.. PqValidatorBlsPubkey, .. validatorPqData, .. PqValidatorProofOfPossession]),
-            PqRegistrationTx(TestItem.PrivateKeyB, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, [.. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey, .. PqBuilderProofOfPossession]),
+            Eip1559Tx(TestItem.PrivateKeyA, Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, 0, 10, 2_000_000, [.. PqValidatorBlsPubkey, .. validatorPqData, .. PqValidatorProofOfPossession]),
+            Eip1559Tx(TestItem.PrivateKeyB, Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, 0, 10, 2_000_000, [.. PqBuilderBlsPubkey, .. PqBuilderXmssPubkey, .. PqBuilderProofOfPossession]),
         ];
         foreach (Transaction tx in registrations)
         {
@@ -54,16 +55,4 @@ public partial class EngineModuleTests
 
         await AssertProducedPayloadValidates(chain, result);
     }
-
-    private static Transaction PqRegistrationTx(PrivateKey key, Address predeploy, byte[] data) =>
-        Build.A.Transaction
-            .WithType(TxType.EIP1559)
-            .WithTo(predeploy)
-            .WithData(data)
-            .WithValue(1)
-            .WithMaxFeePerGas(9.GWei)
-            .WithMaxPriorityFeePerGas(1.GWei)
-            .WithGasLimit(2_000_000)
-            .SignedAndResolved(key)
-            .TestObject;
 }
