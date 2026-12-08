@@ -69,7 +69,7 @@ jobs:
             [[ "$SHARDS" =~ ^[0-9]+$ && "$SHARDS" -ge 1 && "$SHARDS" -le 85 ]] || { echo "::error::Shards must be 1-85"; exit 1; }
             echo "$release: every block on every guest in $SHARDS shards each" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            # The selection needs every input of the release, so it runs unsharded.
+            # About 220 blocks, which one shard per guest runs in minutes.
             SHARDS=1
             echo "$release: the first invalid block of each test function on every guest" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
@@ -126,14 +126,9 @@ jobs:
           manifest="$RUNNER_TEMP/manifest.json"
           curl -fsSL --retry 3 "https://github.com/ethereum/execution-specs/releases/download/${RELEASE/@/%40}/fixtures_zkevm.tar.gz" -o "$archive"
           dotnet run --file scripts/zkevm-fixtures/inputs.cs -- --archive "$archive" --shard "$SHARD" --shards "$SHARDS" \
-            --format "$([[ "$VM" == zisk ]] && echo zisk || echo raw)" --out "$RUNNER_TEMP/work/inputs" --manifest "$manifest"
+            --format "$([[ "$VM" == zisk ]] && echo zisk || echo raw)" --out "$RUNNER_TEMP/work/inputs" --manifest "$manifest" \
+            --select "$([[ "$FULL" == true ]] && echo all || echo first-rejected)"
           rm "$archive"
-          if [[ "$FULL" != true ]]; then
-            # Byte 32 of the result is the verdict, 00 for a rejected block.
-            jq '.inputs |= (map(select(.output[64:66] == "00")) | group_by(.id | split("[")[0]) | map(.[0]))
-              | .unique = (.inputs | length)' "$manifest" > "$manifest.selected"
-            mv "$manifest.selected" "$manifest"
-          fi
           echo "$(jq '.inputs | length' "$manifest") blocks"
           chmod +x "$RUNNER_TEMP/work/nethermind"
 

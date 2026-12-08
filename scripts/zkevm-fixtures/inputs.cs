@@ -5,6 +5,7 @@
 // Write one shard of the guest inputs in a tests-zkevm fixtures archive.
 //
 //   inputs.cs --archive <fixtures_zkevm.tar.gz> --shard <i> --shards <n> --format <zisk|raw> --out <dir> --manifest <file>
+//             [--select <all|first-rejected>]
 //
 // Every block of `blockchain_tests` and `blockchain_tests_engine` that carries `statelessInputBytes` is
 // a guest input. The engine fixtures repeat almost all of the others' inputs, so inputs are
@@ -12,7 +13,11 @@
 // shard selects its inputs without a shared index. `zisk` writes the ZisK framing
 // (`len u64le | data | zero padding to 8`), `raw` the bare input that OpenVM and SP1 read.
 //
-// The manifest is `{ "unique": <inputs in the archive>, "inputs": [{ "input", "id", "output", "digest" }] }`,
+// `first-rejected` keeps only the first rejected block of each test function, a test name without its
+// parameters, in fixture order. It selects before deduplicating, so a function keeps its block even when
+// another function carries the same input.
+//
+// The manifest is `{ "unique": <selected inputs in the archive>, "inputs": [{ "input", "id", "output", "digest" }] }`,
 // naming for each input the first test that carries it, the expected output and its keccak256, which
 // is what OpenVM publishes.
 #:property PublishAot=false
@@ -53,6 +58,12 @@ if (options["format"] is not ("zisk" or "raw"))
     return Usage();
 var framed = options["format"] == "zisk";
 
+var selection = options.GetValueOrDefault("select", "all");
+if (selection is not ("all" or "first-rejected"))
+    return Usage();
+var firstRejected = selection == "first-rejected";
+HashSet<string> functionsSelected = [];
+
 HashSet<string> unique = [];
 SortedDictionary<string, (string Id, string Input, string Output)> selected = [with(StringComparer.Ordinal)];
 
@@ -84,6 +95,10 @@ using (TarReader tar = new(gzip))
 
                 var input = HexBody(inputElement.GetString()!, test.Name);
                 var output = HexBody(block.GetProperty("statelessOutputBytes").GetString()!, test.Name);
+                // Byte 32 of the result is the verdict, 00 for a rejected block
+                if (firstRejected && (output.AsSpan(64, 2) is not "00" || !functionsSelected.Add(test.Name.Split('[')[0])))
+                    continue;
+
                 var hash = SHA256.HashData(MemoryMarshal.AsBytes(input.AsSpan()));
                 var key = Convert.ToHexStringLower(hash.AsSpan(0, 8));
                 unique.Add(key);
@@ -168,6 +183,6 @@ static string Keccak256(byte[] data)
 
 static int Usage()
 {
-    Console.Error.WriteLine("usage: inputs.cs --archive <fixtures_zkevm.tar.gz> --shard <i> --shards <n> --format <zisk|raw> --out <dir> --manifest <file>");
+    Console.Error.WriteLine("usage: inputs.cs --archive <fixtures_zkevm.tar.gz> --shard <i> --shards <n> --format <zisk|raw> --out <dir> --manifest <file> [--select <all|first-rejected>]");
     return 2;
 }
