@@ -629,6 +629,71 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    private const string ARead = "a read", AnRpc = "an RPC", ACall = "a call", TheServingWorker = "the serving worker",
+        AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
+        ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install";
+
+    /// <summary>
+    /// A rollback that failed after a failed swap leaves the store closed, and each operation that needs the native store,
+    /// not only an import, tries it again first: once the fault has cleared, the first of them reopens the store and goes
+    /// on over it. A call and an install then refuse their own inputs (an incomplete call, no downloaded copy of the
+    /// block), past the reopen.
+    /// </summary>
+    [TestCase(ARead)]
+    [TestCase(AnRpc)]
+    [TestCase(ACall)]
+    [TestCase(TheServingWorker)]
+    [TestCase(AnAcceptance)]
+    [TestCase(ABuildsPreparation)]
+    [TestCase(APurgeKeyQuery)]
+    [TestCase(ABuild)]
+    [TestCase(ABuildSession)]
+    [TestCase(AnInstall)]
+    public void A_rollback_that_fails_after_a_failed_swap_is_tried_again_by_the_first_operation_that_needs_the_store(string first)
+    {
+        HookLogger logger = new();
+        MemDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager);
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+            Assert.That(chain.Handle, Is.Zero, "the store is closed");
+            logger.OnInfo = null;
+
+            switch (first)
+            {
+                case ARead: _ = chain.Account(Address.Zero); break;
+                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
+                case ACall:
+                    Assert.That(() => chain.Call(B(120).Header, new { }), Throws.Exception.With.Message.Contains("missing field"));
+                    break;
+                case TheServingWorker:
+                    _ = chain.ServedCopy(120);
+                    AwaitWorker(chain);
+                    break;
+                case AnAcceptance: chain.AcceptImport(B(121)); break;
+                case ABuildsPreparation: chain.PrepareBuild(B(121).Header); break;
+                case APurgeKeyQuery: _ = chain.PurgeKeys(121); break;
+                case ABuild: chain.BeginBuild(B(121).Header).Dispose(); break;
+                case ABuildSession: chain.OpenBuildSession(B(121).Header).Dispose(); break;
+                case AnInstall:
+                    Assert.That(() => chain.InstallStore(B(120).Header, _ => Keccak.Zero), Throws.Exception.With.Message.Contains("state-sync store's head is block"));
+                    break;
+            }
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Handle, Is.Not.Zero, "reopened by the operation");
+                Assert.That(chain.Head.Number, Is.EqualTo(first == AnAcceptance ? 121UL : 120UL));
+                Assert.That(db[RestoreJournalKey], Is.Null);
+            }
+        }
+    }
+
     [Test]
     public void A_store_copy_holding_another_block_is_refused_before_the_live_store_changes()
     {
