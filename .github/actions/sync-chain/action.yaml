@@ -131,13 +131,13 @@ runs:
       working-directory: sedge
       env:
         NETWORK: ${{ inputs.network }}
+        SYNC_MODE: Flat
         DOCKER_IMAGE: ${{ inputs.docker_image }}
         CL_CLIENT: ${{ inputs.cl }}
         CL_IMAGE: ${{ inputs.cl_image }}
         CHECKPOINT_URL: ${{ inputs.checkpoint_sync_url }}
         NODE_NAME: ${{ steps.node.outputs.name }}
         NETHERMIND_ARGS: ${{ inputs.nethermind_args }}
-        SYNC_MODE: Flat
         MAINNET_CONSENSUS_URL: ${{ inputs.mainnet_consensus_url }}
         MAINNET_EXECUTION_URL: ${{ inputs.mainnet_execution_url }}
         SEPOLIA_CONSENSUS_URL: ${{ inputs.sepolia_consensus_url }}
