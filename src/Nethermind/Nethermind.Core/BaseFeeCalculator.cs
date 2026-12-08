@@ -39,14 +39,14 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             {
                 ulong gasDelta = parent.GasUsed - parentGasTarget;
                 UInt256 feeDelta = UInt256.Max(
-                    parentBaseFee * (UInt256)gasDelta / (UInt256)parentGasTarget / specFor1559.BaseFeeMaxChangeDenominator,
+                    ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator,
                     UInt256.One);
                 expectedBaseFee = parentBaseFee + feeDelta;
             }
             else
             {
                 ulong gasDelta = parentGasTarget - parent.GasUsed;
-                UInt256 feeDelta = parentBaseFee * (UInt256)gasDelta / (UInt256)parentGasTarget / specFor1559.BaseFeeMaxChangeDenominator;
+                UInt256 feeDelta = ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget) / specFor1559.BaseFeeMaxChangeDenominator;
                 expectedBaseFee = UInt256.Max(parentBaseFee - feeDelta, 0);
             }
 
@@ -62,6 +62,19 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
         }
 
         return expectedBaseFee;
+    }
+
+    /// <summary>
+    /// Returns <c>floor(baseFee * gasDelta / gasTarget)</c> without forming the full product, so the result matches
+    /// the EIP-1559 formula for every 256-bit base fee.
+    /// </summary>
+    private static UInt256 ScaleByGasRatio(in UInt256 baseFee, ulong gasDelta, ulong gasTarget)
+    {
+        UInt256 target = gasTarget;
+        UInt256 delta = gasDelta;
+        UInt256 quotient = baseFee / target;
+        UInt256 remainder = baseFee - quotient * target;
+        return quotient * delta + remainder * delta / target;
     }
 }
 

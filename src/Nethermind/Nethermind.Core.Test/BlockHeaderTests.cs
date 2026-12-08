@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Text.Json;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -242,6 +243,34 @@ public class BlockHeaderTests
         blockHeader.GasUsed = gasUsed;
         UInt256 actualBaseFee = BaseFeeCalculator.Calculate(blockHeader, releaseSpec);
         Assert.That(actualBaseFee, Is.EqualTo((UInt256)expectedBaseFee));
+    }
+
+    [TestCase(0UL, false)]
+    [TestCase(10_000_000UL, false)]
+    [TestCase(30_000_000UL, true)]
+    [TestCase(20_000_000UL, true)]
+    public void Eip_1559_CalculateBaseFee_matches_unbounded_formula_for_large_base_fee(ulong gasUsed, bool increases)
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(Eip1559Constants.DefaultBaseFeeMaxChangeDenominator);
+        releaseSpec.ElasticityMultiplier.Returns(Eip1559Constants.DefaultElasticityMultiplier);
+
+        const ulong gasTarget = 15_000_000;
+        UInt256 parentBaseFee = UInt256.One << 250;
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = gasTarget * Eip1559Constants.DefaultElasticityMultiplier;
+        blockHeader.BaseFeePerGas = parentBaseFee;
+        blockHeader.GasUsed = gasUsed;
+
+        BigInteger gasDelta = increases ? gasUsed - gasTarget : gasTarget - gasUsed;
+        BigInteger feeDelta = (BigInteger)parentBaseFee * gasDelta / gasTarget / (BigInteger)Eip1559Constants.DefaultBaseFeeMaxChangeDenominator;
+        UInt256 expected = (UInt256)(increases ? (BigInteger)parentBaseFee + feeDelta : (BigInteger)parentBaseFee - feeDelta);
+
+        Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(expected));
     }
 
     [TestCaseSource(nameof(HasBodyTestSource))]
