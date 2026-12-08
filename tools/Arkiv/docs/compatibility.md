@@ -162,26 +162,33 @@ Notes:
   again, unlike the build these runs used. When its state sync runs again (`Sync.FastSync` and
   `Arkiv.AllowUnverifiedStateSync` still on), before it looks for synced state or waits for state-sync mode, it waits
   for the block's header, finishes that install once the header is known, if the open store is that install's (the
-  installed-store record, the store's head and the recorded head name the block), as all of that reads once the open
-  store has been checked (a store closed after a failed swap is reopened by that check): if the install's record, the
-  root written for its block, its header or its block on the followed chain changed meanwhile, the node decides again,
-  and a record hidden by then is kept. It logs
+  installed-store record, the store's head and the recorded head name the block). The install is decided on what
+  reads once the open store has been checked; a store closed after a failed swap is reopened by that check, which can
+  rewind it to a genesis store or let an import's acceptance hide the install. A record gone or changed during the
+  check is decided again, so a registered read and the state sync runner reach the same outcome whichever reopens the
+  store first. After identification as the installed store, its record, its header at the recorded height and its
+  followed block are checked before it is finished. It logs
   `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
   longer on the chain it follows, or the open store is another store or cannot be told to be the install's, the store
   stays until a copy of a block on that chain replaces it (one below the installed block, while that block is
   followed, only when another store is open), fetched and installed only while the node is in state-sync mode; if the block returns to
   that chain first, while the node waits for that mode, during a transfer or as the replacement publishes (its swap is
   then rolled back), and the install's store is the open one, the install is decided again, and finished if it still
-  reads as it did. Finishing does not
+  reads as it did. An acceptance of the install's block with another root before the record is dropped hides and keeps
+  it; one with the install's own root leaves it to be dropped. Finishing does not
   look for the block's local account trie. At a start the install is taken as waiting only while the root written for
   its block equals the install's: an import of that block accepted after the install with another root hides the
   record. The install is then not finished; when Nethermind's search for synced state finds the block, the node ends
   state sync as with any state of its own (near the head that search can read a root only staged for the block). It
   records the block as the oldest with state, so `eth_capabilities` reports state available, only when no oldest block
   is on record yet, the trie of the root written for the block last is served by the node (looked up by that root
-  through the node's state reader, so the trie store's cache counts) and is in the node's database: a trie the cache
-  alone holds is persisted first (the whole cache is written once), and the installed store is still the open one at
-  that block on the followed chain; an oldest block already on record is kept (it is read before the trie and identity
+  through the node's state reader, so the trie store's cache counts) and is in the node's database, and the installed
+  store is still the open one at that block on the followed chain. The node persists the trie store's cache for a
+  served root missing from its database, and records the block only after confirming the root there and rechecking the
+  installed store, the followed block and the empty floor. A trie still missing after that (one in the trie store's
+  commit buffer, during memory pruning) is looked for again after state sync has ended, persisting the cache again, for
+  up to six attempts over about a minute and a half. The persistence holds the trie store's pruning lock: a block
+  processing scope that starts meanwhile waits for it. An oldest block already on record is kept (it is read before the trie and identity
   checks and again just before the block is recorded; a writer that records a lower oldest block after that second
   read is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused
   on an Arkiv node), and a later start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after an
@@ -205,7 +212,9 @@ Notes:
   `State_at_a_hidden_install_is_recorded_once_for_its_written_trie`,
   `State_at_a_hidden_install_is_not_recorded_once_another_root_is_written_for_its_block_during_the_lookup`,
   `A_published_install_is_finished_only_as_it_reads_once_its_store_is_reopened`,
+  `A_published_install_is_settled_alike_whichever_use_reopens_its_store`,
   `State_served_from_the_trie_cache_at_a_hidden_install_is_persisted_and_recorded`,
+  `State_served_from_the_trie_stores_commit_buffer_at_a_hidden_install_is_recorded_once_persisted`,
   `State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage`,
   `State_at_a_hidden_install_is_not_recorded_over_an_oldest_block_recorded_during_the_lookup`), not by a devnet run.
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
