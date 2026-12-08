@@ -276,8 +276,7 @@ public sealed class ArkivChainCopyTests
         // The managed database's key of the block's root mapping.
         byte[] rootKey = [0x02, .. hash.Bytes];
         Hash256? cachedBefore, live, written;
-        (ulong, Hash256, Hash256)? published;
-        (ulong, Hash256)? installedStore;
+        (ulong, Hash256, Hash256)? published, installedStore;
         Hash256 nativeTag;
         using (ArkivChain chain = RabdiFixture.OpenChain(node, db, RabdiFixture.BlockTreeOver(_tree)))
         {
@@ -302,7 +301,7 @@ public sealed class ArkivChainCopyTests
             Assert.That(written, Is.EqualTo(installedRoot), "the batch was written");
             Assert.That(nativeTag, Is.EqualTo(hash), "the journal read as published: the new store kept");
             Assert.That(published, Is.EqualTo((20UL, hash, installedRoot)), "the install waits to be finished");
-            Assert.That(installedStore, Is.EqualTo((20UL, hash)));
+            Assert.That(installedStore, Is.EqualTo((20UL, hash, installedRoot)), "the open store is the install, with the root written for it");
             Assert.That(live, Is.EqualTo(written), "read live as written");
             Assert.That(reopened.TrieRootOf(hash), Is.EqualTo(written));
         }
