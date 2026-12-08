@@ -82,8 +82,8 @@ using (TarReader tar = new(gzip))
                 if (!block.TryGetProperty("statelessInputBytes", out var inputElement) || inputElement.ValueKind != JsonValueKind.String)
                     continue;
 
-                var input = inputElement.GetString()!;
-                var output = block.GetProperty("statelessOutputBytes").GetString()!;
+                var input = HexBody(inputElement.GetString()!, test.Name);
+                var output = HexBody(block.GetProperty("statelessOutputBytes").GetString()!, test.Name);
                 var hash = SHA256.HashData(MemoryMarshal.AsBytes(input.AsSpan()));
                 var key = Convert.ToHexStringLower(hash.AsSpan(0, 8));
                 unique.Add(key);
@@ -126,7 +126,7 @@ manifest.WriteStartArray("inputs");
 
 foreach (var (key, (id, input, output)) in selected)
 {
-    var data = Convert.FromHexString(input.AsSpan(2));
+    var data = Convert.FromHexString(input);
     var name = framed ? $"{key}.ssz" : $"{key}.raw";
     using (var stream = File.Create(Path.Combine(options["out"], name)))
     {
@@ -144,8 +144,8 @@ foreach (var (key, (id, input, output)) in selected)
     manifest.WriteStartObject();
     manifest.WriteString("input", name);
     manifest.WriteString("id", id);
-    manifest.WriteString("output", output[2..]);
-    manifest.WriteString("digest", Keccak256(Convert.FromHexString(output.AsSpan(2))));
+    manifest.WriteString("output", output);
+    manifest.WriteString("digest", Keccak256(Convert.FromHexString(output)));
     manifest.WriteEndObject();
 }
 
@@ -153,6 +153,9 @@ manifest.WriteEndArray();
 manifest.WriteEndObject();
 Console.Error.WriteLine($"Wrote {selected.Count} of {unique.Count} unique inputs for shard {shard + 1}/{shards}");
 return 0;
+
+static string HexBody(string value, string test) =>
+    value.StartsWith("0x", StringComparison.Ordinal) ? value[2..] : throw new FormatException($"{test}: a hex field lacks the 0x prefix");
 
 static string Keccak256(byte[] data)
 {
