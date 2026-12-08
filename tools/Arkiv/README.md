@@ -219,10 +219,11 @@ that the canonical-head check above admits. That call, and every other call that
 check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a build preparation over the current
 head, and a call refused before any of the three points (no known ancestry, no usable copy, no body for the first
 block to replay, or a block Arkiv's executor refuses before any block was committed) rebuild nothing; a replay that
-commits some blocks and then finds a later body missing has run it at the first of them. A rebuild run for a commit
-counts as done only once that commit is durable: if the commit fails, or the process stops before it, a later call or
-start rebuilds again. Past entity reads are refused until it has run. It deletes every entity-history row, walks the
-headers reached by parent hash from the recorded head down to block 1, and records again the entities of the blocks
+commits some blocks and then finds a later body missing has run it at the first of them, and keeps it. A rebuild run
+for a commit is certified, with the stamp described below, only once that block is committed and recorded: if the
+commit or its record fails, or the process stops before the stamp, nothing is certified, and the next such call or
+start rebuilds again. One run after a restore or for a read is certified at once. Past entity reads are refused
+until a rebuild is certified. It deletes every entity-history row, walks the headers reached by parent hash from the recorded head down to block 1, and records again the entities of the blocks
 below the lowest one whose cached result is missing or does not reach its header's state root (none when a header is
 missing). Without such a block the archive is complete and answers past reads as before; otherwise entity history
 stays unknown from that block (from block 1 when a header is missing).
@@ -239,9 +240,10 @@ of the snapshot keys, that prunes the rows at or above the unknown height and bu
 Writes go in batches of at most 4,096 rows, which bounds the rows per batch, not their bytes; the index pass holds the
 recorded heights of one entity at a time, so memory grows with the most often changed entity, plus what each ordered
 scan of the database needs (RocksDB iterates in order; an in-memory database sorts all its keys for each scan). The
-rebuild logs at Info when it starts and every 100,000 blocks; at its end, at Info when the archive is complete, and at
-Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
-between the height and the stamp leaves the new height unstamped): the next such call, in the same run or after a
+rebuild logs at Info when it starts and every 100,000 blocks; once certified, at Info when the archive is complete, and
+at Warn, naming the block, when a gap remains. A rebuild that stops at any point before the stamp leaves none (a stop
+between the height and the stamp, which for a commit comes after the block is recorded, leaves the new height
+unstamped): the next such call, in the same run or after a
 restart, deletes the rows again, recomputes the height and starts over. With `EntityHistory=false` such a database is
 not rebuilt: its entity history is unknown from block 1, with a warning when the start newly sets that height, or moves
 it down, to block 1 (one already there is kept without a message). When the store is past genesis but the `arkiv`
