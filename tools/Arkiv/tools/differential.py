@@ -13,9 +13,12 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            eth_getStorageAt, eth_getCode, arkiv_getEntity, entity counts and arkiv_query pages and counts. A slot in
            which either side's block at X has another hash after the calls (a reorg at that height) is discarded. The
            entityNonce view (eth_call) runs at the chain head only on the node, so it is compared only when the node's
-           head is X too; while the node holds the next block it is counted as skipped. --no-live skips the section.
+           head is X too; while the node holds the next block it is counted as skipped. A failed lookup of the node's
+           head is retried with the slot, never taken for a held block; if no slot gets past it, the chain-head calls
+           count as failed. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
-           block's and the vectors'), the highest block first: the balance, and the nonce where the reference gave one,
+           block's and the vectors'), the highest block first, points at one height in the order they were found (a
+           vector's block can be above the live block): the balance, and the nonce where the reference gave one,
            must be the reference's, and the account proof must be a non-empty list of hex-encoded nodes. The Merkle
            path itself is not verified. (The reference has no eth_getProof, and its account proofs would be against
            GolemDB's root.)
@@ -271,11 +274,23 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     in which either side's block at X has another hash after the batch (a reorg at that height: the answers may mix
     two blocks). The node serves eth_call at its chain head only (an explicit call at the parent of a held block is
     refused), so the entityNonce view is called separately, and compared only when the node's head is X as well, both
-    executing it over block X; while the node holds the next block it is counted as skipped. Adds the balances and
-    nonces the reference gave at X to `accounts`, for the proof check."""
+    executing it over block X; while the node holds the next block it is counted as skipped. A lookup of the node's
+    head that fails (an error, or no block) is not taken for a moved head: the slot is retried, and if no slot gets past
+    it the chain-head calls are counted as failed. Adds the balances and nonces the reference gave at X to `accounts`,
+    for the proof check."""
     unpaced = Rpc(ref.url)
     moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
     hash_at = lambda rpc, at: (rpc.call("eth_getBlockByNumber", [at, False]).get("result") or {}).get("hash")
+    lookup_failures = []
+
+    def node_tip():
+        """The node's head hash, or None when the lookup failed (recorded in `lookup_failures`)."""
+        r = node.call("eth_getBlockByNumber", ["latest", False])
+        block = r.get("result")
+        if "error" not in r and isinstance(block, dict) and block.get("hash"):
+            return block["hash"]
+        lookup_failures.append(r.get("error", "no head block"))
+        return None
 
     def both(calls):
         # Both at once: a full entity count takes ~1 s on either client, and the slot is 2 s.
@@ -304,12 +319,20 @@ def live(node, ref, report, addresses, entity_keys, accounts):
             time.sleep(0.2)
             continue
         nt = rt = None
-        if hash_at(node, "latest") != head["hash"]:
+        before = node_tip()
+        if before is None:
+            time.sleep(0.2)
+            continue
+        if before != head["hash"]:
             tip_skipped = "chain-head call: the node's head is past the paired block (it holds the next one)"
         else:
             nt, rt = both(tip)
             tip_skipped = "chain-head call: a side moved on during it"
-            if moved(nt) or moved(rt) or hash_at(node, "latest") != head["hash"]:
+            after = node_tip()
+            if after is None:
+                time.sleep(0.2)
+                continue
+            if moved(nt) or moved(rt) or after != head["hash"]:
                 nt = rt = None
         if hash_at(node, hx) != head["hash"] or hash_at(unpaced, hx) != head["hash"]:
             time.sleep(0.2)
@@ -324,6 +347,9 @@ def live(node, ref, report, addresses, entity_keys, accounts):
             else:
                 report.compare_calls(f"live:{m}", f"{x}:{json.dumps(p)[:80]}", a, b, required=False)
         return x
+    if lookup_failures:
+        report.fail("live:eth_call", None, {"node": f"the lookup of the node's head failed {len(lookup_failures)} times "
+                                                   f"(last: {lookup_failures[-1]}); the chain-head calls were never compared"})
     return None
 
 
@@ -342,7 +368,8 @@ def encoded_nodes(proof):
 
 def proofs(node, report, accounts, limit=30):
     """The node's eth_getProof for at most `limit` (block, account) points whose balance the reference gave, the
-    highest block first (points at one height keep the order they were found in; the live block is the highest): the
+    highest block first (points at one height keep the order they were found in; a vector's block can be above the
+    live block): the
     proof's balance must be the reference's, its nonce too where the reference gave one, and its accountProof must be
     a non-empty list of hex-encoded nodes (an absent account has one too: the path that shows it absent). The Merkle
     path is not verified against a state root."""
