@@ -2051,9 +2051,9 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
-    /// A trusted peer names the files of its copy. A file that would land outside the download directory, by a path
-    /// that climbs out of it or by a rooted one, refuses the copy before any chunk is asked for or any file written, and
-    /// the runner goes on polling.
+    /// A trusted peer names the files of its copy. The runner refuses a manifest when it reaches a file that would land
+    /// outside the download directory, by a path that climbs out of it or by a rooted one, and goes on polling. In these
+    /// two cases that file is the first one named, so no chunk is asked for and no file is written from the manifest.
     /// </summary>
     [TestCase(true, TestName = "A_copy_naming_a_file_outside_the_download_directory_is_refused(a path that climbs out)")]
     [TestCase(false, TestName = "A_copy_naming_a_file_outside_the_download_directory_is_refused(a rooted path)")]
