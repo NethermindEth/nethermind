@@ -7,65 +7,67 @@ namespace Nethermind.RpcTests.Generator;
 
 public static class TestGenerator
 {
-    public static Task<int> GenerateAsync(ExecutionArgs args, CancellationToken ct) =>
-        args.Client is { } client
-            ? GenerateViaClientAsync(args, client, ct)
-            : GenerateFromReportAsync(args, ct);
-
-    private static async Task<int> GenerateFromReportAsync(ExecutionArgs args, CancellationToken ct)
+    public static async Task<int> GenerateAsync(ExecutionArgs args, CancellationToken ct)
     {
+        using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        CancellationToken token = cancellation.Token;
         Filter filter = new(args);
         await using TestWriter writer = new(filter, args.OutputPath);
-
-        BufferBlock<TestCase> requestsBuffer = new(new DataflowBlockOptions
-        {
-            BoundedCapacity = 100_000
-        });
-
         ActionBlock<TestCase> writerBlock = new(
-            writer.WriteAsync,
-            new ExecutionDataflowBlockOptions { MaxDegreeOfParallelism = 1, BoundedCapacity = 10_000 }
+            test => writer.WriteAsync(test, token),
+            new ExecutionDataflowBlockOptions { BoundedCapacity = args.WriterCapacity, CancellationToken = token }
         );
 
-        requestsBuffer.LinkTo(writerBlock, new DataflowLinkOptions { PropagateCompletion = true });
+        DataflowBlockOptions inputOptions = new() { BoundedCapacity = args.InputCapacity, CancellationToken = token };
+        DataflowLinkOptions linkOptions = new() { PropagateCompletion = true };
 
-        ReportProcessor processor = new(args.Sources, requestsBuffer, filter);
-        await processor.ProcessAllAsync(ct);
-        await writerBlock.Completion;
+        if (args.Client is { } client)
+        {
+            using HttpClient httpClient = new() { Timeout = TimeSpan.FromMinutes(5) };
+            RequestSender sender = new(client, httpClient);
+            BufferBlock<TestInfo> requestsBuffer = new(inputOptions);
+            TransformBlock<TestInfo, TestCase> senderBlock = new(
+                info => sender.SendAsync(info, token),
+                new ExecutionDataflowBlockOptions
+                {
+                    MaxDegreeOfParallelism = args.Parallelism,
+                    BoundedCapacity = args.Parallelism,
+                    CancellationToken = token
+                }
+            );
+
+            requestsBuffer.LinkTo(senderBlock, linkOptions);
+            senderBlock.LinkTo(writerBlock, linkOptions);
+
+            RequestProcessor processor = new(args.Sources, requestsBuffer, filter);
+            await ProcessAsync(processor.ProcessAllAsync(token), writerBlock.Completion, cancellation, senderBlock.Completion);
+        }
+        else
+        {
+            BufferBlock<TestCase> requestsBuffer = new(inputOptions);
+            requestsBuffer.LinkTo(writerBlock, linkOptions);
+
+            ReportProcessor processor = new(args.Sources, requestsBuffer, filter);
+            await ProcessAsync(processor.ProcessAllAsync(token), writerBlock.Completion, cancellation, Task.CompletedTask);
+        }
 
         return writer.OutputCount;
     }
 
-    private static async Task<int> GenerateViaClientAsync(ExecutionArgs args, Uri client, CancellationToken ct)
+    private static async Task ProcessAsync(Task producer, Task writer, CancellationTokenSource cancellation, Task sender)
     {
-        using HttpClient httpClient = new();
-        httpClient.Timeout = TimeSpan.FromMinutes(5);
-
-        Filter filter = new(args);
-        RequestSender sender = new(client, httpClient);
-        await using TestWriter writer = new(filter, args.OutputPath);
-
-        BufferBlock<TestInfo> requestsBuffer = new(new DataflowBlockOptions
+        try
         {
-            BoundedCapacity = 100_000
-        });
-
-        TransformBlock<TestInfo, TestCase> senderBlock = new(
-            info => sender.SendAsync(info, ct),
-            new ExecutionDataflowBlockOptions { MaxDegreeOfParallelism = args.Parallelism, BoundedCapacity = args.Parallelism }
-        );
-
-        ActionBlock<TestCase> writerBlock = new(
-            writer.WriteAsync,
-            new ExecutionDataflowBlockOptions { MaxDegreeOfParallelism = 1, BoundedCapacity = 10_000 }
-        );
-
-        requestsBuffer.LinkTo(senderBlock, new DataflowLinkOptions { PropagateCompletion = true });
-        senderBlock.LinkTo(writerBlock, new DataflowLinkOptions { PropagateCompletion = true });
-
-        RequestProcessor processor = new(args.Sources, requestsBuffer, filter);
-        await processor.ProcessAllAsync(ct);
-        await writerBlock.Completion;
-        return writer.OutputCount;
+            // Completion propagates downstream only. A failed writer can leave the producer blocked in SendAsync.
+            Task first = await Task.WhenAny(producer, writer);
+            await first;
+            await Task.WhenAll(producer, writer);
+        }
+        catch
+        {
+            await cancellation.CancelAsync();
+            await Task.WhenAll(producer, sender, writer).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw;
+        }
     }
 }

@@ -50,6 +50,8 @@ dotnet run -- -r rpc.1.txt -o "{FileDir}/out/test_{TestN:0000}.json"
 
 ## Output format
 
+Tests for the same output file are appended to one JSON array, even when other files are written in between. Paths that differ only in case produce separate files on case-sensitive file systems and share a file on case-insensitive ones.
+
 ```json
 [
   {
