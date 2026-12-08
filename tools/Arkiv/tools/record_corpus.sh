@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # record_corpus.sh NODE_RPC FROM TO OUT.jsonl — record the chain FROM..TO as engine_newPayloadV4 parameters, exported
 # from a node that executed and validated it (debug_getRawBlock), so a benchmark replays exactly what the consensus
-# client handed that node — no peers, no waiting for blocks. Needs the payloads example (native/arkiv-ffi).
+# client handed that node — no peers, no waiting for blocks. Needs the payloads example of src/native/arkiv-ffi
+# (cargo build --release --example payloads there), or PAYLOADS_BIN naming a build of it elsewhere.
 # Batches start at 50 blocks and halve when the node refuses one as too large (-32005, its batch response cap).
 set -euo pipefail
 rpc=$1; from=$2; to=$3; out=$4
-payloads=${PAYLOADS_BIN:-$(dirname "$(realpath "$0")")/../native/arkiv-ffi/target/release/examples/payloads}
+checkout=$(realpath "$(dirname "$(realpath "$0")")/../../..")
+payloads=${PAYLOADS_BIN:-$checkout/src/native/arkiv-ffi/target/release/examples/payloads}
+# Checked before the download: the converter runs last, and the exit trap removes the blocks fetched.
+[ -x "$payloads" ] || { echo "no payloads converter at $payloads: build it (cargo build --release --example payloads in src/native/arkiv-ffi) or set PAYLOADS_BIN" >&2; exit 2; }
 raw=$(mktemp); chunk=$(mktemp); trap 'rm -f "$raw" "$chunk"' EXIT
 n=$from; size=50
 while [ "$n" -le "$to" ]; do
