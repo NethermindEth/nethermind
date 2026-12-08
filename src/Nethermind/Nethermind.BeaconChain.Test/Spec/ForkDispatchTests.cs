@@ -125,7 +125,7 @@ public class ForkDispatchTests
         [BeaconFork.Gloas] = (static spec => spec.GloasForkVersion, null),
     };
 
-    private static IEnumerable<BeaconFork> Forks() => Enum.GetValues<BeaconFork>();
+    private static IEnumerable<BeaconFork> Forks() => BeaconFork.All;
 
     [Test]
     public void Fork_schedule_resolves_each_fork_at_its_own_epoch([ValueSource(nameof(Forks))] BeaconFork fork) =>
@@ -342,16 +342,6 @@ public class ForkDispatchTests
         }
     }
 
-    [Test]
-    public void Boundary_crossing_refuses_a_fork_it_has_no_crossing_for()
-    {
-        BeaconFork laterFork = Enum.GetValues<BeaconFork>().Max() + 1;
-        ForkedBeaconState state = new ForkedBeaconState.OfGloas(ForkCrossingChain.Instance.First.PostState.Clone());
-
-        NotSupportedException ex = Assert.Throws<NotSupportedException>(() => ForkedStateTransition.CrossBoundaryIfNeeded(state, laterFork, Spec, new EpochCache()))!;
-        Assert.That(ex.Message, Does.Contain(laterFork.ToString()));
-    }
-
     private static (CheckpointSync Sync, BeaconChainStore Store, GloasCheckpointFiles Files) CheckpointSyncWithStateVersion(BeaconChainSpec spec, byte[] version)
     {
         BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
@@ -377,7 +367,7 @@ public class ForkDispatchTests
     // The codec reads only the slot to pick a layout, so any well-formed state of the fork's layout at the fork's first slot will do.
     private static byte[] CreateStateAt(BeaconFork fork)
     {
-        SszValueGenerator generator = new(new Random((int)fork + 1));
+        SszValueGenerator generator = new(new Random(BeaconFork.All.IndexOf(fork) + 1));
         ulong slot = FirstSlot(fork);
         if (Expect(ForkedStateLayouts, fork) == typeof(ForkedBeaconState.OfGloas))
         {

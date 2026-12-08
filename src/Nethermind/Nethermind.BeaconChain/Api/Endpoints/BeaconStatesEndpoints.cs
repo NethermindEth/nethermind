@@ -409,12 +409,7 @@ internal sealed class BeaconStatesEndpoints(BeaconChainSpec spec, BeaconChainSto
         int validators = BinaryPrimitives.ReadInt32LittleEndian(prefix[(StateIdResolver.RandaoOffset - 8)..]);
         int balances = BinaryPrimitives.ReadInt32LittleEndian(prefix[(StateIdResolver.RandaoOffset - 4)..]);
         int participation = BinaryPrimitives.ReadInt32LittleEndian(prefix[StateIdResolver.ParticipationOffset..]);
-        int fixedLength = historical.State.Fork switch
-        {
-            BeaconFork.Electra => BeaconStateElectra.GetSszFixedSectionLength(),
-            BeaconFork.Fulu => BeaconStateFulu.GetSszFixedSectionLength(),
-            _ => BeaconStateGloas.GetSszFixedSectionLength(),
-        };
+        int fixedLength = historical.State.Fork.StateSszFixedSectionLength;
         if (historicalRoots != fixedLength || votes < historicalRoots || validators < votes || balances < validators || participation < balances
             || (votes - historicalRoots) % Hash256.Size != 0 || (validators - votes) % 72 != 0
             || (balances - validators) % validatorSize != 0 || (participation - balances) % sizeof(ulong) != 0

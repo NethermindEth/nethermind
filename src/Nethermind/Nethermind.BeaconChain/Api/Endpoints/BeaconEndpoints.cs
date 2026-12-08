@@ -188,7 +188,7 @@ internal sealed class BeaconEndpoints(BeaconChainSpec spec, BeaconChainStore sto
         IResult result = ApiResults.Envelope(entries,
             optimistic,
             finalized && entries.Count > 0);
-        return fork is not null && !mixedForks ? result.WithConsensusVersion(fork.Value) : result;
+        return fork is not null && !mixedForks ? result.WithConsensusVersion(fork) : result;
     }
 
     /// <summary>Reads an indexed child that passes <paramref name="slotFilter"/>, decoding it only once its stored slot matches.</summary>

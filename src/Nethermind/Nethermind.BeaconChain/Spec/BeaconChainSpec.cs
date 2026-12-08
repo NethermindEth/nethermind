@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Immutable;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -28,7 +30,36 @@ public readonly record struct BlobScheduleEntry(ulong Epoch, ulong MaxBlobsPerBl
 /// <c>StateTransition/GloasForkTransition.cs</c> by hand: they throw on an unrecognised fork rather
 /// than falling back to Fulu, but they do not fail the build, so the compiler will not remind you.
 /// </summary>
-public enum BeaconFork
+public sealed class BeaconFork
+{
+    public static readonly BeaconFork Electra = new(BeaconForkIdent.Electra, "electra", BeaconStateElectra.GetSszFixedSectionLength());
+    public static readonly BeaconFork Fulu = new(BeaconForkIdent.Fulu, "fulu", BeaconStateFulu.GetSszFixedSectionLength());
+    public static readonly BeaconFork Gloas = new(BeaconForkIdent.Gloas, "gloas", BeaconStateGloas.GetSszFixedSectionLength());
+
+    public static ImmutableArray<BeaconFork> All { get; } = [Electra, Fulu, Gloas];
+
+    private BeaconFork(BeaconForkIdent ident, string name, int stateSszFixedSectionLength)
+    {
+        Ident = ident;
+        Name = name;
+        StateSszFixedSectionLength = stateSszFixedSectionLength;
+    }
+
+    /// <summary>The fork as an enum constant, for <c>switch</c> over forks.</summary>
+    public BeaconForkIdent Ident { get; }
+
+    /// <summary>The consensus-specs fork name, as sent in the <c>Eth-Consensus-Version</c> header.</summary>
+    public string Name { get; }
+
+    /// <summary>The length of the fixed-size section of this fork's SSZ-encoded beacon state.</summary>
+    public int StateSszFixedSectionLength { get; }
+
+    /// <inheritdoc/>
+    public override string ToString() => Ident.ToString();
+}
+
+/// <summary>The constant identifying each <see cref="BeaconFork"/>.</summary>
+public enum BeaconForkIdent
 {
     Electra,
     Fulu,
