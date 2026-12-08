@@ -412,6 +412,23 @@ public class ExecutionPayloadTests
         Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
     }
 
+    [TestCase(0, true)]
+    [TestCase(1, false)]
+    public void TryGetBlock_accepts_withdrawals_up_to_the_block_body_limit(int overLimit, bool expectedValid)
+    {
+        Withdrawal[] withdrawals = new Withdrawal[BlockBodyDecoder.WithdrawalsCountLimit.Limit + overLimit];
+        Array.Fill(withdrawals, new Withdrawal { Address = TestItem.AddressA, AmountInGwei = 1 });
+        ExecutionPayload payload = new() { Withdrawals = withdrawals };
+
+        Result<Block> block = payload.TryGetBlock();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.IsError, Is.EqualTo(!expectedValid));
+            Assert.That(block.Error, expectedValid ? Is.Null : Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"));
+        }
+    }
+
     [Test]
     public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
     {
