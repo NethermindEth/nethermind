@@ -3676,6 +3676,31 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the open native store is another store than the one installed at block <paramref name="hash"/>, as the
+    /// store's own head tells: true when that head is of another block; false when it is of that block, whether or not
+    /// the store was checked to be the installed one (<see cref="InstalledPeerStore"/>); null when no store is open. As
+    /// an operation that needs the native store, it first tries again a reopen that failed after a failed swap
+    /// (<see cref="ReopenAfterFailedRollback"/>), which checks the installed store again; when that fails again the
+    /// store stays closed, and the answer is null. Under the execution lock.
+    /// </summary>
+    internal bool? OpenStoreIsAnotherThan(Hash256 hash)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                ReopenAfterFailedRollback();
+            }
+            catch (IOException e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Arkiv: the store is still closed: {e.Message}");
+                return null;
+            }
+            return _handle == 0 ? null : NativeHeadHash(ArkivNative.Head(_handle)) != hash;
+        }
+    }
+
     private static byte[] InstallValue(ulong number, Hash256 hash, Hash256 trieRoot)
     {
         byte[] value = new byte[sizeof(ulong) + 2 * Hash256.Size];
