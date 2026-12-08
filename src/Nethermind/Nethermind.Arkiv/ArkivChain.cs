@@ -468,10 +468,13 @@ public sealed class ArkivChain : IDisposable
             if (recoverStartup && tag != GenesisHash) RefuseStoreBesideEmptyDatabase(tag);
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
+            // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one. The
+            // check reads, and can fail, so it comes before the rewind to genesis below, which removes the entity
+            // history: an open that fails there leaves the head and the history as they were. The rewind would change
+            // its answer only for an install of the genesis block itself, which a genesis store found later need not be.
+            if (recoverStartup) CheckInstalledStore();
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
             if (recoverStartup) EnsureHistoryTracking(tag);
-            // A swap's own reopen is checked once the swap publishes; until then the handle is not the checked one.
-            if (recoverStartup) CheckInstalledStore();
         }
         catch
         {

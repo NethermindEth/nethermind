@@ -39,6 +39,7 @@ public sealed class ArkivChainCopyTests
     private static readonly byte[] InstallKey = [0x05, (byte)'S'];
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
+    private static readonly byte[] InstalledStoreKey = [0x05, (byte)'C'];
 
     private string _directory = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -853,6 +854,62 @@ public sealed class ArkivChainCopyTests
                 Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
                 Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
             }
+        }
+    }
+
+    /// <summary>
+    /// A reopen after a failed swap that finds a genesis store in the store directory (a new volume, say) and then fails
+    /// to read the last install's record. The check comes before the rewind to genesis, so the head, the entity history
+    /// and every other row of the arkiv database are left as they were, with the store closed and the retry kept. Once
+    /// the read works again, the next read reopens the genesis store as a start would open it: the head goes back to
+    /// genesis, and the read is refused as one whose head is not the canonical tip.
+    /// </summary>
+    [Test]
+    public void A_reopen_that_fails_after_finding_a_genesis_store_leaves_the_head_and_the_history_as_they_were()
+    {
+        HookLogger logger = new();
+        InstallRecordFailingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(560));
+        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree);
+        for (int n = 1; n <= 560; n++) chain.Execute(B(n), commit: true);
+        ArkivRpcModule rpc = new(chain, tree);
+        Block fork = RabdiFixture.Sibling(B(551));
+        _tree[fork.Hash!] = fork;
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+        logger.OnInfo = null;
+        // A genesis store takes the store's place, and the read of the last install's record fails.
+        string other = Path.Combine(_directory, "other");
+        using (RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree))) { }
+        Directory.Move(chain.StoreDirectory, chain.StoreDirectory + ".kept");
+        Directory.Move(Path.Combine(other, "store"), chain.StoreDirectory);
+        string[] before = Contents(db);
+        db.FailsInstallRecord = true;
+
+        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+            .And.Message.Contains("injected install record failure"));
+        db.FailsInstallRecord = false;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.GreaterThan(0), "entity snapshots to keep");
+            Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
+            Assert.That(chain.Head, Is.EqualTo((560UL, B(560).Hash!)), "the head kept");
+            Assert.That(chain.Handle, Is.Zero, "still closed");
+        }
+
+        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Handle, Is.Not.Zero, "reopened by the read");
+            Assert.That(chain.Head.Number, Is.Zero, "the head the reopen left");
+            Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
+            Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
         }
     }
 
@@ -1993,6 +2050,15 @@ public sealed class ArkivChainCopyTests
 
     private static string[] Contents(IDb db) =>
         db.GetAll().Select(e => $"{Convert.ToHexString(e.Key)}={Convert.ToHexString(e.Value)}").Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary>An arkiv database whose reads of the last install's record fail while <see cref="FailsInstallRecord"/> is set.</summary>
+    private sealed class InstallRecordFailingDb : MemDb
+    {
+        public bool FailsInstallRecord { get; set; }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
+            FailsInstallRecord && key.SequenceEqual(InstalledStoreKey) ? throw new IOException("injected install record failure") : base.Get(key, flags);
+    }
 
     /// <summary>The free-space probe a copy consults just before it starts: counts its calls and can run a step there.</summary>
     private sealed class SpaceProbe
