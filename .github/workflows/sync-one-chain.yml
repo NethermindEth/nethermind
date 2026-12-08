@@ -199,7 +199,7 @@ jobs:
         timeout-minutes: 5
         env:
           NETWORK: ${{ inputs.network }}
-          SYNC_MODE: ${{ inputs.mode }}
+          SYNC_MODE: Flat
           DOCKER_IMAGE: ${{ inputs.docker_image }}
         run: dotnet run --file scripts/sync-metrics/collect.cs -- "sync-metrics-${NETWORK}-${SYNC_MODE}.json"
 
@@ -208,8 +208,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: sync-metrics-${{ github.run_attempt }}-${{ inputs.network }}-${{ inputs.mode }}
-          path: sync-metrics-${{ inputs.network }}-${{ inputs.mode }}.json
+          name: sync-metrics-${{ github.run_attempt }}-${{ inputs.network }}-Flat
+          path: sync-metrics-${{ inputs.network }}-Flat.json
           if-no-files-found: ignore
           retention-days: 7
 

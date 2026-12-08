@@ -137,6 +137,7 @@ runs:
         CHECKPOINT_URL: ${{ inputs.checkpoint_sync_url }}
         NODE_NAME: ${{ steps.node.outputs.name }}
         NETHERMIND_ARGS: ${{ inputs.nethermind_args }}
+        SYNC_MODE: Flat
         MAINNET_CONSENSUS_URL: ${{ inputs.mainnet_consensus_url }}
         MAINNET_EXECUTION_URL: ${{ inputs.mainnet_execution_url }}
         SEPOLIA_CONSENSUS_URL: ${{ inputs.sepolia_consensus_url }}
@@ -163,7 +164,7 @@ runs:
       shell: bash
       env:
         NETWORK: ${{ inputs.network }}
-        SYNC_MODE: ${{ inputs.mode }}
+        SYNC_MODE: Flat
       run: dotnet run --file scripts/wait-for-sync.cs
 
     - name: Collect Nethermind debug logs
