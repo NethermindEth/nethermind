@@ -12,29 +12,38 @@
 # the same cores; anything else on the host belongs on other cores. Besides wall time the result records the
 # client's CPU time (user + system) and the host's load average, so contention can be read off each run.
 #
-# OUT_DIR is created, or replaced when an earlier run of this script made it (it keeps a .arkiv-benchmark marker);
-# any other nonempty OUT_DIR is refused unless BENCHMARK_REPLACE=1. Nothing is removed before the arguments check out.
+# OUT_DIR must be a directory or absent. It is created; an empty one, or one an earlier run of this script made (it
+# keeps a .arkiv-benchmark marker), is replaced; any other nonempty OUT_DIR is refused unless BENCHMARK_REPLACE=1. The
+# root is refused, and so is an OUT_DIR that is or contains an input (the payloads, the Runner directory or the
+# arkiv-reth binary, the genesis file, these tools), with or without BENCHMARK_REPLACE. The client must be a regular
+# file (executable for arkiv-reth), and so must the genesis and payloads files. Nothing is removed before all of this
+# checks out. The feeder stops at the first payload or forkchoice status that is not VALID.
 set -euo pipefail
 pin_client=(); [ -n "${CLIENT_CPUS:-}" ] && pin_client=(taskset -c "$CLIENT_CPUS")
 pin_feeder=(); [ -n "${FEEDER_CPUS:-}" ] && pin_feeder=(taskset -c "$FEEDER_CPUS")
 fail() { echo "benchmark.sh: $*" >&2; exit 2; }
 [ $# -eq 3 ] || fail "usage: benchmark.sh nethermind|arkiv-reth PAYLOADS.jsonl OUT_DIR"
 client=$1; payloads=$2; out=$(realpath -m "$3"); marker=.arkiv-benchmark
+tools=$(dirname "$(realpath "$0")")
 case "$client" in
-  nethermind) [ -f "${NETHERMIND:-}/nethermind.dll" ] || fail "NETHERMIND must be the Runner's output directory (no nethermind.dll in '${NETHERMIND:-}')" ;;
-  arkiv-reth) [ -x "${ARKIV_RETH:-}" ] || fail "ARKIV_RETH must be the arkiv-reth binary ('${ARKIV_RETH:-}')"
-              [ -s "${GENESIS:-}" ] || fail "GENESIS must be the network's genesis file ('${GENESIS:-}')" ;;
+  nethermind) [ -d "${NETHERMIND:-}" ] && [ -f "$NETHERMIND/nethermind.dll" ] || fail "NETHERMIND must be the Runner's output directory (no nethermind.dll in '${NETHERMIND:-}')"
+              inputs=("$NETHERMIND") ;;
+  arkiv-reth) [ -f "${ARKIV_RETH:-}" ] && [ -x "$ARKIV_RETH" ] || fail "ARKIV_RETH must be the arkiv-reth binary, an executable file ('${ARKIV_RETH:-}')"
+              [ -f "${GENESIS:-}" ] && [ -s "$GENESIS" ] || fail "GENESIS must be the network's genesis file, a nonempty file ('${GENESIS:-}')"
+              inputs=("$ARKIV_RETH" "$GENESIS") ;;
   *) fail "unknown client $client (nethermind or arkiv-reth)" ;;
 esac
 [ -f "$payloads" ] && [ -s "$payloads" ] || fail "no payloads in $payloads"
-payloads=$(realpath "$payloads")
 [ "$out" != / ] || fail "refusing / as the output directory"
-case "$payloads" in "$out"/*) fail "the payloads file is inside the output directory $out" ;; esac
-if [ -e "$out" ] && { [ ! -d "$out" ] || [ -n "$(ls -A "$out")" ]; } && [ ! -f "$out/$marker" ] && [ "${BENCHMARK_REPLACE:-}" != 1 ]; then
+for input in "$payloads" "${inputs[@]}" "$tools"; do
+  case "$(realpath -m "$input")/" in "$out"/*) fail "the output directory $out is or contains the input $input" ;; esac
+done
+[ ! -e "$out" ] || [ -d "$out" ] || fail "$out exists and is not a directory"
+payloads=$(realpath "$payloads")
+if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && [ ! -f "$out/$marker" ] && [ "${BENCHMARK_REPLACE:-}" != 1 ]; then
   fail "$out exists and is not this script's output: choose another directory, or set BENCHMARK_REPLACE=1 to replace it"
 fi
 rm -rf "$out"; mkdir -p "$out"; : > "$out/$marker"
-tools=$(dirname "$(realpath "$0")")
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$out/jwt.hex"
 case "$client" in
   nethermind)
