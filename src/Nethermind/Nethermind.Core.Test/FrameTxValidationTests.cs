@@ -164,8 +164,7 @@ public class FrameTxValidationTests
             static tx => tx.Frames = [Frame(gasLimit: ulong.MaxValue - 1), Frame(gasLimit: 1)],
             null);
 
-        // Proof frames: leading, PROOF flags only, no state gas, a 64-byte claim with a non-zero key, and a committed
-        // proof names an explicit msg.
+        // Proof frames: leading, no flags, no state gas, and a 64-byte claim with a non-zero key.
         yield return Case("ProofFrameLeading_Valid",
             static tx => tx.Frames = [ProofFrame(), ProofFrame(), SelfVerifyFrame()], null);
         yield return Case("ProofFrameAfterAnotherFrame_ProofFrameNotLeading",
@@ -181,8 +180,8 @@ public class FrameTxValidationTests
         // Bit 4, PROOF_READ_FLAG until EIP-8141 removed it, is reserved.
         yield return Case("ProofFrameWithBit4_InvalidFlags",
             static tx => tx.Frames = [ProofFrame(flags: (FrameFlags)0x10), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);
-        yield return Case("ProofFlagsOnNonProofFrame_InvalidFlags",
-            static tx => tx.Frames = [Frame(flags: FrameFlags.ProofCommit)], FrameTxValidation.InvalidFlags);
+        yield return Case("ProofFrameWithBit3_InvalidFlags",
+            static tx => tx.Frames = [ProofFrame(flags: (FrameFlags)0x08), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);
         yield return Case("ProofFrameWithStateGas_ProofFrameWithStateGas",
             static tx => tx.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress, 10_000, 1, UInt256.Zero, ProofData(0x01, 0x00)), SelfVerifyFrame()],
             FrameTxValidation.ProofFrameWithStateGas);
@@ -198,11 +197,6 @@ public class FrameTxValidationTests
         yield return Case("ProofFrameZeroKey_ProofFrameZeroKey",
             static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x00, 0x01)), SelfVerifyFrame()],
             FrameTxValidation.ProofFrameZeroKey);
-        yield return Case("CommittedProofOverSigHash_CommittedProofOverSigHash",
-            static tx => tx.Frames = [ProofFrame(flags: FrameFlags.ProofCommit), SelfVerifyFrame()], FrameTxValidation.CommittedProofOverSigHash);
-        yield return Case("CommittedProofOverExplicitMsg_Valid",
-            static tx => tx.Frames = [Frame(FrameMode.Proof, FrameFlags.ProofCommit, Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x01, 0x01)), SelfVerifyFrame()],
-            null);
         yield return Case("ProofModeAboveProof_InvalidMode",
             static tx => tx.Frames = [Frame((FrameMode)5)], FrameTxValidation.InvalidMode);
 

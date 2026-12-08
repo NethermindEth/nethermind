@@ -44,7 +44,6 @@ public static class FrameTxValidation
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
     public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
-    public const string CommittedProofOverSigHash = "a committed PROOF frame must name an explicit msg";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
     /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
@@ -231,12 +230,10 @@ public static class FrameTxValidation
     {
         TxFrame frame = frames[index];
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
-            : (frame.Flags & ~TxFrame.ProofFlagsMask) != 0 ? InvalidFlags
+            : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
             : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
-            // A proof over the canonical signature hash cannot commit to itself.
-            : (frame.Flags & FrameFlags.ProofCommit) != 0 && frame.ProvesSigHash ? CommittedProofOverSigHash
             : null;
         return error is null;
     }

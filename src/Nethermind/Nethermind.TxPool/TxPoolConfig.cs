@@ -9,7 +9,7 @@ namespace Nethermind.TxPool;
 public class TxPoolConfig : ITxPoolConfig
 {
     /// <summary>The node verification budget used by default and when the static ceiling is disabled.</summary>
-    public const ulong DefaultFrameTxMaxVerifyGas = 300_000;
+    public const ulong DefaultFrameTxMaxVerifyGas = 100_000;
 
     public int PeerNotificationThreshold { get; set; } = 5;
     public int MinBaseFeeThreshold { get; set; } = 70;
