@@ -32,7 +32,7 @@ namespace Nethermind.BeaconChain.Engine;
 /// worker); local blob recovery reads the execution layer concurrently. A forkchoice
 /// update still running past its deadline fails every later call until it finishes.
 /// </remarks>
-public sealed class EngineDriver(ExternalClDetector detector, ILogManager logManager, SlotClock clock, BeaconChainSpec spec, INodeColumnCustodySource custody, IBlockTree? blockTree = null, GCKeeper? gcKeeper = null) : IEngineDriver
+public sealed class EngineDriver(ExternalClDetector detector, ILogManager logManager, SlotClock clock, BeaconChainSpec spec, INodeColumnCustodySource custody, IBlockTree blockTree, GCKeeper gcKeeper) : IEngineDriver
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EngineDriver>();
     private volatile bool _isAvailable = true;
@@ -143,7 +143,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
         return await CallEngineAsync("newPayloadV4", _logger.IsInfo ? $"{payload.BlockNumber} ({payload.BlockHash?.ToShortString()})" : null, async () =>
         {
             using IDisposable call = detector.EnterEmbeddedCall("newPayloadV4");
-            gcKeeper?.CancelPendingGC();
+            gcKeeper.CancelPendingGC();
             long started = Stopwatch.GetTimestamp();
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV4(payload, versionedHashes, message.ParentRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
@@ -170,7 +170,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     {
         bool firstUpdate = !_hasSentForkchoice;
         _hasSentForkchoice = true;
-        if (blockTree?.Head?.Header is { } currentHead
+        if (blockTree.Head?.Header is { } currentHead
             && blockTree.FindHeader(headExecHash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing) is { } requestedHead
             && requestedHead.Number < currentHead.Number && blockTree.IsMainChain(requestedHead))
         {
@@ -187,7 +187,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
                 headExecHash = currentHead.Hash!;
             }
         }
-        ulong? headNumber = _logger.IsInfo ? blockTree?.FindHeader(headExecHash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing)?.Number : null;
+        ulong? headNumber = _logger.IsInfo ? blockTree.FindHeader(headExecHash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing)?.Number : null;
         return CallEngineAsync("forkchoiceUpdated", _logger.IsInfo ? $"{(headNumber is { } number ? $"{number} ({headExecHash.ToShortString()})" : headExecHash.ToShortString())}, Safe: {FormatExecutionBlock(safeExecHash)}, Finalized: {FormatExecutionBlock(finalizedExecHash)}" : null, async () =>
         {
             Interlocked.Increment(ref Metrics.ForkchoiceUpdatedCallsCount);
@@ -208,7 +208,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
     }
 
     private string FormatExecutionBlock(Hash256 hash) =>
-        blockTree?.FindHeader(hash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing) is { } header
+        blockTree.FindHeader(hash, BlockTreeLookupOptions.DoNotCreateLevelIfMissing) is { } header
             ? $"{header.Number} ({hash.ToShortString()})"
             : hash.ToShortString();
 
@@ -286,7 +286,7 @@ public sealed class EngineDriver(ExternalClDetector detector, ILogManager logMan
         return await CallEngineAsync("newPayloadV5", _logger.IsInfo ? $"{converted.BlockNumber} ({converted.BlockHash?.ToShortString()})" : null, async () =>
         {
             using IDisposable call = detector.EnterEmbeddedCall("newPayloadV5");
-            gcKeeper?.CancelPendingGC();
+            gcKeeper.CancelPendingGC();
             long started = Stopwatch.GetTimestamp();
             ResultWrapper<PayloadStatusV1> result = await detector.InnerEngine.engine_newPayloadV5(converted, versionedHashes, parentBeaconBlockRoot, requests);
             TimeSpan elapsed = Stopwatch.GetElapsedTime(started);

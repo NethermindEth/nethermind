@@ -59,12 +59,13 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
         {
             Current = new ForkChoiceSnapshot(new CheckpointRef(0, Hash256.Zero), new CheckpointRef(0, Hash256.Zero), Hash256.Zero, [node]),
         };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, snapshots);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet);
         host.Store.PutBlock(root, BeaconApiTestHost.RichBlock(slot, BeaconApiTestHost.FilledHash(0x00)));
         host.Store.SetCanonicalRoot(slot, root);
 
         host.StatusHolder.ExecutionInSync = true;
         host.SetStatus(root, Hash256.Zero, 0);
+        host.PublishHead(snapshots.Current);
         using HttpResponseMessage optimisticResponse = await host.GetAsync($"/eth/v2/beacon/blocks/{root}", Json);
         using JsonDocument optimistic = await BeaconApiTestHost.ReadJsonAsync(optimisticResponse);
         using (Assert.EnterMultipleScope())
@@ -76,6 +77,7 @@ public class BeaconJsonBodiesTests : BeaconApiFixture
         snapshots.Current = snapshots.Current with { Nodes = [node with { ExecutionStatus = ExecutionStatus.Valid }] };
         host.StatusHolder.ExecutionInSync = false;
         host.SetStatus(root, root, 412_501);
+        host.PublishHead(snapshots.Current);
         using HttpResponseMessage confirmedResponse = await host.GetAsync($"/eth/v2/beacon/blocks/{root}", Json);
         using JsonDocument confirmed = await BeaconApiTestHost.ReadJsonAsync(confirmedResponse);
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();

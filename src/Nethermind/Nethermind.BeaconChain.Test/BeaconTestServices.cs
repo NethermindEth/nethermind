@@ -3,6 +3,7 @@
 
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
+using Nethermind.BeaconChain.Diagnostics;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
@@ -22,11 +23,11 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using NSubstitute;
+using static Nethermind.BeaconChain.Test.Engine.TestEngineDriver;
+using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 using IIPResolver = Nethermind.Network.IIPResolver;
 using INetworkStorage = Nethermind.Network.INetworkStorage;
 using NetworkStorage = Nethermind.Network.NetworkStorage;
-using static Nethermind.BeaconChain.Test.Engine.TestEngineDriver;
-using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
 namespace Nethermind.BeaconChain.Test;
 
@@ -137,6 +138,15 @@ internal static class BeaconTestServices
         FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? columnRouter = null) =>
         new(spec, store, pubkeys, engine, config, logManager, pool, clock, committees, custody ?? new FixedCustodySource(null), forkChoiceSnapshots ?? new(),
             proposerLookaheads ?? new(), failedBlocks ?? new(), columnRouter ?? CreateColumnGossipRouter(spec, clock, logManager, pool, store));
+
+    public static BeaconChainService CreateBeaconChainService(IBeaconChainConfig config, BeaconChainSpec spec, BeaconChainStore store, PubkeyCache pubkeyCache,
+        CheckpointSync checkpointSync, BeaconSyncOrchestrator orchestrator, ExternalClDetector externalClDetector, ILogManager logManager,
+        DataColumnSidecarPool? columnPool = null, ProcessStallWatchdog? watchdog = null, ColumnBackfill? columnBackfill = null)
+    {
+        columnPool ??= CreateDataColumnSidecarPool();
+        return new(config, spec, store, pubkeyCache, checkpointSync, orchestrator, externalClDetector, logManager, columnPool,
+            watchdog ?? new ProcessStallWatchdog(logManager), columnBackfill ?? CreateIdleColumnBackfill(store, columnPool, logManager));
+    }
 
     /// <summary>A backfill with no custody to sample: run, it waits for one until cancelled.</summary>
     public static ColumnBackfill CreateIdleColumnBackfill(BeaconChainStore store, DataColumnSidecarPool pool, ILogManager logManager)

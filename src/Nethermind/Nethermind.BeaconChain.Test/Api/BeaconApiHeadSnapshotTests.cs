@@ -130,7 +130,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Seed(host);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: true);
         // A state without its registry cannot be SSZ-encoded, so a request that encodes it first fails.
@@ -298,12 +298,12 @@ public class BeaconApiHeadSnapshotTests
 
     [Test]
     public async Task A_head_published_while_the_request_reads_the_store_does_not_change_its_answer(
-        [ValueSource(nameof(EnvelopeRoutes))] string path, [Values] bool publishedSnapshots)
+        [ValueSource(nameof(EnvelopeRoutes))] string path)
     {
         HookedMemDbColumns db = new();
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, db: db, headSnapshots: publishedSnapshots ? snapshots : null, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, db: db, headSnapshots: snapshots);
         Seed(host);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: false);
         db.BeforeNextRead = () => Publish(host, snapshots, forkChoice, finalizedEpoch: Slot / 32 + 1, executionInSync: true);
@@ -324,7 +324,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Seed(host);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: true);
         ForkChoiceSnapshot valid = forkChoice.Current!;
@@ -345,7 +345,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Seed(host);
         Publish(host, snapshots, forkChoice, finalizedEpoch: Slot / 32 + 1, executionInSync: true);
         DivergeHolder(host);
@@ -362,7 +362,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: true);
         DivergeHolder(host);
 
@@ -379,7 +379,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: true);
         host.StatusHolder.CurrentStatus = new StatusMessageV2 { HeadRoot = Hash256.Zero, FinalizedRoot = Hash256.Zero };
 
@@ -394,7 +394,7 @@ public class BeaconApiHeadSnapshotTests
     {
         HeadSnapshotHolder snapshots = new();
         ForkChoiceSnapshotHolder forkChoice = new();
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots, forkChoiceSnapshots: forkChoice);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, headSnapshots: snapshots);
         Seed(host);
         host.Store.SetCanonicalRoot(0, Head);
         Publish(host, snapshots, forkChoice, finalizedEpoch: 0, executionInSync: true);

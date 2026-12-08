@@ -150,7 +150,7 @@ public class BeaconChainServiceGloasAnchorTests
             logManager,
             discovery: BeaconTestServices.CreateBeaconDiscovery(config, spec, store, ipResolver, Timestamper.Default, logManager));
         using CheckpointSync checkpointSync = new(config, spec, store, logManager);
-        service = new BeaconChainService(config, spec, store, pubkeyCache, checkpointSync, orchestrator, new ExternalClDetector(config, new Lazy<IEngineRpcModule>(() => Substitute.For<IEngineRpcModule>()), logManager), logManager);
+        service = BeaconTestServices.CreateBeaconChainService(config, spec, store, pubkeyCache, checkpointSync, orchestrator, new ExternalClDetector(config, new Lazy<IEngineRpcModule>(() => Substitute.For<IEngineRpcModule>()), logManager), logManager);
         Task run;
         try
         {

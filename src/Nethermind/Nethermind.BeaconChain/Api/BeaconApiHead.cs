@@ -24,11 +24,11 @@ internal sealed class BeaconApiHead
         ForkChoiceSnapshot = forkChoice;
     }
 
-    public static BeaconApiHead Capture(IBeaconChainStatusSource source, HeadSnapshotHolder? heads = null, ForkChoiceSnapshotHolder? forkChoice = null)
+    public static BeaconApiHead Capture(IBeaconChainStatusSource source, HeadSnapshotHolder heads)
     {
-        if (heads?.Current is { } snapshot) return new(snapshot, snapshot.ForkChoice);
+        if (heads.Current is { } snapshot) return new(snapshot, snapshot.ForkChoice);
         (StatusMessageV2 status, Hash256? root) = source.CurrentHead;
-        return new(new HeadSnapshot(status, root, source.JustifiedRoot, source.ExecutionInSync), heads is null ? forkChoice?.Current : null);
+        return new(new HeadSnapshot(status, root, source.JustifiedRoot, source.ExecutionInSync), null);
     }
 
     internal ForkedBeaconState? GetHeldState(Hash256 blockRoot, string stateId) =>

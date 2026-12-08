@@ -15,8 +15,8 @@ public class NodePeersSchemaTests
     [TestCase(null, JsonValueKind.Null)]
     public async Task Peers_listing_carries_exactly_the_schema_fields_with_the_schema_types(string? enr, JsonValueKind enrKind)
     {
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, withPeerManager: true);
-        host.PeerManager!.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/16Uiu2HAmSchemaPeer", enr);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet);
+        host.PeerManager.ReserveDialingForTest("/ip4/1.2.3.4/tcp/9000/p2p/16Uiu2HAmSchemaPeer", enr);
 
         HttpResponseMessage response = await host.GetAsync("/eth/v1/node/peers", "application/json");
         string raw = await BeaconApiTestHost.ReadSuccessfulBodyAsync(response);

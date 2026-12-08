@@ -11,7 +11,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Api.Endpoints;
 using Nethermind.BeaconChain.Engine;
-using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.Spec;
@@ -34,11 +33,10 @@ internal static class BeaconApiEndpoints
     public static void AddServices(IServiceCollection services,
         BeaconChainSpec spec, IBeaconChainStatusSource statusSource, SlotClock slotClock,
         BeaconChainStore store, LocalMetadataSource metadataSource, IEngineDriver engine,
-        ILogManager logManager, IBeaconNodeValidatorApi validatorApi, CommitteeCacheLru committees, BeaconP2P? p2p = null, PeerManager? peerManager = null,
-        BeaconDiscovery? discovery = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
-        HeadSnapshotHolder? headSnapshots = null, DataColumnSidecarPool? columnPool = null)
+        ILogManager logManager, IBeaconNodeValidatorApi validatorApi, CommitteeCacheLru committees, BeaconP2P p2p, PeerManager peerManager,
+        BeaconDiscovery discovery, HeadSnapshotHolder headSnapshots, DataColumnSidecarPool columnPool)
     {
-        Func<BeaconApiHead> captureHead = () => BeaconApiHead.Capture(statusSource, headSnapshots, forkChoiceSnapshots);
+        Func<BeaconApiHead> captureHead = () => BeaconApiHead.Capture(statusSource, headSnapshots);
         services.ConfigureHttpJsonOptions(static options => options.SerializerOptions.PropertyNameCaseInsensitive = false);
         services.AddSingleton(spec);
         services.AddSingleton(slotClock);
@@ -47,10 +45,10 @@ internal static class BeaconApiEndpoints
         services.AddSingleton(engine);
         services.AddSingleton(logManager);
         services.AddSingleton(validatorApi);
-        if (p2p is not null) services.AddSingleton(p2p);
-        if (peerManager is not null) services.AddSingleton(peerManager);
-        if (discovery is not null) services.AddSingleton(discovery);
-        if (columnPool is not null) services.AddSingleton(columnPool);
+        services.AddSingleton(p2p);
+        services.AddSingleton(peerManager);
+        services.AddSingleton(discovery);
+        services.AddSingleton(columnPool);
         services.AddSingleton(captureHead);
         services.AddScoped(_ => captureHead());
         services.AddSingleton<ValidatorIndexCache>();

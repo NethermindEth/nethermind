@@ -49,7 +49,8 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         ServiceCollection services = new();
         CommitteeCacheLru committees = BeaconTestServices.CreateCommitteeCacheLru();
         BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
-            BeaconTestServices.CreateLocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
+            BeaconTestServices.CreateLocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees,
+            _host.P2P, _host.PeerManager, _host.Discovery, heads ?? new HeadSnapshotHolder(), _host.ColumnPool);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();
         BeaconApiHead firstView = firstScope.ServiceProvider.GetRequiredService<BeaconApiHead>();
@@ -122,7 +123,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
                     optimistic ? ExecutionStatus.Optimistic : ExecutionStatus.Valid, root),
                  new ForkChoiceSnapshotNode(slot + 1, TestRoot(9), parent, 0, 0, 0, ExecutionStatus.Valid, root)]),
         };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withSnapshot ? holder : null);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
         SignedBeaconBlock block = BeaconApiTestHost.MinimalBlock(slot);
         block.Message!.ParentRoot = parent;
         block.Message.StateRoot = stateRoot;
@@ -134,6 +135,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         host.Store.PutState(root, BeaconStateFulu.Encode(BeaconApiTestHost.RichState(Spec, slot)));
         host.StatusHolder.ExecutionInSync = optimistic;
         host.SetStatus(parent, Hash256.Zero, 0);
+        if (withSnapshot) host.PublishHead(holder.Current);
 
         using HttpResponseMessage response = await host.Client.GetAsync("/eth/v1/beacon/" + string.Format(path, root, stateRoot, parent));
         using JsonDocument body = await BeaconApiTestHost.ReadJsonAsync(response);
@@ -158,7 +160,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
                 [new ForkChoiceSnapshotNode(start, checkpointRoot, null, 0, 0, 0,
                     checkpointVerified ? ExecutionStatus.Valid : ExecutionStatus.Optimistic, checkpointRoot)]),
         };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, withSnapshot ? snapshots : null);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
         host.Store.PutBlock(root, BeaconApiTestHost.MinimalBlock(slot));
         host.Store.SetCanonicalRoot(slot, root);
         host.Store.PutBlock(checkpointRoot, BeaconApiTestHost.MinimalBlock(start));
@@ -168,6 +170,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         host.StatusHolder.ExecutionInSync = true;
         host.SetStatus(newerCheckpointRoot, newerStatus ? newerCheckpointRoot : checkpointRoot,
             checkpoint.Epoch + (newerStatus ? 1UL : 0UL));
+        if (withSnapshot) host.PublishHead(snapshots.Current);
 
         MemDb blocks = (MemDb)host.Db.GetColumnDb(BeaconChainDbColumns.Blocks);
         long reads = blocks.ReadsCount;
@@ -259,7 +262,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
                 [new ForkChoiceSnapshotNode(start + (ulong)offset, headRoot, current, 0, 0, 0,
                     optimistic ? ExecutionStatus.Optimistic : ExecutionStatus.Valid, headRoot)]),
         };
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec, snapshots);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(Spec);
         host.StatusHolder.ExecutionInSync = optimistic;
         SignedBeaconBlock older = BeaconApiTestHost.MinimalBlock(start - Spec.SlotsPerEpoch - 2);
         SignedBeaconBlock parent = BeaconApiTestHost.MinimalBlock(start - 2);
@@ -270,7 +273,8 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         host.Store.PutBlock(headRoot, head);
         ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
         SlotClock clock = new(Spec, time);
-        BeaconApiHead view = BeaconApiHead.Capture(host.StatusHolder, forkChoice: snapshots);
+        host.PublishHead(snapshots.Current);
+        BeaconApiHead view = BeaconApiHead.Capture(host.StatusHolder, host.HeadSnapshots);
         EventsEndpoint.EventCache cache = new();
         Assert.That(cache.Head(Spec, host.Store, view, clock, headRoot, start - 1), Is.Null);
         host.Store.PutBlock(previous, older);

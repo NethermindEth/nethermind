@@ -18,7 +18,7 @@ using Nethermind.Libp2p.Core;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/node/*</c>: health, identity, version, syncing, and peer accounting.</summary>
-internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P? p2p = null, PeerManager? peerManager = null, BeaconDiscovery? discovery = null)
+internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEngineDriver engine, LocalMetadataSource metadataSource, BeaconP2P p2p, PeerManager peerManager, BeaconDiscovery discovery)
 {
     /// <summary>Slots the head may lag the wall clock by and still count as caught up (health 200, is_syncing=false).</summary>
     private const long ReadySyncDistance = 1;
@@ -49,7 +49,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
     [HttpGet("/eth/v1/node/identity"), Negotiated]
     public IResult Identity()
     {
-        if (p2p?.LocalPeerId is not { } peerId)
+        if (p2p.LocalPeerId is not { } peerId)
         {
             return ApiResults.Error(StatusCodes.Status503ServiceUnavailable,
                 "The P2P host has not started yet; no peer id is assigned.");
@@ -70,7 +70,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
 
         IdentityDto dto = new(
             peerIdString,
-            discovery?.LocalNodeRecord.ToString(),
+            discovery.LocalNodeRecord.ToString(),
             p2pAddresses,
             // Not independently derivable: this host does not compute a separate discovery-only
             // multiaddr set (see the report for why), so it is left honestly empty rather than
@@ -103,7 +103,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
     public IResult PeerCount()
     {
         int disconnected = 0, connecting = 0, connected = 0, disconnecting = 0;
-        foreach (PeerRecord peer in peerManager?.Peers ?? [])
+        foreach (PeerRecord peer in peerManager.Peers)
         {
             switch (peer.State)
             {
@@ -149,7 +149,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
             directions.Add(direction);
         }
 
-        IReadOnlyList<PeerRecord> peers = peerManager?.Peers ?? [];
+        IReadOnlyList<PeerRecord> peers = peerManager.Peers;
         List<PeerDto> filtered = [with(peers.Count)];
         foreach (PeerRecord peer in peers)
         {
@@ -183,7 +183,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
             return ApiResults.Error(StatusCodes.Status400BadRequest, $"Invalid peer ID: {peerId}");
         }
 
-        if (peerManager is null || !peerManager.TryGetPeer(peerId, out PeerRecord peer))
+        if (!peerManager.TryGetPeer(peerId, out PeerRecord peer))
         {
             return ApiResults.Error(StatusCodes.Status404NotFound, $"No known peer '{peerId}'.");
         }
