@@ -96,6 +96,9 @@ public partial record BeaconChainSpec
     /// network the spec claimed to support.</remarks>
     public required string[] Bootnodes { get; init; }
     public ulong GetEpoch(ulong slot) => slot / SlotsPerEpoch;
+
+    /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
+    public bool IsGloasSlot(ulong slot) => GetEpoch(slot) >= GloasForkEpoch;
     public ulong GetSlotAtTime(ulong unixTime) => unixTime < GenesisTime ? 0 : (unixTime - GenesisTime) / SecondsPerSlot;
     /// <summary>The fork version live at <paramref name="epoch"/>, from the <see cref="Forks"/> schedule.</summary>
     /// <remarks>

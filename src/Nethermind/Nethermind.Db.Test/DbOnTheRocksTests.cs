@@ -16,6 +16,7 @@ using Nethermind.Api;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
+using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -2229,7 +2230,7 @@ namespace Nethermind.Db.Test
         public void GetAll_on_a_prefix_extractor_database_returns_every_key(
             [Values] bool flush,
             [Values] bool ordered,
-            [Values(16, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
+            [Values(0, 16, DbOnTheRocks.FullEnumerationBatchSize, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
         {
             using DbOnTheRocks db = CreateFreshDb("Code");
 

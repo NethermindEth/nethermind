@@ -4,13 +4,17 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using CkzgLib;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Eip2930;
@@ -94,25 +98,130 @@ public class GetPayloadDirectResponseTests
         Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
     }
 
-    /// <summary>The direct <c>engine_getPayloadV8</c> response carries the same dependency proof as the DTO, the empty proof
-    /// for a block that carries none.</summary>
     [Test]
-    public async Task Direct_response_json_matches_dto_json_for_v7([Values] bool carriesProof)
+    public async Task Block_bundle_preserves_cell_proofs_in_json_and_ssz([Values] bool accessPublicProofs)
     {
-        (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 0, true, true, BalKind.Encoded, 42UL);
-        block.DependencyProof = carriesProof ? [0x01, 0xc2, 0x81, 0x01] : null;
-        object plain = CreatePlainResult(7, block, blobsBundle, executionRequests);
-        IStreamableResult direct = CreateDirectResult(7, block, blobsBundle, executionRequests);
+        BlockToProduce block = CreateBlockWithBlobs(2, out ShardBlobNetworkWrapper wrapper);
+        BlobsBundleV2 bundle = new(block);
+        byte[][] expected = new byte[2 * Ckzg.CellsPerExtBlob][];
+        for (int i = 0; i < expected.Length; i++) expected[i] = wrapper.GetProofs(i).ToArray();
+        Array.Clear(wrapper.Proofs);
 
-        byte[] expected = JsonSerializer.SerializeToUtf8Bytes(plain, plain.GetType(), EthereumJsonSerializer.JsonOptions);
-        byte[] actual = await WriteStreamableAsync(direct);
+        if (accessPublicProofs)
+        {
+            byte[][] materialized = bundle.Proofs;
+            materialized[^1][0] ^= 0xff;
+            expected[^1][0] ^= 0xff;
+            Assert.That(bundle.Proofs, Is.SameAs(materialized));
+        }
 
+        BlobsBundleV2 reference = new(bundle.Commitments, bundle.Blobs, expected);
+        GetPayloadV5DirectResponse actual = new(block, UInt256.Zero, bundle, [], false);
+        GetPayloadV5DirectResponse original = new(block, UInt256.Zero, reference, [], false);
+        Assert.That(await WriteStreamableAsync(actual), Is.EqualTo(await WriteStreamableAsync(original)));
+
+        ArrayBufferWriter<byte> actualSsz = new();
+        ArrayBufferWriter<byte> expectedSsz = new();
+        SszCodec.EncodeGetPayloadV5Response(actual, actualSsz);
+        SszCodec.EncodeGetPayloadV5Response(original, expectedSsz);
+        Assert.That(actualSsz.WrittenSpan, Is.SequenceEqualTo(expectedSsz.WrittenSpan));
+    }
+
+    [Test]
+    public void Concurrent_proof_readers_share_one_expansion_and_release_the_packed_groups()
+    {
+        Block block = CreateBlockWithBlobs(6, out _);
+        BlobsBundleV2 singleReader = new(block);
+        long before = System.GC.GetAllocatedBytesForCurrentThread();
+        _ = singleReader.Proofs;
+        long singleBytes = System.GC.GetAllocatedBytesForCurrentThread() - before;
+
+        BlobsBundleV2 bundle = new(block);
+        WeakReference retained = ObservePackedGroups(bundle);
+        using Barrier start = new(2);
+        (byte[][] Proofs, long Bytes) Read()
+        {
+            start.SignalAndWait();
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            byte[][] proofs = bundle.Proofs;
+            return (proofs, System.GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Task<(byte[][] Proofs, long Bytes)> other = Task.Factory.StartNew(Read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        (byte[][] first, long firstBytes) = Read();
+        (byte[][] second, long secondBytes) = other.GetAwaiter().GetResult();
+        long totalBytes = firstBytes + secondBytes;
+        System.GC.Collect();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
-            Assert.That(JsonNode.Parse(actual)!["executionPayload"]!["dependencyProof"]!.GetValue<string>(),
-                Is.EqualTo((carriesProof ? block.DependencyProof! : Array.Empty<byte>()).ToHexString(true)));
+            Assert.That(retained.IsAlive, Is.False);
+            Assert.That(first, Is.SameAs(second));
+            Assert.That(totalBytes, Is.LessThan(singleBytes + 1024));
         }
+        TestContext.Out.WriteLine($"Six blobs: {singleBytes} B for one reader, {totalBytes} B for two readers.");
+        System.GC.KeepAlive(bundle);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference ObservePackedGroups(BlobsBundleV2 bundle) => new(bundle.PackedProofs!);
+    }
+
+    [Test, NonParallelizable, Explicit("Measures capture and serialization of a produced blob bundle")]
+    public void Measure_block_bundle_response([Values(0, 1, 6)] int blobCount, [Values] bool ssz)
+    {
+        Block block = CreateBlockWithBlobs(blobCount, out _);
+        PipeWriter sink = PipeWriter.Create(Stream.Null);
+        ArrayBufferWriter<byte> buffer = new();
+        const int warmups = 30, samples = 40, repetitions = 32;
+        double[] times = new double[samples];
+        long bytes = 0;
+        try
+        {
+            for (int round = -warmups; round < samples; round++)
+            {
+                if (round == 0) Thread.Sleep(TimeSpan.FromSeconds(1));
+                long allocated = System.GC.GetAllocatedBytesForCurrentThread();
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < repetitions; i++)
+                {
+                    GetPayloadV5DirectResponse response = new(block, 0, new BlobsBundleV2(block), [], false);
+                    if (ssz)
+                    {
+                        buffer.ResetWrittenCount();
+                        SszCodec.EncodeGetPayloadV5Response(response, buffer);
+                    }
+                    else
+                    {
+                        response.WriteToAsync(sink, default).GetAwaiter().GetResult();
+                        sink.FlushAsync().GetAwaiter().GetResult();
+                    }
+                }
+                if (round >= 0)
+                {
+                    times[round] = Stopwatch.GetElapsedTime(start).TotalMicroseconds / repetitions;
+                    bytes += System.GC.GetAllocatedBytesForCurrentThread() - allocated;
+                }
+            }
+        }
+        finally
+        {
+            sink.Complete();
+        }
+
+        Array.Sort(times);
+        TestContext.Out.WriteLine($"{blobCount} blobs, {(ssz ? "SSZ" : "JSON")}: {(times[19] + times[20]) / 2:F3} µs, {bytes / (samples * repetitions)} B per response");
+    }
+
+    private static BlockToProduce CreateBlockWithBlobs(int count, out ShardBlobNetworkWrapper wrapper)
+    {
+        Block block = CreateBlock([], [], [], BalKind.None, null);
+        byte[] proofs = new byte[count * Ckzg.CellsPerExtBlob * ShardBlobNetworkWrapper.BytesPerProof];
+        new Random(42).NextBytes(proofs);
+        wrapper = new(CreateByteArrays(count, Ckzg.BytesPerBlob, 1), CreateByteArrays(count, 48, 2), proofs, ProofVersion.V1);
+        Transaction transaction = Build.A.Transaction.WithType(TxType.Blob).TestObject;
+        transaction.BlobVersionedHashes = CreateByteArrays(count, 32, 3);
+        transaction.MaxFeePerBlobGas = 1;
+        MempoolTransaction[] transactions = count == 0 ? [] : [new(transaction, wrapper)];
+        return new(block.Header, transactions, [], []);
     }
 
     public static IEnumerable<TestCaseData> PayloadBodiesJsonParityCases()
@@ -396,19 +505,15 @@ public class GetPayloadDirectResponseTests
         Assert.That(executionPayload.ContainsKey("withdrawals"), Is.EqualTo(expectedPresent));
     }
 
-    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
-    {
-        5 => new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        6 => new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        _ => new GetPayloadV8Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-    };
+    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
+        version == 5
+            ? new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
+            : new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
 
-    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
-    {
-        5 => new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        6 => new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        _ => new GetPayloadV8DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-    };
+    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
+        version == 5
+            ? new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
+            : new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
 
     private static (Block Block, BlobsBundleV2 BlobsBundle, byte[][]? ExecutionRequests) CreatePayloadInputs(
         int txCount,
@@ -635,5 +740,26 @@ public class GetPayloadDirectResponseTests
 
         public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
             GetPayloadDirectResponseWriter.WriteV5Async(writer, Block, BlockValue, BlobsBundle, ExecutionRequests, ShouldOverrideBuilder, cancellationToken);
+    }
+
+    /// <summary>The direct <c>engine_getPayloadV8</c> response carries the same dependency proof as the DTO, the empty proof
+    /// for a block that carries none.</summary>
+    [Test]
+    public async Task Direct_response_json_matches_dto_json_for_v7([Values] bool carriesProof)
+    {
+        (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 0, true, true, BalKind.Encoded, 42UL);
+        block.DependencyProof = carriesProof ? [0x01, 0xc2, 0x81, 0x01] : null;
+        object plain = CreatePlainResult(7, block, blobsBundle, executionRequests);
+        IStreamableResult direct = CreateDirectResult(7, block, blobsBundle, executionRequests);
+
+        byte[] expected = JsonSerializer.SerializeToUtf8Bytes(plain, plain.GetType(), EthereumJsonSerializer.JsonOptions);
+        byte[] actual = await WriteStreamableAsync(direct);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
+            Assert.That(JsonNode.Parse(actual)!["executionPayload"]!["dependencyProof"]!.GetValue<string>(),
+                Is.EqualTo((carriesProof ? block.DependencyProof! : Array.Empty<byte>()).ToHexString(true)));
+        }
     }
 }
