@@ -9,12 +9,16 @@ A consensus-layer mock that puts execution clients through the forks arkiv#287 d
   deep   two blocks, then a competing two-block branch from their parent that wins (a two-block reorg)
 
 Each NODE is name=rpc_url,engine_url; BUILDER names the node that builds the payloads (forkchoiceUpdatedV3 with
-attributes, then getPayloadV4) and must be one of them. Every node gets the same engine_newPayloadV4 and
-engine_forkchoiceUpdatedV3 calls in the same order: the forkchoice that asks the builder for a payload goes to the
-other nodes too, without attributes. Safe and finalized stay at the scenario's starting head, the common ancestor of
-every branch it builds, so no node is told a block is final that a later step abandons. A step is done for a node
-when its head is the block forkchoice named; the time that took is reported, and a node that is not there within
---timeout is reported stuck. JWT is the shared secret's file (env JWT, default jwt.hex).
+attributes, then getPayloadV4) and must be one of them. The nodes that are not stuck get the same sequence of target
+states: the same payloads (engine_newPayloadV4) and forkchoice heads, with safe and finalized at the scenario's
+starting head, the common ancestor of every branch it builds, so no node is told a block is final that a later step
+abandons. Only the builder gets payload attributes; the other nodes get that forkchoice without them. How often a
+node's forkchoice is sent again depends on when its own head reaches the target, so the number of calls differs
+between nodes. A step is done for a node when its head is the block forkchoice named; the time that took is reported,
+and a node that is not there within --timeout is reported stuck and skips the later steps. The timeout bounds the
+polling: every call made while polling gets the time that remains of it (at least 0.1 s) as its socket timeout, so a
+node that stops answering is given up on near the timeout, not a full call timeout later (a server that keeps
+trickling bytes can still hold one call longer). JWT is the shared secret's file (env JWT, default jwt.hex).
 """
 import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
@@ -41,8 +45,8 @@ class Node:
         self.rpc, self.engine = urls.split(",")
         self.stuck = None
 
-    def head(self):
-        return rpc(self.rpc, "eth_getBlockByNumber", "latest", False)
+    def head(self, timeout=60):
+        return rpc(self.rpc, "eth_getBlockByNumber", "latest", False, timeout=timeout)
 
 
 ROOT = "0x" + "22" * 32
@@ -84,20 +88,23 @@ def new_payload(node, p):
 def forkchoice(node, head_hash, finalized, timeout, slot=2.0):
     """Forkchoice to `head_hash`, sent again every slot as a consensus client does, until the node's head is that block.
     Nethermind answers newPayload SYNCING when processing takes longer than its timeout, and a forkchoice that arrives
-    before the block is processed does not wait for it."""
+    before the block is processed does not wait for it. Each call gets the time that remains of `timeout`."""
     t = time.time()
+    left = lambda: max(0.1, timeout - (time.time() - t))
     status, sent = None, 0.0
     while time.time() - t < timeout:
         if time.time() - sent >= slot:
             sent = time.time()
             try:
                 f = rpc(node.engine, "engine_forkchoiceUpdatedV3",
-                        {"headBlockHash": head_hash, "safeBlockHash": finalized, "finalizedBlockHash": finalized}, None, auth=True, timeout=timeout)
+                        {"headBlockHash": head_hash, "safeBlockHash": finalized, "finalizedBlockHash": finalized}, None, auth=True, timeout=left())
                 status = status or f["payloadStatus"]["status"]
             except Exception as e:
                 status = status or f"error: {e}"
+        if time.time() - t >= timeout:
+            break
         try:
-            if node.head()["hash"] == head_hash: return status, time.time() - t, True
+            if node.head(timeout=left())["hash"] == head_hash: return status, time.time() - t, True
         except Exception:
             pass
         time.sleep(0.2)
