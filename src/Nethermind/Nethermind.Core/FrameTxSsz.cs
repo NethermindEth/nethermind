@@ -117,7 +117,7 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
     /// <summary><c>hash_tree_root(tx.payload)</c>, the <c>TransactionPayload</c> union.</summary>
     public static UInt256 PayloadRoot(Transaction transaction)
     {
-        // A decoded transaction without a sender, which validation rejects, hashes as if from the zero address.
+        // Only a transaction built in memory can lack a sender: the decoder rejects an empty one.
         Address sender = transaction.SenderAddress ?? Address.Zero;
         TxFrame[] frames = transaction.Frames ?? [];
         Span<UInt256> frameRoots = frames.Length <= MaxStackChunks ? stackalloc UInt256[frames.Length] : new UInt256[frames.Length];
@@ -222,14 +222,14 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
     private static UInt256 LogRoot(LogEntry log)
     {
         Hash256[] topics = log.Topics;
-        Span<UInt256> topicChunks = stackalloc UInt256[(int)MaxTopicsPerLog];
-        int count = Math.Min(topics.Length, (int)MaxTopicsPerLog);
-        for (int i = 0; i < count; i++) topicChunks[i] = BytesChunk(topics[i].Bytes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(topics.Length, (int)MaxTopicsPerLog, nameof(log));
+        Span<UInt256> topicChunks = stackalloc UInt256[topics.Length];
+        for (int i = 0; i < topics.Length; i++) topicChunks[i] = BytesChunk(topics[i].Bytes);
 
         return THasher.Merkleize(
         [
             BytesChunk(log.Address.Bytes),
-            ListRoot(THasher.Merkleize(topicChunks[..count], MaxTopicsPerLog), topics.Length),
+            ListRoot(THasher.Merkleize(topicChunks, MaxTopicsPerLog), topics.Length),
             ByteListRoot(log.Data),
         ], 0);
     }

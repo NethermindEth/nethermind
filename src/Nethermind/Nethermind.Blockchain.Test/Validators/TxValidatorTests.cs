@@ -1300,7 +1300,8 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> NonceKeysEnvelopeCases()
     {
         yield return new TestCaseData(null, false, true).SetName("IsWellFormed_FrameTxLegacyNonce_BeforeEip8250_ReturnTrue");
-        yield return new TestCaseData(null, true, false).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnFalse");
+        yield return new TestCaseData(null, true, true).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnTrue");
+        yield return new TestCaseData(Array.Empty<UInt256>(), false, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_BeforeEip8250_ReturnTrue");
         yield return new TestCaseData(new UInt256[] { 0 }, false, false).SetName("IsWellFormed_FrameTxKeyedNonce_BeforeEip8250_ReturnFalse");
         yield return new TestCaseData(new UInt256[] { 0 }, true, true).SetName("IsWellFormed_FrameTxKeyedNonce_AfterEip8250_ReturnTrue");
         yield return new TestCaseData(Array.Empty<UInt256>(), true, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_AfterEip8250_ReturnTrue");
@@ -1347,7 +1348,7 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> HeadRevalidationNonceEnvelopeCases()
     {
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx })
-        { TestName = "Pre-fork scalar-nonce frame tx is evicted after EIP-8250", ExpectedResult = false };
+        { TestName = "Pre-fork scalar-nonce frame tx is retained after EIP-8250", ExpectedResult = true };
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx, NonceKeys = new UInt256[] { 0 } })
         { TestName = "Keyed-nonce frame tx is retained after EIP-8250", ExpectedResult = true };
         yield return new TestCaseData(new Transaction { Type = TxType.EIP1559 })
@@ -1355,7 +1356,7 @@ public class TxValidatorTests
     }
 
     [TestCaseSource(nameof(HeadRevalidationNonceEnvelopeCases))]
-    public bool IsWellFormed_HeadRevalidationEvictsPreForkScalarNonceFrameTx(Transaction tx) =>
+    public bool IsWellFormed_HeadRevalidationOfTheFrameNonceEnvelope(Transaction tx) =>
         new HeadTxValidator().IsWellFormed(
             tx, new ReleaseSpec { IsEip8250Enabled = true, IsEip1559Enabled = true, IsEip8141Enabled = true }).AsBool();
 

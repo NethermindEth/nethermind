@@ -664,6 +664,31 @@ public class FrameTxValidationTests
         }
     }
 
+    /// <summary>EIPs#12845: an empty key set, absent or <c>[]</c>, is priced as in EIP-8141.</summary>
+    [Test]
+    public void TryCalculateGasBudget_EmptyNonceKeySet_IsPricedAsTheAccountNonce()
+    {
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        spec.IsEip7623Enabled.Returns(true);
+        spec.IsEip8250Enabled.Returns(true);
+        Transaction absent = CreateValidFrameTx(static _ => { });
+        Transaction empty = CreateValidFrameTx(static t =>
+        {
+            t.NonceKeys = [];
+            t.FrameCalldataStats = (ZeroBytes: 1, NonZeroBytes: 1);
+        });
+
+        bool absentBudgeted = FrameTxValidation.TryCalculateGasBudget(absent, spec, out ulong absentIntrinsic, out ulong absentFloor, out _);
+        bool emptyBudgeted = FrameTxValidation.TryCalculateGasBudget(empty, spec, out ulong emptyIntrinsic, out ulong emptyFloor, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absentBudgeted && emptyBudgeted, Is.True);
+            Assert.That(emptyIntrinsic, Is.EqualTo(absentIntrinsic));
+            Assert.That(emptyFloor, Is.EqualTo(absentFloor));
+        }
+    }
+
     /// <summary>A proof is priced by its length alone, as if every byte were non-zero, while its claim and every other
     /// frame's data are priced byte by byte; the floor prices every byte alike.</summary>
     [TestCase(FrameMode.Proof, true)]

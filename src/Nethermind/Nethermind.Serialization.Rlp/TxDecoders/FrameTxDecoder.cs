@@ -40,6 +40,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         }
     }
 
+    // The SSZ sender is a fixed 20 bytes, so an empty one would hash as the zero address.
+    [DoesNotReturn, StackTraceHidden]
+    private static Address ThrowMissingSender() =>
+        throw new RlpReaderException($"{nameof(TxType.FrameTx)} must carry a sender");
+
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowShortFeeList() =>
         throw new RlpReaderException($"{nameof(TxType.FrameTx)} fees must hold two items");
@@ -54,7 +59,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
         transaction.NonceKeys = reader.IsNextSequence ? FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader) : null;
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
-        transaction.SenderAddress = reader.DecodeAddress();
+        transaction.SenderAddress = reader.DecodeAddress() ?? ThrowMissingSender();
         transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
         RlpReader fees = reader.EnterSequence<TCanonicalChecks>(out int feesLength);
         transaction.MaxFee = fees.DecodeUInt256<TCanonicalChecks>();

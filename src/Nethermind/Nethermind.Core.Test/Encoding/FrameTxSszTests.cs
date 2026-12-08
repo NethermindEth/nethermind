@@ -103,11 +103,8 @@ public class FrameTxSszTests
     [TestCaseSource(nameof(Sha256Cases))]
     public void Sha256_matches_patched_reference_vectors(string name, string payloadRoot, string sigHash, string txHash)
     {
-        Transaction tx = Build(Scenarios[name]);
-        byte[] encoded = new byte[TxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];
-        RlpWriter writer = RlpWriter.ContentWriter(encoded);
-        TxDecoder.Instance.Encode(ref writer, tx, RlpBehaviors.SkipTypedWrapping);
-        Transaction decoded = TxDecoder.Instance.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
+        byte[] encoded = Encode(Build(Scenarios[name]));
+        Transaction decoded = Decode(encoded);
 
         using (Assert.EnterMultipleScope())
         {
@@ -184,6 +181,41 @@ public class FrameTxSszTests
             Assert.That(FrameTxSigHash.ComputeValue(implicitTarget), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(explicitSender)), "sig hash");
         }
     }
+
+    /// <summary>EIPs#12845 has one empty key set; the RLP wire has two forms of it, which are one transaction.</summary>
+    [Test]
+    public void Empty_nonce_key_set_has_one_hash_in_either_wire_form()
+    {
+        Transaction absent = Build(Mixed);
+        Transaction empty = Build(Mixed with { NonceKeys = [] });
+        byte[] absentEncoding = Encode(absent);
+        byte[] emptyEncoding = Encode(empty);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(emptyEncoding, Is.Not.EqualTo(absentEncoding));
+            Assert.That(Decode(emptyEncoding).Hash, Is.EqualTo(Decode(absentEncoding).Hash));
+        }
+    }
+
+    [Test]
+    public void Decode_rejects_a_frame_transaction_without_a_sender()
+    {
+        Transaction tx = Build(Mixed);
+        tx.SenderAddress = null;
+
+        Assert.That(() => Decode(Encode(tx)), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    private static byte[] Encode(Transaction tx)
+    {
+        byte[] encoded = new byte[TxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];
+        RlpWriter writer = RlpWriter.ContentWriter(encoded);
+        TxDecoder.Instance.Encode(ref writer, tx, RlpBehaviors.SkipTypedWrapping);
+        return encoded;
+    }
+
+    private static Transaction Decode(byte[] encoded) => TxDecoder.Instance.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
 
     private static void AssertVector<THasher>(string name, string payloadRoot, string sigHash, string txHash)
         where THasher : struct, ISszTreeHasher

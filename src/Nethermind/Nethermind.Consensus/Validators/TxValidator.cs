@@ -357,12 +357,12 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        UInt256[]? nonceKeys = transaction.NonceKeys;
-        if (nonceKeys is null)
+        // EIPs#12845: an empty key set, absent or [], is the account nonce of EIP-8141 on every fork.
+        if (transaction.NonceKeys is not { Length: > 0 } nonceKeys)
         {
-            return releaseSpec.IsEip8250Enabled
-                ? FrameTxValidation.LegacyNonceNotAllowed
-                : ValidationResult.Success;
+            return !releaseSpec.IsEip8250Enabled || transaction.Nonce < Eip8250Constants.MaxNonceSeq
+                ? ValidationResult.Success
+                : FrameTxValidation.MalformedNonceKeySet;
         }
 
         if (!releaseSpec.IsEip8250Enabled)
@@ -370,7 +370,7 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return FrameTxValidation.KeyedNoncesNotEnabled;
         }
 
-        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)
+        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys)
             ? ValidationResult.Success
             : FrameTxValidation.MalformedNonceKeySet;
     }
