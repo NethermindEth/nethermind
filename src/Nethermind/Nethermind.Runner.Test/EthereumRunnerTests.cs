@@ -1205,6 +1205,7 @@ public class EthereumRunnerTests
         api.Config<INetworkConfig>().ExternalIp = "127.0.0.1";
         _ = api.Config<IHealthChecksConfig>(); // Randomly fail type discovery if not resolved early.
 
+        bool resolved = false;
         try
         {
             IEthereumStepsLoader stepsLoader = runner.LifetimeScope.Resolve<IEthereumStepsLoader>();
@@ -1322,6 +1323,8 @@ public class EthereumRunnerTests
                     }
                 }
             }
+
+            resolved = true;
         }
         catch (Exception exception) when (arkivFailure is not null)
         {
@@ -1331,6 +1334,9 @@ public class EthereumRunnerTests
         {
             await runner.StopAsync().WaitAsync(RunnerTimeout);
         }
+
+        // Without its native library the missing-library error is required, as in the smoke cases, not only accepted.
+        if (resolved && arkivFailure is not null) AssertArkivNativeFailure((Exception?)null, arkivFailure);
     }
 
     private static async Task SmokeTest(ConfigProvider configProvider, int testIndex, int basePort, bool cancel = false)
