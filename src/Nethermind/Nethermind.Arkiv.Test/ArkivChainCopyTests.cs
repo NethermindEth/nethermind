@@ -694,6 +694,108 @@ public sealed class ArkivChainCopyTests
         }
     }
 
+    /// <summary>
+    /// A rollback that failed after a failed swap, tried again by a read or an RPC once the store's files are missing (a
+    /// detached volume, say) while the arkiv database records the node's progress, is refused as a start is: no genesis
+    /// store is made over the progress. The store stays closed, the arkiv database (its head, its entity history) is left
+    /// as it was, and the error names the refusal. Once the files are back, the next use reopens the store at the head
+    /// the node had.
+    /// </summary>
+    [TestCase(ARead)]
+    [TestCase(AnRpc)]
+    public void A_rollback_tried_again_over_a_missing_store_is_refused_as_a_start_is(string first)
+    {
+        HookLogger logger = new();
+        MemDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager);
+        string detached = chain.StoreDirectory + ".detached";
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+            logger.OnInfo = null;
+            Assert.That(chain.Handle, Is.Zero, "the store is closed");
+            Directory.Move(chain.StoreDirectory, detached);
+            string[] before = Contents(db);
+            void Use()
+            {
+                if (first == ARead) _ = chain.Account(Address.Zero);
+                else _ = chain.Rpc("arkiv_getEntityCount", "[]");
+            }
+
+            Assert.That(() => Use(), Throws.TypeOf<IOException>()
+                .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+                .And.Message.Contains("refusing to create a new genesis store"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Handle, Is.Zero, "still closed");
+                Assert.That(Directory.Exists(chain.StoreDirectory), Is.False, "no store made");
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)), "the head kept");
+                Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
+            }
+
+            // Once the files are back, the next use reopens the store at the head the node had.
+            Directory.Move(detached, chain.StoreDirectory);
+            Use();
+            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
+        }
+    }
+
+    /// <summary>
+    /// A restore whose last step fails after its publication, with its journal already cleared and the store's files
+    /// missing by then (a detached volume, say): the reopen after the failure checks the store directory as a start
+    /// does, and refuses to make a genesis store over the progress the arkiv database records. The store stays closed
+    /// with the restored head kept, and the next operation that needs the store names the refusal. Once the files are
+    /// back, the import that restored the copy goes on over it.
+    /// </summary>
+    [Test]
+    public void A_restore_that_fails_after_its_publication_with_its_store_missing_makes_no_genesis_store()
+    {
+        HookLogger logger = new();
+        ArkivRootMapTests.RootWriteFailingDb db = new();
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager);
+        string detached = chain.StoreDirectory + ".detached";
+        bool armed = true;
+        // Armed as the swap reopens the restored copy: the publication's sync passes, and the sync after the journal is
+        // cleared fails, with the store's files moved away first.
+        logger.OnInfo = text =>
+        {
+            if (!armed || !text.StartsWith("Arkiv store at", StringComparison.Ordinal)) return;
+            armed = false;
+            db.InsideNextWalSync(() => db.InsideNextWalSync(() =>
+            {
+                Directory.Move(chain.StoreDirectory, detached);
+                throw new IOException("injected failure after the journal was cleared");
+            }));
+        };
+        using (chain)
+        {
+            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected failure after the journal was cleared"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Handle, Is.Zero, "the store is closed");
+                Assert.That(Directory.Exists(chain.StoreDirectory), Is.False, "no store made");
+                Assert.That(db[RestoreJournalKey], Is.Null, "the journal cleared");
+                Assert.That(chain.Head, Is.EqualTo((100UL, B(100).Hash!)), "the restored head kept");
+            }
+            Assert.That(() => chain.Account(Address.Zero), Throws.TypeOf<IOException>()
+                .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+                .And.Message.Contains("refusing to create a new genesis store"));
+
+            Directory.Move(detached, chain.StoreDirectory);
+            Hash256? imported = chain.Execute(fork, commit: true).StateRoot;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(imported, Is.EqualTo(B(101).StateRoot!));
+                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((101UL, fork.Hash!), fork.Hash!)));
+            }
+        }
+    }
+
     [Test]
     public void A_store_copy_holding_another_block_is_refused_before_the_live_store_changes()
     {
