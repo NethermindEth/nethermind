@@ -167,9 +167,14 @@ Notes:
   longer on the chain it follows, or another store is open at that location, the store stays until a copy of a block
   on that chain replaces it, fetched and installed only while the node is in state-sync mode; if the block returns to
   that chain first, while the node waits for that mode, during a transfer or as the replacement publishes (its swap is
-  then rolled back), and the install's store is the open one, the install is finished instead. A store an earlier
+  then rolled back), and the install's store is the open one, the install is finished instead. Finishing does not
+  look for the block's local account trie. An install is finished only while the root written for its block is still
+  the install's: once an import of that block, accepted after the install, writes another root for it, the install is
+  never finished, and the block counts as synced state only through the trie of that later root. A store an earlier
   version installed has no install record, so its node starts as any other: it downloads again unless Nethermind's own
-  search for synced state finds the store's block. Shown by tests
+  search for synced state finds the store's block. If an earlier build left an install waiting to be finished but no
+  record of the installed store, the node does not take that store as the install: in state-sync mode a copy of a
+  followed block replaces it, even when Nethermind's own search finds the store's block. Shown by tests
   (`ArkivStateSyncTests.An_install_published_before_a_stop_is_finished_at_the_next_start_without_a_download`,
   `An_install_published_before_a_stop_of_a_block_the_node_no_longer_follows_is_not_finished`,
   `An_install_whose_block_returns_while_the_node_waits_for_state_sync_mode_is_finished`,
@@ -178,28 +183,36 @@ Notes:
   `Only_the_installed_store_is_finished_as_the_install`), not by a devnet run.
 - A copy is checked against the chain the node follows before its download, as its install starts, just before the
   install publishes its writes, and before the node finishes syncing from it; the chain can move in between. A copy
-  carries what it would replace, as the node decided to fetch it: it is not taken once the store's recorded head moves
-  (the node processed a block), or, when it would replace an install that was the open store, once that install's
-  block is followed again, and the node then decides again; nor is a copy below the recorded head fetched while that
-  head is on the followed chain (`A_copy_is_not_taken_once_the_store_it_would_replace_moved_on`). As the last step of
-  the publication, after the stores were swapped and the archive scanned, just before the batch and under the
-  execution lock, the install is checked once more (state-sync mode, and those two conditions): a refusal there rolls
-  the swap back and keeps the old store. A copy that failed, or that its peer stopped serving part-way (an empty
-  chunk, three times, as when the peer replaced its copy or cannot read the file), is not fetched from that peer again
-  for up to 5 minutes unless the peer names another copy, while the node tries its other trusted peers; it remembers
-  the last 64 such failures, so many others can end that wait early. However a file's transfer ends, its outstanding
-  requests are cancelled and awaited before the node moves on
+  carries what it would replace, as the node decided to fetch it. It is refused while the recorded head is on the
+  followed chain past the copy's block, once the recorded head moves (the node processed a block), or, when that
+  install was the open store, once its block is followed again: before the download, at each chunk, around the local
+  trie or at its publication (then rolled back). The runner then decides again, as it does when an offered copy is
+  behind such a head or the store moved while a manifest was awaited: it finishes an install followed again, or ends
+  state sync if the node reports synced state (`A_copy_is_not_taken_once_the_store_it_would_replace_moved_on`,
+  `A_copy_below_a_store_followed_again_is_not_taken`,
+  `A_store_moved_while_the_manifest_was_awaited_ends_state_sync_with_state_reported`). As the last step of the
+  publication, after the stores were swapped and the archive scanned, just before the batch and under the execution
+  lock, the install is checked once more (state-sync mode, no recorded head on the followed chain past the copy's
+  block, the recorded head still the one the copy was asked for at, and a replaced install that was the open store not
+  followed again): a refusal there rolls the swap back and keeps the old store. A copy that failed, or that its peer
+  stopped serving part-way (an empty chunk, three times, as when the peer replaced its copy or cannot read the file),
+  is not fetched from that peer again for up to 5 minutes unless the peer names another copy, while the node tries its
+  other trusted peers; it remembers the last 64 such failures, so many others can end that wait early. However a
+  file's transfer ends, its outstanding requests are cancelled and awaited before the node moves on
   (`ArkivStateSyncTests.A_transfer_given_up_asks_its_peer_for_nothing_more`).
 - In these runs, made with an earlier build, Nethermind's sync took about a minute after the install to start executing
   blocks: a cold search for synced state checks 128 candidate headers down from each of its head and its best header,
   which reached the synced block only after its forward header sync had run. The plugin now reports the installed
   block as synced state itself, however far the headers moved on during the download, while that store is the open one
-  at that block (no block executed on it since) and the local account trie written for it is held, so the node leaves
+  at that block (no block executed on it since) and the local account trie whose root was written for that block last
+  (the install's, or that of an import of the same block accepted after it) is held, so the node leaves
   state sync once the store is installed, and a restart on that store fetches nothing again while its block stays on
   the followed chain (`ArkivStateSyncTests.An_installed_store_is_full_state_however_far_past_it_the_headers_are`,
   `A_start_far_past_an_installed_store_fetches_no_copy_again`,
   `An_installed_store_is_not_reported_once_a_block_is_adopted_on_it`,
-  `The_installed_trie_is_looked_up_by_the_root_written_for_the_install`); another store at that location is left to
+  `The_installed_trie_is_looked_up_by_the_root_written_for_the_install`,
+  `The_finder_follows_an_acceptance_of_the_installed_block_after_the_install`,
+  `An_acceptance_as_the_installed_store_is_checked_is_followed`); another store at that location is left to
   Nethermind's own search (`A_start_on_another_store_than_the_installed_copy_does_not_report_its_block`). How soon
   blocks are executed after an install with this build was not measured.
 - A copy is fetched and installed only in state-sync mode; one in flight when the node leaves that mode is abandoned

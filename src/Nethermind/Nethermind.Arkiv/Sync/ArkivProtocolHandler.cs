@@ -156,7 +156,6 @@ public sealed class ArkivProtocolHandler(
             waiting.Value.TrySetCanceled();
         }
         _pending.Clear();
-        ClearProtocolEvents();
     }
 }
 

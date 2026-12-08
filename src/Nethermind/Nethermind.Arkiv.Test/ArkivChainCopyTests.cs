@@ -616,7 +616,7 @@ public sealed class ArkivChainCopyTests
     }
 
     [Test]
-    public void Of_two_older_copies_at_one_height_the_one_on_the_new_copys_branch_is_kept()
+    public void Of_two_older_copies_at_one_height_the_one_on_the_new_copy_branch_is_kept()
     {
         using ArkivChain chain = OpenNode(new MemDb());
         for (int n = 1; n <= 149; n++) chain.Execute(B(n), commit: true);
