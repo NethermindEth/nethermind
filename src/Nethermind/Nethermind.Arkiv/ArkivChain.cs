@@ -2156,9 +2156,10 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// At a start, removes the store copies a stopped process left unfinished beside the checkpoints and, with
-    /// <see cref="IArkivConfig.ServeState"/> off, every served copy with its label and unfinished copy. Only the names
-    /// the node gives its copies are touched (the restore's staging and backup are not copies): other entries stay, and
-    /// the served directory goes only once empty. A failure is logged, and the start goes on.
+    /// <see cref="IArkivConfig.ServeState"/> off, every served copy with its label (a new one a stop left before it took
+    /// its place included) and unfinished copy. Only the names the node gives its copies are touched (the restore's
+    /// staging and backup are not copies): other entries stay, and the served directory goes only once empty. A failure
+    /// is logged, and the start goes on.
     /// </summary>
     private void SweepCopies()
     {
@@ -2176,9 +2177,9 @@ public sealed class ArkivChain : IDisposable
             {
                 if (IsCopyGeneration(directory, out _)) Directory.Delete(directory, recursive: true);
             }
-            foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
+            foreach (string file in Directory.GetFiles(ServedRoot))
             {
-                if (IsCopyGeneration(label[..^ServedLabelSuffix.Length], out bool staging) && !staging) File.Delete(label);
+                if (LabelledCopy(file, out _) is not null) File.Delete(file);
             }
             if (!Directory.EnumerateFileSystemEntries(ServedRoot).Any()) Directory.Delete(ServedRoot);
         }
@@ -2782,6 +2783,8 @@ public sealed class ArkivChain : IDisposable
     // Beside each served copy's directory: written once the copy was made from files shown to hold its block, and again
     // whenever it becomes the newest, with the number of that publication (WriteServedLabel).
     private const string ServedLabelSuffix = ".label";
+    // A label is written in full under its name with this suffix added, then renamed over the label it replaces.
+    private const string ServedLabelPartialSuffix = ServedLabelSuffix + PartialSuffix;
     private readonly object _servedLock = new();
     // The copy published last.
     private ArkivStoreCopy? _served;
@@ -2790,7 +2793,8 @@ public sealed class ArkivChain : IDisposable
     private ArkivStoreCopy? _servedBefore;
     private bool _servedLoaded;
     // The number of the last publication: the highest in the labels on disk at the first request, then one more for
-    // each copy published.
+    // each copy labelled. An attempt that fails while it labels its copy has taken its number too: the numbers only
+    // need to grow, and a gap between two of them changes no order.
     private ulong _servedPublication;
     // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy, or
     // the charge before it again when it was refused off the canonical view.
@@ -3028,16 +3032,20 @@ public sealed class ArkivChain : IDisposable
     /// At the first serving request after a start, offers the two copies on disk with a label file (which a copy gets
     /// once it was shown to hold its block) that were published last, as the rotation kept them: by the publication
     /// numbers in their labels, not by height, as a reorg can have made the copy published last the lower one, or one of
-    /// several at a height. Older labelled copies are removed with their labels (a stop after a new copy's label and
-    /// before the rotation leaves three, and the third would take the space the next copy is checked against), but only
-    /// when every label holds its number. A label an earlier build wrote holds none and counts as published before any
-    /// that does, by name among such labels; with one, the copy published last is not known for sure, so none is removed
-    /// here, and the next copy removes the extra one before it starts. A staging directory, or a copy without its label
-    /// file (published by an earlier build, which labelled a copy by the live head, or left by a process that stopped
-    /// before labelling it), is removed, and so is the label of a copy whose directory is gone. A removal that fails is
-    /// reported and leaves the copies offered as they are (<see cref="TryRemoveServedCopy"/>). Only names
-    /// <see cref="IsCopyGeneration"/> recognizes, and the labels of finished copies, are touched: anything else under the
-    /// directory stays, a label beside a staging name included, which the node never writes.
+    /// several at a height. A label is replaced whole (<see cref="WriteServedLabel"/>): a stop while a copy is labelled
+    /// again leaves it the number it had or the new one. Older labelled copies are removed with their labels (a stop
+    /// after a new copy's label and before the rotation leaves three, and the third would take the space the next copy
+    /// is checked against), but only when every label holds its number. A label an earlier build wrote holds none and
+    /// counts as published before any that does; labels without a number, and labels with the same one, are ordered by
+    /// name. With a label holding none, the copy published last is not known for sure, so none is removed here: the next
+    /// copy attempt removes the extra ones as it starts, before its checks, whether or not it then makes a copy. A
+    /// staging directory, or a copy without its label file (published by an earlier build, which labelled a copy by the
+    /// live head, or left by a process that stopped before labelling it), is removed, and so are the label of a copy
+    /// whose directory is gone and a new label a stop left before it took its place
+    /// (<see cref="RemoveLeftoverServedLabels"/>). A removal that fails is reported and leaves the copies offered as they
+    /// are (<see cref="TryRemoveServedCopy"/>). Only names <see cref="IsCopyGeneration"/> recognizes, and the labels of
+    /// finished copies, new ones not yet in place included, are touched: anything else under the directory stays, a
+    /// label beside a staging name included, which the node never writes.
     /// </summary>
     private void LoadServedCopies()
     {
@@ -3049,11 +3057,7 @@ public sealed class ArkivChain : IDisposable
             if (!staging && File.Exists(directory + ServedLabelSuffix)) copies.Add((ServedPublication(directory), directory));
             else TryRemoveServedCopy(directory, staging);
         }
-        foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
-        {
-            string directory = label[..^ServedLabelSuffix.Length];
-            if (IsCopyGeneration(directory, out bool staging) && !staging && !Directory.Exists(directory)) TryRemoveServedCopy(directory, staging: false);
-        }
+        RemoveLeftoverServedLabels();
         copies.Sort((a, b) => a.Publication != b.Publication
             ? Nullable.Compare(a.Publication, b.Publication)
             : StringComparer.Ordinal.Compare(a.Directory, b.Directory));
@@ -3069,14 +3073,22 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Labels the copy in <paramref name="directory"/>, of block <paramref name="hash"/>, as publication
-    /// <paramref name="publication"/>: the label holds the block hash and that number, each on its own line.
+    /// <paramref name="publication"/>: the label holds the block hash and that number, each on its own line. The label
+    /// is written in full under another name first, then renamed over the one it replaces, so that a stop or a failure
+    /// at any point leaves the copy its old label or the new one, whole: the old one, the only record of when the copy
+    /// was published before, is never written into. What a stop leaves under the other name is removed
+    /// (<see cref="RemoveLeftoverServedLabels"/>).
     /// </summary>
-    private static void WriteServedLabel(string directory, Hash256 hash, ulong publication) =>
-        File.WriteAllText(directory + ServedLabelSuffix, $"{hash}\n{publication}\n");
+    private static void WriteServedLabel(string directory, Hash256 hash, ulong publication)
+    {
+        string written = directory + ServedLabelPartialSuffix;
+        File.WriteAllText(written, $"{hash}\n{publication}\n");
+        File.Move(written, directory + ServedLabelSuffix, overwrite: true);
+    }
 
     /// <summary>
     /// The publication number the label of the copy in <paramref name="directory"/> holds; null when it holds none (an
-    /// earlier build wrote it), only part of one (a stop while it was written) or cannot be read.
+    /// earlier build wrote it), only part of one, or cannot be read.
     /// </summary>
     private static ulong? ServedPublication(string directory)
     {
@@ -3130,10 +3142,50 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
+    /// Removes the labels a stop or a failed removal left beside the served copies: the label of a copy whose directory
+    /// is gone, and a new label a stop left before it took the place of the one it replaces, which the copy keeps
+    /// (<see cref="WriteServedLabel"/>). A failure is reported, not thrown (<see cref="TryRemoveServedFile"/>).
+    /// </summary>
+    private void RemoveLeftoverServedLabels()
+    {
+        foreach (string file in Directory.GetFiles(ServedRoot))
+        {
+            if (LabelledCopy(file, out bool pending) is { } copy && (pending || !Directory.Exists(copy))) TryRemoveServedFile(file);
+        }
+    }
+
+    /// <summary>
+    /// The served copy <paramref name="file"/> is the label of or, when <paramref name="pending"/> is set, the new label
+    /// of before it takes its place; null for any other file, a label beside a staging name included.
+    /// </summary>
+    private static string? LabelledCopy(string file, out bool pending)
+    {
+        pending = file.EndsWith(ServedLabelPartialSuffix, StringComparison.Ordinal);
+        string copy = pending ? file[..^ServedLabelPartialSuffix.Length]
+            : file.EndsWith(ServedLabelSuffix, StringComparison.Ordinal) ? file[..^ServedLabelSuffix.Length]
+            : string.Empty;
+        return IsCopyGeneration(copy, out bool staging) && !staging ? copy : null;
+    }
+
+    /// <summary>Removes <paramref name="file"/>, a label beside the served copies; a failure is reported, not thrown.</summary>
+    private void TryRemoveServedFile(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove {file} beside the served store copies: {e.Message}");
+        }
+    }
+
+    /// <summary>
     /// Whether <paramref name="path"/> names a store copy, served or checkpoint, or its staging directory when
     /// <paramref name="staging"/> is set: exactly 12 decimal digits of height, <c>-0x</c>, the 64 lowercase hex digits
-    /// of the block hash, and <c>.partial</c> for the staging directory. With the labels of finished served copies,
-    /// these are the only entries under the copies' directories this node creates or removes.
+    /// of the block hash, and <c>.partial</c> for the staging directory. With the labels of finished served copies, and a
+    /// new label beside one before it takes its place, these are the only entries under the copies' directories this
+    /// node creates or removes.
     /// </summary>
     /// <remarks>
     /// A copy is named <c>{number:D12}-{hash}</c>, and 12 digits is that format's minimum width, not its maximum: a copy
