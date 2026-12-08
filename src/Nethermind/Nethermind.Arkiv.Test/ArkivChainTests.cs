@@ -781,6 +781,8 @@ public class ArkivChainTests
         {
             Assert.That(refused!.Message, Does.Contain($"the store directory {store} holds other entries but no store"));
             Assert.That(refused.Message.Contains("reset the arkiv database's head to genesis"), Is.EqualTo(progress));
+            Assert.That(refused.Message.Contains("or use an empty directory"), Is.EqualTo(!progress), "an empty directory only for a database without progress");
+            Assert.That(refused.Message, Does.Contain("may already have been cleaned up by the start's recovery"), "the no-change statement qualified");
             Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Is.EqualTo(new[] { "lost+found" }), "no store was created");
             Assert.That(Rows(), Is.EqualTo(before), "the head and the entity history are kept");
             Assert.That(before.Length > 0, Is.EqualTo(progress), "rows to keep only with recorded progress");
@@ -802,6 +804,7 @@ public class ArkivChainTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(refused!.Message, Does.Contain("is past genesis").And.Contain("the arkiv database holds nothing"));
+            Assert.That(refused.Message, Does.Contain("opened only to read its head and closed again").And.Contain("may already have been cleaned up by the start's recovery"));
             Assert.That(emptied.GetAllKeys(), Is.Empty, "nothing was written to it");
             Assert.That(kept.Head, Is.EqualTo((3UL, B(3).Hash!)), "the store opens again beside its own database");
         }
@@ -852,6 +855,59 @@ public class ArkivChainTests
             Assert.That(refusedThroughLink!.Message, Does.Contain("is a mount point"), "through a link to its parent");
             Assert.That(after, Is.EqualTo(before), "nothing was recorded");
             Assert.That(inside.Head, Is.EqualTo((1UL, B(1).Hash!)), "a store inside a mounted volume opens");
+        }
+    }
+
+    /// <summary>
+    /// A link along the store directory's path whose target goes through another link and then up from it is followed
+    /// as the filesystem follows it, the other link first and the parent of where it leads after: the mount table is
+    /// read for the directory the store is in, not for the one the target names when its parent is taken first.
+    /// </summary>
+    [Test]
+    public void A_link_target_that_goes_up_from_another_link_is_followed_in_the_order_the_filesystem_follows_it()
+    {
+        using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
+        // jump leads to physical/deep, and parent to jump/../alt: to physical/alt, where the store now is.
+        string physical = Path.Combine(_directory, "physical");
+        Directory.CreateDirectory(Path.Combine(physical, "deep"));
+        Directory.CreateDirectory(Path.Combine(physical, "alt"));
+        string actual = Path.Combine(physical, "alt", "store");
+        Directory.Move(Path.Combine(_directory, "store"), actual);
+        Directory.CreateSymbolicLink(Path.Combine(_directory, "jump"), Path.Combine(physical, "deep"));
+        Directory.CreateSymbolicLink(Path.Combine(_directory, "parent"), "jump/../alt");
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.StoreDirectory = Path.Combine(_directory, "parent", "store");
+        InitConfig init = new() { BaseDbPath = _directory };
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        static string MountedAt(string directory) => $"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 22 8:17 / {directory} rw,noatime shared:12 - ext4 /dev/sdb1 rw\n";
+
+        Exception? refused = null;
+        try
+        {
+            using ArkivChain mounted = RabdiFixture.OpenChainWithMountTable(config, init, _db, tree, () => MountedAt(actual));
+        }
+        catch (InvalidDataException e)
+        {
+            refused = e;
+        }
+        Exception? refusedElsewhere = null;
+        (ulong, Hash256)? head = null;
+        try
+        {
+            using ArkivChain ordinary = RabdiFixture.OpenChainWithMountTable(config, init, _db, tree, () => MountedAt(Path.Combine(_directory, "alt", "store")));
+            head = ordinary.Head;
+        }
+        catch (InvalidDataException e)
+        {
+            refusedElsewhere = e;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(File.Exists(Path.Combine(config.StoreDirectory, "mdbx.dat")) && File.Exists(Path.Combine(actual, "mdbx.dat")), Is.True, "the path reaches the store");
+            Assert.That(refused?.Message ?? "no refusal", Does.Contain("is a mount point"), "a volume mounted where the store is");
+            Assert.That(refusedElsewhere, Is.Null, "a volume mounted at the directory the target names with its parent taken first");
+            Assert.That(head, Is.EqualTo((1UL, B(1).Hash!)), "the store opens");
         }
     }
 

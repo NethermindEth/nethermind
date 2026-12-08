@@ -359,15 +359,23 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// <paramref name="path"/>, absolute, with each symbolic link along it replaced by its target, as a mount table names
-    /// directories; after <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
+    /// directories. The names are taken in the order the filesystem takes them, those of each link's target included: a
+    /// link is followed before a <c>..</c> after it, which then goes up from the directory the link reached. After
+    /// <see cref="MaxLinksResolved"/> links (a loop), the rest is taken as it is.
     /// </summary>
     private static string WithLinksResolved(string path)
     {
         string resolved = Path.GetPathRoot(path)!;
-        List<string> names = [.. path[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)];
+        List<string> names = [.. PathNames(path[resolved.Length..])];
         int links = 0;
         for (int i = 0; i < names.Count; i++)
         {
+            if (names[i] == ".") continue;
+            if (names[i] == "..")
+            {
+                resolved = Path.GetDirectoryName(resolved) ?? resolved;
+                continue;
+            }
             string next = Path.Combine(resolved, names[i]);
             string? target = links < MaxLinksResolved ? new DirectoryInfo(next).LinkTarget : null;
             if (target is null)
@@ -375,15 +383,18 @@ public sealed class ArkivChain : IDisposable
                 resolved = next;
                 continue;
             }
-            // On from the link's target, with the names after the link.
+            // On from the link's target, from its root if it has one, else from the directory holding the link, and then
+            // with the names after the link.
             links++;
-            string full = Path.GetFullPath(target, resolved);
-            resolved = Path.GetPathRoot(full)!;
-            names = [.. full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries), .. names.Skip(i + 1)];
+            string? root = Path.GetPathRoot(target);
+            if (!string.IsNullOrEmpty(root)) resolved = root;
+            names = [.. PathNames(target[(root?.Length ?? 0)..]), .. names.Skip(i + 1)];
             i = -1;
         }
         return resolved;
     }
+
+    private static string[] PathNames(string path) => path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
 
     private const int MaxLinksResolved = 40;
 
@@ -459,8 +470,13 @@ public sealed class ArkivChain : IDisposable
         throw new InvalidDataException(
             $"Arkiv: the store at {_storeDirectory} is past genesis (its head is block {tag}), but the arkiv database holds nothing: it was created " +
             "anew or emptied while the store was kept, and no import could bring the store to the chain from there. Restore the arkiv database " +
-            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. Nothing was changed");
+            $"kept with this store, or remove the store directory {_storeDirectory} so that the store is made again from genesis. The store was " +
+            $"opened only to read its head and closed again, and nothing was written; {RecoveredBeforeRefusal}");
     }
+
+    // Each refusal of the store directory's contents comes after the start recovered any earlier restore.
+    private const string RecoveredBeforeRefusal =
+        "a restore's directories beside the store may already have been cleaned up by the start's recovery before this check";
 
     /// <summary>
     /// Lets a store be opened, or a new one be created, only where that loses nothing: a directory holding the store's
@@ -477,10 +493,14 @@ public sealed class ArkivChain : IDisposable
         if (Directory.Exists(_storeDirectory) && Directory.EnumerateFileSystemEntries(_storeDirectory).Any())
         {
             string reset = recordedBeyondGenesis ? ", which would also reset the arkiv database's head to genesis and remove its entity history" : string.Empty;
+            // An empty directory is refused too while the arkiv database records progress (below).
+            string empty = recordedBeyondGenesis
+                ? " (an empty directory would be refused too, as the arkiv database records progress)"
+                : ", or use an empty directory";
             throw new InvalidDataException(
                 $"Arkiv: the store directory {_storeDirectory} holds other entries but no store (no {StoreDataFile}); refusing to create a new store " +
-                $"among them{reset}. Restore the store's files there, set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds them, " +
-                "or use an empty directory. No store was opened or created");
+                $"among them{reset}. Restore the store's files there, or set Arkiv.{nameof(IArkivConfig.StoreDirectory)} to the directory that holds " +
+                $"them{empty}. No store was opened or created and the entries were left as they are; {RecoveredBeforeRefusal}");
         }
 
         string? backup = RestoreBackupPathIfSafe(_storeDirectory);
@@ -3631,26 +3651,50 @@ public sealed class ArkivChain : IDisposable
         // The scan above reads the whole database, so a forkchoice change can land during it: checked after it.
         if (followed is not null) EnsureCanonical(followed);
         ensureWanted?.Invoke();
-        using (IWriteBatch batch = _db.StartWriteBatch())
+        // The block's mapping is written, made durable and cached as one step, under the lock that every other writer of
+        // the map and every lookup filling the cache from the database take (WriteRoot, TrieRootOf): the cache then ends
+        // with the value the database ends with. The lock is taken after the checks above and inside the execution lock;
+        // no holder of it takes the execution lock.
+        // That value is the one written last, not always the install's. An acceptance of the block, by an import that
+        // ran on the store this swap replaces, writes its own mapping over the install's when it comes after this step,
+        // and PublishedInstall then reads no install; one that came before is written over here. The two roots hold the
+        // same balances and nonces, read from the same GolemDB state at the block; the imported one also holds the
+        // storage the block's system calls wrote, which the install's trie, built from the accounts alone, does not.
+        lock (_stagedLock)
         {
             try
             {
-                writes.WriteTo(batch);
-                if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-                // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy replaces any
-                // earlier install that waits to be finished.
-                batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
-                if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
-                batch.Set(RestoreKey, [RestoreJournalPublished]);
+                using (IWriteBatch batch = _db.StartWriteBatch())
+                {
+                    try
+                    {
+                        writes.WriteTo(batch);
+                        if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                        // A peer install records its block (PublishedInstall, InstalledPeerStore); a restored copy
+                        // replaces any earlier install that waits to be finished.
+                        batch.Set(InstallKey, trieRoot is null ? null : InstallValue(number, hash, trieRoot));
+                        if (trieRoot is not null) batch.Set(InstalledStoreKey, InstalledStoreValue(number, hash));
+                        batch.Set(RestoreKey, [RestoreJournalPublished]);
+                    }
+                    catch
+                    {
+                        batch.Clear();
+                        throw;
+                    }
+                }
+                _db.SyncWal();
             }
-            catch
+            catch when (trieRoot is not null)
             {
-                batch.Clear();
+                // The batch can be written though the step failed (the sync after it threw, or a database whose batch
+                // writes each change at once failed part way), and a journal written as published keeps the new store
+                // when the swap's failure is recovered. The block's older mapping is dropped from the cache, so the
+                // next lookup reads what the database holds, whichever store was kept.
+                _roots.Delete(hash);
                 throw;
             }
+            if (trieRoot is not null) _roots.Set(hash, trieRoot);
         }
-        _db.SyncWal();
-        if (trieRoot is not null) _roots.Set(hash, trieRoot);
         _publishedRestorePending = true;
         ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
