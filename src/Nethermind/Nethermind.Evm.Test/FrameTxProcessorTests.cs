@@ -5825,18 +5825,30 @@ public partial class FrameTxProcessorTests
     /// <summary>A frame entering an EIP-7702-delegated target runs the delegate's code without a CALL, so prestateTracer
     /// has to resolve the designation up front, as it does for a legacy transaction's <c>to</c>.</summary>
     [Test]
-    public void Execute_FrameTargetingDelegatedAccountTracedWithPrestateTracer_RecordsTheDelegate([Values] bool diffMode)
+    public void Execute_FrameTargetingDelegatedAccountTracedWithPrestateTracer_RecordsTheDelegate([Values] bool diffMode, [Values] bool delegatedSender)
     {
         _spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true };
         _specProvider = new TestSpecProvider(_spec);
         _transactionProcessor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
 
-        byte[] delegateCode = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Recipient, delegateCode);
-        DeployContract(Observer, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
-
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        byte[] delegateCode;
+        Transaction tx;
+        if (delegatedSender)
+        {
+            // A target-less frame enters the sender, here an EOA delegating its approval code.
+            delegateCode = ApproveCode(FrameFlags.ApproveExecutionAndPayment);
+            DeploySmartSender([.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+            DeployContract(Recipient, delegateCode);
+            tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        }
+        else
+        {
+            delegateCode = Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+            DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+            DeployContract(Recipient, delegateCode);
+            DeployContract(Observer, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+            tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        }
 
         using JsonDocument document = TraceThroughReceiptsTracer(tx, PrestateOptions(diffMode), baseFeePerGas: 0, out TxReceipt receipt);
         JsonElement root = document.RootElement;
@@ -5847,7 +5859,8 @@ public partial class FrameTxProcessorTests
             if (diffMode)
             {
                 // The delegate's code ran in the delegator's storage; diffMode leaves the untouched delegate out.
-                Assert.That(PrestateSlot(root.GetProperty("post"), Observer, 0), Is.EqualTo(StorageWord(42)));
+                if (!delegatedSender)
+                    Assert.That(PrestateSlot(root.GetProperty("post"), Observer, 0), Is.EqualTo(StorageWord(42)));
                 Assert.That(root.GetProperty("pre").TryGetProperty(Recipient.ToString(), out _), Is.False);
             }
             else
