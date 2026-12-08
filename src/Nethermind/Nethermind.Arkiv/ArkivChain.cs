@@ -302,12 +302,15 @@ public sealed class ArkivChain : IDisposable
     /// The end of a start, and the whole of a reopen after a failed swap (<see cref="ReopenAfterRestoreFailure"/>,
     /// <see cref="ReopenAfterFailedRollback"/>): recovers a restore from its journal (<see cref="RecoverRestore"/>), checks
     /// what the store directory then holds (<see cref="EnsureStoreCanBeOpened"/>), and opens the store as a start does
-    /// (<see cref="OpenNative"/>). The journal's recovery comes first and completes: it can move a restore's directories
-    /// (a pending swap's backup is put back in the store's place) or remove them, and clear the journal in the arkiv
-    /// database. The check then refuses a missing or emptied store directory while the arkiv database records progress,
-    /// before a store is created or opened and before anything else is written, so a reopen does not make a genesis
-    /// store over the node's progress, as a start does not. The checks of the configured location that come before it
-    /// in a start (<see cref="RefuseFormerStores"/>, <see cref="RefuseUnswappableStoreDirectory"/>) are not repeated.
+    /// (<see cref="OpenNative"/>). The journal's recovery comes in two phases. A pending restore is undone before the
+    /// check: its backup is put back in the store's place, its staging removed and its journal cleared in the arkiv
+    /// database. A published restore keeps its journal and its backup through the check: the store is opened as
+    /// published, and only once the open finds its native head at the recorded head
+    /// (<see cref="CompletePublishedRestore"/>) is the backup removed and the journal cleared. The check refuses a
+    /// missing or emptied store directory while the arkiv database records progress, before a store is created or
+    /// opened and before anything else is written, so a reopen does not make a genesis store over the node's progress,
+    /// as a start does not. The checks of the configured location that come before it in a start
+    /// (<see cref="RefuseFormerStores"/>, <see cref="RefuseUnswappableStoreDirectory"/>) are not repeated.
     /// </summary>
     private void RecoverAndOpen()
     {
@@ -590,6 +593,8 @@ public sealed class ArkivChain : IDisposable
             {
                 throw new InvalidDataException("Arkiv: published restore still has a staging directory");
             }
+            // The journal and the backup stay through the directory check, until the store opens at the recorded head
+            // (CompletePublishedRestore).
             _publishedRestorePending = true;
             return;
         }
