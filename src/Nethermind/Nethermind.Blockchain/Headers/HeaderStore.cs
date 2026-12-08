@@ -13,13 +13,16 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Headers;
 
-public class HeaderStore : IHeaderStore, IClearableCache
+public class HeaderStore : IHeaderStore, IClearableCache, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(HeaderStore);
+
     // SyncProgressResolver MaxLookupBack is 256, add 16 wiggle room
     public const int CacheSize = 256 + 16;
 
