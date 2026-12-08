@@ -613,7 +613,7 @@ public class BlockImporterTests
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
         importer.ComputeHead();
-        ColumnGossipRouter router = new(chain.Spec, chain.ClockAtSlot(childSlot), LimboLogs.Instance, forkChoice: snapshots, pubkeys: chain.Pubkeys, proposerLookahead: lookaheads);
+        ColumnGossipRouter router = BeaconTestServices.CreateColumnGossipRouter(chain.Spec, chain.ClockAtSlot(childSlot), LimboLogs.Instance, forkChoice: snapshots, pubkeys: chain.Pubkeys, proposerLookahead: lookaheads);
         router.Start(_ => Substitute.For<ITopic>(), [0, 0, 0, 0], [column]);
         // The fixture's lookahead is all zeros, so validator 0 is the expected proposer of the child's slot.
         DataColumnSidecar sidecar = DataColumnSidecarTestFixture.BuildValidSidecar(column, childSlot, proposerIndex: expectedProposer ? 0UL : 1UL);
@@ -1647,7 +1647,7 @@ public class BlockImporterTests
         child.Signed.Message!.ParentRoot = brokenRoot;
         child.Bid.ParentBlockRoot = brokenRoot;
         broken.Envelope.Message!.BeaconBlockRoot = brokenRoot;
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, failedBlocks: failed);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, LimboLogs.Instance, failedBlocks: failed);
 
         BlockImportResult result = importer.Import(broken.Forked, brokenRoot, verifySignatures);
         BlockImportResult childResult = importer.Import(child.Forked, child.Forked.ComputeMessageRoot(), verifySignatures);
@@ -1981,7 +1981,7 @@ public class BlockImporterTests
         store.PutBlock(chain.AnchorRoot, chain.Anchor.AnchorBlock);
         SlotClock clock = chain.Anchor.ClockAtSlot(0);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, BeaconTestServices.CreateDataColumnSidecarPool(), importClock: clock, store: store);
-        GossipRouter router = new(chain.Spec, clock, LimboLogs.Instance, store);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(chain.Spec, clock, LimboLogs.Instance, store);
         Attestation vote = new()
         {
             Data = new AttestationData

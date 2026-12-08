@@ -3,10 +3,12 @@
 
 using System.IO;
 using Google.Protobuf;
+using Nethermind.BeaconChain;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
@@ -158,18 +160,23 @@ public class DataColumnSidecarNetworkingTests
         };
         SlotClock clock = new(spec, timestamper);
         GossipValidationTests.SeededBlocks seeded = GossipValidationTests.SeedBlocks(testCase.CasePath, meta, spec);
+        BeaconChainConfig config = new();
+        using ColumnStoreWriter storeWriter = new(LimboLogs.Instance);
+        DataColumnSidecarPool pool = new(new StoredDataColumnSidecars(seeded.Store, clock, status, LimboLogs.Instance, storeWriter, config), config);
         ColumnGossipRouter router;
         if (anchor is null)
         {
-            router = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status, failedBlocks: seeded.FailedBlocks);
+            router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
+                forkChoice: NoForkChoiceView.Instance, proposerSignatures: UncheckedProposerSignatures.Instance,
+                expectedProposers: NoExpectedProposerRule.Instance, failedBlocks: seeded.FailedBlocks);
         }
         else
         {
             (ForkChoiceSnapshot snapshot, ProposerLookaheadSnapshot lookahead) = SeedForkChoice(testCase.CasePath, meta, seeded, anchor);
-            router = new(spec, clock, LimboLogs.Instance, store: seeded.Store, status: status,
-                forkChoice: new ForkChoiceSnapshotHolder { Current = snapshot },
-                pubkeys: FuluDriverSupport.BuildPubkeyCache(anchor.Validators!),
-                proposerLookahead: new ProposerLookaheadHolder { Current = lookahead },
+            router = new(spec, clock, LimboLogs.Instance, pool, store: seeded.Store, status: status,
+                forkChoice: new SnapshotForkChoiceView(new ForkChoiceSnapshotHolder { Current = snapshot }),
+                proposerSignatures: new PubkeyProposerSignatureCheck(spec, FuluDriverSupport.BuildPubkeyCache(anchor.Validators!)),
+                expectedProposers: new LookaheadExpectedProposerRule(new ProposerLookaheadHolder { Current = lookahead }),
                 failedBlocks: seeded.FailedBlocks);
         }
 

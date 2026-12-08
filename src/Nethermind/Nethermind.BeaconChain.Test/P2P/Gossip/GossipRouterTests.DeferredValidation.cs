@@ -673,7 +673,7 @@ public partial class GossipRouterTests
     public void Early_blocks_are_bounded_and_can_be_retried_after_the_queue_drains([Values] bool byBytes)
     {
         ManualTimestamper time = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, time), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), LimboLogs.Instance);
         int raised = 0;
         router.BeaconBlockReceived += (_, _) => raised++;
         byte[] transaction = new byte[byBytes ? 9 * 1024 * 1024 : 0];
@@ -708,7 +708,7 @@ public partial class GossipRouterTests
     public void Early_next_slot_block_is_ignored_at_once_and_imported_once_its_slot_starts()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
         List<GossipVerdict> raised = [];
         router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
         GossipVerdict verdict = new(static _ => true, null);
@@ -728,7 +728,7 @@ public partial class GossipRouterTests
     public void Message_refused_for_local_load_is_checked_again_when_a_copy_arrives([Values] bool heldForItsSlot)
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 10));
-        GossipRouter router = new(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, timestamper), LimboLogs.Instance);
         int raised = 0;
         router.BeaconBlockReceived += (_, verdict) =>
         {
@@ -1017,19 +1017,19 @@ public partial class GossipRouterTests
             PubsubRouter pubsub = new(new PeerStore(), settings);
             ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot + 6));
             SlotClock clock = new(Spec, timestamper);
-            GossipRouter router = new(Spec, clock, LimboLogs.Instance);
+            GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, clock, LimboLogs.Instance, BeaconTestServices.CreateStoreHoldingBlocks(Spec, CurrentSlot, Hash256.Zero));
             List<GossipVerdict> raised = [];
             router.BeaconBlockReceived += (_, verdict) => raised.Add(verdict);
             router.AggregateAndProofReceived += (_, verdict) => raised.Add(verdict);
-            GossipMessageValidator validator = new(router, new ColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock);
+            GossipMessageValidator validator = new(router, BeaconTestServices.CreateColumnGossipRouter(Spec, clock, LimboLogs.Instance), Spec, clock);
             if (gloasColumns)
             {
-                // No store holds a block, so every Gloas sidecar for the current slot is parked.
+                // The store holds no block, so every Gloas sidecar for the current slot is parked.
                 SlotClock gloasClock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(GloasColumnSlot).AddSeconds(6)));
-                ColumnGossipRouter columns = new(Sepolia, gloasClock, LimboLogs.Instance);
+                ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Sepolia, gloasClock, LimboLogs.Instance);
                 columns.Start(_ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(GloasColumnSlot)),
                     [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static subnet => (ulong)subnet)]);
-                validator = new(new GossipRouter(Sepolia, gloasClock, LimboLogs.Instance), columns, Sepolia, gloasClock);
+                validator = new(BeaconTestServices.CreateGossipRouter(Sepolia, gloasClock, LimboLogs.Instance), columns, Sepolia, gloasClock);
             }
             else if (payloadAttestations)
             {
@@ -1037,9 +1037,9 @@ public partial class GossipRouterTests
                 SlotClock ptcClock = new(Sepolia, new ManualTimestamper(SepoliaSlotStart(PtcSlot).AddSeconds(9)));
                 BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), Sepolia);
                 store.PutForkedBlock(PtcBlockRoot, new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(PtcSlot)));
-                GossipRouter ptcRouter = new(Sepolia, ptcClock, LimboLogs.Instance, store);
+                GossipRouter ptcRouter = BeaconTestServices.CreateGossipRouter(Sepolia, ptcClock, LimboLogs.Instance, store);
                 ptcRouter.PayloadAttestationMessageReceived += (_, verdict) => raised.Add(verdict);
-                validator = new(ptcRouter, new ColumnGossipRouter(Sepolia, ptcClock, LimboLogs.Instance), Sepolia, ptcClock);
+                validator = new(ptcRouter, BeaconTestServices.CreateColumnGossipRouter(Sepolia, ptcClock, LimboLogs.Instance), Sepolia, ptcClock);
             }
 
             DeferredGossipValidation validation = new(pubsub, validator,

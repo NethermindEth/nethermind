@@ -23,7 +23,7 @@ public class ColumnGossipRouterCompressedSizeTests
     public void Compressed_payload_over_max_compressed_len_is_rejected_before_decompression(int compressedLength, bool gloasTopic, int oversized)
     {
         BeaconChainSpec spec = BeaconChainSpec.Mainnet;
-        ColumnGossipRouter router = new(spec, new SlotClock(spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime))), LimboLogs.Instance);
+        ColumnGossipRouter router = BeaconTestServices.CreateColumnGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(spec.GenesisTime))), LimboLogs.Instance);
         router.Start(static _ => Substitute.For<ITopic>(), ForkDigest.Compute(spec, 0), [SubnetId]);
 
         // Zeros declare an empty payload, so below the bound the message fails as snappy or SSZ, never as oversized.

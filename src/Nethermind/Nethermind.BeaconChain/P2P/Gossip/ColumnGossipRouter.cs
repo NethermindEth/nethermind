@@ -4,7 +4,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
-using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
@@ -21,7 +20,6 @@ using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
 using Snappier;
-using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
 namespace Nethermind.BeaconChain.P2P.Gossip;
 
@@ -99,8 +97,8 @@ public enum ColumnGossipDropReason
 /// future and finalized slots. A sidecar whose header is a block this node imported (read from
 /// <paramref name="store"/>) has the signature and proposer that import verified, so it is checked against the
 /// finalized checkpoint, its inclusion proof and its KZG proofs, and is <see cref="MessageValidity.Accepted"/> when
-/// all pass. Any other header is checked against the expected proposer in <paramref name="proposerLookahead"/>, then
-/// the parent checks fork choice can answer and its proposer signature against <paramref name="pubkeys"/>, all before
+/// all pass. Any other header is checked against <paramref name="expectedProposers"/>, then
+/// the parent checks fork choice can answer and its proposer signature against <paramref name="proposerSignatures"/>, all before
 /// any KZG work; one whose branch or slot the lookahead does not cover is dropped as the spec's IGNORE without KZG
 /// work and, when its signature verified, queued until the next snapshot or lookahead is published. A sidecar that passes every check
 /// is <see cref="MessageValidity.Accepted"/>. A slot not above a held parent's is rejected first, from the store. KZG work per (block root, index, delivering peer)
@@ -113,26 +111,25 @@ public enum ColumnGossipDropReason
 /// parked as a pending candidate.
 /// </para>
 /// </remarks>
-/// <param name="store">Where a Gloas sidecar's block is read from; <c>null</c> holds no block, so every Gloas sidecar is parked.</param>
-/// <param name="status">Where the finalized checkpoint is read from; <c>null</c> applies no finalized-slot rule.</param>
-/// <param name="forkChoice">Where a Fulu sidecar's parent and finalized ancestry are read from; <c>null</c> applies neither rule.</param>
-/// <param name="pubkeys">Where a Fulu header's proposer public key is read from; <c>null</c> applies no signature rule.</param>
-/// <param name="proposerLookahead">
-/// Where a Fulu header's expected proposer is read from; <c>null</c> applies no expected-proposer rule, so no sidecar of
-/// a header this node has not imported is forwarded.
+/// <param name="store">Where a Gloas sidecar's block is read from.</param>
+/// <param name="status">Where the finalized checkpoint is read from.</param>
+/// <param name="forkChoice">Where a Fulu sidecar's parent and finalized ancestry are read from.</param>
+/// <param name="proposerSignatures">Checks a Fulu header's proposer signature.</param>
+/// <param name="expectedProposers">
+/// Checks a Fulu header's expected proposer; one that applies no rule leaves no sidecar of a header this node has not imported forwarded.
 /// </param>
-/// <param name="failedBlocks">Where the roots of blocks the importer refused are read from; <c>null</c> applies no failed-validation rule.</param>
+/// <param name="failedBlocks">Where the roots of blocks the importer refused are read from.</param>
 public sealed class ColumnGossipRouter(
     BeaconChainSpec spec,
     SlotClock slotClock,
     ILogManager logManager,
-    DataColumnSidecarPool? pool = null,
-    BeaconChainStore? store = null,
-    IBeaconChainStatusSource? status = null,
-    ForkChoiceSnapshotHolder? forkChoice = null,
-    PubkeyCache? pubkeys = null,
-    ProposerLookaheadHolder? proposerLookahead = null,
-    FailedBlockRoots? failedBlocks = null) : IAsyncDisposable
+    DataColumnSidecarPool pool,
+    BeaconChainStore store,
+    IBeaconChainStatusSource status,
+    IGossipForkChoiceView forkChoice,
+    IProposerSignatureCheck proposerSignatures,
+    IExpectedProposerRule expectedProposers,
+    FailedBlockRoots failedBlocks) : IAsyncDisposable, IBlockHeaderGossipCheck
 {
     private readonly ConditionalWeakTable<DataColumnSidecar, PeerId> _sources = [];
 
@@ -228,7 +225,7 @@ public sealed class ColumnGossipRouter(
     private readonly PerSlotBudget _parentSlotReads = new(ParentSlotReadsPerSlot);
     private readonly PerSlotBudget _parkedRetries = new(ParkedRetriesPerSlot);
     private int _parkedRetryStart;
-    private readonly StoredBlockSlots? _storedBlockSlots = store is null ? null : new(store, slotClock, logManager.GetClassLogger<ColumnGossipRouter>(), "beacon column gossip parent slots");
+    private readonly StoredBlockSlots _storedBlockSlots = new(store, slotClock, logManager.GetClassLogger<ColumnGossipRouter>(), "beacon column gossip parent slots");
 
     // gloas/p2p-interface.md compute_max_data_column_sidecar_size: the progressive lists carry no SSZ bound of their own.
     private readonly int _maxGloasSidecarSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(spec), (ulong)Eth2MessageId.MaxGossipSize);
@@ -462,7 +459,7 @@ public sealed class ColumnGossipRouter(
             return Drop(futureReason, MessageValidity.Ignored);
         }
 
-        if (status is not null && slot <= BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch))
+        if (slot <= BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch))
         {
             return Drop(ColumnGossipDropReason.BeforeFinalized, MessageValidity.Ignored);
         }
@@ -474,13 +471,13 @@ public sealed class ColumnGossipRouter(
         }
 
         // [REJECT] the sidecar is from a higher slot than its parent: the store holds only accepted blocks, so a held parent was seen and passed validation.
-        if (_storedBlockSlots?.TryRead(header.ParentRoot!, _parentSlotReads, out ulong parentSlot) == true && slot <= parentSlot)
+        if (_storedBlockSlots.TryRead(header.ParentRoot!, _parentSlotReads, out ulong parentSlot) && slot <= parentSlot)
         {
             return Drop(ColumnGossipDropReason.NotAboveParentSlot, MessageValidity.Rejected);
         }
 
         // [REJECT] the block's parent passes validation: a failed parent is never imported, so this runs before any signature or KZG work.
-        if (failedBlocks?.Contains(header.ParentRoot!) == true)
+        if (failedBlocks.Contains(header.ParentRoot!))
         {
             return Drop(ColumnGossipDropReason.FailedBlockValidation, MessageValidity.Rejected);
         }
@@ -563,7 +560,7 @@ public sealed class ColumnGossipRouter(
     /// leaves its tuple unmarked. The inclusion proof binds the commitments to the header, so an equal copy needs no KZG batch.
     /// </remarks>
     private MessageValidity ForwardIfHeld(DataColumnSidecar sidecar, Hash256 blockRoot, ulong slot, ulong proposerIndex) =>
-        pool is not null && pool.TryGet(blockRoot, sidecar.Index, out DataColumnSidecar? held) && held is not null
+        pool.TryGet(blockRoot, sidecar.Index, out DataColumnSidecar? held) && held is not null
             && MemoryMarshal.AsBytes<SszBlobCell>(held.Column).SequenceEqual(MemoryMarshal.AsBytes<SszBlobCell>(sidecar.Column))
             && MemoryMarshal.AsBytes<SszKzgCommitment>(held.KzgProofs).SequenceEqual(MemoryMarshal.AsBytes<SszKzgCommitment>(sidecar.KzgProofs))
             && _seenSidecars.Set((slot, proposerIndex, sidecar.Index))
@@ -590,17 +587,15 @@ public sealed class ColumnGossipRouter(
             snapshot.Nodes.TryGetValue(parentRoot, out parent);
         }
 
-        if (!signatureVerifiedAtImport && forkChoice is not null && parent is null)
+        if (!signatureVerifiedAtImport && forkChoice.ChecksAncestry && parent is null)
         {
             return Drop(ColumnGossipDropReason.UnknownBlock, MessageValidity.Ignored);
         }
 
-        bool rejectable = parent is not null || forkChoice is null;
+        bool rejectable = parent is not null || !forkChoice.ChecksAncestry;
 
         // [REJECT] the expected proposer: checked first as it needs no BLS work; import verified an imported block's.
-        ExpectedProposer? proposer = signatureVerifiedAtImport ? ExpectedProposer.Expected
-            : proposerLookahead is null ? null
-            : CheckExpectedProposer(snapshot, parent, header);
+        ExpectedProposer proposer = signatureVerifiedAtImport ? ExpectedProposer.Expected : expectedProposers.Check(snapshot?.Nodes, parent, header);
         if (proposer == ExpectedProposer.Unexpected)
         {
             return Drop(ColumnGossipDropReason.UnexpectedProposer, MessageValidity.Rejected);
@@ -692,7 +687,7 @@ public sealed class ColumnGossipRouter(
     }
 
     // ethereum/consensus-specs fulu and gloas/p2p-interface.md: later block REJECTs require a validated parent and available payload.
-    internal bool CanRejectBlockFields(ForkedSignedBeaconBlock block)
+    public bool CanRejectBlockFields(ForkedSignedBeaconBlock block)
     {
         if (CurrentSnapshot() is not { } snapshot || !snapshot.Nodes.TryGetValue(block.ParentRoot, out ForkChoiceSnapshotNode? parent)
             || parent.ExecutionStatus == ExecutionStatus.Invalid)
@@ -704,7 +699,7 @@ public sealed class ColumnGossipRouter(
     }
 
     // ethereum/consensus-specs gloas/p2p-interface.md: finalized ancestry precedes the same-slot payload REJECT.
-    internal bool HasFinalizedAncestor(Hash256 blockRoot) =>
+    public bool HasFinalizedAncestor(Hash256 blockRoot) =>
         CurrentSnapshot() is { } snapshot && snapshot.DescendsFromFinalized.GetValueOrDefault(blockRoot);
 
     /// <summary>
@@ -716,7 +711,7 @@ public sealed class ColumnGossipRouter(
     /// the proposer is the expected one and its signature verifies; a failing REJECT rule; or <see cref="BlockHeaderCheck.Unverifiable"/>
     /// when a source cannot answer yet, which the spec turns into an IGNORE.
     /// </returns>
-    internal BlockHeaderCheck CheckBlockHeader(BeaconBlockHeader header, Hash256 blockRoot, BlsSignature signature, BeaconBlockBody body)
+    public BlockHeaderCheck CheckBlockHeader(BeaconBlockHeader header, Hash256 blockRoot, BlsSignature signature, BeaconBlockBody body)
     {
         // [IGNORE] the parent has been seen, and [REJECT] it passes validation: fork choice holds only valid blocks.
         SnapshotIndex? snapshot = CurrentSnapshot();
@@ -765,88 +760,39 @@ public sealed class ColumnGossipRouter(
             return BlockHeaderCheck.ExcessiveCommitments;
 
         // [REJECT] the block is proposed by the expected proposer_index for its slot on its branch.
-        switch (proposerLookahead is null ? ExpectedProposer.Unverifiable : CheckExpectedProposer(snapshot, parent, header))
+        switch (expectedProposers.Check(snapshot.Nodes, parent, header))
         {
             case ExpectedProposer.Unexpected:
                 return BlockHeaderCheck.UnexpectedProposer;
-            case ExpectedProposer.Unverifiable:
+            case ExpectedProposer.Unverifiable or ExpectedProposer.Unchecked:
                 return BlockHeaderCheck.Unverifiable;
         }
 
         return BlockHeaderCheck.Verified;
     }
 
-    /// <summary>fulu/p2p-interface.md: the header's proposer is the expected one for its slot in the shuffling of its branch.</summary>
-    /// <remarks>
-    /// The published lookahead answers only for a branch whose latest block before the lookahead's first slot is its
-    /// dependent root. Any other branch, or a slot outside the lookahead, cannot be verified immediately, which the spec
-    /// turns into an IGNORE.
-    /// </remarks>
-    private ExpectedProposer CheckExpectedProposer(SnapshotIndex? snapshot, ForkChoiceSnapshotNode? parent, BeaconBlockHeader header)
-    {
-        if (snapshot is null || parent is null || proposerLookahead!.Current is not { } lookahead || !lookahead.TryGetProposer(header.Slot, out ulong expected))
-        {
-            return ExpectedProposer.Unverifiable;
-        }
-
-        Hash256 dependentRoot = parent.Root;
-        while (parent.Slot >= lookahead.StartSlot && parent.ParentRoot is { } parentRoot
-            && snapshot.Nodes.TryGetValue(parentRoot, out parent))
-        {
-            dependentRoot = parent.Root;
-        }
-
-        if (dependentRoot != lookahead.DependentRoot)
-        {
-            return ExpectedProposer.Unverifiable;
-        }
-
-        return expected == header.ProposerIndex ? ExpectedProposer.Expected : ExpectedProposer.Unexpected;
-    }
-
-    /// <summary>fulu/p2p-interface.md: the header's proposer index is in the validator key cache and its signature verifies under <c>DOMAIN_BEACON_PROPOSER</c>.</summary>
-    /// <remarks>
-    /// Only the finalized registry prefix identifies the same proposer on every branch. The domain
-    /// is the fork version scheduled for the header's epoch, which is what <c>get_domain</c> on the head state returns for it.
-    /// </remarks>
+    /// <summary>fulu/p2p-interface.md: the header's proposer signature, verified once per block root and signature.</summary>
     private HeaderSignature CheckHeaderSignature(BeaconBlockHeader header, Hash256 blockRoot, BlsSignature signature)
     {
-        if (pubkeys is null)
-        {
-            return HeaderSignature.Unchecked;
-        }
-
         if (_headerSignatures.TryGet(blockRoot, out HeaderSignatureCheck cached) && cached.Signature == signature)
         {
             return cached.Valid ? HeaderSignature.Valid : HeaderSignature.Invalid;
         }
 
-        bool valid;
-        try
+        HeaderSignature result = proposerSignatures.Verify(header, blockRoot, signature);
+        if (result is not (HeaderSignature.Valid or HeaderSignature.Invalid))
         {
-            if (header.ProposerIndex >= (ulong)pubkeys.FinalizedCount)
-            {
-                return HeaderSignature.UnknownProposer;
-            }
-
-            Hash256 domain = Domains.ComputeDomain(DomainType.BeaconProposer, spec.VersionForEpoch(spec.GetEpoch(header.Slot)), spec.GenesisValidatorsRoot);
-            Interlocked.Increment(ref _headerSignatureVerifications);
-            valid = pubkeys.TryGetValidPublicKey((int)header.ProposerIndex, out G1Affine key)
-                && pubkeys.SignatureVerifier.Verify(key, signature.Bytes, Domains.ComputeSigningRoot(blockRoot, domain).Bytes);
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            // The import worker replaced the key buffer between the count read and the key read.
-            return HeaderSignature.UnknownProposer;
+            return result;
         }
 
+        Interlocked.Increment(ref _headerSignatureVerifications);
         // A header has one valid signature, so a verified one is never displaced by a failed one.
-        if (valid || !cached.Valid)
+        if (result == HeaderSignature.Valid || !cached.Valid)
         {
-            _headerSignatures.Set(blockRoot, new HeaderSignatureCheck(signature, valid));
+            _headerSignatures.Set(blockRoot, new HeaderSignatureCheck(signature, result == HeaderSignature.Valid));
         }
 
-        return valid ? HeaderSignature.Valid : HeaderSignature.Invalid;
+        return result;
     }
 
     /// <summary>Admits <paramref name="blockRoot"/> for KZG work unless (<paramref name="slot"/>, <paramref name="proposerIndex"/>) already has <see cref="SignedHeadersPerProposal"/> other roots.</summary>
@@ -927,8 +873,8 @@ public sealed class ColumnGossipRouter(
     /// </remarks>
     private void RetryParked()
     {
-        ForkChoiceSnapshot? snapshot = forkChoice?.Current;
-        ProposerLookaheadSnapshot? lookahead = proposerLookahead?.Current;
+        ForkChoiceSnapshot? snapshot = forkChoice.Current;
+        ProposerLookaheadSnapshot? lookahead = expectedProposers.Current;
         if (ReferenceEquals(snapshot, Volatile.Read(ref _retriedSnapshot)) && ReferenceEquals(lookahead, Volatile.Read(ref _retriedLookahead)))
         {
             return;
@@ -1001,7 +947,7 @@ public sealed class ColumnGossipRouter(
             return false;
         }
 
-        pool?.Add(blockRoot, slot, sidecar);
+        pool.Add(blockRoot, slot, sidecar);
         DataColumnSidecarReceived?.Invoke(sidecar);
 
         TrackHeldColumnAndMaybeReconstruct(blockRoot, slot);
@@ -1010,7 +956,7 @@ public sealed class ColumnGossipRouter(
 
     // The pool holds only sidecars whose proofs verified, so a pooled copy counts as verified too.
     private bool IsColumnVerified(Hash256 blockRoot, ulong index) =>
-        _verifiedColumns.Get((blockRoot, index)) || (pool is not null && pool.TryGet(blockRoot, index, out _));
+        _verifiedColumns.Get((blockRoot, index)) || pool.TryGet(blockRoot, index, out _);
 
     /// <summary>Runs <c>verify_data_column_sidecar_kzg_proofs</c> unless <see cref="KzgBatchesPerColumn"/> batches already ran for the sidecar's (block root, index, delivering peer).</summary>
     /// <returns><c>null</c> when the proofs verify; otherwise why the sidecar is dropped.</returns>
@@ -1045,7 +991,7 @@ public sealed class ColumnGossipRouter(
     {
         if (!_importedHeaderSignatures.TryGet(blockRoot, out BlsSignature? imported))
         {
-            if (store is null || !store.HasBlock(blockRoot))
+            if (!store.HasBlock(blockRoot))
             {
                 return ImportedHeader.Unknown;
             }
@@ -1074,7 +1020,7 @@ public sealed class ColumnGossipRouter(
     /// <summary>The latest fork-choice snapshot with its nodes and their finalized ancestry indexed by root, or <c>null</c> when none has been taken.</summary>
     private SnapshotIndex? CurrentSnapshot()
     {
-        if (forkChoice?.Current is not { } snapshot)
+        if (forkChoice.Current is not { } snapshot)
         {
             return null;
         }
@@ -1090,11 +1036,11 @@ public sealed class ColumnGossipRouter(
 
     /// <summary>
     /// fork-choice.md <c>get_checkpoint_block(store, root, finalized.epoch) == finalized.root</c>, or <c>null</c> when
-    /// <paramref name="snapshot"/> cannot answer it. With no snapshot source the rule is not applied.
+    /// <paramref name="snapshot"/> cannot answer it. A view that checks no ancestry passes the rule.
     /// </summary>
     private bool? DescendsFromFinalized(SnapshotIndex? snapshot, Hash256 blockRoot)
     {
-        if (forkChoice is null)
+        if (!forkChoice.ChecksAncestry)
         {
             return true;
         }
@@ -1132,7 +1078,7 @@ public sealed class ColumnGossipRouter(
             return Drop(ColumnGossipDropReason.FailedStructure, MessageValidity.Rejected);
         }
 
-        if (status is not null && sidecar.Slot <= BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch))
+        if (sidecar.Slot <= BeaconStateAccessors.ComputeStartSlotAtEpoch(status.CurrentStatus.FinalizedEpoch))
         {
             return Drop(ColumnGossipDropReason.BeforeFinalized, MessageValidity.Ignored);
         }
@@ -1144,7 +1090,7 @@ public sealed class ColumnGossipRouter(
         }
 
         // [IGNORE] first sidecar for the tuple (beacon_block_root, index).
-        if (_seenGloasSidecars.Get((blockRoot, sidecar.Index)) || pool?.TryGetGloas(blockRoot, sidecar.Index, out _) == true)
+        if (_seenGloasSidecars.Get((blockRoot, sidecar.Index)) || pool.TryGetGloas(blockRoot, sidecar.Index, out _))
         {
             return Drop(ColumnGossipDropReason.Duplicate, MessageValidity.Ignored);
         }
@@ -1160,7 +1106,7 @@ public sealed class ColumnGossipRouter(
         bool blockCached = _gloasBlocks.TryGet(blockRoot, out GloasBlockColumns block);
         if (!blockCached && ExceedsCandidateBounds(sidecar) is { } boundsReason)
         {
-            bool convicted = ValidateNotFromFuture(sidecar.Slot) is null && store?.HasBlock(blockRoot) == true;
+            bool convicted = ValidateNotFromFuture(sidecar.Slot) is null && store.HasBlock(blockRoot);
             return Drop(boundsReason, convicted ? MessageValidity.Rejected : MessageValidity.Ignored);
         }
 
@@ -1179,7 +1125,7 @@ public sealed class ColumnGossipRouter(
         }
 
         // [REJECT] the block passes validation: a refused block is never stored, so it would otherwise read as unseen and be parked.
-        if (failedBlocks?.Contains(blockRoot) == true)
+        if (failedBlocks.Contains(blockRoot))
         {
             return Drop(ColumnGossipDropReason.FailedBlockValidation, MessageValidity.Rejected);
         }
@@ -1228,7 +1174,7 @@ public sealed class ColumnGossipRouter(
             return Drop(ColumnGossipDropReason.Duplicate, MessageValidity.Ignored);
         }
 
-        pool?.AddGloas(sidecar);
+        pool.AddGloas(sidecar);
         return Accept(MessageValidity.Accepted);
     }
 
@@ -1248,7 +1194,7 @@ public sealed class ColumnGossipRouter(
 
         if (verdict is null || verdict == GossipVerdict.None || verdict.IsLocal || source is null)
         {
-            pool?.AddPendingGloas(sidecar, currentSlot);
+            pool.AddPendingGloas(sidecar, currentSlot);
             return Drop(reason, MessageValidity.Ignored);
         }
 
@@ -1273,13 +1219,13 @@ public sealed class ColumnGossipRouter(
 
         if (!retainedVerdict)
         {
-            pool?.AddPendingGloas(sidecar, currentSlot);
+            pool.AddPendingGloas(sidecar, currentSlot);
             return Drop(reason, MessageValidity.Ignored);
         }
 
         try
         {
-            pool?.AddPendingGloas(sidecar, currentSlot);
+            pool.AddPendingGloas(sidecar, currentSlot);
         }
         finally
         {
@@ -1305,7 +1251,7 @@ public sealed class ColumnGossipRouter(
                     _pendingGloasSubnets.Remove(pending.Source);
             }
         }
-        pool?.DiscardPendingGloas(sidecar);
+        pool.DiscardPendingGloas(sidecar);
     }
 
     /// <summary>Rechecks queued Gloas gossip after block import or a slot tick, while its pubsub verdict is still pending.</summary>
@@ -1351,7 +1297,7 @@ public sealed class ColumnGossipRouter(
                     entry.Verdict.Complete(MessageValidity.Ignored);
                 else if (entry.Verdict.Complete(MessageValidity.Accepted))
                 {
-                    pool?.AddGloas(sidecar);
+                    pool.AddGloas(sidecar);
                     Accept(MessageValidity.Accepted);
                 }
                 else
@@ -1387,7 +1333,7 @@ public sealed class ColumnGossipRouter(
             return cached;
         }
 
-        if (store is null || !store.HasBlock(blockRoot))
+        if (!store.HasBlock(blockRoot))
         {
             return GloasBlockLookup.Unknown;
         }
@@ -1465,7 +1411,7 @@ public sealed class ColumnGossipRouter(
     {
         lock (_reconstructionLock)
         {
-            if (_reconstructionStopped || pool is null || _pendingReconstructions.Count >= MaxPendingReconstructions
+            if (_reconstructionStopped || _pendingReconstructions.Count >= MaxPendingReconstructions
                 || _reconstructedBlockRoots.Get(blockRoot) || _reconstructionsInFlight.Contains(blockRoot)
                 || !pool.TryGetHeldColumns(blockRoot, slot, Eip7594DasConstants.RequiredColumnsForReconstruction, out _))
             {
@@ -1552,7 +1498,7 @@ public sealed class ColumnGossipRouter(
             return false;
         }
 
-        pool?.Add(blockRoot, entry.Slot, entry.Sidecar);
+        pool.Add(blockRoot, entry.Slot, entry.Sidecar);
         return true;
     }
 
@@ -1688,34 +1634,6 @@ public sealed class ColumnGossipRouter(
         Unknown,
         Found,
         SignatureMismatch,
-    }
-
-    /// <summary>The outcome of <see cref="CheckBlockHeader"/>.</summary>
-    internal enum BlockHeaderCheck
-    {
-        Verified,
-        Unverifiable,
-        NotAboveParentSlot,
-        NotFinalizedDescendant,
-        UnexpectedProposer,
-        InvalidSignature,
-        InvalidTimestamp,
-        ExcessiveCommitments,
-    }
-
-    private enum ExpectedProposer
-    {
-        Expected,
-        Unexpected,
-        Unverifiable,
-    }
-
-    private enum HeaderSignature
-    {
-        Valid,
-        Invalid,
-        UnknownProposer,
-        Unchecked,
     }
 
     private readonly record struct HeaderSignatureCheck(BlsSignature Signature, bool Valid);

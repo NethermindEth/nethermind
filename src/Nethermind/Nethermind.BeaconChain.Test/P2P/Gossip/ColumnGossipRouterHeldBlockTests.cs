@@ -36,7 +36,7 @@ public class ColumnGossipRouterHeldBlockTests
         store.PutForkedBlock(root, new ForkedSignedBeaconBlock.OfGloas(block));
         DataColumnSidecarPool pool = BeaconTestServices.CreateDataColumnSidecarPool();
         ManualTimestamper clock = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + BlockSlot * Sepolia.SecondsPerSlot + 6));
-        ColumnGossipRouter router = new(Sepolia, new SlotClock(Sepolia, clock), LimboLogs.Instance, pool, store);
+        ColumnGossipRouter router = BeaconTestServices.CreateColumnGossipRouter(Sepolia, new SlotClock(Sepolia, clock), LimboLogs.Instance, pool, store);
         router.Start(static _ => new GossipDigestWindowTests.SilentTopic(), ForkDigest.Compute(Sepolia, Sepolia.GetEpoch(BlockSlot)), [Column]);
 
         ulong outOfRangeIndex = Column + Eip7594DasConstants.DataColumnSidecarSubnetCount;

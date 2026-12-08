@@ -140,7 +140,7 @@ public partial class BeaconSyncOrchestratorTests
     public async Task Gossip_envelope_reaches_the_importer_through_the_worker()
     {
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + (FirstGloasSlot + 1) * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
         SignedExecutionPayloadEnvelope envelope = EnvelopeFor(TestItem.KeccakA, FirstGloasSlot + 1);
@@ -159,7 +159,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
         int sent = 0;
@@ -191,7 +191,7 @@ public partial class BeaconSyncOrchestratorTests
     {
         ulong wallSlot = FirstGloasSlot + 1;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(Sepolia.GenesisTime + wallSlot * Sepolia.SecondsPerSlot).AddSeconds(6));
-        GossipRouter router = new(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, timestamper), LimboLogs.Instance);
         Harness harness = CreateHarness(router: router);
         harness.Orchestrator.RouteGossipEvents();
 

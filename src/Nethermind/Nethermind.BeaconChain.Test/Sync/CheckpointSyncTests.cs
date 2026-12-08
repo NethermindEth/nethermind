@@ -7,7 +7,6 @@ using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
@@ -423,7 +422,7 @@ public class CheckpointSyncTests
             pool,
             new RangeSync(pool, logManager, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),
             slotClock,
-            new GossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager),
+            BeaconTestServices.CreateGossipRouter(BeaconChainSpec.Mainnet, slotClock, logManager),
             new BeaconChainStatusHolder(BeaconChainSpec.Mainnet, Timestamper.Default),
             logManager);
     }

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -8,15 +10,20 @@ using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.P2P.Gossip;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using NSubstitute;
 using IIPResolver = Nethermind.Network.IIPResolver;
 using INetworkStorage = Nethermind.Network.INetworkStorage;
 using NetworkStorage = Nethermind.Network.NetworkStorage;
+using static Nethermind.BeaconChain.Test.Types.SignedBeaconBlockBuilders;
 
 namespace Nethermind.BeaconChain.Test;
 
@@ -64,6 +71,20 @@ internal static class BeaconTestServices
     public static BeaconChainStore CreateBeaconChainStore(IColumnsDb<BeaconChainDbColumns>? db = null, BeaconChainSpec? spec = null) =>
         new(db ?? new MemColumnsDb<BeaconChainDbColumns>(), spec ?? FuluSpec);
 
+    /// <summary>A store holding a minimal block at <paramref name="slot"/> under each of <paramref name="roots"/>, so gossip votes for them pass the seen-block rules.</summary>
+    public static BeaconChainStore CreateStoreHoldingBlocks(BeaconChainSpec spec, ulong slot, params Hash256[] roots)
+    {
+        BeaconChainStore store = CreateBeaconChainStore(spec: spec);
+        foreach (Hash256 root in roots)
+        {
+            store.PutForkedBlock(root, SignedBeaconBlockCodec.IsGloasSlot(slot, spec)
+                ? new ForkedSignedBeaconBlock.OfGloas(CreateMinimalGloasBlock(slot))
+                : new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(slot, Hash256.Zero)));
+        }
+
+        return store;
+    }
+
     public static PeerManager CreatePeerManager(BeaconP2P p2p, IBeaconChainConfig config, IBeaconChainStatusSource statusSource, ILogManager logManager,
         BeaconDiscovery? discovery = null, ITimestamper? timestamper = null, BeaconChainStore? store = null, BeaconChainSpec? spec = null)
     {
@@ -86,6 +107,22 @@ internal static class BeaconTestServices
         ILogManager logManager, SlotClock clock, DataColumnSidecarPool? pool = null, IExecutionPayloadEnvelopePool? envelopePool = null) =>
         new(config, spec, store, statusSource, CreateLocalMetadataSource(config, store), pool ?? CreateDataColumnSidecarPool(config: config),
             envelopePool ?? CreateMemoryExecutionPayloadEnvelopePool(), logManager, clock, AdmitAllInboundPeers.Instance, NoGossipRouterConfigurer.Instance);
+
+    public static GossipRouter CreateGossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store = null,
+        IBeaconChainStatusSource? status = null, FailedBlockRoots? failedBlocks = null, IBlockHeaderGossipCheck? headers = null) =>
+        new(spec, slotClock, logManager, store ?? CreateBeaconChainStore(spec: spec),
+            status ?? new BeaconChainStatusHolder(spec, Timestamper.Default), failedBlocks ?? new(), headers ?? NoBlockHeaderCheck.Instance);
+
+    public static ColumnGossipRouter CreateColumnGossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager,
+        DataColumnSidecarPool? pool = null, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
+        ForkChoiceSnapshotHolder? forkChoice = null, PubkeyCache? pubkeys = null, ProposerLookaheadHolder? proposerLookahead = null,
+        FailedBlockRoots? failedBlocks = null) =>
+        new(spec, slotClock, logManager, pool ?? CreateDataColumnSidecarPool(), store ?? CreateBeaconChainStore(spec: spec),
+            status ?? new BeaconChainStatusHolder(spec, Timestamper.Default),
+            forkChoice is null ? NoForkChoiceView.Instance : new SnapshotForkChoiceView(forkChoice),
+            pubkeys is null ? UncheckedProposerSignatures.Instance : new PubkeyProposerSignatureCheck(spec, pubkeys),
+            proposerLookahead is null ? NoExpectedProposerRule.Instance : new LookaheadExpectedProposerRule(proposerLookahead),
+            failedBlocks ?? new());
 
     public static BeaconBlocksByHeadProtocolV1 CreateBeaconBlocksByHeadProtocolV1(BeaconChainSpec spec, BeaconChainStore store, SlotClock? clock = null) =>
         new(spec, store, clock ?? GenesisClock(spec));

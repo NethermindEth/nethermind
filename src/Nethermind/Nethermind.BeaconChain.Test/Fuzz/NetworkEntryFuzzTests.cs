@@ -412,10 +412,10 @@ public class NetworkEntryFuzzTests
         {
             CurrentStatus = new StatusMessageV2 { ForkDigest = GloasDigest, FinalizedRoot = Hash256.Zero, FinalizedEpoch = Sepolia.GloasForkEpoch - 2, HeadRoot = Hash256.Zero },
         };
-        ColumnGossipRouter columns = new(Sepolia, clock, LimboLogs.Instance, status: status);
+        ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Sepolia, clock, LimboLogs.Instance, status: status);
         columns.Start(static _ => Substitute.For<ITopic>(), GloasDigest, [.. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static i => (ulong)i)]);
         columns.SubscribeDigest(FuluDigest);
-        GossipRouter router = new(Sepolia, clock, LimboLogs.Instance, store, status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Sepolia, clock, LimboLogs.Instance, store, status);
         return (new GossipMessageValidator(router, columns, Sepolia, clock), router, columns);
     }
 

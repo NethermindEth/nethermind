@@ -49,7 +49,7 @@ public partial class GossipRouterTests
         pubsub.VerifyMessage = subscriptions.Verify;
         byte[] digest = ForkDigest.Compute(Spec, Spec.GetEpoch(CurrentSlot));
         GossipRouter gossip = CreateRouter();
-        ColumnGossipRouter columns = new(Spec, new SlotClock(Spec, new ManualTimestamper(
+        ColumnGossipRouter columns = BeaconTestServices.CreateColumnGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(
             DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot))), LimboLogs.Instance);
         if (column)
         {
@@ -233,10 +233,10 @@ public partial class GossipRouterTests
         }
     }
 
-    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0)
+    private static GossipRouter CreateRouter(double secondsIntoSlot = 6.0, BeaconChainStore? store = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return new GossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance);
+        return BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, store);
     }
 
     private static byte[] BlockMessage(ulong slot) => Snappy.CompressToArray(SignedBeaconBlock.Encode(TestChain.CreateBlock(slot, Hash256.Zero)));
@@ -244,7 +244,7 @@ public partial class GossipRouterTests
     [Test]
     public void Valid_messages_raise_typed_events_with_round_tripped_content()
     {
-        GossipRouter router = CreateRouter();
+        GossipRouter router = CreateRouter(store: BeaconTestServices.CreateStoreHoldingBlocks(Spec, CurrentSlot - 1, Hash256.Zero));
         List<byte[]> received = [];
         router.BeaconBlockReceived += (b, _) => received.Add(SignedBeaconBlockCodec.Encode(b, Spec));
         router.AggregateAndProofReceived += (a, _) => received.Add(SignedAggregateAndProof.Encode(a));
@@ -300,7 +300,7 @@ public partial class GossipRouterTests
         {
             CurrentStatus = new StatusMessageV2 { FinalizedEpoch = Spec.GetEpoch(CurrentSlot) - 2, FinalizedRoot = Hash256.Zero, HeadRoot = Hash256.Zero },
         };
-        GossipRouter router = new(Spec, new SlotClock(Spec, time), LimboLogs.Instance, status: status);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(Spec, new SlotClock(Spec, time), LimboLogs.Instance, status: status);
         int received = 0;
         router.BeaconBlockReceived += (_, _) => received++;
 
@@ -378,7 +378,7 @@ public partial class GossipRouterTests
         byte[] bpo1Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch);
         byte[] bpo2Digest = ForkDigest.Compute(spec, spec.GloasForkEpoch + 1);
         Dictionary<string, FakeTopic> topics = [];
-        GossipRouter router = new(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
+        GossipRouter router = BeaconTestServices.CreateGossipRouter(spec, new SlotClock(spec, new ManualTimestamper(SepoliaSlotStart(FirstGloasSlot + 1).AddSeconds(6))), LimboLogs.Instance);
         int envelopes = 0;
         router.ExecutionPayloadEnvelopeReceived += (_, _) => envelopes++;
 
@@ -751,7 +751,7 @@ public partial class GossipRouterTests
             SignedBeaconBlock fulu = CreateMinimalBlock(FirstGloasSlot - 1);
             FuluRoot = SszRoots.HashTreeRoot(fulu.Message!);
             Store.PutBlock(FuluRoot, fulu);
-            Router = new GossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), LimboLogs.Instance, withStore ? Store : null, status, FailedBlocks);
+            Router = BeaconTestServices.CreateGossipRouter(Sepolia, new SlotClock(Sepolia, Timestamper), LimboLogs.Instance, withStore ? Store : null, status, FailedBlocks);
             if (subscribe) Router.ExecutionPayloadEnvelopeReceived += (_, _) => Raised++;
         }
 

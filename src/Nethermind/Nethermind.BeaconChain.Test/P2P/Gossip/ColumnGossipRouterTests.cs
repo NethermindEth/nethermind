@@ -30,7 +30,7 @@ public class ColumnGossipRouterTests
     private static ColumnGossipRouter CreateRouter(DataColumnSidecarPool? pool = null, double secondsIntoSlot = 6.0, BeaconChainStore? store = null)
     {
         DateTime now = DateTime.UnixEpoch.AddSeconds(Spec.GenesisTime + CurrentSlot * Spec.SecondsPerSlot).AddSeconds(secondsIntoSlot);
-        return new ColumnGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, pool, store);
+        return BeaconTestServices.CreateColumnGossipRouter(Spec, new SlotClock(Spec, new ManualTimestamper(now)), LimboLogs.Instance, pool, store);
     }
 
     private static byte[] Message(DataColumnSidecar sidecar) => Snappy.CompressToArray(DataColumnSidecar.Encode(sidecar));

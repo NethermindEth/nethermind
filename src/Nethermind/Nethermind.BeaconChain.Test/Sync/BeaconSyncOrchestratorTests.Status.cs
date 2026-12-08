@@ -5,7 +5,6 @@ using Autofac;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
-using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -299,7 +298,7 @@ public partial class BeaconSyncOrchestratorTests
             peers,
             rangeSync,
             slotClock,
-            new GossipRouter(spec, slotClock, LimboLogs.Instance),
+            BeaconTestServices.CreateGossipRouter(spec, slotClock, LimboLogs.Instance),
             statusHolder,
             logManager ?? LimboLogs.Instance,
             columnPool: pool,
