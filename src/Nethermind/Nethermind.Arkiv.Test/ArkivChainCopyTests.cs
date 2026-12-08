@@ -752,9 +752,10 @@ public sealed class ArkivChainCopyTests
 
     /// <summary>
     /// A registered read over a database kept before the history-tracking stamp existed, while a rollback that failed
-    /// after a failed swap leaves the store closed and its files are missing (a detached volume, say). A read that needs
-    /// the native store tries the store's reopen again before the one-time rebuild of the entity history, so its
-    /// refusal leaves every row of the arkiv database as it was, with no stamp. A past entity, read from the arkiv
+    /// after a failed swap leaves the store closed and its files are missing (a detached volume, say), with no restore's
+    /// journal left. A read that needs the native store (a count, an existence read at the recorded head itself) tries
+    /// the store's reopen again before the one-time rebuild of the entity history, so its refusal runs no rebuild and
+    /// leaves every row of the arkiv database as it was, with no stamp. A past entity, read from the arkiv
     /// database alone, is still answered while the store is closed, after the rebuild. Once the files are back, the
     /// next read that needs the store reopens it at the head the node had.
     /// </summary>
@@ -787,11 +788,14 @@ public sealed class ArkivChainCopyTests
         Directory.Move(chain.StoreDirectory, detached);
         string[] before = Contents(db);
 
-        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
-            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
-            .And.Message.Contains("refusing to create a new genesis store"));
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
+                .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+                .And.Message.Contains("refusing to create a new genesis store"));
+            // An existence read at the recorded head itself needs the store too, as one that names no block does.
+            Assert.That(() => rpc.arkiv_debugEntityExists(Keccak.Zero, "120"), Throws.TypeOf<IOException>()
+                .With.Message.Contains("refusing to create a new genesis store"));
             Assert.That(Contents(db), Is.EqualTo(before), "the arkiv database left as it was");
             Assert.That(db[HistoryTrackingKey], Is.Null, "no stamp");
             Assert.That(chain.Handle, Is.Zero, "still closed");
@@ -911,6 +915,25 @@ public sealed class ArkivChainCopyTests
             Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused, not answered at genesis");
             Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
         }
+    }
+
+    /// <summary>
+    /// A registered read over a healthy store is admitted once: a canonical tip that moves on while the read runs (a
+    /// forkchoice update between two looks at it) does not refuse the read already admitted.
+    /// </summary>
+    [Test]
+    public void A_registered_read_over_a_healthy_store_is_admitted_once()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(3));
+        using ArkivChain chain = OpenNode(new MemDb(), tree: tree);
+        for (int n = 1; n <= 3; n++) chain.Execute(B(n), commit: true);
+        ArkivRpcModule rpc = new(chain, tree);
+        // The recorded head is the tip at the first look, and the next block is from then on.
+        int looks = 0;
+        tree.Head.Returns(_ => looks++ == 0 ? B(3) : B(4));
+
+        Assert.That(rpc.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
     }
 
     /// <summary>

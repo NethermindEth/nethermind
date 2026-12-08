@@ -25,7 +25,7 @@ namespace Nethermind.Arkiv.Rpc;
 /// history alone leaves reads at the head available. A read the check admits first runs the one-time rebuild of an
 /// older database's entity history, if one is due, and can still answer with an error; one that needs the native store,
 /// while a failed swap has left it closed, tries the store's reopen before that, and a reopen that fails again throws
-/// with nothing written.
+/// and runs no rebuild (the reopen's own recovery of a restore's journal can still have written).
 /// </summary>
 public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IArkivRpcModule
 {
@@ -168,13 +168,12 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
                 ? BlockUnavailable(number, committedNumber)
                 : read(committedNumber);
 
-        // A past entity is read from the arkiv database's history alone; every other read asks the native store.
-        bool NeedsStore(ulong committedNumber) => !(historicalEntity && requested is { } number && number < committedNumber);
-
         // Every refusal reports the one recorded managed height the chain captured under its lock as the latest, and an
         // omitted block is that height too: not the canonical tip, and not always the block the store's files hold (an
-        // explicitly selected store can hold another).
-        (bool available, ulong latest, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(Read, NeedsStore);
+        // explicitly selected store can hold another). A past entity is read from the arkiv database's history alone;
+        // every other read asks the native store.
+        (bool available, ulong latest, ResultWrapper<JsonElement?> result) =
+            chain.TryReadAtCanonical(Read, needsStore: true, historicalBlock: historicalEntity ? requested : null);
         return available ? result : BlockUnavailable(requested ?? latest, latest);
     }
 

@@ -2037,23 +2037,31 @@ public sealed class ArkivChain : IDisposable
     /// change (no known ancestry, no usable copy, no restored copy and no body for the first block to replay) rebuild
     /// nothing; an adoption that fails before its block is recorded certifies nothing.
     /// <para>
-    /// While a failed swap leaves the store closed, an admitted read that needs the native store
-    /// (<paramref name="needsStore"/>) first tries the store's reopen again (<see cref="ReopenAfterFailedRollback"/>),
-    /// before the rebuild: while that still fails, the read throws its error and changes nothing in the arkiv database.
-    /// Once it reopens the store, the read is admitted again over the recorded head the reopen's recovery left, which
-    /// can differ (a genesis store found in the store directory takes it back to genesis). A read answered from the
-    /// arkiv database alone does not try the reopen, and runs the rebuild while the store is closed.
+    /// While a failed swap leaves the store closed, an admitted read that needs the native store first tries the store's
+    /// reopen again (<see cref="ReopenAfterFailedRollback"/>), before the rebuild: while the reopen still fails, the read
+    /// throws its error and runs no rebuild. The reopen's own recovery can still write before it fails: the recovery of a
+    /// restore's journal (<see cref="RecoverAndOpen"/>). Once it reopens the store, the read is admitted again over the
+    /// recorded head the reopen's recovery left, which can differ (a genesis store found in the store directory takes it
+    /// back to genesis). A read answered from the arkiv database alone does not try the reopen, and runs the rebuild
+    /// while the store is closed. A read the store is healthy for is admitted once.
     /// </para>
     /// </remarks>
     /// <param name="read">The read, given the recorded managed height.</param>
-    /// <param name="needsStore">Whether the read at the given recorded managed height uses the native store; null when none does.</param>
-    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read, Func<ulong, bool>? needsStore = null)
+    /// <param name="needsStore">
+    /// Whether the read uses the native store, unless it reads <paramref name="historicalBlock"/> below the recorded
+    /// managed height; false for a read that never does.
+    /// </param>
+    /// <param name="historicalBlock">
+    /// The block a read answers from the arkiv database's entity history alone when it is below the recorded managed
+    /// height (a past entity); null for a read that has none.
+    /// </param>
+    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read, bool needsStore = false, ulong? historicalBlock = null)
     {
         lock (_lock)
         {
             (ulong committedNumber, Hash256 committedHash) = Head;
             if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
-            if (_failedRollback is not null && needsStore?.Invoke(committedNumber) == true)
+            if (_failedRollback is not null && needsStore && (historicalBlock is not { } past || past >= committedNumber))
             {
                 ReopenAfterFailedRollback();
                 (committedNumber, committedHash) = Head;
