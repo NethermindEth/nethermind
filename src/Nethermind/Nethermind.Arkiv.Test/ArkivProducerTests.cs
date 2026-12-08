@@ -354,11 +354,14 @@ public sealed class ArkivProducerTests
     // Read-only runs---------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A read-only run of a block (a witness, a receipt regeneration) maps no root. A block
-    /// <c>testing_commitBlockV1</c> made canonical, read before anything is built over it (the store does not hold it
-    /// yet, so its run is dry), keeps the mapping it was given and the accounts under it; a block that was only built,
-    /// never imported, read the same way, stays unmapped. Whether the witness itself can be built over Arkiv's account
-    /// trie is not what this checks.
+    /// A read-only run of a block maps no root, and a refused witness changes no mapping. With "receipts", a receipt
+    /// regeneration runs each block read-only: a block <c>testing_commitBlockV1</c> made canonical, read before anything
+    /// is built over it (the store does not hold it yet, so its run is dry), keeps the mapping it was given and the
+    /// accounts under it, and a block that was only built, never imported, read the same way, stays unmapped. With
+    /// "witness", the reader runs no block: an Arkiv node refuses to build a witness (an
+    /// <see cref="RpcErrorException"/>, see <see cref="ArkivWitnessTests"/>) before the block is executed, and the case
+    /// checks what the refusals leave: the committed block's root, as read and as written, and its sender's nonce, and
+    /// no mapping for the built block.
     /// </summary>
     [TestCase("witness")]
     [TestCase("receipts")]
@@ -395,16 +398,8 @@ public sealed class ArkivProducerTests
             return;
         }
 
-        try
-        {
-            host.Container.Resolve<BlockWitnessGenerator>().Generate(block);
-        }
-        catch (RpcErrorException e)
-        {
-            // An Arkiv node refuses to build a witness (ArkivWitnessRefusal) before the block runs; what this checks is
-            // that nothing was mapped.
-            TestContext.Out.WriteLine($"witness of {block.ToString(Block.Format.Short)}: {e.Message}");
-        }
+        // Refused before the block runs; what the case checks is what the refusal leaves.
+        Assert.Throws<RpcErrorException>(() => host.Container.Resolve<BlockWitnessGenerator>().Generate(block));
     }
 
     /// <summary>The trie root written for <paramref name="blockHash"/> to <paramref name="host"/>'s managed database, read from it directly.</summary>
