@@ -1471,34 +1471,83 @@ public class ArkivChainTests
         }
     }
 
+    /// <summary>
+    /// The archive answers an entity as of a past block with what the last block at or before it that touched the
+    /// entity left: its snapshot, or nothing once it was deleted or expired; before its first touch it is not found.
+    /// Entities the chain touches, among them one updated after its creation and one deleted or expired after it, are
+    /// asked at each block that touched them and at the blocks just before and after. At the head, the archive and
+    /// GolemDB agree on whether the first entity and those two exist.
+    /// </summary>
     [Test]
     public void Entity_history_answers_at_every_past_block()
     {
         using ArkivChain chain = Open();
-        Dictionary<Hash256, ulong> touchedAt = [];
+        Dictionary<Hash256, List<(ulong Number, byte[]? Json)>> touches = [];
         foreach (Block block in RabdiFixture.Blocks)
         {
             ArkivBlockResult result = chain.Execute(block, commit: true);
-            foreach (ArkivEntitySnapshot snapshot in result.Entities) touchedAt.TryAdd(snapshot.Key, block.Number);
+            foreach (ArkivEntitySnapshot snapshot in result.Entities)
+            {
+                if (!touches.TryGetValue(snapshot.Key, out List<(ulong Number, byte[]? Json)>? touched)) touches[snapshot.Key] = touched = [];
+                touched.Add((block.Number, snapshot.Json));
+            }
         }
-        Assert.That(touchedAt, Is.Not.Empty);
-
-        (Hash256 key, ulong created) = touchedAt.First();
-        Assert.That(chain.EntityAt(key, created - 1).Found, Is.False, "nothing touched it before it was created");
-        (bool found, JsonElement? entity) = chain.EntityAt(key, created);
+        ulong head = chain.Head.Number;
+        Hash256? updated = touches.FirstOrDefault(t => t.Value.Count(s => s.Json is not null) >= 2).Key;
+        Hash256? removed = touches.FirstOrDefault(t => t.Value[0].Json is not null && t.Value.Skip(1).Any(s => s.Json is null)).Key;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(found, Is.True);
-            Assert.That(entity!.Value.GetProperty("key").GetString(), Is.EqualTo(key.ToString()).IgnoreCase);
+            Assert.That(updated, Is.Not.Null, "an entity is updated after its creation");
+            Assert.That(removed, Is.Not.Null, "an entity is deleted or expires after its creation");
         }
+
+        // Asking every entity took nearly as long again as executing the blocks: the sample is the first 64 entities
+        // touched more than once, the first 16 touched once, and the updated and the removed one.
+        HashSet<Hash256> sample =
+        [
+            updated!,
+            removed!,
+            .. touches.Where(t => t.Value.Count > 1).Take(64).Select(t => t.Key),
+            .. touches.Where(t => t.Value.Count == 1).Take(16).Select(t => t.Key),
+        ];
+        int asked = 0;
+        List<string> wrong = [];
+        foreach (Hash256 key in sample)
+        {
+            List<(ulong Number, byte[]? Json)> touched = touches[key];
+            SortedSet<ulong> blocks = [];
+            foreach ((ulong number, _) in touched)
+            {
+                blocks.Add(number - 1);
+                blocks.Add(number);
+                if (number < head) blocks.Add(number + 1);
+            }
+            foreach (ulong number in blocks)
+            {
+                (bool expectedFound, string? expected) = StateAt(touched, number);
+                (bool found, JsonElement? entity) = chain.EntityAt(key, number);
+                asked++;
+                if (found != expectedFound || entity?.GetRawText() != expected) wrong.Add($"{key} at block {number}: found {found} {entity?.GetRawText()}, expected {expectedFound} {expected}");
+            }
+        }
+        Assert.That(wrong, Is.Empty, $"{wrong.Count} of {asked} answers for {sample.Count} of {touches.Count} entities differ");
 
         // At the head, the archive and GolemDB agree.
-        JsonElement live = chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]");
-        (bool atHead, JsonElement? archived) = chain.EntityAt(key, 700);
-        using (Assert.EnterMultipleScope())
+        foreach (Hash256 key in new[] { touches.First().Key, updated!, removed! })
         {
-            Assert.That(atHead, Is.True);
-            Assert.That(live.GetProperty("result").GetBoolean(), Is.EqualTo(archived is not null));
+            JsonElement live = chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]");
+            Assert.That(live.GetProperty("result").GetBoolean(), Is.EqualTo(StateAt(touches[key], head).Json is not null), $"entity {key} at the head");
+        }
+
+        static (bool Found, string? Json) StateAt(List<(ulong Number, byte[]? Json)> touched, ulong number)
+        {
+            (bool found, string? json) = (false, null);
+            foreach ((ulong at, byte[]? snapshot) in touched)
+            {
+                if (at > number) break;
+                (found, json) = (true, snapshot is null ? null : System.Text.Encoding.UTF8.GetString(snapshot));
+            }
+            return (found, json);
         }
     }
 
