@@ -409,7 +409,7 @@ internal class SpecialTransactionsTests
             result = TransactionResult.Ok;
         }
 
-        Assert.That(result.Value.Error, Is.EqualTo(XdcTransactionResult.NonceTooLowError));
+        Assert.That(result.Value.Error, Is.EqualTo(TransactionResult.ErrorType.TransactionNonceTooLow));
     }
 
     [Test]
@@ -465,7 +465,7 @@ internal class SpecialTransactionsTests
             result = TransactionResult.Ok;
         }
 
-        Assert.That(result.Value.Error, Is.EqualTo(XdcTransactionResult.NonceTooHighError));
+        Assert.That(result.Value.Error, Is.EqualTo(TransactionResult.ErrorType.TransactionNonceTooHigh));
     }
 
 
@@ -523,8 +523,8 @@ internal class SpecialTransactionsTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result.Value.Error, Is.Not.EqualTo(XdcTransactionResult.NonceTooHighError));
-            Assert.That(result.Value.Error, Is.Not.EqualTo(XdcTransactionResult.NonceTooLowError));
+            Assert.That(result.Value.Error, Is.Not.EqualTo(TransactionResult.ErrorType.TransactionNonceTooHigh));
+            Assert.That(result.Value.Error, Is.Not.EqualTo(TransactionResult.ErrorType.TransactionNonceTooLow));
         }
     }
 

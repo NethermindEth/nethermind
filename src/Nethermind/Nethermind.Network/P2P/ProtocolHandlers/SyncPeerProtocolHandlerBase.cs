@@ -46,6 +46,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public PublicKey Id => Node.Id;
         string ITxPoolPeer.Enode => Node.ToString();
 
+        public virtual bool IncludeInTxPool => true;
         protected ISyncServer SyncServer { get; }
 
         public ulong HeadNumber { get; set; }
@@ -84,13 +85,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _timestamper = Timestamper.Default;
             _headersRequests = new MessageQueue<GetBlockHeadersMessage, IOwnedReadOnlyList<BlockHeader>>(this);
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
-        }
-
-        // Same body as the base, but `this` binds to the SyncPeerProtocolHandlerBase overload of Register at compile time.
-        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-        {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
         }
 
         public void Disconnect(DisconnectReason reason, string details)
