@@ -24,7 +24,7 @@ public readonly record struct AggregatedDependency(ValueHash256 Message, ValueHa
 public static class Eip8288Dependencies
 {
     /// <summary>The execution gas a stripped proof frame's limit must cover: the warm access of the
-    /// <c>LEANSPHINCS_VERIFIER</c> precompile and its fixed cost, which the aggregate stands in for.</summary>
+    /// <c>LEANSPHINCS_VERIFIER</c> protocol verifier and its fixed cost, which the aggregate stands in for.</summary>
     public const ulong StrippedFrameMinGas = Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost;
 
     /// <summary>Whether EIP-8288 aggregates <paramref name="frame"/>'s claim, so a block may strip its proof.</summary>
