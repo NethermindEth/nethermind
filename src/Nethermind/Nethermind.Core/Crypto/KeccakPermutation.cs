@@ -29,7 +29,7 @@ public static class KeccakPermutation
     /// <param name="states">At least <c>StateLanes * InterleavedStates</c> elements: element <c>8 * lane + k</c> is lane <c>lane</c> of state <c>k</c>.</param>
     /// <param name="count">The states to permute, 1 to <see cref="InterleavedStates"/>; the others are left unchanged.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="states"/> is too short or <paramref name="count"/> is out of range.</exception>
-    /// <remarks>AVX-512F permutes all eight states at once and ARM SHA3 two at a time; elsewhere each state is permuted on its own.</remarks>
+    /// <remarks>AVX-512F permutes all eight states at once, AVX2 four and ARM SHA3 two at a time; elsewhere each state is permuted on its own.</remarks>
     public static void PermuteInterleaved(Span<ulong> states, int count)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(states.Length, StateLanes * InterleavedStates, nameof(states));

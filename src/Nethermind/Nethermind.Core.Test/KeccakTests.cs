@@ -249,14 +249,14 @@ namespace Nethermind.Core.Test
             }
         }
 
-        public enum InterleavedPath { Dispatch, EachState, Avx512, ArmSha3 }
+        public enum InterleavedPath { Dispatch, EachState, Avx512, Avx2, ArmSha3 }
 
         [Test]
         public void Interleaved_permutation_matches_scalar([Values] InterleavedPath path, [Range(1, KeccakPermutation.InterleavedStates)] int count)
         {
-            if (path == InterleavedPath.Avx512 && !Avx512F.IsSupported || path == InterleavedPath.ArmSha3 && !Sha3.IsSupported)
+            if (path switch { InterleavedPath.Avx512 => !Avx512F.IsSupported, InterleavedPath.Avx2 => !Avx2.IsSupported, InterleavedPath.ArmSha3 => !Sha3.IsSupported, _ => false })
             {
-                Assert.Ignore("The required intrinsics are not supported on this machine.");
+                Assert.Ignore($"The {path} path is not supported on this machine.");
             }
 
             ulong[] actual = new ulong[KeccakPermutation.StateLanes * KeccakPermutation.InterleavedStates];
@@ -280,6 +280,7 @@ namespace Nethermind.Core.Test
                     case InterleavedPath.Dispatch: KeccakPermutation.PermuteInterleaved(actual, count); break;
                     case InterleavedPath.EachState: KeccakHash.PermuteInterleavedEach(ref actual[0], count); break;
                     case InterleavedPath.Avx512: KeccakHash.PermuteInterleaved8Avx512(ref actual[0], count); break;
+                    case InterleavedPath.Avx2: KeccakHash.PermuteInterleavedQuadsAvx2(ref actual[0], count); break;
                     case InterleavedPath.ArmSha3: KeccakHash.PermuteInterleavedPairsArmSha3(ref actual[0], count); break;
                 }
 

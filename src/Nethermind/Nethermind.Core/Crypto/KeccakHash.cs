@@ -96,8 +96,8 @@ public sealed partial class KeccakHash
     /// <param name="states">Element 0 of 200: element <c>8 * lane + k</c> is lane <c>lane</c> of state <c>k</c>.</param>
     /// <param name="count">The states to permute, 1 to 8; states <paramref name="count"/> to 7 are left unchanged.</param>
     /// <remarks>
-    /// The layout puts one lane of every state in one vector. AVX-512F permutes all eight states at once, ARM SHA3
-    /// two at a time; elsewhere each state is permuted on its own with <see cref="KeccakF"/>.
+    /// The layout puts one lane of every state in one vector. AVX-512F permutes all eight states at once, AVX2 four
+    /// and ARM SHA3 two at a time; elsewhere each state is permuted on its own with <see cref="KeccakF"/>.
     /// </remarks>
     internal static void PermuteInterleaved(ref ulong states, int count)
     {
@@ -114,6 +114,11 @@ public sealed partial class KeccakHash
             return;
         }
 #endif
+        if (Avx2.IsSupported)
+        {
+            PermuteInterleavedQuadsAvx2(ref states, count);
+            return;
+        }
         PermuteInterleavedEach(ref states, count);
     }
 
