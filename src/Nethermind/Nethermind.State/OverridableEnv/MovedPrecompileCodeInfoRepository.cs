@@ -60,14 +60,13 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Every target, a precompile's address and a move destination included, resolves to its code in the world state,
-    /// as in geth, so code an override left at a precompile's address runs, in its own block and in later ones.
+    /// An override that turns off a precompile resolves to that account's code. When the native precompile is active
+    /// again, EIP-7702 treats a delegation target as empty code even if an earlier override left bytecode in the
+    /// state. A move destination that is not a fork precompile resolves to its own code.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
         TryGetOverriddenPrecompileAddress(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
-        : vmSpec.IsPrecompile(target)
-            ? new CodeInfo(worldState.GetCode(target))
-            : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
+        : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
     public void InsertCode(IWorldState worldState, ReadOnlyMemory<byte> code, Address codeOwner, IReleaseSpec spec) =>
         codeInfoRepository.InsertCode(worldState, code, codeOwner, spec);

@@ -48,13 +48,13 @@ public class OverridableCodeInfoRepository(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A code override, including one at a precompile's address, runs as code. A precompile's address otherwise
-    /// resolves to its code in the world state, as in geth, so code an earlier block's override left there still runs.
-    /// A move destination resolves to its own code, not to the precompile moved there.
+    /// A code override that turns off a precompile runs as code through delegation. When the native precompile is
+    /// active again (no override in this block), EIP-7702 treats a delegation target as empty code even if an earlier
+    /// override left bytecode in the state. A move destination resolves to its own code, not to the precompile moved
+    /// there.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
         TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
-        : vmSpec.IsPrecompile(target) ? new CodeInfo(worldState.GetCode(target))
         : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>

@@ -3656,9 +3656,10 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
-    /// Regression test: as in geth, precompile moves and overrides last for their own block only. The next block
-    /// starts from the spec's precompiles, even when it has no overrides, while a delegation to an overridden
-    /// precompile address still runs the code left there in the state.
+    /// Regression test: precompile moves and overrides last for their own block only. The next block starts from the
+    /// spec's precompiles, even when it has no overrides. A direct call to a restored precompile runs the precompile;
+    /// an EIP-7702 delegation to it runs empty code, even though the earlier override's bytecode stays in the state
+    /// (ethereum/execution-apis#981, #987).
     /// </summary>
     [Test]
     public async Task eth_simulateV1_precompile_overrides_do_not_carry_into_next_block([Values] bool balPath)
@@ -3708,7 +3709,79 @@ public class EthSimulateTestsBlocksAndTransactions
             Assert.That(calls[0].ReturnData, Is.Empty);
             Assert.That(calls[1].ReturnData, Is.EqualTo(signer));
             Assert.That(calls[2].ReturnData, Is.EqualTo(EcrecoverInput));
-            Assert.That(calls[3].ReturnData, Is.EqualTo(new UInt256(42).ToBigEndian()));
+            Assert.That(calls[3].ReturnData, Is.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Issue #16464 / ethereum/execution-apis#981: block 1 overrides SHA-256 (0x02) with return-42 code and sets an
+    /// EIP-7702 designator to it. Block 2 has no override: the delegation must run empty code while a direct call runs
+    /// SHA-256. Block 3 moves 0x02 away again, so the delegation runs the bytecode that stayed in the state.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_delegation_to_restored_precompile_runs_empty_code([Values] bool balPath)
+    {
+        Address sha256 = Address.FromNumber(2);
+        Address movedTo = Address.FromNumber(0x123456);
+        Address delegator = new("0xc300000000000000000000000000000000000000");
+        byte[] input = Bytes.FromHexString("0x1234");
+        byte[] sha256OfInput = Bytes.FromHexString("0x3a103a4e5729ad68c02a678ae39accfbc0ae208096437401b7ceab63cca0622f");
+
+        using TestRpcBlockchain chain = balPath ? await BuildAmsterdamBalChain() : await EthRpcSimulateTestsBase.CreateChain(Osaka.Instance);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { sha256, new AccountOverride { Code = Return42Code } },
+                        { delegator, new AccountOverride { Code = Bytes.Concat(Eip7702Constants.DelegationHeader, sha256.Bytes) } }
+                    },
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = delegator, Input = input, GasPrice = UInt256.Zero }
+                    ]
+                },
+                new()
+                {
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = delegator, Input = input, GasPrice = UInt256.Zero },
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = sha256, Input = input, GasPrice = UInt256.Zero }
+                    ]
+                },
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { sha256, new AccountOverride { MovePrecompileToAddress = movedTo } }
+                    },
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = delegator, Input = input, GasPrice = UInt256.Zero },
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = movedTo, Input = input, GasPrice = UInt256.Zero }
+                    ]
+                }
+            ]
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        IReadOnlyList<SimulateBlockResult<SimulateCallResult>> blocks = result.Data!;
+        Assert.That(blocks, Has.Count.EqualTo(3));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.SelectMany(static b => b.Calls).Select(static c => c.Error), Is.All.Null);
+            Assert.That(blocks[0].Calls.Single().ReturnData, Is.EqualTo(new UInt256(42).ToBigEndian()));
+            Assert.That(blocks[1].Calls.ElementAt(0).ReturnData, Is.Empty);
+            Assert.That(blocks[1].Calls.ElementAt(1).ReturnData, Is.EqualTo(sha256OfInput));
+            Assert.That(blocks[2].Calls.ElementAt(0).ReturnData, Is.EqualTo(new UInt256(42).ToBigEndian()));
+            Assert.That(blocks[2].Calls.ElementAt(1).ReturnData, Is.EqualTo(sha256OfInput));
         }
     }
 
