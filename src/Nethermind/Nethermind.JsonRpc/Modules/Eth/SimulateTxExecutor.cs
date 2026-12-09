@@ -129,7 +129,7 @@ public class SimulateTxExecutor<TTrace>(
     /// transaction is exempt, as its <c>max_fee</c> budget caps its tip.
     /// </remarks>
     private static string? GetOmittedFeeCapError(TransactionForRpc request, Transaction tx, IReleaseSpec spec) =>
-        request is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.GetTipAboveFeeCapError(spec) is not null
+        request is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.IsTipAboveFeeCap(spec)
             ? RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas)
             : null;
 
