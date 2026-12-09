@@ -120,16 +120,11 @@ public class LogFinderTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void filter_all_logs_reports_the_providers_millisecond_timestamp([Values] bool allowReceiptIterator, [Values] bool indexed)
+    public void filter_all_logs_reports_the_providers_millisecond_timestamp([Values] bool allowReceiptIterator)
     {
         SetUp(allowReceiptIterator);
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
-        LogFinder finder = indexed
-            ? CreateIndexedLogFinder(CreateLogIndexStorage(0, 4), provider)
-            : CreateLogFinder(blockTimestampMsProvider: provider);
 
-        IEnumerable<FilterLog> logs = finder.FindLogs(AllBlockFilter().Build());
+        IEnumerable<FilterLog> logs = CreateLogFinder(blockTimestampMsProvider: MillisecondTimestampProvider()).FindLogs(AllBlockFilter().Build());
 
         Assert.That(logs.Select(static l => (l.BlockNumber, l.BlockTimestampMs)),
             Is.EqualTo(new (ulong, ulong?)[] { (1, 1_600), (1, 1_600), (4, 4_600), (4, 4_600), (4, 4_600) }));
@@ -664,10 +659,13 @@ public class LogFinderTests
         logIndexStorage.GetEnumerator(TestItem.AddressA, 1, 3).Returns(_ => new[] { 1 }.AsEnumerable().GetEnumerator());
         LogFilter filter = FilterBuilder.New().FromBlock(0UL).ToBlock(4).WithAddresses(TestItem.AddressA, TestItem.AddressB).Build();
 
-        IEnumerable<FilterLog> logs = CreateIndexedLogFinder(logIndexStorage).FindLogs(filter, _blockTree.FindHeader(0)!, _blockTree.FindHeader(4)!);
+        IEnumerable<FilterLog> logs = CreateIndexedLogFinder(logIndexStorage, MillisecondTimestampProvider())
+            .FindLogs(filter, _blockTree.FindHeader(0)!, _blockTree.FindHeader(4)!);
 
-        Assert.That(logs.Select(static log => log.BlockNumber), Is.EqualTo(new ulong[] { 1, 1, 4 }));
+        Assert.That(logs.Select(static log => (log.BlockNumber, log.BlockTimestampMs)),
+            Is.EqualTo(new (ulong, ulong?)[] { (1, 1_600), (1, 1_600), (4, 4_600) }));
         AssertSerializedAsFilterLogs(logs);
+        logIndexStorage.Received().GetEnumerator(TestItem.AddressA, 1, 3);
     }
 
     [Test]
@@ -1426,6 +1424,13 @@ public class LogFinderTests
     private IndexedLogFinder CreateIndexedLogFinder(ILogIndexStorage logIndexStorage, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
         new(_blockTree, _receiptStorage, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, logIndexStorage,
             blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance, minBlocksToUseIndex: 1);
+
+    private static IBlockTimestampMsProvider MillisecondTimestampProvider()
+    {
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+        return provider;
+    }
 
     private static ILogIndexStorage CreateLogIndexStorage(int? indexFrom, int? indexTo)
     {

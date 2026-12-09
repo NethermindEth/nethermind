@@ -1063,6 +1063,63 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public void Hash_filtered_transactionReceipts_subscription_reports_the_providers_millisecond_timestamp()
+        {
+            const ulong timestampMs = 1_700_000_000_600;
+            Block block = Build.A.Block.WithNumber(55555).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+            _receiptStorage.Get(block).Returns([Build.A.Receipt.WithBlockNumber(block.Number).WithTransactionHash(block.Transactions[0].Hash)
+                .WithLogs(Build.A.LogEntry.TestObject).TestObject]);
+            IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(timestampMs);
+            SubscriptionFactory factory = new();
+            factory.RegisterTransactionReceiptsSubscription(_receiptCanonicalityMonitor, _blockTree, _specProvider, _logManager, provider);
+            JToken? receipts = null;
+            using ManualResetEventSlim received = new();
+            _jsonRpcDuplexClient.SendJsonRpcResult(Arg.Do<JsonRpcResult>(r =>
+            {
+                receipts = JToken.Parse(RpcTest.SerializeResponse(r.Response))["params"]!["result"];
+                received.Set();
+            }));
+
+            // Alone on the event: an unfiltered subscriber would build the receipt payload this one shares.
+            using Subscription subscription = factory.CreateSubscription(_jsonRpcDuplexClient, SubscriptionType.EthSubscription.TransactionReceipts,
+                $$"""{"transactionHashes":["{{block.Transactions[0].Hash}}"]}""");
+            _receiptStorage.NewCanonicalReceipts += Raise.EventWith(new object(), new BlockReplacementEventArgs(block));
+
+            Assert.That(received.Wait(AllDeliveriesTimeout), Is.True);
+            JToken log = receipts!.Single()["logs"]!.Single();
+            Assert.That((string?)log["blockTimestampMs"], Is.EqualTo(timestampMs.ToHexString(true)));
+        }
+
+        [Test]
+        public void Logs_subscription_reports_each_blocks_millisecond_timestamp_on_a_replacement()
+        {
+            Block removed = Build.A.Block.WithNumber(55555).TestObject;
+            Block replacement = Build.A.Block.WithNumber(55555).WithExtraData([1]).TestObject;
+            _receiptStorage.Get(removed).Returns([Build.A.Receipt.WithBlockNumber(removed.Number).WithLogs(Build.A.LogEntry.TestObject).TestObject]);
+            _receiptStorage.Get(replacement).Returns([Build.A.Receipt.WithBlockNumber(replacement.Number).WithLogs(Build.A.LogEntry.TestObject).TestObject]);
+            IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == removed.Hash)).Returns(1_000UL);
+            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == replacement.Hash)).Returns(2_000UL);
+            SubscriptionFactory factory = new();
+            factory.RegisterLogsSubscription(_receiptCanonicalityMonitor, _filterStore, _blockTree, _logManager, provider);
+            ConcurrentQueue<JToken> logs = new();
+            using CountdownEvent received = new(2);
+            _jsonRpcDuplexClient.SendJsonRpcResult(Arg.Do<JsonRpcResult>(r =>
+            {
+                logs.Enqueue(JToken.Parse(RpcTest.SerializeResponse(r.Response))["params"]!["result"]!);
+                received.Signal();
+            }));
+
+            using Subscription subscription = factory.CreateSubscription(_jsonRpcDuplexClient, SubscriptionType.EthSubscription.Logs);
+            _receiptStorage.NewCanonicalReceipts += Raise.EventWith(new object(), new BlockReplacementEventArgs(replacement, removed));
+
+            Assert.That(received.Wait(AllDeliveriesTimeout), Is.True);
+            (bool Removed, string? BlockTimestampMs)[] fields = [.. logs.Select(static log => ((bool)log["removed"]!, (string?)log["blockTimestampMs"]))];
+            Assert.That(fields, Is.EqualTo(new (bool, string?)[] { (true, 1_000UL.ToHexString(true)), (false, 2_000UL.ToHexString(true)) }));
+        }
+
+        [Test]
         public void LogsSubscription_on_NewHeadBlock_event_with_few_TxReceipts_with_few_logs_with_some_address_mismatches()
         {
             ulong blockNumber = 55555;
