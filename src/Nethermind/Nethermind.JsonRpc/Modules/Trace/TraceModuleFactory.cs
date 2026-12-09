@@ -28,7 +28,6 @@ public class TraceModuleFactory(
     IPrefixStateSeedSource prefixSeeds,
     ParallelTraceBudgets parallelBudgets,
     ILogManager logManager,
-    ICallTransactionProcessorDecorator callDecorator,
     IReadOnlyQueryModule[] readOnlyQueryModules
 ) : ModuleFactoryBase<ITraceRpcModule>
 {
@@ -39,9 +38,8 @@ public class TraceModuleFactory(
         IReadOnlyList<IBlockValidationModule> validationBlockProcessingModules,
         IPrefixStateSeedSource prefixSeeds,
         ParallelTraceBudgets parallelBudgets,
-        ILogManager logManager,
-        ICallTransactionProcessorDecorator callDecorator)
-        : this(overridableEnvFactory, rootLifetimeScope, validationBlockProcessingModules, prefixSeeds, parallelBudgets, logManager, callDecorator, [])
+        ILogManager logManager)
+        : this(overridableEnvFactory, rootLifetimeScope, validationBlockProcessingModules, prefixSeeds, parallelBudgets, logManager, [])
     {
     }
 
@@ -66,9 +64,12 @@ public class TraceModuleFactory(
         // precompile overrides. The modules come last, as in every query environment, so what a module registers takes
         // precedence.
         ILifetimeScope rpcProcessingScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
-            ConfigureCommonBlockProcessing(builder,
-                    p => new UnpricedCallTraceAdapter(callDecorator.DecorateFor(p, RpcCallKind.TraceCall), ExecutionOptions.SkipRollupFees),
-                    validationBlockProcessingModules)
+            ConfigureCommonBlockProcessing(builder, static p => new UnpricedCallTraceAdapter(p, ExecutionOptions.SkipRollupFees), validationBlockProcessingModules)
+                .AddDecorator<TransactionProcessorAdapterFactory>(static (ctx, adapterFactory) =>
+                {
+                    ICallTransactionProcessorDecorator callDecorator = ctx.Resolve<ICallTransactionProcessorDecorator>();
+                    return p => adapterFactory(callDecorator.DecorateFor(p, RpcCallKind.TraceCall));
+                })
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
                 .AddModule(env)
                 .AddBalWorkerPrecompileOverrides()
