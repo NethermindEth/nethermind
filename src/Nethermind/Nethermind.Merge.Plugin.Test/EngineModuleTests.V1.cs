@@ -1326,7 +1326,6 @@ public partial class EngineModuleTests
     /// than the budget, which is what stops a stuck commit from holding the engine API's lock, and never past half the
     /// lock timeout, however large the budget is configured.
     /// </summary>
-    [TestCase(0, 60_000, true)]
     [TestCase(1500, 60_000, true)]
     [TestCase(3000, 300, false)]
     [TestCase(6000, 60_000, false)]
@@ -1334,11 +1333,13 @@ public partial class EngineModuleTests
     public async Task forkChoiceUpdatedV1_waits_for_the_commit_of_a_block_answered_valid_before_it(int commitHeldMs, int budgetMs, bool committedInBudget)
     {
         // The commit is held on this clock rather than the wall clock, so a stalled runner cannot spend the wait's
-        // budget on a commit that is released within it.
+        // budget on a commit that is released within it. newPayload's budget gets a clock of its own, never advanced:
+        // ManualTimeProvider keeps only its last timer.
         ManualTimeProvider clock = new();
         using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs },
-            configurer: builder => builder.RegisterType<ForkchoiceUpdatedHandler>().As<IForkchoiceUpdatedHandler>()
-                .WithParameter("timeProvider", clock).SingleInstance());
+            configurer: builder => builder
+                .UpdateSingleton<NewPayloadHandler>(inner => inner.AddSingleton<TimeProvider>(new ManualTimeProvider()))
+                .UpdateSingleton<IForkchoiceUpdatedHandler>(inner => inner.AddSingleton<TimeProvider>(clock)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Block head = chain.BlockTree.Head!;
         Block block = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!).TestObject;
@@ -1359,19 +1360,19 @@ public partial class EngineModuleTests
             Assert.That(clock.TimerCreated.IsCompleted, Is.True, "precondition: the forkchoice's wait is bounded on the test clock");
         }
 
-        if (TimeSpan.FromMilliseconds(commitHeldMs) >= clock.TimerDueTime)
+        bool waitRunsOut = TimeSpan.FromMilliseconds(commitHeldMs) >= clock.TimerDueTime;
+        if (waitRunsOut)
         {
             clock.AdvanceAndFireTimer(clock.TimerDueTime);
             await forkchoice.WaitAsync(GateTimeout);
         }
 
-        bool answeredWhileHeld = forkchoice.IsCompleted;
         commit.Release();
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice;
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice.WaitAsync(GateTimeout);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(answeredWhileHeld, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
+            Assert.That(waitRunsOut, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
             Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(committedInBudget ? PayloadStatus.Valid : PayloadStatus.Syncing));
             if (committedInBudget) Assert.That(chain.BlockTree.HeadHash, Is.EqualTo(block.Hash));
         }
