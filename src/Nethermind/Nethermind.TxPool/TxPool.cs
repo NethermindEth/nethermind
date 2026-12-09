@@ -946,7 +946,10 @@ namespace Nethermind.TxPool
         /// <summary>Loads the full forms of the blob transactions the next blocks are likeliest to include, off the head loop.</summary>
         private void WarmBestBlobsInBackground()
         {
-            if (_blobTransactions.Count == 0 || !_warmingBestBlobsTask.IsCompleted || _cts.IsCancellationRequested) return;
+            if (_blobTransactions is not PersistentBlobTxDistinctSortedPool persistent
+                || persistent.Count == 0
+                || !_warmingBestBlobsTask.IsCompleted
+                || _cts.IsCancellationRequested) return;
 
             ulong maxBlobCount = _specProvider.GetCurrentHeadSpec().MaxBlobCount;
             int maxBlobs = maxBlobCount > (ulong)int.MaxValue / BlobWarmUpBlocks
@@ -956,7 +959,7 @@ namespace Nethermind.TxPool
             {
                 try
                 {
-                    _blobTransactions.WarmBestBlobs(maxBlobs, _cts.Token);
+                    persistent.WarmBestBlobs(maxBlobs, _cts.Token);
                 }
                 catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {

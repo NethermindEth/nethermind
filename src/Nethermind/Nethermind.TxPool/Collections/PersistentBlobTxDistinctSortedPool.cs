@@ -425,9 +425,9 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         // Loading more than the cache holds would evict what was just loaded.
         using ArrayPoolList<ValueHash256> misses = new(Math.Min(maxBlobs, _blobTxCacheSize));
-        EnhancedSortedSet<MempoolTransaction> firsts = GetFirsts(maxBlobs);
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
+            EnhancedSortedSet<MempoolTransaction> firsts = GetFirstsNonLocked(maxBlobs, IsFullBlobTransaction);
             int blobs = 0;
             int cacheCandidates = 0;
             foreach (MempoolTransaction first in firsts)
@@ -436,12 +436,13 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
                 foreach (MempoolTransaction lightTx in bucket)
                 {
+                    // A partial transaction blocks this sender's following nonces.
+                    if (!IsFullBlobTransaction(lightTx)) break;
                     if (blobs >= maxBlobs || cacheCandidates == _blobTxCacheSize) break;
 
                     blobs += lightTx.Transaction.GetBlobCount();
                     ValueHash256 hash = lightTx.Hash!.ValueHash256;
-                    if (lightTx.Transaction is LightTransaction { BlobCellMask.IsFull: true }
-                        && !_pendingBlobUpdates.ContainsKey(hash))
+                    if (!_pendingBlobUpdates.ContainsKey(hash))
                     {
                         if (_blobTxCache.TryGet(hash, out _))
                         {
@@ -468,6 +469,9 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         return loaded;
     }
+
+    private static bool IsFullBlobTransaction(MempoolTransaction transaction) =>
+        transaction.Transaction is LightTransaction { BlobCellMask.IsFull: true };
 
     public override int TryGetBlobsAndProofsV1(
          byte[][] requestedBlobVersionedHashes,

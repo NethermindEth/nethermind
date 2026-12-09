@@ -3,9 +3,7 @@
 
 #nullable enable
 
-using System;
 using System.Collections.Generic;
-using System.Linq;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Core;
@@ -44,13 +42,16 @@ public class BlobPoolWarmUpTests
         }
 
         storage.ResetCounts();
-        byte[][] hashes = [.. best.SelectMany(static tx => tx.Transaction.BlobVersionedHashes!).Select(static hash => hash!)];
-        byte[]?[] blobs = new byte[hashes.Length][];
-        ReadOnlyMemory<byte>[] proofs = new ReadOnlyMemory<byte>[hashes.Length];
-
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(pool.TryGetBlobsAndProofsV1(hashes, blobs, proofs), Is.EqualTo(hashes.Length));
+            foreach (MempoolTransaction tx in best)
+            {
+                Assert.That(
+                    pool.TryGetMempoolTransaction(tx.Hash!.ValueHash256, out _),
+                    Is.True,
+                    $"warmed transaction {tx.Hash!.ValueHash256} should be cached");
+            }
+
             Assert.That(storage.FullRowReads, Is.Zero, "the warmed blobs must be answered from memory");
         }
     }
@@ -89,7 +90,7 @@ public class BlobPoolWarmUpTests
         }
 
         storage.ResetCounts();
-        int loadedMisses = pool.WarmBestBlobs(maxBlobs: CacheSize);
+        int loadedMisses = pool.WarmBestBlobs(maxBlobs: CacheSize + 1);
         int fullRowReads = storage.FullRowReads;
         using (Assert.EnterMultipleScope())
         {
@@ -98,14 +99,49 @@ public class BlobPoolWarmUpTests
         }
 
         storage.ResetCounts();
-        byte[][] hashes = [txs[0].Transaction.BlobVersionedHashes![0]!];
-        byte[]?[] blobs = new byte[hashes.Length][];
-        ReadOnlyMemory<byte>[] proofs = new ReadOnlyMemory<byte>[hashes.Length];
+        bool selectedLruHit = pool.TryGetMempoolTransaction(txs[0].Hash!.ValueHash256, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(selectedLruHit, Is.True);
+            Assert.That(storage.FullRowReads, Is.Zero, "the selected LRU hit must remain cached after the miss is loaded");
+        }
+    }
+
+    [Test]
+    public void Warm_up_skips_partial_heads_and_suffixes()
+    {
+        ServeReadCountingBlobTxStorage storage = new(new BlobTxStorage());
+        using PersistentBlobTxDistinctSortedPool pool = NewPool(storage);
+
+        MempoolTransaction fullHead = BuildBlobTransaction(keyIndex: 0, nonce: 0, tip: 4_000_000_000, hashMarker: 1);
+        MempoolTransaction partialSuffix = MakePartial(BuildBlobTransaction(keyIndex: 0, nonce: 1, tip: 1_000_000_000, hashMarker: 2));
+        MempoolTransaction fullSuffix = BuildBlobTransaction(keyIndex: 0, nonce: 2, tip: 1_000_000_000, hashMarker: 3);
+        MempoolTransaction partialHead = MakePartial(BuildBlobTransaction(keyIndex: 1, nonce: 0, tip: 5_000_000_000, hashMarker: 4));
+        MempoolTransaction fullOtherSender = BuildBlobTransaction(keyIndex: 2, nonce: 0, tip: 3_000_000_000, hashMarker: 5);
+
+        foreach (MempoolTransaction tx in new[] { fullHead, fullOtherSender, partialSuffix, fullSuffix, partialHead })
+        {
+            Assert.That(pool.TryInsert(tx.Hash!.ValueHash256, new LightTransaction(tx) { PendingInsert = tx }), Is.True);
+        }
+
+        storage.ResetCounts();
+        int loaded = pool.WarmBestBlobs(maxBlobs: CacheSize);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(pool.TryGetBlobsAndProofsV1(hashes, blobs, proofs), Is.EqualTo(1));
-            Assert.That(storage.FullRowReads, Is.Zero, "the selected LRU hit must remain cached after the miss is loaded");
+            Assert.That(loaded, Is.EqualTo(CacheSize));
+            Assert.That(storage.FullRowReads, Is.EqualTo(CacheSize));
+        }
+
+        storage.ResetCounts();
+        bool fullHeadCached = pool.TryGetMempoolTransaction(fullHead.Hash!.ValueHash256, out _);
+        bool fullOtherSenderCached = pool.TryGetMempoolTransaction(fullOtherSender.Hash!.ValueHash256, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fullHeadCached, Is.True);
+            Assert.That(fullOtherSenderCached, Is.True);
+            Assert.That(storage.FullRowReads, Is.Zero);
         }
     }
 
@@ -149,5 +185,46 @@ public class BlobPoolWarmUpTests
         }
 
         return txs;
+    }
+
+    private static MempoolTransaction BuildBlobTransaction(int keyIndex, ulong nonce, ulong tip, byte hashMarker) =>
+        Build.A.Transaction
+            .WithNonce(nonce)
+            .WithShardBlobTxTypeAndFields(1, spec: Osaka.Instance)
+            .WithBlobVersionedHashes([VersionedHash(hashMarker)])
+            .WithMaxPriorityFeePerGas(tip)
+            .WithMaxFeePerGas(100_000_000_000)
+            .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Mainnet), TestItem.PrivateKeys[keyIndex])
+            .MempoolTestObject;
+
+    private static MempoolTransaction MakePartial(MempoolTransaction transaction)
+    {
+        ShardBlobNetworkWrapper wrapper = transaction.NetworkWrapper!;
+        BlobCellMask cellMask = BlobCellMask.FromIndices([0]);
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, cellMask, out byte[][] cells), Is.True);
+
+        byte[][] emptyBlobs = new byte[wrapper.Blobs.Length][];
+        for (int i = 0; i < emptyBlobs.Length; i++)
+        {
+            emptyBlobs[i] = [];
+        }
+
+        return transaction with
+        {
+            NetworkWrapper = wrapper with
+            {
+                Blobs = emptyBlobs,
+                CellMask = cellMask,
+                Cells = cells,
+            },
+        };
+    }
+
+    private static byte[] VersionedHash(byte marker)
+    {
+        byte[] hash = new byte[32];
+        hash[0] = 1;
+        hash[^1] = marker;
+        return hash;
     }
 }
