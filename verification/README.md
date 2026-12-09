@@ -13,7 +13,8 @@ NethermindEth/int256's `verification/`.
 From any well-formed memory with a valid static world, the getter returns, without fault and
 without changing caller memory, a span of 24 `ulong`s over static data whose 192 bytes are
 leanVM's `keccakRC`, little-endian. The scalar, Arm and AVX2 permutations read their round
-constants through this span. Axioms: `propext`, `Classical.choice`, `Quot.sound`.
+constants through this span; the AVX-512VL paths still read the `RoundConstants` array copied from
+it. Axioms: `propext`, `Classical.choice`, `Quot.sound`.
 
 The permutation itself (`AbsorbBlocksScalar` reached through `KeccakF1600Scalar`) is not proved
 yet. Its extraction is admitted by LeanCIL, and a proof steps through frame entry, this getter
@@ -25,7 +26,7 @@ over the 25 symbolic lanes; stepping one round body costs about 2 minutes and 2.
 - LeanCIL `b3e1a935a6339c974c0f3b318547d1da210486dd` (Lean 4.35.0, .NET SDK 11.0.100).
 - `Statement/Keccak.lean` is `formal/Statement/Keccak.lean` from
   [leanEthereum/leanVM](https://github.com/leanEthereum/leanVM) at
-  `7ae421fbc928e4e561daef4afee31d809a3e180d`, copied verbatim (MIT or Apache-2.0). It is vendored
+  `7ae421fbc928e4e561daef4afee31d809a3e180d`, copied verbatim under leanVM's licence (MIT or Apache-2.0, `Statement/LICENSE-*`). It is vendored
   because leanVM's `formal/` targets Lean 4.36.0; the file imports only Lean core and builds on
   4.35.0.
 
@@ -44,4 +45,5 @@ leancil gates gates.json
 `leancil gates` extracts each gate's method from the Release assembly, checks the proof in a clean
 package and audits its axioms. `Nethermind.Core.Crypto.KeccakHash` is assumed initialized: its
 static constructor is outside the extraction. A cold run first builds LeanCIL's certified library
-(about 7 minutes); with it cached the gate takes about 30 seconds and 1.7 GB.
+(about 7 minutes); with it cached the gate takes about 30 seconds and 1.7 GB. No CI workflow runs
+the gate yet.
