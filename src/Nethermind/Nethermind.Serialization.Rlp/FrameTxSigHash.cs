@@ -12,7 +12,7 @@ using Nethermind.Serialization.Rlp.TxDecoders;
 namespace Nethermind.Serialization.Rlp;
 
 /// <summary>Computes the EIP-8141 canonical signature hash <c>keccak(FRAME_TX_TYPE || rlp(tx))</c>, with the data of every
-/// proof frame elided to <c>[claim, len(proof)]</c>, or <c>[claim, len(proof), keccak(proof)]</c> for a committed proof.
+/// proof frame elided to <c>[claim, len(proof)]</c>.
 /// Encodes to a scratch buffer, so the transaction is never mutated.</summary>
 public static class FrameTxSigHash
 {
@@ -27,9 +27,8 @@ public static class FrameTxSigHash
 
     /// <summary>The digest a proof frame of <paramref name="transaction"/> with a zero <c>msg</c> proves.</summary>
     /// <remarks>
-    /// The preimage keeps each proof frame's claim and the length of its proof, and the digest of a committed proof,
-    /// so a proof can be filled in after this is computed. Only a committed proof must be final by then
-    /// (EIP-8141 § Signature Hash).
+    /// The preimage keeps each proof frame's claim and the length of its proof, so a proof can be filled in after
+    /// this is computed (EIP-8141 § Signature Hash).
     /// </remarks>
     [SkipLocalsInit]
     public static ValueHash256 ComputeValue(Transaction transaction)
