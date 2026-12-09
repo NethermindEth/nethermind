@@ -31,7 +31,7 @@ foreach (var (failing, failures, expectedApt, expectedDelays, expectedError) in 
                 var url = arguments.LastOrDefault() ?? "";
                 return Task.FromResult<CommandResult>((executable, arguments) switch
                 {
-                    ("apt-get", ["-o", "DPkg::Lock::Timeout=900", "-o", "Acquire::Retries=3", "-y", .. var command]) => Apt(string.Join(' ', command)),
+                    ("apt-get", ["-o", "DPkg::Lock::Timeout=900", "-y", .. var command]) => Apt(string.Join(' ', command)),
                     ("install", ["-d", "-m", "0755", "/etc/docker"]) => new(1),
                     ("curl", [.., "--data", var data, _, _, _]) when url.EndsWith("/stage", StringComparison.Ordinal) => Record(stages, data),
                     ("curl", [.., "--data", var data, _, _, _]) when url.EndsWith("/error", StringComparison.Ordinal) => Record(errors, data),

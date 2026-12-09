@@ -33,7 +33,7 @@ static partial class StartupProvision
             Console.WriteLine($"=== stage: {stage} ===");
             await execute("curl", ["-sf", "-X", "PUT", "--data", stage, "-H", "Metadata-Flavor: Google", $"{metadata}/guest-attributes/gh-runner/stage"], null, token);
         }
-        string[] aptOptions = ["-o", "DPkg::Lock::Timeout=900", "-o", "Acquire::Retries=3", "-y"];
+        string[] aptOptions = ["-o", "DPkg::Lock::Timeout=900", "-y"];
         // Without --error-on=any, apt-get update exits 0 after a failed index fetch and keeps the stale lists.
         string[] aptUpdate = ["update", "--error-on=any"];
         async Task Apt(params string[] arguments)
