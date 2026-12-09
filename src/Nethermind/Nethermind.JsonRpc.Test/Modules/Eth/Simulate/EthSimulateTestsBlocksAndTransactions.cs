@@ -1573,6 +1573,42 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [Test]
+    public async Task Test_eth_simulateV1_rejects_maxPriorityFeePerGas_above_maxFeePerGas([Values] bool validation)
+    {
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            Validation = validation,
+            BlockStateCalls =
+            [
+                new()
+                {
+                    Calls =
+                    [
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressB,
+                            Gas = 21_000,
+                            MaxFeePerGas = 1_000_000_000,
+                            MaxPriorityFeePerGas = 1_000_000_001
+                        }
+                    ]
+                }
+            ]
+        };
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result = chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool)result.Result, Is.False);
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
+            Assert.That(result.Result.Error, Does.Contain("maxFeePerGas (1000000000) < maxPriorityFeePerGas (1000000001)"));
+        }
+    }
+
     private static readonly Address CallTracingTarget = new("0xc700000000000000000000000000000000000000");
     private static readonly Address CallTracingReverter = new("0xc800000000000000000000000000000000000000");
     private static readonly Address CallTracingHalter = new("0xc900000000000000000000000000000000000000");

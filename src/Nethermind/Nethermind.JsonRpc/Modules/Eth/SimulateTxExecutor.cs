@@ -68,7 +68,7 @@ public class SimulateTxExecutor<TTrace>(
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
                         Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
-                            validateUserInput: call.Validation, validateFeeCapOrder: call.Validation);
+                            validateUserInput: call.Validation, validateFeeCapOrder: true);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;
