@@ -1,9 +1,7 @@
 name: Sync One Chain
 
-# Runs the full create -> sync -> teardown lifecycle for a single network, so callers can
-# fan out over a matrix and have each network succeed or fail on its own. A matrix-to-matrix
-# `needs` is all-to-all, so when these were separate jobs one runner-creation failure
-# skipped every sync in the run.
+# Syncs a single network on its own broker runner, then reports how the runner ended, so callers
+# can fan out over a matrix and have each network succeed or fail on its own.
 
 on:
   workflow_call:
@@ -42,11 +40,6 @@ on:
       checkout_ref:
         type: string
         required: true
-      batch_index:
-        description: Spreads runner creation to ease zone capacity pressure.
-        type: number
-        required: false
-        default: 0
       cl:
         type: string
         required: false
@@ -78,76 +71,13 @@ env:
   TERM: xterm
 
 jobs:
-  create_runner:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # Only effective if the calling job also grants id-token: write — a called
-      # workflow can never elevate GITHUB_TOKEN permissions above its caller's.
-      id-token: write
-    # Normally ~3 min; caps apt mirror hangs that otherwise burn the 6h default
-    timeout-minutes: 15
-    steps:
-      - name: Stagger runner creation
-        if: ${{ inputs.batch_index > 0 }}
-        env:
-          BATCH: ${{ inputs.batch_index }}
-        run: |
-          echo "Batch $BATCH — sleeping $(( BATCH * 10 ))s to spread zone capacity pressure"
-          sleep $(( BATCH * 10 ))
-
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.checkout_ref }}
-
-      - name: Authenticate App
-        id: gh-app
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-
-      - name: Create a Runner
-        id: create
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: create
-          runner_label: ${{ inputs.runner_label }}
-          github_token: ${{ steps.gh-app.outputs.token }}
-          machine_type: ${{ inputs.machine_type }}
-          local_ssd_count: ${{ inputs.local_ssd_count }}
-          provisioning_model: ${{ inputs.provisioning_model }}
-          max_run_duration: ${{ inputs.max_run_duration }}
-          zones: ${{ vars.GCP_ZONES }}
-          zone_order: rotate
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
-      - name: Record the SPOT exhaustion
-        if: ${{ failure() && steps.create.outputs.spot_exhausted == 'true' }}
-        env:
-          RUNNER_LABEL: ${{ inputs.runner_label }}
-        run: printf '%s' "$RUNNER_LABEL" > spot-exhausted.txt
-
-      # Same shape as the preemption marker, so sync-master-validation treats a capacity miss
-      # as an infrastructure event rather than paging for it.
-      - name: Publish the SPOT exhaustion marker
-        if: ${{ failure() && steps.create.outputs.spot_exhausted == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: spot-exhausted-${{ github.run_attempt }}-${{ steps.create.outputs.spot_exhausted_at }}-${{ inputs.runner_label }}
-          path: spot-exhausted.txt
-          retention-days: 1
-
   sync:
-    needs: [create_runner]
-    runs-on: ${{ inputs.runner_label }}
+    runs-on: >-
+      ${{ fromJSON(format('["gcp-broker","id={0}-{1}","machine={2}","lssd={3}","model={4}","duration={5}"]',
+      inputs.runner_label, github.run_attempt, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model, inputs.max_run_duration)) }}
     timeout-minutes: ${{ inputs.timeout }}
     # id-token is for Tailscale only: the GCP provider accepts only GitHub-hosted jobs, so this
-    # self-hosted job running sedge and the client images cannot impersonate the spawner account.
+    # self-hosted job running sedge and the client images cannot impersonate any service account.
     permissions:
       contents: read
       id-token: write
@@ -222,58 +152,58 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  destroy_runner:
-    needs: [create_runner, sync]
+  report:
+    needs: [sync]
     if: always()
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - name: Authenticate App
-        id: gh-app
-        uses: actions/create-github-app-token@v3
+      - name: Read the broker record
+        id: report
+        uses: ./.github/actions/gcp-broker-report
         with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-
-      - name: Destroy Runner
-        id: destroy
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: destroy
-          runner_label: ${{ inputs.runner_label }}
-          github_token: ${{ steps.gh-app.outputs.token }}
-          expect_instance: ${{ needs.create_runner.result == 'success' }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
+          id: ${{ inputs.runner_label }}-${{ github.run_attempt }}
+          bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+          service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
-      - name: Report teardown
+      - name: Record the reclaim
         if: always()
         env:
-          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
-          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
+          PREEMPTED: ${{ steps.report.outputs.preempted }}
+          SPOT_EXHAUSTED: ${{ steps.report.outputs.spot_exhausted }}
           RUNNER_LABEL: ${{ inputs.runner_label }}
         run: |
-          echo "terminated_by=${TERMINATED_BY} preempted=${PREEMPTED}"
           if [ "$PREEMPTED" = true ]; then
             printf '%s' "$RUNNER_LABEL" > preempted.txt
           fi
+          if [ "$SPOT_EXHAUSTED" = true ]; then
+            printf '%s' "$RUNNER_LABEL" > spot-exhausted.txt
+          fi
 
-      # An artifact, not a job output: a matrix clobbers outputs across its entries. The
-      # attempt is in the name because a re-run keeps the run id, and so its artifacts.
+      # Artifacts, not job outputs: a matrix clobbers outputs across its entries. The attempt is
+      # in the name because a re-run keeps the run id, and so its artifacts. sync-master-validation
+      # treats both as infrastructure events rather than paging for them.
       - name: Publish the preemption marker
-        if: ${{ always() && steps.destroy.outputs.preempted == 'true' }}
+        if: ${{ always() && steps.report.outputs.preempted == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: preempted-${{ github.run_attempt }}-${{ steps.destroy.outputs.preempted_at }}-${{ inputs.runner_label }}
+          name: preempted-${{ github.run_attempt }}-${{ steps.report.outputs.preempted_at }}-${{ inputs.runner_label }}
           path: preempted.txt
+          retention-days: 1
+
+      - name: Publish the SPOT exhaustion marker
+        if: ${{ always() && steps.report.outputs.spot_exhausted == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: spot-exhausted-${{ github.run_attempt }}-${{ steps.report.outputs.spot_exhausted_at }}-${{ inputs.runner_label }}
+          path: spot-exhausted.txt
           retention-days: 1
