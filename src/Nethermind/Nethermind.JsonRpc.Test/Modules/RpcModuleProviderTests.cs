@@ -64,7 +64,7 @@ public class RpcModuleProviderTests
     [Test]
     public void Method_resolution_is_case_sensitive()
     {
-        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(LimboLogs.Instance, Substitute.For<INetBridge>()), true);
+        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(Substitute.For<INetBridge>()), true);
         _moduleProvider.Register(pool);
 
         using (Assert.EnterMultipleScope())
@@ -85,7 +85,7 @@ public class RpcModuleProviderTests
         _fileSystem.File.ReadLines(Arg.Any<string>()).Returns([regex]);
         _moduleProvider = CreateProvider(config, _fileSystem);
 
-        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(LimboLogs.Instance, Substitute.For<INetBridge>()), true);
+        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(Substitute.For<INetBridge>()), true);
         _moduleProvider.Register(pool);
 
         ModuleResolution resolution = _moduleProvider.Check("net_version", _context);

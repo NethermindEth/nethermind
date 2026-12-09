@@ -218,4 +218,5 @@ public class ChainParameters
     public ulong? Eip8483TransitionTimestamp { get; set; }
     public Address? Eip8483ValidatorContractAddress { get; set; }
     public Address? Eip8483BuilderContractAddress { get; set; }
+    public ulong? Eip7851TransitionTimestamp { get; set; }
 }

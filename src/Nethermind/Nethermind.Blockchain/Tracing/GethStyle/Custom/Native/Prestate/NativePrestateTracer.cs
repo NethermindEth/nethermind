@@ -53,6 +53,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     private readonly bool _isEip5920Enabled;
     private readonly bool _isEip7702Enabled;
     private readonly bool _isEip8298Enabled;
+    // EIP-7851: SETSELFDELEGATE, and the EIP-8141 default code's set-delegate, change code during execution.
+    private readonly bool _isEip7851Enabled;
+    private readonly IReleaseSpec? _releaseSpec;
     // EIP-4758: SELFDESTRUCT acts as SENDALL and never deletes the executing account.
     private readonly bool _isEip4758Enabled;
     // EIP-6780: SELFDESTRUCT deletes only an account created in the same transaction.
@@ -86,6 +89,8 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         _isEip7702Enabled = releaseSpec?.IsEip7702Enabled ?? false;
         _isEip5920Enabled = releaseSpec?.IsEip5920Enabled == true;
         _isEip8298Enabled = releaseSpec?.IsEip8298Enabled == true;
+        _isEip7851Enabled = releaseSpec?.IsEip7851Enabled == true;
+        _releaseSpec = releaseSpec;
         _isEip4758Enabled = releaseSpec?.IsEip4758Enabled == true;
         _isEip6780Enabled = releaseSpec?.IsEip6780Enabled == true;
         _isEip8246Enabled = releaseSpec?.IsEip8246Enabled == true;
@@ -369,19 +374,20 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// Only the authorization list sets a delegation, and it is applied after this tracer is created but before execution,
     /// so during execution each account is checked once, reusing the code its prestate read unless the transaction
     /// authorizes it; reading the code on every call into a contract dominated the trace. EIP-8298's SETCODEFROM can
-    /// change code during execution, so it keeps the per-call check.
+    /// change code during execution, as can EIP-7851's SETSELFDELEGATE, so both keep the per-call check.
     /// </remarks>
     private void LookupDelegation(Address address, bool duringExecution)
     {
         if (!_isEip7702Enabled) return;
-        bool once = duringExecution && !_isEip8298Enabled;
+        bool once = duringExecution && !_isEip8298Enabled && !_isEip7851Enabled;
         if (once && !(_delegationsChecked ??= []).Add(address)) return;
 
         ReadOnlyMemory<byte> code = once && _authorities?.Contains(address) != true
             && _prestate.TryGetValue(address, out NativePrestateTracerAccount? account) && !account.Code.IsEmpty
             ? account.Code
             : _worldState!.GetCode(address);
-        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, out Address? target))
+        // EIP-7702 is enabled, so the spec is too.
+        if (ICodeInfoRepository.TryGetDelegatedAddress(code.Span, _releaseSpec!, out Address? target))
             LookupAccount(target);
     }
 

@@ -161,6 +161,8 @@ public enum Instruction : byte
 
     // EIP-8298
     SETCODEFROM = 0xa7,
+    // EIP-7851 leaves the opcode TBD; 0xa8 is provisional.
+    SETSELFDELEGATE = 0xa8,
 
     // EIP-8141 frame transactions
     APPROVE = 0xaa,

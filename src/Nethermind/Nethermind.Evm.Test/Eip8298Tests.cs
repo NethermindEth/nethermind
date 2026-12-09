@@ -3,7 +3,6 @@
 
 using System.Collections.Generic;
 using System.Text.Json;
-using Autofac;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
@@ -15,7 +14,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -658,24 +656,6 @@ public class Eip8298Tests : VirtualMachineTestsBase
         BlockAccessListAtIndex accessList = ExecuteRecordingBlockAccessList(block, tx, parallel: false);
 
         Assert.That(accessList.GetAccountChanges(created)?.CodeChange, Is.EqualTo(CodeChange.Adopted(accessList.Index, SourceCodeHash.ValueHash256)));
-    }
-
-    /// <summary>Executes <paramref name="tx"/> with the production transaction processor, recording a block access list over <see cref="VirtualMachineTestsBase.TestState"/>.</summary>
-    private BlockAccessListAtIndex ExecuteRecordingBlockAccessList(Block block, Transaction tx, bool parallel)
-    {
-        using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule())
-            .AddSingleton<ISpecProvider>(SpecProvider)
-            .Build();
-        using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
-            .AddSingleton<IWorldState>(TestState)
-            .AddDecorator<IWorldState>((_, inner) => new TracedAccessWorldState(inner, parallel)));
-        TracedAccessWorldState tracedState = (TracedAccessWorldState)scope.Resolve<IWorldState>();
-        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
-
-        scope.Resolve<ITransactionProcessor>().Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), NullTxTracer.Instance);
-
-        return tracedState.GetGeneratingBlockAccessList()!;
     }
 
     // Creation completion only consults EIP-8298 once SETCODEFROM has run, so plain creations must not change.

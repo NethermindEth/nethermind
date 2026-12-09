@@ -38,7 +38,7 @@ public sealed class FrameTxValidationTracer(
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
     /// <remarks>Must cover every opcode the <c>switch</c> in <see cref="StartOperation"/> handles, otherwise the rule for a missing opcode is silently skipped.
     /// <see cref="Instruction.SLOAD"/> is included only so <c>_inRecentRootCode</c> is current before <c>LoadOperationStorage</c> reads it.</remarks>
-    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0080_0000_0000, 0xD477_0000_0000_0000);
+    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0180_0000_0000, 0xD477_0000_0000_0000);
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -222,6 +222,10 @@ public sealed class FrameTxValidationTracer(
                 // holds at inclusion, which its owner can change with SETCODEFROM.
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
+            case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
+                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
+                Violate($"banned opcode {opcode} in validation prefix");
+                break;
             case Instruction.CREATE:
                 // Its address is f(factory, factory.nonce), which any third party can move by making the
                 // factory create again; only CREATE2 makes the deployment a pure function of the transaction.
@@ -327,14 +331,16 @@ public sealed class FrameTxValidationTracer(
     /// A withheld account is not recorded: it holds regular code, which SETCODEFROM can replace only with other regular
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
     /// keeps withholding it.
-    /// Without EIP-8298 nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
+    /// Under EIP-7851 a delegated account can likewise turn its <c>0xef0100</c> delegation into the <c>0xef0101</c> form, which
+    /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
+    /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
     /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
     /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
     /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
     public override void ReportPrecompileAccountRead(Address address)
     {
-        if (Violated || !spec.IsEip8298Enabled || address == sender) return;
+        if (Violated || !(spec.IsEip8298Enabled || spec.IsEip7851Enabled) || address == sender) return;
 
         ValueHash256 codeHash = state.GetCodeHash(address);
         if (codeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in codeHash)) AddCodeDependency(address, codeHash);
@@ -371,7 +377,8 @@ public sealed class FrameTxValidationTracer(
     {
         if (target == sender || spec.IsPrecompile(target)) return false;
         if (!state.IsContract(target)) return true;
-        return state.IsDelegatedCode(target);
+        // EIP-7851: an ECDSA-disabled delegation can still change its delegate, so it is as mutable as an EIP-7702 one.
+        return state.IsDelegatedCode(target) || (spec.IsEip7851Enabled && Eip7851Constants.IsEcdsaDisabledDelegatedCode(state.GetCodeSpan(target)));
     }
 
     /// <summary>Under EIP-8298, whether a contract other than tx.sender can rewrite its own code by running SETCODEFROM.</summary>

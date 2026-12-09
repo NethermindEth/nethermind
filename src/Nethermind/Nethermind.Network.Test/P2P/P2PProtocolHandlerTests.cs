@@ -68,7 +68,7 @@ namespace Nethermind.Network.Test.P2P
             IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
             registrar.When(r => r.OnSubprotocolRequested(_session, handler, Arg.Any<string>(), Arg.Any<int>()))
                 .Do(call => requested.Add((call.ArgAt<string>(2), call.ArgAt<int>(3))));
-            handler.RegisterWith(_session, registrar);
+            handler.Init(registrar);
             return requested;
         }
 
@@ -583,7 +583,7 @@ namespace Nethermind.Network.Test.P2P
                     throw new InvalidOperationException("simulated failure while handling the first Hello");
                 }
             });
-            p2PProtocolHandler.RegisterWith(_session, registrar);
+            p2PProtocolHandler.Init(registrar);
 
             using HelloMessage firstHello = CreateHello();
             using HelloMessage secondHello = CreateHello();
@@ -657,6 +657,34 @@ namespace Nethermind.Network.Test.P2P
             p2PProtocolHandler.HandleMessage(CreateP2PPacket(new AddCapabilityMessage(new Capability("overflow", 1))));
 
             _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
+        }
+
+        [TestCase(P2PMessageCode.Hello, 100, false, null)]
+        [TestCase(P2PMessageCode.Hello, 100, true, DisconnectReason.BreachOfProtocol)]
+        [TestCase(P2PMessageCode.Ping, 2048, true, null)]
+        [TestCase(P2PMessageCode.Ping, 2049, true, DisconnectReason.MessageLimitsBreached)]
+        [TestCase(P2PMessageCode.AddCapability, 100, true, null)]
+        [TestCase(0x05, 1, true, DisconnectReason.BreachOfProtocol)]
+        [TestCase(0x0F, 1, true, DisconnectReason.BreachOfProtocol)]
+        public void Rejects_a_message_by_id_and_size_alone(int packetType, int size, bool afterHello, DisconnectReason? reason)
+        {
+            P2PProtocolHandler p2PProtocolHandler = CreateSession();
+            p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
+            if (afterHello)
+            {
+                using HelloMessage hello = CreateHello();
+                p2PProtocolHandler.HandleMessage(CreateP2PPacket(hello));
+                _session.ClearReceivedCalls();
+            }
+
+            bool rejected = p2PProtocolHandler.TryRejectMessage(packetType, size);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rejected, Is.EqualTo(reason is not null));
+                if (reason is null) _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default);
+                else _session.Received(1).InitiateDisconnect(reason.Value, Arg.Any<string>());
+            }
         }
 
         /// <summary>
