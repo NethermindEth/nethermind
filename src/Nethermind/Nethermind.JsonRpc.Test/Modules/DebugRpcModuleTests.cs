@@ -1046,7 +1046,6 @@ public partial class DebugRpcModuleTests
         }
     }
 
-    // #16673: a number override must not let debug_traceCall run EIP-2935 with the base block's ParentHash.
     [Test]
     public async Task Call_history_contract_under_a_number_override_matches_eth_call(
         [Values("eth_call", "debug_traceCall")] string mode,
