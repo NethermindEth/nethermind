@@ -535,23 +535,28 @@ Against the live network: `python3 tools/Arkiv/tools/differential.py --node URL 
 report). It exits 1 when anything mismatched or failed (a call that failed on either side, a failed fetch of the blocks
 it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
 `--no-live` drops the live section. Recorded error objects are compared as data, and a vector call whose node reply
-holds no valid response, or whose recorded response is not one, fails (the sampler keeps the reference's reply as it
-came); a query vector the node answers -32006 below its head is skipped, as neither client keeps past query state. A
-node holding its head block pairs at the committed parent; the entityNonce `eth_call`, which the node serves at its
-chain head only, is then skipped. Block hashes are used only when they are well formed (0x and 64 hex digits) and are
-compared in lowercase, so another spelling of the paired block's hash is that block; only a different block hash in
-the node's head reply counts as another head. Every call needs exactly one response for its id: a JSON-RPC 2.0
-response (`"jsonrpc": "2.0"`) with exactly one of result and error, an error being an object with an integer code and
-a string message; anything else (no response, two, another version, both or neither, an error of another shape) is
-the tool's own error for that call, never one of its answers (a vector's included), and never a sign that a side
-moved on: only an endpoint's error object (-32006, or the plugin's "chain head only" text) is. A head lookup that
-gives no block hash (an error, no block, a malformed hash, or no answer after the tool's retries) is retried, never
-taken for a held block, and so is an attempt whose pairing reads or rereads give an error or a malformed hash, or
-whose compared calls, the chain-head calls included, got no valid response on either side; if no attempt gets past
-them, the run fails and still writes its report, which for compared calls names the last one left without a valid
-response (its side, method and request id), and for pairing reads the read and its last unusable observation. The
+holds no valid response, or whose recorded response is not one (a JSON-RPC 2.0 response whose id is an integer no
+other entry of its sample has, with exactly one of result and error), fails. The sampler keeps the reference's reply
+as it came, so each recorded member is checked; it writes no entry for a request the reference left unanswered, and
+such a request is not replayed. A query vector with a valid recorded response that the node answers -32006 below its
+head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
+parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
+used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
+paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
+call the tool sends needs exactly one response for its id: a JSON-RPC 2.0 response (`"jsonrpc": "2.0"`) with exactly
+one of result and error, an error being an object with an integer code and a string message; anything else (no
+response, two, another version, both or neither, an error of another shape) is the tool's own error for that call,
+never one of its answers, and never a sign that a side moved on: only an endpoint's error object (-32006, or the
+plugin's "chain head only" text) is. A head lookup that gives no block hash (an error, no block, a malformed hash, or
+no answer after the tool's retries) is retried, never taken for a held block, and so is an attempt whose pairing reads
+or rereads give an error or a malformed hash, or whose compared calls, the chain-head calls included, got no valid
+response on either side; if no attempt gets past them, the run fails and still writes its report. For compared calls
+the report names the last one left without a valid response (its side, method and request id); when a pairing read
+gave an error, a malformed hash or a reference head without a block number, it names the read and quotes the last
+such observation, and a block absent in every attempt leaves only the failure saying that no block was found. The
 report holds at most 200 failure details, all of them counted; past that, the live section's own are kept and the
-others fill the rest. A starting head (`eth_blockNumber` on either side) is decided by the first value that decodes,
+others fill the remaining places in the order found (history and discovery failures can precede the live ones, proof
+failures follow them). A starting head (`eth_blockNumber` on either side) is decided by the first value that decodes,
 checked once: an error, the tool's own included, or a result that is not a minimal hex quantity (`0x0`, or `0x` and a
 nonzero first digit; `0x01` is not one) fails startup at once; transport errors and JSON decoder exceptions are
 retried within the tool's retries and fail startup once they run out (Python's decoder takes `NaN` and `Infinity`,
