@@ -39,13 +39,13 @@ public class HealthCheckJsonRpcConfigurer(
 
     public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
     {
-        JsonRpcUrl? uiEndpoint = GetHealthEndpoint(urlCollection);
+        JsonRpcUrl uiEndpoint = GetHealthEndpoint(urlCollection);
         if (uiEndpoint is null) return;
 
         ConfigureCore(service, uiEndpoint);
     }
 
-    private void ConfigureCore(IServiceCollection service, JsonRpcUrl? uiEndpoint)
+    private void ConfigureCore(IServiceCollection service, JsonRpcUrl uiEndpoint)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -94,6 +94,7 @@ public class HealthCheckJsonRpcConfigurer(
                 uiBuilder.AddInMemoryStorage(options => options.UseInMemoryDatabase(UiDatabaseName, _uiDatabaseRoot));
             }
 
+            // The singleton configurer serves both hosts of one runner; the first host owns shared UI state and worker lifetime.
             if (uiEndpoint is not null && Interlocked.CompareExchange(ref _uiHostConfigured, 1, 0) != 0)
             {
                 for (int i = service.Count - 1; i >= serviceCount; i--)
@@ -120,7 +121,7 @@ public class HealthCheckJsonRpcConfigurer(
         }
     }
 
-    private JsonRpcUrl? GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
+    private JsonRpcUrl GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
         urlCollection.Values.FirstOrDefault(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health))
         ?? urlCollection.Values.FirstOrDefault(static url => url.IsModuleEnabled(ModuleType.Health));
 
@@ -133,7 +134,7 @@ public class HealthCheckJsonRpcConfigurer(
         string host = configuredHost;
         if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
         if (host is "*" or "+" ||
-            IPAddress.TryParse(host, out IPAddress? address) &&
+            IPAddress.TryParse(host, out IPAddress address) &&
             (IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address)))
         {
             host = "localhost";
