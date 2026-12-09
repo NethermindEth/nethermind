@@ -56,8 +56,15 @@ public class BlockOverride
             result.GasLimit = GasLimit.Value;
         }
 
-        if (Number is not null)
+        if (Number is not null && Number.Value != result.Number)
+        {
+            // A number override keeps the base block's ParentHash. EIP-2935 would then write that hash into
+            // slot (number - 1), which is the wrong ring-buffer entry (see #16673). Drop ParentHash so the
+            // system call is skipped and history-contract reads match eth_call / geth under the same override.
+            // eth_simulate builds a child with the matching number first, so this branch does not run there.
+            result.ParentHash = null;
             result.Number = Number.Value;
+        }
         if (FeeRecipient is not null)
         {
             // Set Author as well because GasBeneficiary = Author ?? Beneficiary.

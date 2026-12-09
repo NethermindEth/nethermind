@@ -1046,6 +1046,38 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    // #16673: a number override must not let debug_traceCall run EIP-2935 with the base block's ParentHash.
+    [Test]
+    public async Task Call_history_contract_under_a_number_override_matches_eth_call(
+        [Values("eth_call", "debug_traceCall")] string mode,
+        [Values(1, 10)] int offset)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false }));
+        await chain.AddBlock();
+        await chain.AddBlock();
+        Block head = await chain.AddBlock();
+        UInt256 queried = (UInt256)head.Number;
+        object call = new
+        {
+            from = TestItem.AddressA.ToString(),
+            to = Eip2935Constants.BlockHashHistoryAddress.ToString(),
+            gas = "0x186a0",
+            input = queried.ToBigEndian().ToHexString(true)
+        };
+        object blockOverrides = new { number = $"0x{head.Number + (ulong)offset:x}" };
+
+        string response = mode == "eth_call"
+            ? await RpcTest.TestSerializedRequest(chain.EthRpcModule, "eth_call", call, "latest", new { }, blockOverrides)
+            : await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+                new { tracer = "callTracer", blockOverrides });
+
+        byte[] actual = mode == "eth_call"
+            ? Bytes.FromHexString(JToken.Parse(response)["result"]!.Value<string>()!)
+            : Bytes.FromHexString((string)JToken.Parse(response)["result"]!["output"]!);
+        Assert.That(actual, Is.EqualTo(new byte[32]), response);
+    }
+
     private sealed class CountingExecutionRequestsProcessor(IExecutionRequestsProcessor inner, Action onProcess) : IExecutionRequestsProcessor
     {
         public void ProcessExecutionRequests(Block block, IWorldState state, TxReceipt[] receipts, IReleaseSpec spec)
