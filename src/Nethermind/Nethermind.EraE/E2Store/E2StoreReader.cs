@@ -214,18 +214,37 @@ public sealed class E2StoreReader : IDisposable
     /// <summary>The position of the AccumulatorRoot entry, or -1 when the file has none.</summary>
     private long FindAccumulatorRoot()
     {
-        // When present, it is the entry immediately before ComponentIndex: [EntryHeaderSize][AccumulatorRootSize].
-        long position = _componentIndexTlvStart - EntryHeaderSize - AccumulatorRootSize;
-        if (position < 0)
-            return -1;
+        // Unindexed entries may sit between the indexed components and the optional AccumulatorRoot, which is the
+        // last entry before ComponentIndex. Start at the end of the last indexed entry and walk entry by entry.
+        long lastBlockIdx = (long)_blockCount - 1;
+        long position = 0;
+        for (int componentIdx = 0; componentIdx < _componentCount; componentIdx++)
+            position = Math.Max(position, ReadComponentOffset(lastBlockIdx, componentIdx));
+        position += EntryHeaderSize + (long)ReadEntry(position, null).Length;
 
-        // Without one, this position falls on another entry, so read the header without ReadEntry's checks.
+        long accumulatorRoot = -1;
         Span<byte> header = stackalloc byte[EntryHeaderSize];
-        ReadExactly(position, header);
-        bool isAccumulatorRoot = BinaryPrimitives.ReadUInt16LittleEndian(header) == EntryTypes.AccumulatorRoot
-            && BinaryPrimitives.ReadUInt32LittleEndian(header[2..]) == AccumulatorRootSize
-            && BinaryPrimitives.ReadUInt16LittleEndian(header[6..]) == 0;
-        return isAccumulatorRoot ? position : -1;
+        while (position < _componentIndexTlvStart)
+        {
+            // Read only the header: an unindexed entry is skipped, so its size limit does not apply.
+            if (position > _componentIndexTlvStart - EntryHeaderSize)
+                throw new EraFormatException($"Entry header at position {position} overlaps the ComponentIndex at {_componentIndexTlvStart}.");
+            ReadExactly(position, header);
+            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(header);
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(header[2..]);
+            if (BinaryPrimitives.ReadUInt16LittleEndian(header[6..]) != 0)
+                throw new EraFormatException($"Reserved header bytes are non-zero at position {position}.");
+
+            long next = position + EntryHeaderSize + length;
+            accumulatorRoot = type == EntryTypes.AccumulatorRoot && length == AccumulatorRootSize && next == _componentIndexTlvStart
+                ? position
+                : -1;
+            position = next;
+        }
+
+        if (position != _componentIndexTlvStart)
+            throw new EraFormatException($"Entries before the ComponentIndex end at {position}, not at {_componentIndexTlvStart}.");
+        return accumulatorRoot;
     }
 
     private long ComponentOffset(ulong blockNumber, int componentIdx)

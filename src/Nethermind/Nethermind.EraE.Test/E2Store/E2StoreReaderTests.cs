@@ -136,7 +136,23 @@ internal class E2StoreReaderTests
         }
     }
 
-    private static TempPath WriteSingleBlockFile(ushort[] types, bool withAccumulator, out long[] positions, out long accumulatorPosition)
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AccumulatorRootOffset_SkipsUnindexedEntries(bool withAccumulator)
+    {
+        // The unindexed entry ends with bytes that read as an AccumulatorRoot entry 40 bytes before the next entry.
+        byte[] extension = new byte[EntryHeaderSize + EntryHeaderSize + 32];
+        BinaryPrimitives.WriteUInt16LittleEndian(extension.AsSpan(EntryHeaderSize), EntryTypes.AccumulatorRoot);
+        BinaryPrimitives.WriteUInt32LittleEndian(extension.AsSpan(EntryHeaderSize + 2), 32);
+        ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, EntryTypes.TotalDifficulty];
+        using TempPath tmpFile = WriteSingleBlockFile(types, withAccumulator, out _, out long accumulatorPosition, extension);
+
+        using E2StoreReader sut = new(tmpFile.Path);
+        Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(withAccumulator ? accumulatorPosition : -1));
+    }
+
+    private static TempPath WriteSingleBlockFile(
+        ushort[] types, bool withAccumulator, out long[] positions, out long accumulatorPosition, byte[]? extension = null)
     {
         using MemoryStream stream = new();
         WriteRawEntry(stream, EntryTypes.Version, []);
@@ -146,6 +162,9 @@ internal class E2StoreReaderTests
             positions[i] = stream.Position;
             WriteRawEntry(stream, types[i], [0x00]);
         }
+
+        if (extension is not null)
+            WriteRawEntry(stream, 0x1234, extension);
 
         accumulatorPosition = -1;
         if (withAccumulator)
