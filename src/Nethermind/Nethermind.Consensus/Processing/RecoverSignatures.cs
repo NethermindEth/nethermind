@@ -12,7 +12,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -108,7 +107,7 @@ namespace Nethermind.Consensus.Processing
         {
             foreach (Transaction tx in txs)
             {
-                if (!ZkEvmFlag.IsActive && tx.SupportsFrames && !Secp256k1ProofsRecovered(tx))
+                if (!ZkEvmFlag.IsActive && tx.SupportsFrames && !FrameTxSecp256k1Proofs.AllRecovered(tx))
                     return false;
 
                 if (!tx.IsSigned)
@@ -282,54 +281,8 @@ namespace Nethermind.Consensus.Processing
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
             // The guest runs single-threaded, so recovering ahead of execution saves it nothing.
-            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) RecoverSecp256k1Proofs(tx);
+            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) FrameTxSecp256k1Proofs.Recover(tx, _ecdsa);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
-        }
-
-        /// <summary>Recovers the signer of every <c>SECP256K1_VERIFIER</c> proof frame whose proof is a canonical
-        /// signature, so the proof frame settles without running the protocol verifier.</summary>
-        /// <remarks>Never decides validity: a proof that does not recover is left to the verifier.</remarks>
-        private void RecoverSecp256k1Proofs(Transaction tx)
-        {
-            ValueHash256? sigHash = null;
-            foreach (TxFrame frame in tx.Frames ?? [])
-            {
-                if (!IsRecoverableSecp256k1Proof(frame, tx.SenderAddress)) continue;
-
-                ReadOnlySpan<byte> proof = frame.Proof.Span;
-                ValueHash256 message = frame.ProvesSigHash
-                    ? sigHash ??= FrameTxSigHash.ComputeValue(tx)
-                    : new ValueHash256(frame.GetProofMsg());
-                if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
-
-                // Through the sender cache, so a proof the pool verified is not recovered again.
-                Address? signer = _ecdsa.RecoverAddressCached(proof[1..], proof[0], in message);
-                if (signer is not null) frame.SetSecp256k1Recovery(in message, signer);
-            }
-        }
-
-        private static bool Secp256k1ProofsRecovered(Transaction tx)
-        {
-            foreach (TxFrame frame in tx.Frames ?? [])
-            {
-                if (IsRecoverableSecp256k1Proof(frame, tx.SenderAddress) && !frame.HasSecp256k1Recovery()) return false;
-            }
-
-            return true;
-        }
-
-        /// <summary>Whether <paramref name="frame"/> proves to <c>SECP256K1_VERIFIER</c> with a 65-byte proof that is a
-        /// canonical signature: a 0/1 recovery id and low <c>s</c>.</summary>
-        private static bool IsRecoverableSecp256k1Proof(TxFrame frame, Address? sender)
-        {
-            if (!frame.IsProof || (frame.Target ?? sender) != Eip8141Constants.Secp256k1VerifierAddress) return false;
-
-            ReadOnlySpan<byte> proof = frame.Proof.Span;
-            if (frame.Data.Length != TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength || proof[0] > 1) return false;
-
-            UInt256 r = new(proof[1..33], isBigEndian: true);
-            UInt256 s = new(proof[33..65], isBigEndian: true);
-            return !(r.IsZero || r >= SecP256k1Curve.N || s.IsZero || s > SecP256k1Curve.HalfN);
         }
 
         private void RecoverAuthorities(Transaction tx, IReleaseSpec releaseSpec)

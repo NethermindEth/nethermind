@@ -78,6 +78,22 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         }
     }
 
+    /// <summary>The registry holds exactly the spec's three verifiers, and the layers that cannot see it recognise the same
+    /// addresses.</summary>
+    [Test]
+    public void ProtocolVerifiers_AreExactlyTheThreeSpecVerifiers()
+    {
+        Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a2), Address.FromNumber(0x81a3)];
+        List<Address> registered = [];
+        foreach (KeyValuePair<AddressAsKey, IPrecompile> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registered, Is.EquivalentTo(expected));
+            Assert.That(Eip8141Constants.ProtocolVerifierAddresses.ToArray(), Is.EquivalentTo(expected));
+        }
+    }
+
     /// <summary>A leanSPHINCS verifier that cannot reach a verdict is a fault of the node, so it escapes rather than failing
     /// the claim.</summary>
     [Test]
