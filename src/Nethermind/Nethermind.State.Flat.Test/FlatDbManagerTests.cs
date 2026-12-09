@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
@@ -304,6 +305,24 @@ public class FlatDbManagerTests
         Assert.That(first, Is.SameAs(cached));
         firstReader.Received(1).Dispose();
         secondReader.DidNotReceive().Dispose();
+    }
+
+    [Test]
+    public void Publish_keeps_the_candidate_when_the_published_bundle_was_released()
+    {
+        StateId head = CreateStateId(10);
+        ReadOnlySnapshotBundle published = new(new SnapshotPooledList(0), Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null);
+        published.Dispose();
+        ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache = new() { [head] = published };
+        IPersistence.IPersistenceReader candidateReader = Substitute.For<IPersistence.IPersistenceReader>();
+        ReadOnlySnapshotBundle candidate = new(new SnapshotPooledList(0), candidateReader, false, PersistedSnapshotStack.Empty(), bufferPin: null);
+
+        ReadOnlySnapshotBundle result = FlatDbManager.PublishReadOnlyBundle(cache, head, candidate);
+
+        Assert.That(result, Is.SameAs(candidate));
+        candidateReader.DidNotReceive().Dispose();
+        result.Dispose();
+        candidateReader.Received(1).Dispose();
     }
 
     [Test]
