@@ -23,6 +23,7 @@ using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using NUnit.Framework.Constraints;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -288,13 +289,20 @@ public partial class EthRpcModuleTests
             "eth_estimateGas" => RpcCallKind.EstimateGas,
             _ => RpcCallKind.TraceCall,
         };
+        IResolveConstraint wrappedRuns = method switch
+        {
+            // A search runs the call as many times as it needs.
+            "eth_createAccessList" or "eth_estimateGas" => Is.Not.Empty,
+            "debug_traceCallMany" or "trace_callMany" => Has.Count.EqualTo(2),
+            _ => Has.Count.EqualTo(1),
+        };
         FeePolicyExecutions executions = new();
         using Context ctx = await FeePolicyContext(chargeFees: true, executions: executions, appliesTo: optedIn ? kind : EveryCallKind & ~kind);
         JToken response = JToken.Parse(await CallFamilyRequest(ctx.Test, method));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response["error"], Is.Null, response.ToString());
-            Assert.That(executions.Options, optedIn ? Is.Not.Empty : Is.Empty, "runs through the decorator");
+            Assert.That(executions.Options, optedIn ? wrappedRuns : Is.Empty, "runs through the decorator");
             Assert.That(executions.RunsWithoutBlockContext, Is.Zero, "decorated runs started without a block execution context");
         }
     }
