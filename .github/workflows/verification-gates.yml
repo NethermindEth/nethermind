@@ -59,6 +59,25 @@ jobs:
       - name: Build Nethermind.Core
         run: dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
 
+      - name: Cache Lean toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.elan
+          key: &elan-key verification-elan-${{ runner.os }}-${{ env.ELAN_VERSION }}-${{ hashFiles('verification/lean-toolchain') }}
+
+      - name: Install elan
+        run: &install-elan |
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            archive="$RUNNER_TEMP/elan.tar.gz"
+            curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
+              "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$ELAN_SHA256  $archive" | sha256sum --check
+            tar -xzf "$archive" -C "$RUNNER_TEMP"
+            "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(< verification/lean-toolchain)"
+
       # Built outside the repository so that its NuGet source mapping does not reject the local package.
       - name: Install leancil
         working-directory: ${{ runner.temp }}
@@ -109,24 +128,15 @@ jobs:
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
 
-      - name: Cache Lean toolchain
-        uses: actions/cache@v5
+      # Saved only by `prepare`, so that the gate jobs do not race to save the same key.
+      - name: Restore Lean toolchain
+        uses: actions/cache/restore@v5
         with:
           path: ~/.elan
-          key: verification-elan-${{ runner.os }}-${{ env.ELAN_VERSION }}-${{ hashFiles('verification/lean-toolchain') }}
+          key: *elan-key
 
       - name: Install elan
-        run: |
-          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
-            archive="$RUNNER_TEMP/elan.tar.gz"
-            curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
-              "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
-            echo "$ELAN_SHA256  $archive" | sha256sum --check
-            tar -xzf "$archive" -C "$RUNNER_TEMP"
-            "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/elan" toolchain install "$(< verification/lean-toolchain)"
+        run: *install-elan
 
       # The gates build their own certified library, so they need only the pinned LeanCIL checkout.
       - name: Fetch Lean packages
