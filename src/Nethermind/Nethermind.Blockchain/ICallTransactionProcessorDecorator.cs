@@ -15,7 +15,10 @@ public enum RpcCallKind
     Call = 1,
     /// <summary><c>eth_createAccessList</c>.</summary>
     CreateAccessList = 2,
-    /// <summary><c>eth_estimateGas</c>.</summary>
+    /// <summary>
+    /// <c>eth_estimateGas</c>, and the gas that <c>eth_fillTransaction</c> and <c>eth_sendTransaction</c> fill in when a
+    /// request leaves it out.
+    /// </summary>
     /// <remarks>
     /// A priced estimate caps the gas it searches at what the sender's balance pays for. As in geth, a plain transfer first
     /// runs once at 21,000 gas outside that cap and relies on that run's own balance check, so a wrapped run that charges

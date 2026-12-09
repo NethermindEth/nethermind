@@ -279,20 +279,20 @@ public partial class EthRpcModuleTests
 
     [Test]
     public async Task RpcCallFeePolicy_wraps_a_call_only_when_its_kind_is_opted_in(
-        [Values("eth_call", "eth_createAccessList", "eth_estimateGas", "debug_traceCall", "debug_traceCallMany", "trace_call", "trace_callMany")] string method,
+        [Values("eth_call", "eth_createAccessList", "eth_estimateGas", "eth_fillTransaction", "debug_traceCall", "debug_traceCallMany", "trace_call", "trace_callMany")] string method,
         [Values] bool optedIn)
     {
         RpcCallKind kind = method switch
         {
             "eth_call" => RpcCallKind.Call,
             "eth_createAccessList" => RpcCallKind.CreateAccessList,
-            "eth_estimateGas" => RpcCallKind.EstimateGas,
+            "eth_estimateGas" or "eth_fillTransaction" => RpcCallKind.EstimateGas,
             _ => RpcCallKind.TraceCall,
         };
         IResolveConstraint wrappedRuns = method switch
         {
             // A search runs the call as many times as it needs.
-            "eth_createAccessList" or "eth_estimateGas" => Is.Not.Empty,
+            "eth_createAccessList" or "eth_estimateGas" or "eth_fillTransaction" => Is.Not.Empty,
             "debug_traceCallMany" or "trace_callMany" => Has.Count.EqualTo(2),
             _ => Has.Count.EqualTo(1),
         };
@@ -368,13 +368,17 @@ public partial class EthRpcModuleTests
     private static Transaction SignedTransfer(ulong nonce) => Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(nonce)
         .WithGasPrice(2.GWei).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
 
-    /// <summary>Runs <paramref name="method"/> with a zero-priced call, made twice by the <c>*_callMany</c> methods.</summary>
+    /// <summary>
+    /// Runs <paramref name="method"/> with a zero-priced call, made twice by the <c>*_callMany</c> methods. As
+    /// <c>eth_fillTransaction</c> prices what it fills, it fills a transfer from a funded account instead.
+    /// </summary>
     private static Task<string> CallFamilyRequest(TestRpcBlockchain chain, string method)
     {
         JsonElement call = FeePolicyRequest("");
         string[] types = ["trace"];
         return method switch
         {
+            "eth_fillTransaction" => chain.TestEthRpc(method, new { from = TestItem.AddressB, to = TestItem.AddressC }),
             "debug_traceCall" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, call, "latest"),
             "debug_traceCallMany" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, new[] { new { transactions = new[] { call, call } } }, "latest"),
             "trace_call" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, call, types, "latest"),
