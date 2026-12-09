@@ -126,6 +126,12 @@ public class ManagedLeanSphincsVerifierTests
                 Assert.That(LeanSphincsEngine<Avx512Permuter>.Verify(publicKey, message, signature), Is.True);
                 Assert.That(LeanSphincsEngine<Avx512Permuter>.Verify(publicKey, message, tampered), Is.False);
             }
+
+            if (NeonPermuter.IsSupported)
+            {
+                Assert.That(LeanSphincsEngine<NeonPermuter>.Verify(publicKey, message, signature), Is.True);
+                Assert.That(LeanSphincsEngine<NeonPermuter>.Verify(publicKey, message, tampered), Is.False);
+            }
         }
     }
 
