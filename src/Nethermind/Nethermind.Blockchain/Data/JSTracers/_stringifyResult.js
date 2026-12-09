@@ -33,6 +33,8 @@
         let holder = create(null);
         holder[''] = value;
         let key = '';
+        let wrapped;
+        const wrapper = { toJSON: function () { return wrapped; } };
         for (;;) {
             const item = prepare(holder, key);
             const omitted = item === undefined || typeof item === 'function' || typeof item === 'symbol';
@@ -41,9 +43,11 @@
             } else {
                 // The wrapper avoids a second toJSON call; the empty key list lets native stringify
                 // recognize boxed primitives without enumerating ordinary objects.
-                const primitiveJson = typeof item === 'bigint' || (item !== null && typeof item === 'object' && !isArray(item))
-                    ? stringify({ toJSON: function () { return item; } }, emptyPropertyList)
-                    : undefined;
+                let primitiveJson;
+                if (typeof item === 'bigint' || (item !== null && typeof item === 'object' && !isArray(item))) {
+                    wrapped = item;
+                    primitiveJson = stringify(wrapper, emptyPropertyList);
+                }
                 if (depth && !frames[depth - 1].array) {
                     const parent = frames[depth - 1];
                     if (!parent.first) output += ',';
