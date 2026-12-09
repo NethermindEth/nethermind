@@ -117,7 +117,7 @@ jobs:
           ref: ${{ inputs.head || github.sha }}
           persist-credentials: false
       - name: Inspect existing payload files without starting a client
-        run: python3 scripts/benchmark/pk64-fixture-inventory.py --root /mnt/sda/expb-data --out "${RUNNER_TEMP}/pk64-fixture-inventory" --limit 100000
+        run: python3 scripts/benchmark/pk64-fixture-inventory.py --root /mnt/sda/expb-data --out "${RUNNER_TEMP}/pk64-fixture-inventory" --limit 50000
       - name: Upload inventory
         if: always()
         uses: actions/upload-artifact@v7
