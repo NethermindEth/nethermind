@@ -55,12 +55,14 @@ class FinalityTests(unittest.TestCase):
             self.assertEqual(config.read_text(), 'original temporary YAML')
             with mock.patch.object(finality.subprocess, 'check_output', return_value=json.dumps(original)), \
                     mock.patch('sys.stdout', new=io.StringIO()), mock.patch.dict(finality.os.environ, {}, clear=True):
-                self.assertTrue(finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2', root / 'model'))
+                self.assertTrue(finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy', root / 'model'))
             rewritten = json.loads(config.read_text())
             self.assertEqual(rewritten['scenarios']['test']['fcus'], str(root / 'model/fcus.jsonl'))
             proof = json.loads((root / 'model/proof.json').read_text())
             self.assertEqual(proof['amount'], 6)
             self.assertEqual(proof['lag'], 2)
+            self.assertEqual(proof['snapshotBackend'], 'copy')
+            self.assertEqual(rewritten['scenarios']['test']['snapshot_backend'], 'copy')
 
     def test_refuses_source_overwrite_and_short_input(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -113,6 +113,11 @@ def apply(config_path, yq, raw, out):
     if len(scenarios) != 1:
         raise ValueError("PK64 single-run model requires exactly one scenario")
     scenario = next(iter(scenarios.values()))
+    backend = env.get("EXPB_PK64_SNAPSHOT_BACKEND")
+    if backend is not None:
+        if backend != "copy":
+            raise ValueError("PK64 snapshot override supports only the nonvolatile copy backend")
+        scenario["snapshot_backend"] = backend
     skip = positive(env.get("EXPB_SKIP_OVERRIDE", scenario.get("skip", 0)), "skip", True)
     warmup = positive(env.get("EXPB_WARMUP_OVERRIDE", scenario.get("warmup", 0)), "warmup")
     amount = positive(scenario["amount"], "amount")
@@ -121,6 +126,7 @@ def apply(config_path, yq, raw, out):
                     skip, warmup, amount, step, lag)
     scenario["fcus"] = str(out / "fcus.jsonl")
     config_path.write_text(json.dumps(config, indent=2) + "\n")
+    proof["snapshotBackend"] = scenario.get("snapshot_backend", "overlay(default; volatile in pinned EXPB)")
     proof["temporaryConfigSHA256"] = hashlib.sha256(config_path.read_bytes()).hexdigest()
     (out / "proof.json").write_text(json.dumps(proof, indent=2) + "\n")
     print("PK64_FINALITY_MODEL " + json.dumps(proof))
