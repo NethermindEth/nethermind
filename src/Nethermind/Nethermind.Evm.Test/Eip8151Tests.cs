@@ -154,6 +154,32 @@ public class Eip8151Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Vouch_prefix_is_the_hash_of_its_label() =>
+        Assert.That(Eip8151Constants.VouchPrefix.ToArray(), Is.EqualTo(Keccak.Compute("EIP-8151 vouch"u8).BytesToArray()));
+
+    [TestCase(true, true, TestName = "Vouch for the exact input returns the address")]
+    [TestCase(true, false, TestName = "Vouch for another input returns empty output")]
+    [TestCase(false, false, TestName = "Missing vouch returns empty output")]
+    public void Rejected_account_is_returned_only_when_it_vouches_for_the_exact_input(bool vouches, bool sameInput)
+    {
+        byte[] vouchedInput = (byte[])ValidInput.Clone();
+        if (!sameInput) vouchedInput[^1] ^= 1;
+        Prepare signerCode = Prepare.EvmCode;
+        if (vouches) signerCode.PushData(1).PushData(VouchSlot(vouchedInput)).Op(Instruction.TSTORE);
+        DeploySigner(MeasureEcRecover(signerCode, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
+
+        Run(Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(0).PushData(0).PushData(0)
+            .PushData(Signer).Op(Instruction.GAS).Op(Instruction.CALL).Op(Instruction.POP).Done);
+
+        TestState.Get(new StorageCell(Signer, 4), out UInt256 output);
+        Assert.That(output, Is.EqualTo(vouches && sameInput ? AsWord(Signer) : SentinelWord));
+    }
+
+    private static byte[] VouchSlot(byte[] input) =>
+        Keccak.Compute(Bytes.Concat(Eip8151Constants.VouchPrefix.ToArray(), input)).BytesToArray();
+
+    [Test]
     public void Failed_recovery_reads_no_account_and_charges_the_base_cost_only(
         [Values] bool eip8151Enabled,
         [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction callOpcode,

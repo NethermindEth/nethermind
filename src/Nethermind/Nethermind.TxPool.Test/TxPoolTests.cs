@@ -4418,7 +4418,7 @@ namespace Nethermind.TxPool.Test
             SignedFrameTx([SelfVerifyPrefixFrame(), .. trailingFrames]);
 
         private static TxFrame SelfVerifyPrefixFrame() =>
-            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>());
+            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 60_000, UInt256.Zero, Array.Empty<byte>());
 
         private Transaction SignedFrameTx(TxFrame[] frames, FrameSignatureDefect defect = FrameSignatureDefect.None)
         {
@@ -4568,8 +4568,8 @@ namespace Nethermind.TxPool.Test
             TxFrame proof = FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address);
             byte proofIndex = ahead ? (byte)1 : (byte)0;
             tx.Frames = ahead
-                ? [expiry, proof, FrameTxTestFrames.SelfVerify(50_000)]
-                : [proof, expiry, FrameTxTestFrames.SelfVerify(50_000)];
+                ? [expiry, proof, FrameTxTestFrames.SelfVerify(30_000)]
+                : [proof, expiry, FrameTxTestFrames.SelfVerify(30_000)];
             FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex);
             tx.Hash = tx.CalculateHash();
 
@@ -8178,6 +8178,8 @@ namespace Nethermind.TxPool.Test
             yield return (new byte[16], AcceptTxResult.SenderIsContract);
             //Delegation code
             yield return ([.. Eip7702Constants.DelegationHeader, .. new byte[20]], AcceptTxResult.Accepted);
+            // EIP-7851 ECDSA-disabled delegation
+            yield return (Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressB), AcceptTxResult.SenderIsContract);
         }
         [TestCaseSource(nameof(CodeCases))]
         public void Sender_account_has_delegation_and_normal_code((byte[] code, AcceptTxResult expected) testCase)
@@ -8200,6 +8202,37 @@ namespace Nethermind.TxPool.Test
 
             AcceptTxResult result = _txPool.SubmitTx(testTx, TxHandlingOptions.PersistentBroadcast);
             Assert.That(result, Is.EqualTo(testCase.expected));
+        }
+
+        [Test]
+        public async Task Head_that_disables_the_senders_ecdsa_evicts_its_pending_transactions_only_under_eip7851([Values] bool eip7851)
+        {
+            ISpecProvider specProvider = new TestSpecProvider(new OverridableReleaseSpec(Bogota.Instance) { IsEip7851Enabled = eip7851 });
+            _txPool = CreatePool(new TxPoolConfig { Size = 30, PersistentBlobStorageSize = 0 }, specProvider);
+            Address sender = TestItem.PrivateKeyA.Address;
+            EnsureSenderBalance(sender, UInt256.MaxValue);
+            _stateProvider.InsertCode(sender, (byte[])[.. Eip7702Constants.DelegationHeader, .. TestItem.AddressB.Bytes], Bogota.Instance);
+            Transaction tx = Build.A.Transaction
+                .WithNonce(0)
+                .WithMaxFeePerGas(9.GWei)
+                .WithMaxPriorityFeePerGas(9.GWei)
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressB)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseCanonicalHeadAndWait(first);
+
+            _stateProvider.InsertCode(sender, Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressB), Bogota.Instance);
+            Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { sender };
+            await RaiseCanonicalHeadAndWait(second);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(eip7851 ? 0 : 1), "pool");
+                Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.EqualTo(!eip7851), "pool or persistent broadcast");
+            }
         }
 
         private static IEnumerable<object> DifferentOrderNonces()

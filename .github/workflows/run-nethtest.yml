@@ -606,7 +606,12 @@ jobs:
               find "$FIXTURE_DIR" -maxdepth 3 -type d | head -30
               exit 1
             fi
-            FIXTURE_DIR="$SCOPED_DIR"
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            FRAMES_DIR="$RUNNER_TMP/nethtest-frames-scope"
+            rm -rf "$FRAMES_DIR"
+            mkdir -p "$FRAMES_DIR"
+            find "$SCOPED_DIR" -mindepth 1 -maxdepth 1 ! -name 'eip8298_setcodefrom' -exec ln -s {} "$FRAMES_DIR/" \;
+            FIXTURE_DIR="$FRAMES_DIR"
             # This archive's fixtures declare fork "Bogota" meaning the bogota-devnet-2 fork, which is
             # BogotaDevnet2 here; the FOCIL archive gives the same name a different meaning.
             echo "fork_alias=Bogota=BogotaDevnet2" >> "$GITHUB_OUTPUT"
@@ -677,6 +682,10 @@ jobs:
               'test_two_adoptions_same_frame\[fork_Bogota-'
               'test_call_opcodes\[fork_Bogota-call_opcode_(CALLCODE|DELEGATECALL)-'
             )
+          fi
+          if [ "$SCOPE" = "frames" ]; then
+            # EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            KNOWN_FAILURES+=('test_adopted_code_replaces_delegation\[')
           fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"

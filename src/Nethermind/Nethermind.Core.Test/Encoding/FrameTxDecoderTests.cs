@@ -130,7 +130,7 @@ public class FrameTxDecoderTests
             Rlp.Encode(Array.Empty<byte>())]);              // data
 
     [Test]
-    public void ComputeSigHash_UncommittedProofBytesChange_HashUnchanged([Values] bool zeroMsg)
+    public void ComputeSigHash_ProofBytesChange_HashUnchanged([Values] bool zeroMsg)
     {
         byte msg = zeroMsg ? (byte)0x00 : (byte)0xab;
         Transaction first = CreateFrameTx(frames: [ProofFrame(msg, FilledBytes(65, 0x11)), Frame()]);
@@ -139,19 +139,9 @@ public class FrameTxDecoderTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
-    [Test]
-    public void ComputeSigHash_CommittedProofBytesChange_HashChanges()
-    {
-        Transaction first = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(65, 0x11), FrameFlags.ProofCommit), Frame()]);
-        Transaction second = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(65, 0x22), FrameFlags.ProofCommit), Frame()]);
-
-        Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
-    }
-
     /// <summary>The hash covers the claim, the proof's length and the flags.</summary>
     [TestCase(65, 0x01, FrameFlags.None, TestName = "ComputeSigHash_ProofLengthChange_HashChanges")]
     [TestCase(64, 0x02, FrameFlags.None, TestName = "ComputeSigHash_ClaimChange_HashChanges")]
-    [TestCase(64, 0x01, FrameFlags.ProofCommit, TestName = "ComputeSigHash_FlagsChange_HashChanges")]
     public void ComputeSigHash_ElidedFieldChange_HashChanges(int proofLength, byte key, FrameFlags flags)
     {
         Transaction first = CreateFrameTx(frames: [ProofFrame(0xab, FilledBytes(64, 0x11)), Frame()]);
@@ -161,11 +151,11 @@ public class FrameTxDecoderTests
     }
 
     /// <summary>EIP-8141 § Test Cases: the transaction hash vectors.</summary>
-    [TestCase("0x06f85a0107941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0x01deae2e835f1688e21c7c8d483ea3fa4fe3a70ad48d0b7be411f67c9bf73638", "0x95e3d2945cd2bbb4f38ab1b4fa3b57ea086d6796230274d287d96f0645f17951", TestName = "TxHash_Vector_NoProofs")]
-    [TestCase("0x06f8bc0107941111111111111111111111111111111111111111f893f85f0380942222222222222222222222222222222222222222c4821f408080b84000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0xd26e04ad55f67fb9bfb07db0108684cf0ef425cb980faf4fe79b0a744988b406", "0x92edcb035acaee1462c8459b58b46562252f7406ef8f6562143d397a88f61f20", TestName = "TxHash_Vector_EmptyProof")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610308942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x89d98dc3c67b8643d7fc74846c4f2fdd0a42c57044594ad073d3a08149bbf7f9", "0x9673071551a2607f64911ff61b496c935be3e1f10ab331faa10fd5ed9bfa3a2b", TestName = "TxHash_Vector_Mixed")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000002f8610308942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x89d98dc3c67b8643d7fc74846c4f2fdd0a42c57044594ad073d3a08149bbf7f9", "0x560f42a7ea7fd37a463226afacda79a4884bb11d96e4b593129129b903aff551", TestName = "TxHash_Vector_ReplaceUncommitted")]
-    [TestCase("0x06f901420107941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610308942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030001cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x7bcb7cd7fe307e18ddb895c06fb062f6455a756b017f0cb561422297889f79f7", "0x724224a0e8e758193d65eed39825f6c71d809fe89c4a370c1aa2f50a20dc5599", TestName = "TxHash_Vector_ReplaceCommitted")]
+    [TestCase("0x06f85b01c007941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0xafa279cff409f933fc1c7551c08bf7ec5f7cc35124f6d8ac62ccb7aa8578aa8d", "0x4a9d8f6d79d68cce3718e08df2317e39e5422098d54fbd4faa4fa37102d415a0", TestName = "TxHash_Vector_NoProofs")]
+    [TestCase("0x06f8bd01c007941111111111111111111111111111111111111111f893f85f0380942222222222222222222222222222222222222222c4821f408080b84000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0x4204634a76c3462cbf6e5f52c6dc7136f0ee942c0df47a21d669eb4827a1bca4", "0x0a120eec750116dcba2c8c001d20ea388199c761339319ae48f17847923ed974", TestName = "TxHash_Vector_EmptyProof")]
+    [TestCase("0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x0359a55e5b1a9adf3d23ce51ddbcb28730d019f2baf784adc420c0f634871cd6", "0x917901eaab808f576364c038681fc7b3ce5e222611c6e93ba8156b2dafb89095", TestName = "TxHash_Vector_Mixed")]
+    [TestCase("0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000002f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x0359a55e5b1a9adf3d23ce51ddbcb28730d019f2baf784adc420c0f634871cd6", "0x827665a287b0f8b41bd0627f4900f6fa63d77fecc6b450773d9208221001aef6", TestName = "TxHash_Vector_ReplaceSigHashProof")]
+    [TestCase("0x06f9014301c007941111111111111111111111111111111111111111f8f8f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610380942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030001cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014", "0x0359a55e5b1a9adf3d23ce51ddbcb28730d019f2baf784adc420c0f634871cd6", "0xf757c8496517b98f9f179b953c0294f0ac24655095317a5c5c7a7728eb9372f0", TestName = "TxHash_Vector_ReplaceExplicitProof")]
     public void Decode_ComputesTheTransactionHashOfTheVectors(string raw, string sigHash, string txHash)
     {
         Transaction tx = TxDecoder.Instance.Decode(Bytes.FromHexString(raw), RlpBehaviors.SkipTypedWrapping)!;
@@ -179,20 +169,17 @@ public class FrameTxDecoderTests
     }
 
     /// <summary>EIP-8141 § Signature Hash: a proof frame's <c>data</c> is hashed as the RLP list
-    /// <c>[claim, len(proof)]</c>, or <c>[claim, len(proof), keccak(proof)]</c> for a committed proof.</summary>
-    [TestCase(0, false)]
-    [TestCase(65, false)]
-    [TestCase(128, false)]
-    [TestCase(65, true)]
-    public void ElidedProofFrame_EncodesClaimLengthAndCommittedDigest(int proofLength, bool committed)
+    /// <c>[claim, len(proof)]</c>.</summary>
+    [TestCase(0)]
+    [TestCase(65)]
+    [TestCase(128)]
+    public void ElidedProofFrame_EncodesClaimAndLength(int proofLength)
     {
         byte[] proof = FilledBytes(proofLength, 0x33);
-        TxFrame frame = ProofFrame(0xab, proof, committed ? FrameFlags.ProofCommit : FrameFlags.None);
+        TxFrame frame = ProofFrame(0xab, proof);
         TxFrame expectedFrame = Frame(FrameMode.Proof, frame.Flags, frame.Target, frame.ExecutionGasLimit);
         byte[] claim = frame.Data[..TxFrame.ClaimLength].ToArray();
-        byte[][] elided = committed
-            ? [Rlp.Encode(claim), Rlp.Encode((ulong)proofLength), Rlp.Encode(Keccak.Compute(proof).BytesToArray())]
-            : [Rlp.Encode(claim), Rlp.Encode((ulong)proofLength)];
+        byte[][] elided = [Rlp.Encode(claim), Rlp.Encode((ulong)proofLength)];
         byte[] expected = RlpTestHelper.EncodeSequence([
             Rlp.Encode((byte)FrameMode.Proof),
             Rlp.Encode((byte)frame.Flags),
@@ -271,6 +258,7 @@ public class FrameTxDecoderTests
     private static byte[] FrameTxBody(byte[]? chainId = null, byte[]? nonce = null, byte[]? sender = null, byte[]? frames = null, byte[]? fees = null, params byte[][] trailing) =>
         RlpTestHelper.EncodeSequence([
             chainId ?? Rlp.Encode(TestBlockchainIds.ChainId),
+            RlpTestHelper.EncodeSequence(),                 // nonce_keys
             nonce ?? Rlp.Encode(0L),                        // nonce
             sender ?? Rlp.Encode(TestItem.AddressA.Bytes),  // sender
             frames ?? RlpTestHelper.EncodeSequence(),       // frames
@@ -339,7 +327,7 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(CreateFrameTx(frames:
         [
             ProofFrame(0x00, FilledBytes(Eip8141Constants.Secp256k1ProofLength, 0x11)),
-            ProofFrame(0xab, FilledBytes(Eip8141Constants.P256ProofLength, 0x22), FrameFlags.ProofCommit),
+            ProofFrame(0xab, FilledBytes(Eip8141Constants.P256ProofLength, 0x22)),
             ProofFrame(0x00, []),
             Frame(),
         ])).SetName("Roundtrip_ProofFrames");
@@ -514,7 +502,7 @@ public class FrameTxDecoderTests
 
     [TestCase(true, 1UL, 3, TestName = "MeasureNonceCalldata_SequentialKeyedNonce_PricesTheSequence")]
     [TestCase(true, Eip8250Constants.MaxNonceSeq, 2, TestName = "MeasureNonceCalldata_SingleUseKeyedNonce_ExemptsTheSequence")]
-    [TestCase(false, Eip8250Constants.MaxNonceSeq, 9, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
+    [TestCase(false, Eip8250Constants.MaxNonceSeq, 10, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
     public void MeasureNonceCalldata_PricesTheSequenceUnlessSingleUse(bool keyed, ulong nonceSeq, int nonZeroBytes)
     {
         Transaction tx = CreateFrameTx();
@@ -626,6 +614,7 @@ public class FrameTxDecoderTests
     private static IEnumerable<TestCaseData> TruncatedPayloadCases()
     {
         byte[] chainId = Rlp.Encode(TestBlockchainIds.ChainId);
+        byte[] nonceKeys = RlpTestHelper.EncodeSequence();
         byte[] nonce = Rlp.Encode(0L);
         byte[] sender = Rlp.Encode(TestItem.AddressA.Bytes);
 
@@ -633,7 +622,7 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(new[] { (byte)TxType.FrameTx, Rlp.EmptyListByte })
             .SetName("Decode_EmptyPayloadList_ThrowsTruncated");
         yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([
-                chainId, nonce, sender,
+                chainId, nonceKeys, nonce, sender,
                 RlpTestHelper.EncodeSequence(),                     // frames
                 RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L))]))) // fees; no blob_versioned_hashes
             .SetName("Decode_PayloadWithoutItsLastField_ThrowsTruncated");
@@ -644,7 +633,7 @@ public class FrameTxDecoderTests
             Rlp.Encode((byte)FrameFlags.None),
             Rlp.Encode(TestItem.AddressB.Bytes),
             RlpTestHelper.EncodeSequence([[0x88, 0x01]])]);  // limits
-        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
+        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonceKeys, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
             .SetName("Decode_InputEndingInsideAFrame_ThrowsTruncated");
     }
 

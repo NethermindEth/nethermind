@@ -172,7 +172,8 @@ public class ForkTests
         {
             Assert.That(Bogota.Instance.Parent, Is.SameAs(Amsterdam.Instance));
             Assert.That(Bogota.Instance.IsEip8141Enabled, Is.True);
-            Assert.That(Bogota.Instance.IsEip8298Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip7851Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8298Enabled, Is.False);
             Assert.That(Bogota.Instance.IsEip8151Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip8483Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip7805Enabled, Is.False);

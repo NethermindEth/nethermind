@@ -217,9 +217,12 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SELFBALANCE:
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
-            case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
-                // EIP-8298 writes code outside both deploy-frame carve-outs, and copies whatever the source
-                // holds at inclusion, which its owner can change with SETCODEFROM.
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
+            //     Violate($"banned opcode {opcode} in validation prefix");
+            //     break;
+            case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
+                // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.CREATE:
@@ -327,14 +330,16 @@ public sealed class FrameTxValidationTracer(
     /// A withheld account is not recorded: it holds regular code, which SETCODEFROM can replace only with other regular
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
     /// keeps withholding it.
-    /// Without EIP-8298 nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
+    /// Under EIP-7851 a delegated account can likewise turn its <c>0xef0100</c> delegation into the <c>0xef0101</c> form, which
+    /// EIP-8151 withholds, and that form is irreversible, so the same accounts are recorded.
+    /// Without either EIP nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
     /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
     /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
     /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
     public override void ReportPrecompileAccountRead(Address address)
     {
-        if (Violated || !spec.IsEip8298Enabled || address == sender) return;
+        if (Violated || !(spec.IsEip8298Enabled || spec.IsEip7851Enabled) || address == sender) return;
 
         ValueHash256 codeHash = state.GetCodeHash(address);
         if (codeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in codeHash)) AddCodeDependency(address, codeHash);
@@ -371,7 +376,8 @@ public sealed class FrameTxValidationTracer(
     {
         if (target == sender || spec.IsPrecompile(target)) return false;
         if (!state.IsContract(target)) return true;
-        return state.IsDelegatedCode(target);
+        // EIP-7851: an ECDSA-disabled delegation can still change its delegate, so it is as mutable as an EIP-7702 one.
+        return state.IsDelegatedCode(target) || (spec.IsEip7851Enabled && Eip7851Constants.IsEcdsaDisabledDelegatedCode(state.GetCodeSpan(target)));
     }
 
     /// <summary>Under EIP-8298, whether a contract other than tx.sender can rewrite its own code by running SETCODEFROM.</summary>
@@ -443,8 +449,9 @@ public sealed class FrameTxValidationTracer(
             Instruction opcode = (Instruction)code[i];
             switch (opcode)
             {
-                case Instruction.SETCODEFROM:
-                    return CodeMutability.Direct;
+                // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+                // case Instruction.SETCODEFROM:
+                //     return CodeMutability.Direct;
                 case Instruction.DELEGATECALL or Instruction.CALLCODE:
                     mutability = CodeMutability.ViaDelegation;
                     break;

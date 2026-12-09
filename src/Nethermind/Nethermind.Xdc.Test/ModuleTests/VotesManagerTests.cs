@@ -206,6 +206,8 @@ public class VotesManagerTests
         IQuorumCertificateManager quorumCertificateManager = Substitute.For<IQuorumCertificateManager>();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IXdcReleaseSpec xdcReleaseSpec = Substitute.For<IXdcReleaseSpec>();
+        xdcReleaseSpec.EpochLength.Returns(900UL);
+        xdcReleaseSpec.Gap.Returns(450UL);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
         ISigner signer = Substitute.For<ISigner>();
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
@@ -428,13 +430,18 @@ public class VotesManagerTests
         quorumCertificateManager.DidNotReceive().CommitCertificate(Arg.Any<QuorumCertificate>());
     }
 
-    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7
+    // headNumber=100, currentRound=14, _maxBlockDistance=7, _maxRoundDistance=7, epoch=900, gap=450
     // Round must be >= currentRound for accepted cases so HandleVote adds to pool
-    [TestCase(107UL, 14UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
-    [TestCase(108UL, 14UL, 0L, TestName = "BlockDistanceEight_Rejected")]
-    [TestCase(100UL, 21UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
-    [TestCase(100UL, 22UL, 0L, TestName = "RoundDistanceEight_Rejected")]
-    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, long expectedCount)
+    [TestCase(107UL, 14UL, 450UL, 1L, TestName = "BlockDistanceSeven_Accepted")]
+    [TestCase(108UL, 14UL, 450UL, 0L, TestName = "BlockDistanceEight_Rejected")]
+    [TestCase(100UL, 21UL, 450UL, 1L, TestName = "RoundDistanceSeven_Accepted")]
+    [TestCase(100UL, 22UL, 450UL, 0L, TestName = "RoundDistanceEight_Rejected")]
+    [TestCase(100UL, 14UL + (1UL << 63), 450UL, 0L, TestName = "RoundBeyondLongRange_Rejected")]
+    [TestCase(100UL, 14UL, 0UL, 1L, TestName = "ChainStartGapNumber_Accepted")]
+    [TestCase(100UL, 14UL, 451UL, 0L, TestName = "GapNumberNotAGapBlock_Rejected")]
+    [TestCase(100UL, 14UL, 2250UL, 1L, TestName = "GapNumberWithinThreeEpochs_Accepted")]
+    [TestCase(100UL, 14UL, 3150UL, 0L, TestName = "GapNumberBeyondThreeEpochs_Rejected")]
+    public async Task OnReceiveVote_DistanceGuards_AcceptsOrRejectsVote(ulong voteBlockNumber, ulong voteRound, ulong gapNumber, long expectedCount)
     {
         const ulong currentRound = 14;
         const long headNumber = 100;
@@ -442,7 +449,7 @@ public class VotesManagerTests
         PrivateKey[] keys = MakeKeys(1);
         Address[] masternodes = keys.Select(k => k.Address).ToArray();
         BlockRoundInfo blockInfo = new(Hash256.Zero, voteRound, voteBlockNumber);
-        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, 450, keys[0]);
+        Vote vote = XdcTestHelper.BuildSignedVote(blockInfo, gapNumber, keys[0]);
 
         XdcConsensusContext context = new();
         context.SetNewRound(currentRound);
@@ -450,7 +457,7 @@ public class VotesManagerTests
         blockTree.Head.Returns(new Block(Build.A.XdcBlockHeader().WithNumber(headNumber).TestObject));
 
         ISnapshotManager snapshotManager = Substitute.For<ISnapshotManager>();
-        snapshotManager.GetSnapshotByGapNumber(450).Returns(new Snapshot(0, Hash256.Zero, masternodes));
+        snapshotManager.GetSnapshotByGapNumber(Arg.Any<ulong>()).Returns(new Snapshot(0, Hash256.Zero, masternodes));
 
         VotesManager voteManager = new VoteManagerBuilder
         {
@@ -461,7 +468,12 @@ public class VotesManagerTests
 
         await voteManager.OnReceiveVote(vote);
 
-        Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+        // A discarded vote never reaches the snapshot lookup.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(voteManager.GetVotesCount(vote), Is.EqualTo(expectedCount));
+            snapshotManager.Received((int)expectedCount).GetSnapshotByGapNumber(Arg.Any<ulong>());
+        }
     }
 
     [Test]
@@ -675,7 +687,7 @@ public class VotesManagerTests
         private static ISpecProvider DefaultSpecProvider()
         {
             ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { V2Configs = [new V2ConfigParams()] });
+            specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(new XdcReleaseSpec { EpochLength = 900, Gap = 450, V2Configs = [new V2ConfigParams()] });
             return specProvider;
         }
 

@@ -95,11 +95,10 @@ public class SessionMessageMetricsBenchmarks
         public byte ProtocolVersion => version;
         public string ProtocolCode => code;
         public int MessageIdSpaceSize => spaceSize;
-        public void Init() { }
+        public void Init(IProtocolRegistrar registrar) { }
         public void HandleMessage(Packet message) { }
         public void HandleMessage(ZeroPacket message) { }
         public void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public void RegisterWith(ISession session, IProtocolRegistrar registrar) { }
         public void Dispose() { }
     }
 }

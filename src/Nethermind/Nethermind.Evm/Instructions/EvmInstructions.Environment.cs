@@ -762,6 +762,55 @@ public static partial class EvmInstructions
             : frameCode.CodeSpan.SequenceEqual(state.GetCode(codeAccount).Span);
     }
 
+    /// <summary>
+    /// Implements the SETSELFDELEGATE instruction (EIP-7851): sets the executing account's code to
+    /// <c>0xef0101 || delegate</c>, permanently disabling its ECDSA authority, and exits the call frame like an
+    /// empty <c>RETURN</c>.
+    /// </summary>
+    /// <remarks>
+    /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator. The write is an ordinary journaled state change
+    /// and replaces one indicator with another, so it charges no EIP-8037 state gas. The empty-code exception for an
+    /// EIP-8141 <c>SENDER</c> frame is reachable only through the default code's set-delegate operation, never here.
+    /// </remarks>
+    [SkipLocalsInit]
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TSpec : struct, IAccessSpec
+    {
+        VmState<TGasPolicy> vmState = vm.VmState;
+        if (vmState.IsStatic) goto StaticCallViolation;
+        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateGas)) goto OutOfGas;
+
+        Address? delegateAddress = stack.PopAddress(vm.AddressCache);
+        if (delegateAddress is null) goto StackUnderflow;
+
+        // Raw code, not the delegate the frame runs: through the repository so a state override counts.
+        Address authority = vmState.Env.ExecutingAccount;
+        IReleaseSpec spec = vm.Spec;
+        if (!Eip7851Constants.IsAnyDelegatedCode(vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, spec).CodeSpan)
+            || delegateAddress == Address.Zero)
+            goto BadInstruction;
+        // EIP-8279: the static per-auth term covers only authorization-list delegations, so meter this write here.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes)) goto OutOfGas;
+
+        vm.CodeInfoRepository.InsertCode(vm.WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress), authority, spec);
+
+        vm.ReturnData = Array.Empty<byte>();
+        // Stop (not None): the instruction exits the call frame, and dispatch requires a non-None status from a
+        // handler that stages ReturnData.
+        return EvmExceptionType.Stop;
+        // Jump forward to be unpredicted by the branch predictor.
+    OutOfGas:
+        return EvmExceptionType.OutOfGas;
+    StackUnderflow:
+        return EvmExceptionType.StackUnderflow;
+    StaticCallViolation:
+        return EvmExceptionType.StaticCallViolation;
+    BadInstruction:
+        return EvmExceptionType.BadInstruction;
+    }
+
     /// <summary>EIP-8298: an account the protocol calls from <c>SYSTEM_ADDRESS</c> during block processing; the EIP-6110 deposit contract is not one.</summary>
     private static bool IsSystemContract(IReleaseSpec spec, Address address)
         => address == spec.Eip4788ContractAddress

@@ -367,7 +367,7 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
 
         if (!releaseSpec.IsEip8250Enabled)
         {
-            return FrameTxValidation.KeyedNoncesNotEnabled;
+            return nonceKeys.Length == 0 ? ValidationResult.Success : FrameTxValidation.KeyedNoncesNotEnabled;
         }
 
         return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)

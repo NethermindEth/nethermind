@@ -40,6 +40,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
 
     // EIP-8298 is on in both so the SETCODEFROM cases run with and without EIP-8279; likewise EIP-5920 for PAY.
     private static readonly IReleaseSpec Spec8279 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip8298Enabled = true, IsEip8151Enabled = true, IsEip5920Enabled = true };
+    private static readonly IReleaseSpec Spec7851 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip7851Enabled = true };
     private static readonly IReleaseSpec Spec8131Only = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8298Enabled = true, IsEip5920Enabled = true };
     private static readonly Address Executing = TestItem.AddressB;
     private static readonly Address ColdAccount = TestItem.AddressC;
@@ -51,6 +52,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
     private static readonly Address Precompile = new("0x0000000000000000000000000000000000000004");
     private static readonly PrivateKey EcRecoverSigner = TestItem.PrivateKeys[9];
     private static readonly Address CodeSource = new("0x00000000000000000000000000000000000c0de8");
+    private static readonly Address SelfDelegatingWallet = new("0x00000000000000000000000000000000000c0de9");
     private static readonly byte[] AdoptedCode = [1, 2, 3, 4, 5, 6, 7];
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
@@ -164,13 +166,13 @@ public class Eip8279Tests : VirtualMachineTestsBase
         yield return Case("CREATE with endowment", Prepare.EvmCode.Create([], 1), 20 + 8 + 8 + 64);
         yield return Case("CREATE deploying code", Prepare.EvmCode.Create(Prepare.EvmCode.ForInitOf([1, 2, 3, 4, 5]).Done, 0), 20 + 8 + 8 + 5);
         // SETCODEFROM meters the source on first touch and, per EIP-8298, the adopted code hash as the executing account's code change.
-        yield return Case("SETCODEFROM adopting code", Prepare.EvmCode.SETCODEFROM(CodeSource), 20 + 32);
-        yield return Case("SETCODEFROM of an already touched source", Prepare.EvmCode.PushData(CodeSource).Op(Instruction.BALANCE).SETCODEFROM(CodeSource), 20 + 32);
-        yield return Case("Repeated SETCODEFROM meters the source and code once", Prepare.EvmCode.SETCODEFROM(CodeSource).SETCODEFROM(CodeSource), 20 + 32);
-        yield return Case("SETCODEFROM of its own code writes no code bytes", Prepare.EvmCode.SETCODEFROM(Executing), 20);
-        yield return Case("SETCODEFROM of a source without code", Prepare.EvmCode.SETCODEFROM(ColdAccount), 20);
+        yield return Case("SETCODEFROM adopting code", Prepare.EvmCode.SETCODEFROM(CodeSource), 20 + 32).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
+        yield return Case("SETCODEFROM of an already touched source", Prepare.EvmCode.PushData(CodeSource).Op(Instruction.BALANCE).SETCODEFROM(CodeSource), 20 + 32).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
+        yield return Case("Repeated SETCODEFROM meters the source and code once", Prepare.EvmCode.SETCODEFROM(CodeSource).SETCODEFROM(CodeSource), 20 + 32).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
+        yield return Case("SETCODEFROM of its own code writes no code bytes", Prepare.EvmCode.SETCODEFROM(Executing), 20).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
+        yield return Case("SETCODEFROM of a source without code", Prepare.EvmCode.SETCODEFROM(ColdAccount), 20).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
         // An adopted creation skips the code deposit, so the adopted code is metered only by SETCODEFROM.
-        yield return Case("CREATE adopting code", Prepare.EvmCode.Create(Prepare.EvmCode.SETCODEFROM(CodeSource).STOP().Done, 0), 20 + 8 + 8 + 20 + 32);
+        yield return Case("CREATE adopting code", Prepare.EvmCode.Create(Prepare.EvmCode.SETCODEFROM(CodeSource).STOP().Done, 0), 20 + 8 + 8 + 20 + 32).Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE");
 
         static TestCaseData Case(string name, Prepare code, int bytes) => new TestCaseData(code.STOP().Done, (ulong)bytes).SetName(name);
     }
@@ -218,6 +220,26 @@ public class Eip8279Tests : VirtualMachineTestsBase
         }
     }
 
+    // EIP-8279's static per-auth term covers only authorization-list delegations, so the SETSELFDELEGATE write is metered at runtime.
+    [TestCase(true, TestName = "SETSELFDELEGATE meters the delegation indicator bytes")]
+    [TestCase(false, TestName = "SETSELFDELEGATE meter out of gas halts before the code write")]
+    public void SetSelfDelegate_meters_the_delegation_indicator(bool affordable)
+    {
+        ulong baseline = RunSelfDelegatingWallet(Prepare.EvmCode.STOP().Done, GasLimit).GasSpent;
+        ulong delegationCost = Eip8279Constants.DelegationCodeBytes * Eip8131Constants.FloorGasPerByte;
+        ulong gasLimit = affordable ? GasLimit : baseline + delegationCost - 1;
+
+        (ulong gasSpent, CallOutputTracer tracer) = RunSelfDelegatingWallet(Prepare.EvmCode.SETSELFDELEGATE(CodeSource).Done, gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(affordable ? StatusCode.Success : StatusCode.Failure));
+            Assert.That(gasSpent, Is.EqualTo(affordable ? baseline + delegationCost : gasLimit));
+            Assert.That(TestState.GetCode(Executing).ToArray(),
+                Is.EqualTo(affordable ? Eip7851Constants.CreateEcdsaDisabledDelegation(CodeSource) : [.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes]));
+        }
+    }
+
     [TestCase(false, TestName = "ecRecover meter out of gas fails the precompile before the block access list entry")]
     [TestCase(true, TestName = "ecRecover meter within the gas limit records the block access list entry")]
     public void Ecrecover_meter_out_of_gas_leaves_no_block_access_list_entry(bool affordable)
@@ -240,6 +262,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
     [TestCase(Eip8279Constants.AddressBytes + Eip8279Constants.AdoptedCodeHashBytes, true, TestName = "SETCODEFROM within the floor limit adopts the code")]
     [TestCase(Eip8279Constants.AddressBytes + Eip8279Constants.AdoptedCodeHashBytes - 1, false, TestName = "SETCODEFROM code meter out of gas aborts before the code write")]
     [TestCase(Eip8279Constants.AddressBytes - 1, false, TestName = "SETCODEFROM source meter out of gas aborts before the source access")]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Setcodefrom_meter_out_of_gas_leaves_no_code_change(ulong affordableBytes, bool affordable)
     {
         byte[] code = Prepare.EvmCode.SETCODEFROM(CodeSource).STOP().Done;
@@ -258,6 +281,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public void Contract_creation_transaction_meters_adopted_code()
     {
         byte[] initCode = Bytes.Concat(Prepare.EvmCode.SETCODEFROM(CodeSource).STOP().Done, new byte[FloorBindingCalldataBytes]);
@@ -404,6 +428,15 @@ public class Eip8279Tests : VirtualMachineTestsBase
         (Block block, Transaction tx) = PrepareFloorBindingTx(code, gasLimit);
         (ulong gasSpent, CallOutputTracer tracer, BlockAccessListAtIndex bal, _) = Execute(block, tx);
         return (gasSpent, IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas, tracer, bal);
+    }
+
+    private (ulong GasSpent, CallOutputTracer Tracer) RunSelfDelegatingWallet(byte[] walletCode, ulong gasLimit)
+    {
+        TestState.CreateAccount(SelfDelegatingWallet, 0);
+        TestState.InsertCode(SelfDelegatingWallet, walletCode, Spec7851);
+        (Block block, Transaction tx) = PrepareFloorBindingTx([.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes], gasLimit);
+        (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
+        return (gasSpent, tracer);
     }
 
     private (Block Block, Transaction Tx) PrepareFloorBindingTx(byte[] code, ulong gasLimit)

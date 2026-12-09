@@ -59,7 +59,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         Encode(ref writer, item, elideProof: false);
 
     /// <param name="elideProof">Writes a proof frame's data in the form EIP-8141 <c>compute_sig_hash</c> hashes:
-    /// <c>[claim, len(proof)]</c>, or <c>[claim, len(proof), keccak(proof)]</c> for a committed proof.</param>
+    /// <c>[claim, len(proof)]</c>.</param>
     // A root of its own, so that the writes of each frame keep their inline budget.
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof)
@@ -80,11 +80,6 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
             writer.Encode(item.Data[..(item.Data.Length - proof.Length)]);
             writer.Encode((ulong)proof.Length);
-            if (IsCommitted(item))
-            {
-                writer.Encode(ValueKeccak.Compute(proof.Span).Bytes);
-            }
-
             writer.EndSequence(elided);
         }
         else
@@ -141,11 +136,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     {
         int proofLength = item.Proof.Length;
         return Rlp.LengthOf(item.Data.Span[..(item.Data.Length - proofLength)])
-            + Rlp.LengthOf((ulong)proofLength)
-            + (IsCommitted(item) ? Rlp.LengthOfKeccakRlp : 0);
+            + Rlp.LengthOf((ulong)proofLength);
     }
-
-    private static bool IsCommitted(TxFrame item) => (item.Flags & FrameFlags.ProofCommit) != 0;
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);

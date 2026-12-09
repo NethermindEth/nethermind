@@ -11,14 +11,13 @@ namespace Nethermind.Core;
 /// to dequeue validator and builder registration requests.
 /// </summary>
 /// <remarks>
-/// The EIP leaves both addresses TBD. These are the execution-specs ones: the EIP-7997 factory deployments of the
-/// sys-asm 894003a init code with the provisional salts <c>0x5f93</c> (validator) and <c>0x137e8</c> (builder), chosen
-/// for <c>0x0000</c>-prefixed addresses, so they change whenever that code does. A chainspec or a geth-style
-/// genesis can override them with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
+/// The EIP leaves both addresses TBD. These are the execution-specs ones: the EIP-7997 factory deployments with the
+/// provisional salts of the sys-asm 894003a init code, so they change whenever that code does. Chainspecs can override them
+/// with <c>eip8483ValidatorContractAddress</c> and <c>eip8483BuilderContractAddress</c>.
 /// </remarks>
 public static class Eip8483Constants
 {
-    // 0x0000cb477fCdAFcE22307a89f990BFF8f87795Aa
+    // 0x0000cb477fCdAFcE22307A89f990BFF8f87795Aa
     public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0xcb, 0x47, 0x7f, 0xcd, 0xaf, 0xce, 0x22, 0x30, 0x7a, 0x89, 0xf9, 0x90, 0xbf, 0xf8, 0xf8, 0x77, 0x95, 0xaa]);
 
     // 0x000018973c6adDcd2AbdDE521F97BC7Bc5F4B9a3

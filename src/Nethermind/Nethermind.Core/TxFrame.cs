@@ -64,10 +64,6 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
-
-    /// <summary><c>PROOF_COMMIT_FLAG</c>: the canonical signature hash commits to a proof frame's proof through its
-    /// keccak256 digest.</summary>
-    ProofCommit = 0x8,
 }
 
 /// <summary>
@@ -87,9 +83,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 {
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
-
-    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.ProofCommit;
 
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
