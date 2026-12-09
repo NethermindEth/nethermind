@@ -178,12 +178,18 @@ def scenario(name, builder, nodes, timeout, log):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="A consensus-layer mock that drives execution clients through tip reorgs.")
+    ap = argparse.ArgumentParser(description="A consensus-layer mock that drives execution clients through tip reorgs.",
+                                 epilog="A scenario that cannot go on (a node stopped answering while a payload was "
+                                        "built or a starting head read) stops the run. The report needs the nodes' "
+                                        "common head: once that has been read, the report holds the steps run so far "
+                                        "and is written before the final heads are read. A final head that cannot be "
+                                        "read is reported in the result summary. Exit 1: a node got stuck in a step, "
+                                        "a scenario stopped, or a final head could not be read.")
     ap.add_argument("builder", help="the name of the node that builds the payloads")
     ap.add_argument("nodes", nargs="+", metavar="NODE", help="name=rpc_url,engine_url")
     ap.add_argument("--scenarios", default=",".join(SCENARIOS), help="comma-separated, from " + ", ".join(SCENARIOS))
     ap.add_argument("--timeout", type=float, default=1800, help="seconds a node may take to reach a step's head")
-    ap.add_argument("--report", help="write the steps as JSON to this file")
+    ap.add_argument("--report", help="write the steps run so far as JSON to this file (see below)")
     args = ap.parse_intermixed_args()
     names = args.scenarios.split(",")
     if any(n not in SCENARIOS for n in names): ap.error(f"unknown scenario in {args.scenarios}; known: {', '.join(SCENARIOS)}")
