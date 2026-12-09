@@ -119,6 +119,31 @@ public class ModExpPrecompilePreEip2565Tests : PrecompileTests<ModExpPrecompileP
         }
     }
 
+    [TestCase(
+        "000000000000000000000000000000000000000000000000000000007fffffff"
+        + "0000000000000000000000000000000000000000000000000000000000000001",
+        14411570333761358UL,
+        TestName = "pre2565: exponent offset past int.MaxValue in a short input")]
+    [TestCase(
+        "000000000000000000000000000000000000000000000000000000007fffffe1"
+        + "0000000000000000000000000000000000000000000000000000000000000020",
+        14411569931107457UL,
+        TestName = "pre2565: exponent offset just past int.MaxValue in a short input")]
+    [TestCase(
+        "000000000000000000000000000000000000000000000000000000007fffffff00",
+        14411570333761358UL,
+        TestName = "pre2565: exponent offset past int.MaxValue with the exponent length truncated")]
+    public void DataGasCost_ExponentPastIntMaxValue_MatchesEip198(string input, ulong expected)
+    {
+        byte[] data = Bytes.FromHexString(input);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ModExpPrecompilePreEip2565.Instance.DataGasCost(data, Byzantium.Instance), Is.EqualTo(expected));
+            Assert.That(ModExpPrecompile.Instance.DataGasCost(data, Byzantium.Instance), Is.EqualTo(expected));
+        }
+    }
+
     [TestCaseSource(typeof(ModExpPrecompileTests), nameof(ModExpPrecompileTests.OversizedLengths))]
     public void TestOversizedLengths(string input, string expectedOutput, bool status) =>
         RunTest(input, expectedOutput, status, Byzantium.Instance);
