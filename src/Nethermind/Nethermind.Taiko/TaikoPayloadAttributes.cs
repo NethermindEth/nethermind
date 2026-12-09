@@ -139,7 +139,7 @@ public class TaikoPayloadAttributes : PayloadAttributes
             error = "BlockMetadata.ExtraData is required";
             return PayloadAttributesValidationResult.InvalidPayloadAttributes;
         }
-        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        if (GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
         {
             error = withdrawalsCountError;
             return PayloadAttributesValidationResult.InvalidPayloadAttributes;
