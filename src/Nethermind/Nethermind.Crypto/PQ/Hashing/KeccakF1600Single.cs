@@ -25,7 +25,8 @@ namespace Nethermind.PQ.Hashing;
 /// column parity (so theta and pi run side by side), rho is one variable rotation per output row, and chi is
 /// two lane rotations and one TernaryLogic per row. On Arm64 with the SHA3 extension (.NET 11) each lane is kept
 /// in one 128-bit register. Otherwise the state is permuted in general registers, each round reading its lanes
-/// from memory and writing its rows to a second buffer.
+/// from memory and writing its rows to a second buffer; on Arm64, which has the registers, all 25 lanes stay in
+/// local variables instead.
 /// No branch or memory index depends on the state, so the time does not depend on the data.
 /// </remarks>
 internal static class KeccakF1600Single
@@ -101,12 +102,18 @@ internal static class KeccakF1600Single
         {
             ref ulong input = ref Unsafe.Add(ref lanes, Rate17 * block);
             for (int i = 0; i < Rate17; i++) Unsafe.Add(ref state, i) ^= Unsafe.Add(ref input, i);
-            PermuteScalarMemory(ref state);
+            PermuteFallback(ref state);
         }
     }
 
     /// <summary>The path of <see cref="Permute"/> for machines without AVX-512 or Arm64 SHA3.</summary>
-    internal static void PermuteFallback(ref ulong state) => PermuteScalarMemory(ref state);
+    /// <remarks>Arm64 has the registers to keep all 25 lanes in locals; x86 has 15, so it keeps them in memory.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void PermuteFallback(ref ulong state)
+    {
+        if (AdvSimd.Arm64.IsSupported) PermuteScalarTwoRound(ref state);
+        else PermuteScalarMemory(ref state);
+    }
 
     /// <summary>One state in five 512-bit registers, one row each: pi gathers each output row from the unrotated input rows (three permutations), theta is added to it by two permutations of the column parity, rho is one variable rotation of the output row, chi two lane rotations and one TernaryLogic (the design of Permute).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

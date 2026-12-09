@@ -68,6 +68,8 @@ public class KeccakF1600PathTests
     {
         yield return Path("Permute", KeccakF1600Single.Permute, true);
         yield return Path("Fallback", KeccakF1600Single.PermuteFallback, true);
+        yield return Path("ScalarMemory", KeccakF1600Single.PermuteScalarMemory, true);
+        yield return Path("ScalarTwoRound", KeccakF1600Single.PermuteScalarTwoRound, true);
         yield return Path("Avx512FusedLateRho", KeccakF1600Single.PermuteAvx512FusedLateRho, Avx512F.IsSupported);
 #if NET11_0_OR_GREATER
         yield return Path("LanesSha3", KeccakF1600Single.PermuteLanesSha3, Sha3.IsSupported);
