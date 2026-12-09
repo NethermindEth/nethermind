@@ -48,6 +48,7 @@ def rewrite(payloads, fcus, output, skip, warmup, amount, step, lag):
     first_measured = None
     last_number = None
     transaction_count = 0
+    gas_used = 0
     with payloads.open("rb") as blocks, fcus.open("rb") as choices, output.open("xb") as target:
         for index in range(total):
             block_line, choice_line = blocks.readline(), choices.readline()
@@ -83,6 +84,7 @@ def rewrite(payloads, fcus, output, skip, warmup, amount, step, lag):
                 first_measured = number if first_measured is None else first_measured
                 last_number = number
                 transaction_count += len(block["transactions"])
+                gas_used += int(block["gasUsed"], 16)
                 encoded = (json.dumps(choice, separators=(",", ":")) + "\n").encode()
                 # Retain only hashes that may be selected again, not transaction bodies.
                 for old in list(hashes):
@@ -96,7 +98,7 @@ def rewrite(payloads, fcus, output, skip, warmup, amount, step, lag):
             "step": step, "lag": lag, "skip": skip, "warmup": warmup, "amount": amount,
             "anchorNumber": anchor_number, "anchorHash": anchor_hash,
             "firstMeasured": first_measured, "lastMeasured": last_number,
-            "measuredTransactions": transaction_count, "finalitySignalChanges": finality_changes,
+            "measuredTransactions": transaction_count, "measuredGasUsed": gas_used, "finalitySignalChanges": finality_changes,
             "lastFinalizedHash": previous_finalized, "payloadPrefixSHA256": payload_digest.hexdigest(),
             "originalFcuPrefixSHA256": source_digest.hexdigest(), "modelFcuSHA256": output_digest.hexdigest(),
             "modelFcus": str(output), "forcedFinalHead": False}

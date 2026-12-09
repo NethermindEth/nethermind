@@ -21,7 +21,7 @@ class FinalityTests(unittest.TestCase):
         payloads, fcus = [], []
         for number in range(1, count + 1):
             payloads.append(json.dumps({"params": [{"blockNumber": hex(number), "blockHash": str(number),
-                "parentHash": str(number - 1), "transactions": []}]}) + "\n")
+                "parentHash": str(number - 1), "gasUsed": hex(number), "transactions": []}]}) + "\n")
             fcus.append(json.dumps({"params": [{"headBlockHash": str(number), "safeBlockHash": "0", "finalizedBlockHash": "0"}]}) + "\n")
         blocks.write_text(''.join(payloads))
         choices.write_text(''.join(fcus))
@@ -63,6 +63,7 @@ class FinalityTests(unittest.TestCase):
             self.assertEqual(rewritten['scenarios']['test']['fcus'], str(root / 'model/fcus.jsonl'))
             proof = json.loads((root / 'model/proof.json').read_text())
             self.assertEqual(proof['amount'], 6)
+            self.assertEqual(proof['measuredGasUsed'], sum(range(3, 9)))
             self.assertEqual(proof['lag'], 2)
             self.assertEqual(proof['snapshotBackend'], 'copy')
             self.assertEqual(rewritten['scenarios']['test']['snapshot_backend'], 'copy')
