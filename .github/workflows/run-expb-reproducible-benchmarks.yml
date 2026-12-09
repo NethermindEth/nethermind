@@ -1515,6 +1515,7 @@ jobs:
         run: |
           set -euo pipefail
           expb_pid=""
+          disk_guard_pid=""
           : > "${RAW_RUN_LOG}"
 
           # Export caller-provided expb env tuning (comma- or newline-separated KEY=VALUE;
@@ -1538,6 +1539,7 @@ jobs:
           fi
 
           on_terminate() {
+            if [[ -n "${disk_guard_pid}" ]]; then kill "${disk_guard_pid}" 2>/dev/null || true; fi
             echo "Termination signal received. Waiting up to ${CLEANUP_GRACE_SECONDS}s for expb cleanup."
             if [[ -n "${expb_pid}" ]] && kill -0 "${expb_pid}" 2>/dev/null; then
               kill -TERM "${expb_pid}" 2>/dev/null || true
@@ -1629,6 +1631,20 @@ jobs:
             ${profiling_flags[@]+"${profiling_flags[@]}"} \
             > "${fifo}" 2>&1 &
           expb_pid=$!
+          if [[ -n "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]]; then
+            (
+              while kill -0 "${expb_pid}" 2>/dev/null; do
+                free="$(df -PB1 "${EXPB_DATA_DIR}" | awk 'NR==2 {print $4}')"
+                if [[ "${free}" =~ ^[0-9]+$ ]] && (( free < 64 * 1024 * 1024 * 1024 )); then
+                  echo "PK64 disk reserve violated: ${free} bytes free; terminating only owned expb PID ${expb_pid}."
+                  kill -TERM "${expb_pid}" 2>/dev/null || true
+                  break
+                fi
+                sleep 15
+              done
+            ) &
+            disk_guard_pid=$!
+          fi
 
           # With a CPU override in play, read the limits the kernel enforces on every expb container
           # (client and infra) from the host cgroup, not from what expb asked Docker for. Best effort:
@@ -1662,6 +1678,10 @@ jobs:
           wait "${expb_pid}"
           expb_exit_code=$?
           set -e
+          if [[ -n "${disk_guard_pid}" ]]; then
+            kill "${disk_guard_pid}" 2>/dev/null || true
+            wait "${disk_guard_pid}" 2>/dev/null || true
+          fi
 
           rm -f "${fifo}"
           wait "${tee_pid}"
