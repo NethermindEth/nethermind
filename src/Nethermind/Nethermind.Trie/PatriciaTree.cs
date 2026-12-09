@@ -392,8 +392,11 @@ namespace Nethermind.Trie
         }
 
         [DebuggerStepThrough]
-        public byte[]? GetNodeByPath(byte[] nibbles, Hash256? rootHash = null)
+        public byte[]? GetNodeByPath(Span<byte> nibbles, Hash256? rootHash = null)
         {
+            // A node lies at most 64 nibbles deep, and its path holds only nibbles 0-15.
+            if (nibbles.Length > 64 || nibbles.IndexOfAnyInRange((byte)16, byte.MaxValue) >= 0) return null;
+
             try
             {
                 TreePath emptyPath = TreePath.Empty;
@@ -941,7 +944,7 @@ namespace Nethermind.Trie
             public ReadOnlySpan<TraverseStackFrame> Frames => _entries[..(int)_count];
         }
 
-        internal CappedArray<byte> GetNew(Span<byte> remainingKey, ref TreePath path, TrieNode? node, bool isNodeRead)
+        private CappedArray<byte> GetNew(Span<byte> remainingKey, ref TreePath path, TrieNode? node, bool isNodeRead)
         {
             int originalPathLength = path.Length;
 
@@ -995,10 +998,6 @@ namespace Nethermind.Trie
                     }
 
                     int nib = remainingKey[0];
-                    if (isNodeRead && ((uint)nib >= 16 || (TracksPath && path.Length >= 64)))
-                    {
-                        return default;
-                    }
                     if (TracksPath) path.AppendMut(nib);
                     TrieNode? child = node.GetChildWithChildPath(TrieStore, ref path, nib);
 
