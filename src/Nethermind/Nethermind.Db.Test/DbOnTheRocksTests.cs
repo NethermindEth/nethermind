@@ -13,6 +13,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -22,6 +24,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Init.Modules;
@@ -29,6 +33,8 @@ using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
 using Nethermind.State.Flat;
 using Nethermind.State.Flat.Persistence;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
@@ -2060,6 +2066,49 @@ namespace Nethermind.Db.Test
             }
         }
 
+        // History pruning drops receipt ranges with a range tombstone, which compaction later moves into a level above
+        // the receipts it covers. A tailing iterator reading such a file fails with "Range tombstones unsupported with
+        // ForwardIterator", and the receipt storage reads the first key of its column when it opens.
+        [Test]
+        public void Receipt_storage_reopens_over_a_pruned_range_compacted_above_the_receipts()
+        {
+            // A base level far smaller than the receipts pushes them below L1, so the tombstone's own L0 file compacts
+            // into L1 above them, rather than into the last level, where it would be dropped with the receipts it covers.
+            IDbConfig config = new DbConfig
+            {
+                ReceiptsBlocksDbAdditionalRocksDbOptions = "max_bytes_for_level_base=1048576;level0_file_num_compaction_trigger=1;compression=kNoCompression;"
+            };
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            using ColumnsDb<ReceiptsColumns> receiptsDb = TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(DbPath, GetRocksDbSettings(DbPath, "Receipts"), config, configFactory);
+            ColumnDb blocks = (ColumnDb)receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
+
+            TestSpecProvider specProvider = new(Byzantium.Instance);
+            ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
+            PersistentReceiptStorage Open() => new(receiptsDb, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+
+            Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
+            Open().Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
+
+            byte[] receipts = new byte[16384];
+            for (ulong number = 1; number <= 128; number++)
+            {
+                blocks.PutSpan(BlockKey(number, 0xAA), receipts, WriteFlags.None);
+            }
+
+            blocks.Flush();
+            Assert.That(() => blocks.GatherProperty("rocksdb.num-files-at-level0") + blocks.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("00").After(10_000, 50),
+                "the receipts have to settle below L1");
+
+            blocks.DeleteBlockNumberRange(1, 33);
+            blocks.Flush();
+            Assert.That(() => blocks.GatherProperty("rocksdb.num-files-at-level0") + blocks.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("01").After(10_000, 50),
+                "the tombstone's L0 file has to be compacted into L1, above the receipts it covers");
+
+            TxReceipt[] read = Open().Get(retained);
+            Assert.That(read.Select(static receipt => receipt.TxHash), Is.EqualTo(retained.Transactions.Select(static tx => tx.Hash)),
+                "a restart has to open the storage and serve the receipts history pruning kept");
+        }
+
         [Test]
         public void CompactReclaimingBlobFiles_OnAColumn_IsANoOp()
         {
@@ -2765,6 +2814,32 @@ namespace Nethermind.Db.Test
                 expectedKeys[boundaryIndex],
                 expectedValues[boundaryIndex],
                 expectedValues[boundaryIndex + 1]);
+        }
+
+        // History pruning removes block ranges with a range tombstone, which a tailing iterator does not apply. An ordered
+        // full enumeration is not tailing, so it has to list exactly the keys outside the removed range.
+        [Test]
+        public void Ordered_full_enumerations_skip_a_removed_range(
+            [Values] bool flushData,
+            [Values] bool flushTombstone,
+            [Values] bool removeEverything)
+        {
+            byte[][] keys = [.. Enumerable.Range(0, 8).Select(static i => new[] { (byte)i })];
+            foreach (byte[] key in keys) _db.PutSpan(key, key, WriteFlags.None);
+            if (flushData) _db.Flush();
+
+            ((IRangeRemovableKeyValueStore)_db).RemoveRange(removeEverything ? [0] : [2], removeEverything ? [8] : [5]);
+            if (flushTombstone) _db.Flush();
+
+            byte[][] expected = removeEverything ? [] : [.. keys.Where(static key => key[0] is < 2 or >= 5)];
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_db.GetAll(ordered: true).Select(static item => item.Key), Is.EqualTo(expected));
+                Assert.That(_db.GetAll(ordered: true).Select(static item => item.Value), Is.EqualTo(expected));
+                Assert.That(_db.GetAllKeys(ordered: true), Is.EqualTo(expected));
+                Assert.That(_db.GetAllValues(ordered: true), Is.EqualTo(expected));
+            }
         }
 
         private (byte[][] Keys, byte[][] Values) SeedFullEnumerationBatches()
