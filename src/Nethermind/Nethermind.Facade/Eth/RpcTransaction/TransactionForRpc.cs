@@ -157,9 +157,15 @@ public abstract class TransactionForRpc
 
     private TxType ResolveType(IReleaseSpec? spec)
     {
-        // Pre-Berlin only knows Legacy; defaulted-type requests downgrade to avoid EVM rejection.
         TxType type = Type ?? default;
-        return spec is not null && !spec.IsEip2930Enabled && IsTypeDefaulted ? TxType.Legacy : type;
+        // execution-apis#999: gasPrice, or a block before London, selects 0x1 with accessList and 0x0
+        // without; every other call is 0x2. accessList alone is not enough for 0x1 after London.
+        if (spec is null) return type;
+        if (IsTypeDefaulted)
+            return spec.IsEip1559Enabled ? type : TxType.Legacy;
+        if (type == TxType.AccessList && spec.IsEip1559Enabled && this is LegacyTransactionForRpc { GasPrice: null })
+            return TxType.EIP1559;
+        return type;
     }
 
     /// <summary>
