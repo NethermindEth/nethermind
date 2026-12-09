@@ -406,11 +406,18 @@ public class HashesOnlyBlockReaderTests
     }
 
     [Test]
-    public async Task eth_getBlockByNumber_BlockBelowTheHeadWindow_ReturnsTheBlockTreeResponse()
+    public async Task eth_getBlockByNumber_BlockBelowTheHeadWindow_ReturnsTheBlockTreeResponse([Values] bool withTimestampMsProvider)
     {
-        using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow();
+        IBlockTimestampMsProvider provider = NullBlockTimestampMsProvider.Instance;
+        if (withTimestampMsProvider)
+        {
+            provider = Substitute.For<IBlockTimestampMsProvider>();
+            provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+        }
+
+        using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow(provider);
         HashesOnlyBlockReader reader = chain.Container.Resolve<HashesOnlyBlockReader>();
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(provider);
 
         Assert.That(chain.BlockTree.Head!.Number, Is.GreaterThan(1UL), "precondition: blocks below the head exist");
 
@@ -517,10 +524,11 @@ public class HashesOnlyBlockReaderTests
         }
     }
 
-    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow()
+    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow(IBlockTimestampMsProvider? blockTimestampMsProvider = null)
     {
-        TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(static builder =>
-            builder.AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
+        TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
+            .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
+            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
                 static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree, specProvider) => new HashesOnlyBlockReader(
                     dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, specProvider, headWindow: 0, CacheBudget)));
         await chain.AddBlock(
