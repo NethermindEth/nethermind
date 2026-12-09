@@ -1,5 +1,5 @@
 import CIL
-import Statement.Keccak
+import Specs.LeanVm.Keccak
 
 /-! The round-constant table the scalar, Arm and AVX2 permutations read: `RoundConstantsSpan`, a
     span over static data, holds exactly leanVM's Keccak-f[1600] round constants. -/

@@ -1,16 +1,22 @@
-name = "keccak_verification"
+name = "verification"
 version = "0.1.0"
-defaultTargets = ["Keccak"]
+defaultTargets = ["Specs", "Nethermind"]
 
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
 rev = "b3e1a935a6339c974c0f3b318547d1da210486dd"
 
-# leanVM's Keccak-f[1600] statement, vendored verbatim (see README.md).
+# External specifications, vendored verbatim (see Specs/ and README.md).
 [[lean_lib]]
-name = "Statement"
-globs = ["Statement.Keccak"]
+name = "Specs"
+globs = ["Specs.LeanVm.Keccak"]
 
+# Shared definitions and lemmas, mirroring the C# namespaces. Gate proofs under `Gates/` import the
+# extracted program and are checked by `leancil gates`, not built here.
 [[lean_lib]]
-name = "Keccak"
+name = "Nethermind"
+globs = [
+  "Nethermind.Core.Crypto.Keccak.RoundConstants",
+  "Nethermind.Core.Crypto.Keccak.Round",
+]

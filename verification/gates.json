@@ -2,7 +2,7 @@
   "schema": 1,
   "proofRoot": ".",
   "outputRoot": "artifacts/gates",
-  "generatedRoot": "proofs/Variants",
+  "generatedRoot": "Generated",
   "defaults": {
     "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Core/release/Nethermind.Core.dll",
     "initializedTypes": [
@@ -16,8 +16,8 @@
       "lakefile.toml",
       "lake-manifest.json",
       "lean-toolchain",
-      "Keccak",
-      "Statement"
+      "Nethermind",
+      "Specs"
     ]
   },
   "gates": [
@@ -25,7 +25,7 @@
       "name": "RoundConstantsSpan-scalar",
       "method": "KeccakHash::get_RoundConstantsSpan()",
       "profiles": ["scalar"],
-      "proof": "proofs/RoundConstantsScalar.lean",
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/RoundConstantsScalar.lean",
       "theorem": "KeccakProof.RoundConstants.scalar_correctness"
     }
   ]

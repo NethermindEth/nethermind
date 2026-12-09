@@ -1,5 +1,5 @@
 import Extracted
-import Keccak.RoundConstants
+import Nethermind.Core.Crypto.Keccak.RoundConstants
 
 namespace KeccakProof.RoundConstants
 open CIL.Safety

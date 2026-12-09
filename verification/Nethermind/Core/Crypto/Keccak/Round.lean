@@ -1,4 +1,4 @@
-import Statement.Keccak
+import Specs.LeanVm.Keccak
 
 /-! leanVM's Keccak-f[1600] round over 64-bit vectors, in the lane order and expression shape of
     `KeccakHash.AbsorbBlocksScalar`: θ's column parities and mixes, then each output plane's five
