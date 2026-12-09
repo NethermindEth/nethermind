@@ -54,6 +54,30 @@ public class PackedHistoryFinalizedIndexTests
     }
 
     [Test]
+    public void Batch_merges_an_address_tail_once_and_syncs_once([Values(0, 1, 3000)] int positions)
+    {
+        using FaultColumns db = new();
+        using PackedHistoryFinalizedIndex index = new(db, Anchor);
+        Block first = Child(Genesis, positions), second = Child(first, positions), third = Child(second, positions);
+        index.ObserveFinality(third.Header, CancellationToken.None);
+        long before = ((MemDb)db.GetColumnDb(PackedHistoryFinalizedColumns.Packed)).WritesCount;
+        int syncs = db.SyncCalls;
+        index.AppendBatch([(first, Groups(positions)), (second, Groups(positions)), (third, Groups(positions))], CancellationToken.None);
+        ulong[] actual = db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAll()
+            .SelectMany(pair => PackedHistoryReader.Decode(pair.Value ?? throw new AssertionException("Missing chunk"))).Order().ToArray();
+        ulong[] expected = Enumerable.Range(1, 3).SelectMany(number => Enumerable.Range(0, positions)
+            .Select(position => ((ulong)number << 16) | (uint)position)).ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(index.Current.To, Is.EqualTo(3));
+            Assert.That(db.SyncCalls, Is.EqualTo(syncs + 1));
+            Assert.That(((MemDb)db.GetColumnDb(PackedHistoryFinalizedColumns.Packed)).WritesCount - before,
+                Is.EqualTo((expected.Length + PackedHistoryReader.ChunkCount - 1) / PackedHistoryReader.ChunkCount), "each resulting chunk is written once, not once per block");
+        }
+    }
+
+    [Test]
     public void Precommit_cancellation_is_retryable_but_cancellation_inside_atomic_commit_does_not_interrupt_publication([Values] bool duringCommit)
     {
         using FaultColumns db = new();
@@ -78,21 +102,27 @@ public class PackedHistoryFinalizedIndexTests
     }
 
     [Test]
-    public void Batch_and_sync_failure_fail_closed_until_reopen([Values] bool sync)
+    public void Batch_and_sync_failure_fail_closed_until_reopen([Values] bool sync, [Values(1, 3)] int blockCount)
     {
         using FaultColumns db = new();
         PackedHistoryFinalizedIndex index = new(db, Anchor);
-        Block block = Child(Genesis, 1);
-        index.ObserveFinality(block.Header, CancellationToken.None);
+        List<(Block Block, Dictionary<Address, HashSet<int>> Groups)> blocks = [];
+        Block parent = Genesis;
+        for (int i = 0; i < blockCount; i++)
+        {
+            parent = Child(parent, 1);
+            blocks.Add((parent, Groups(1)));
+        }
+        index.ObserveFinality(parent.Header, CancellationToken.None);
         db.FailBatch = !sync; db.FailSync = sync;
-        Assert.Throws<IOException>(() => index.Append(block, Groups(1), CancellationToken.None));
+        Assert.Throws<IOException>(() => index.AppendBatch(blocks, CancellationToken.None));
         Assert.Throws<InvalidDataException>(() => _ = index.Current);
         Assert.That(index.IsPoisoned, Is.True);
         index.Dispose(); db.FailBatch = db.FailSync = false;
         using PackedHistoryFinalizedIndex reopened = new(db, Anchor);
-        Assert.That(reopened.Current.To, Is.EqualTo(sync ? 1 : 0));
-        if (!sync) reopened.Append(block, Groups(1), CancellationToken.None);
-        Assert.That(reopened.Current.To, Is.EqualTo(1));
+        Assert.That(reopened.Current.To, Is.EqualTo(sync ? blockCount : 0));
+        if (!sync) reopened.AppendBatch(blocks, CancellationToken.None);
+        Assert.That(reopened.Current.To, Is.EqualTo(blockCount));
     }
 
     [Test]
@@ -124,6 +154,7 @@ public class PackedHistoryFinalizedIndexTests
     {
         private readonly MemColumnsDb<PackedHistoryFinalizedColumns> _inner = new();
         internal bool FailBatch, FailSync, Repaired;
+        internal int SyncCalls;
         internal Action? BeforeBatch;
         public bool WasRepairedOnOpen => Repaired;
         public IEnumerable<PackedHistoryFinalizedColumns> ColumnKeys => _inner.ColumnKeys;
@@ -134,7 +165,7 @@ public class PackedHistoryFinalizedIndexTests
         }
         public IColumnDbSnapshot<PackedHistoryFinalizedColumns> CreateSnapshot() => _inner.CreateSnapshot();
         public void Flush(bool onlyWal = false) => _inner.Flush(onlyWal);
-        public void SyncWal() { if (FailSync) throw new IOException("Injected finalized sync failure"); }
+        public void SyncWal() { SyncCalls++; if (FailSync) throw new IOException("Injected finalized sync failure"); }
         public void Dispose() => _inner.Dispose();
     }
     private sealed class FaultBatch(IColumnsWriteBatch<PackedHistoryFinalizedColumns> inner, bool fail) : IColumnsWriteBatch<PackedHistoryFinalizedColumns>

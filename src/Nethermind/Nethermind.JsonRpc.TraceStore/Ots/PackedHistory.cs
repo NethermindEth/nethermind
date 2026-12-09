@@ -12,7 +12,7 @@ using static Nethermind.JsonRpc.TraceStore.Ots.PackedHistoryDb;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
-/// <summary>Combines an append-only finalized PK64 index with a durable, block-hash-keyed recent tail.</summary>
+/// <summary>Combines an append-only finalized PK64 index with a state-recovery-coordinated recent tail.</summary>
 /// <remarks>Only main-processing validation stages records. Canonical adoption selects records; finality alone permits packed publication.</remarks>
 internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
 {
@@ -24,7 +24,36 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
     private readonly bool _writer;
     private readonly PackedHistoryReader? _base;
     private readonly ILogger _logger;
-    private readonly Lock _gate = new();
+    private readonly Lock _gate;
+    private readonly PackedHistoryRecovery? _recovery;
+    private readonly int _from;
+    private readonly Dictionary<Address, SortedList<int, int[]>> _recent = [];
+    private readonly Dictionary<Hash256, AncestryProof> _proofs = [];
+    private bool _proofProgress;
+    private sealed class AncestryProof(BlockHeader descendant)
+    {
+        internal readonly SortedList<ulong, BlockHeader> Sparse = new() { [descendant.Number] = descendant };
+        internal readonly SortedList<ulong, Hash256> Recent = [];
+        internal readonly HashSet<Hash256> Verified = [];
+        internal readonly Queue<Hash256> VerifiedOrder = [];
+        internal ulong Stride = 4096;
+        internal BlockHeader Cursor = descendant;
+    }
+    private readonly Dictionary<int, Address[]> _tailAddresses = [];
+    private bool _publishing;
+    private long _stageVersion, _refreshedVersion = -1;
+    private long _peakFinalizedEncodedBytes, _thresholdTriggers, _capacityTriggers, _forcedTriggers;
+    private int _certifiedTo;
+    internal readonly record struct BufferSnapshot(int UnfinalizedCanonicalBlocks, long UnfinalizedCanonicalEncodedBytes,
+        int FinalizedNotPackedCanonicalBlocks, long FinalizedNotPackedCanonicalEncodedBytes,
+        int RetainedRecords, long RetainedEncodedBytes, int DurableRecords, long DurableEncodedBytes,
+        int UncheckpointedRamRecords, long UncheckpointedRamEncodedBytes, long PeakFinalizedCanonicalEncodedBytes,
+        long ThresholdTriggers, long CapacityTriggers, long ForcedTriggers);
+    internal long AncestryHeadersRead { get; private set; }
+    internal long PublishedBatches { get; private set; }
+    internal long PublishedBlocks { get; private set; }
+    internal bool RamCoordinated => _recovery?.Coordinated == true;
+    internal void CheckpointReusableState() => _recovery?.CheckpointReusableState();
     private readonly CancellationTokenSource _stop = new();
     private PackedHistoryFinalizedIndex? _finalized;
     private PackedHistoryPendingBlocks? _pending;
@@ -38,50 +67,83 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
     private Task? _disposal;
     private bool _started, _stopped, _invalid, _capacityPaused;
 
-    internal static bool WriterEnabled => AppContext.TryGetSwitch(WriterSwitch, out bool enabled) && enabled;
+    internal static bool WriterEnabled => PackedHistoryRecovery.Enabled || AppContext.TryGetSwitch(WriterSwitch, out bool enabled) && enabled;
     internal static bool Configured => WriterEnabled || AppContext.GetData(PackedHistoryReader.PathSetting) is not null;
 
     internal PackedHistory(IDbFactory factory, IBlockTree blocks, ITraceStoreConfig config, ILogManager logs,
-        bool writer, string? packedPath = null)
+        bool writer, string? packedPath = null, PackedHistoryRecovery? recovery = null)
     {
-        if (config.AddressIndexReset || TraceAddressIndex.ExperimentalPositionsEnabled || config.AddressIndexFromBlock != 1)
-            throw new ArgumentException("Packed history requires start=1, reset=false and the P1 switch off.", nameof(config));
+        if (config.AddressIndexReset || TraceAddressIndex.ExperimentalPositionsEnabled || config.AddressIndexFromBlock < 1 || config.AddressIndexFromBlock == int.MaxValue)
+            throw new ArgumentException("Packed history requires a positive start below Int32.MaxValue, reset=false and the P1 switch off.", nameof(config));
+        _from = config.AddressIndexFromBlock;
+        _recovery = recovery;
+        _gate = recovery?.Gate ?? new();
         if (packedPath is null && AppContext.GetData(PackedHistoryReader.PathSetting) is { } setting)
             packedPath = setting as string ?? throw new ArgumentException("Packed history path must be a string.");
         _factory = factory;
         _blocks = blocks;
         _writer = writer;
         _logger = logs.GetClassLogger<PackedHistory>();
-        if (packedPath is not null) _base = new(packedPath);
+        if (packedPath is not null)
+        {
+            _base = new(packedPath);
+            if (_from != 1) { _base.Dispose(); throw new ArgumentException("Explicit partial starts cannot adopt an immutable base.", nameof(config)); }
+        }
         if (!writer && _base is null) throw new ArgumentException("Packed history needs a writer or an immutable base.");
     }
 
-    internal TraceAddressIndex.Checkpoint? FinalizedCoverage { get { lock (_gate) return _finalized?.Current ?? _base?.Coverage; } }
+    internal TraceAddressIndex.Checkpoint? FinalizedCoverage
+    {
+        get { lock (_gate) return _from > 1 ? _finalized?.Coverage : _finalized?.Current ?? _base?.Coverage; }
+    }
     internal TraceAddressIndex.Checkpoint? Coverage { get { lock (_gate) return _coverage; } }
     internal (int Records, long Bytes, int CanonicalBlocks) TailStatus
     {
         get { lock (_gate) return (_pending?.Count ?? 0, _pending?.Bytes ?? 0, _tail.Count); }
     }
 
+    internal BufferSnapshot BufferStatus { get { lock (_gate) return SnapshotBuffers(); } }
+
+    private BufferSnapshot SnapshotBuffers()
+    {
+        int recent = 0, finalized = 0;
+        long recentBytes = 0, finalizedBytes = 0;
+        foreach ((int number, BlockHeader header) in _tail)
+        {
+            int bytes = Pending.RecordBytes(RequiredHash(header));
+            if (number <= _certifiedTo) { finalized++; finalizedBytes += bytes; }
+            else { recent++; recentBytes += bytes; }
+        }
+        return new(recent, recentBytes, finalized, finalizedBytes, _pending?.Count ?? 0, _pending?.Bytes ?? 0,
+            _pending?.DurableRecords ?? 0, _pending?.DurableBytes ?? 0, _pending?.UncheckpointedRecords ?? 0,
+            _pending?.UncheckpointedBytes ?? 0, Math.Max(_peakFinalizedEncodedBytes, finalizedBytes),
+            _thresholdTriggers, _capacityTriggers, _forcedTriggers);
+    }
+
     private bool Open()
     {
         if (!_writer || _blocks.Head is null) return false;
         if (_finalized is not null) return true;
-        TraceAddressIndex.Checkpoint anchor = _base?.Coverage ?? new(0, 0, _blocks.GenesisHash, _blocks.GenesisHash);
+        Hash256 parent = _from == 1 ? _blocks.GenesisHash : _blocks.FindBlockHash((ulong)_from - 1)
+            ?? throw new InvalidDataException("Explicit packed start requires its canonical parent header");
+        Require(_blocks.FindHeader(parent, BlockTreeLookupOptions.None) is { } header && header.Number == (ulong)_from - 1
+            && header.Hash == parent, "Packed start parent identity is unavailable");
+        TraceAddressIndex.Checkpoint anchor = _base?.Coverage ?? new(_from - 1, _from - 1, _blocks.GenesisHash, parent);
         Require(_blocks.GenesisHash == anchor.Genesis, "Packed history genesis changed");
         PackedHistoryFinalizedIndex finalized = new(_factory.CreateColumnsDb<PackedHistoryFinalizedColumns>(
             new(FinalizedDbName, "otsPackedHistoryFinalized") { PersistRepairMarkerUntilAcknowledged = true }), anchor);
         try
         {
-            _pending = new(_factory.CreateDb(new(PackedHistoryPendingBlocks.DbName, "otsPackedHistoryTail")
+            _pending = _recovery?.Open(anchor) ?? new(_factory.CreateDb(new(PackedHistoryPendingBlocks.DbName, "otsPackedHistoryTail")
             { PersistRepairMarkerUntilAcknowledged = true }), anchor);
             _finalized = finalized;
+            _certifiedTo = finalized.ExecutedFinality.To;
         }
         catch { finalized.Dispose(); throw; }
         return true;
     }
 
-    /// <summary>Durably stages only a successfully validated main execution, before branch state commit.</summary>
+    /// <summary>Stages only a successfully validated main execution, before branch state commit.</summary>
     internal void StageProcessedBlock(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct)
     {
         lock (_gate)
@@ -89,7 +151,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             CheckUsable();
             Require(_writer, "Packed history is read-only");
-            if (block.IsGenesis || _base is not null && block.Number <= (ulong)_base.Coverage.To) return;
+            if (block.Number < (ulong)_from || _base is not null && block.Number <= (ulong)_base.Coverage.To) return;
             try
             {
                 Require(Open(), "Canonical genesis is unavailable");
@@ -100,6 +162,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                     return;
                 }
                 Pending.Stage(block, groups, ct);
+                _stageVersion++;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested && _pending?.IsPoisoned != true) { throw; }
             catch (PackedHistoryPendingBlocks.CapacityException) { throw; }
@@ -107,9 +170,13 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         }
     }
 
-    /// <summary>Refreshes canonical tail coverage and durably publishes at most one proven finalized block.</summary>
+    /// <summary>Refreshes canonical coverage and publishes a proven finalized batch when its buffer target is met.</summary>
     /// <remarks>Deterministic test/benchmark drain entry point; returns true only when the packed checkpoint advances.</remarks>
-    internal bool BuildNext(CancellationToken ct)
+    internal bool BuildNext(CancellationToken ct) => BuildNextCore(ct, force: false);
+
+    internal bool FlushBuffered(CancellationToken ct) => BuildNextCore(ct, force: true);
+
+    private bool BuildNextCore(CancellationToken ct, bool force)
     {
         lock (_gate)
         {
@@ -129,12 +196,54 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 Block block = _blocks.FindBlock(RequiredHash(staged), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
                 Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
                     ?? throw new InvalidDataException("Certified tail record disappeared");
-                if (_blocks.Head?.Hash != _chainHead || _blocks.FinalizedHash != target.Hash) return false;
-                Finalized.Append(block, groups, ct);
+                if (RamCoordinated)
+                {
+                    long buffered = 0;
+                    foreach ((int number, BlockHeader retained) in _tail)
+                    {
+                        if ((ulong)number > target.Number) break;
+                        buffered += Pending.RecordBytes(RequiredHash(retained));
+                    }
+                    _peakFinalizedEncodedBytes = Math.Max(_peakFinalizedEncodedBytes, buffered);
+                    if (!_publishing)
+                    {
+                        bool threshold = buffered >= (_recovery?.FinalizedBufferBytes ?? long.MaxValue);
+                        if (!force && !threshold && !Pending.UnderPressure) return false;
+                        if (force) _forcedTriggers++;
+                        else if (threshold) _thresholdTriggers++;
+                        else _capacityTriggers++;
+                        _publishing = true;
+                    }
+                }
+                List<(Block Block, Dictionary<Address, HashSet<int>> Groups)> batch = [(block, groups)];
+                if (RamCoordinated)
+                {
+                    long inputBytes = Pending.RecordBytes(RequiredHash(staged));
+                    for (int number = next + 1; batch.Count < 64 && (ulong)number <= target.Number; number++)
+                    {
+                        if (!_tail.TryGetValue(number, out BlockHeader? retained)) break;
+                        long bytes = Pending.RecordBytes(RequiredHash(retained));
+                        if (inputBytes + bytes > 16 * 1024 * 1024) break;
+                        Block retainedBlock = _blocks.FindBlock(RequiredHash(retained), BlockTreeLookupOptions.None)
+                            ?? throw new InvalidDataException("Certified tail block disappeared");
+                        batch.Add((retainedBlock, Pending.Read(retainedBlock, ct) ?? throw new InvalidDataException("Certified tail record disappeared")));
+                        inputBytes += bytes;
+                    }
+                }
+                if (_blocks.Head?.Hash != _chainHead) return false;
+                Finalized.AppendBatch(batch, ct);
+                PublishedBatches++;
+                PublishedBlocks += batch.Count;
                 _capacityPaused = false;
-                _tail.Remove(next);
-                _chain.Remove((ulong)next);
-                Pending.Prune(next, ct);
+                foreach ((Block published, _) in batch)
+                {
+                    RemoveTail((int)published.Number);
+                    _chain.Remove(published.Number);
+                }
+                Pending.Prune(Finalized.Current.To, ct);
+                _publishing = Finalized.Current.To < (int)target.Number;
+                if (_logger.IsDebug && (PublishedBatches & (PublishedBatches - 1)) == 0)
+                    _logger.Debug($"PK64 publication: batches={PublishedBatches}, blocks={PublishedBlocks}, checkpoint={Finalized.Current.To}, tailRecords={Pending.Count}, tailBytes={Pending.Bytes}.");
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested && _pending?.IsPoisoned != true && _finalized?.IsPoisoned != true) { throw; }
@@ -154,9 +263,24 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         TraceAddressIndex.Checkpoint current = Finalized.Current;
         TraceAddressIndex.Checkpoint observed = Finalized.ObservedFinality;
         Require(_blocks.GenesisHash == current.Genesis, "Packed history genesis changed");
-        Require(head.Number >= (ulong)observed.To, "Canonical head regressed below durably observed finality");
+        TraceAddressIndex.Checkpoint executed = Finalized.ExecutedFinality;
+        if (head.Number < (ulong)executed.To)
+        {
+            BlockHeader? saved = _blocks.FindHeader(executed.Hash, BlockTreeLookupOptions.None);
+            if (saved is null || !ProveAncestor(saved, head.Header, ct)) return false;
+            // Normal state startup can rewind below both observed finality and packed publication.
+            // MAIN replay regenerates the missing RAM records; this worker must not request extra execution.
+            _coverage = null;
+            return false;
+        }
+        if (observed.To > current.To && head.Number < (ulong)observed.To)
+        {
+            BlockHeader? observedHeader = _blocks.FindHeader(observed.Hash, BlockTreeLookupOptions.None);
+            if (observedHeader is null || !ProveAncestor(observedHeader, head.Header, ct)) return false;
+        }
         if (head.Number - (ulong)current.To > MaxAncestryHeaders) return false;
-        if (_chainHead != hash)
+        bool changed = _chainHead != hash;
+        if (changed)
         {
             List<BlockHeader> suffix = [];
             BlockHeader cursor = head.Header;
@@ -179,13 +303,14 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             List<int> displaced = [];
             foreach ((int number, BlockHeader block) in _tail)
                 if (number <= current.To || !_chain.TryGetValue((ulong)number, out BlockHeader? header) || header.Hash != block.Hash) displaced.Add(number);
-            foreach (int number in displaced) _tail.Remove(number);
+            foreach (int number in displaced) RemoveTail(number);
         }
-        if (observed.To > current.To)
+        if (executed.To > current.To)
         {
-            if (!_chain.TryGetValue((ulong)observed.To, out BlockHeader? finalized)) return false;
-            Require(finalized.Hash == observed.Hash, "Canonical ancestry crosses durably observed finality");
+            if (!_chain.TryGetValue((ulong)executed.To, out BlockHeader? finalized)) return false;
+            Require(finalized.Hash == executed.Hash, "Canonical ancestry crosses durably observed finality");
         }
+        if (!changed && _refreshedVersion == _stageVersion) return _blocks.Head?.Hash == hash;
         int through = current.To;
         Hash256 terminal = current.Hash;
         while ((ulong)through < head.Number && through < int.MaxValue - 1)
@@ -198,12 +323,26 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             {
                 Block? block = _blocks.FindBlock(RequiredHash(header), BlockTreeLookupOptions.None);
                 if (block is null || block.Hash != header.Hash || block.Number != (ulong)next || !Pending.ContainsValidated(block, ct)) break;
+                Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct) ?? throw new InvalidDataException("Validated tail disappeared");
+                Address[] addresses = new Address[groups.Count];
+                int i = 0;
+                foreach ((Address address, HashSet<int> positions) in groups)
+                {
+                    if (!_recent.TryGetValue(address, out SortedList<int, int[]>? postings)) _recent.Add(address, postings = []);
+                    int[] sorted = new int[positions.Count];
+                    positions.CopyTo(sorted);
+                    Array.Sort(sorted);
+                    postings.Add(next, sorted);
+                    addresses[i++] = address;
+                }
+                _tailAddresses.Add(next, addresses);
                 _tail.Add(next, header);
             }
             through = next;
             terminal = RequiredHash(header);
         }
-        _coverage = through == 0 ? null : new(_base?.Coverage.From ?? 1, through, current.Genesis, terminal);
+        _coverage = through < _from ? null : new(_base?.Coverage.From ?? _from, through, current.Genesis, terminal);
+        _refreshedVersion = _stageVersion;
         return _blocks.Head?.Hash == hash;
     }
 
@@ -218,26 +357,107 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         if (target.Number < (ulong)current.To)
         {
             // An immutable base can predate the node's first populated finality signal.
-            Require(current.To == (_base?.Coverage.To ?? 0) && Finalized.ObservedFinality == current,
+            Require(current.To == (_base?.Coverage.To ?? _from - 1) && Finalized.ObservedFinality == current && !Finalized.HasObservedSignal,
                 "Finality regressed below published checkpoint or durable watermark");
-            if ((ulong)current.To - target.Number > MaxAncestryHeaders) return null;
-            BlockHeader? ancestor = _blocks.FindHeader(current.Hash, BlockTreeLookupOptions.None);
-            while (ancestor is not null && ancestor.Number > target.Number)
-            {
-                ct.ThrowIfCancellationRequested();
-                BlockHeader? parent = ancestor.ParentHash is { } parentHash ? _blocks.FindHeader(parentHash, BlockTreeLookupOptions.None) : null;
-                if (parent is null || parent.Hash != ancestor.ParentHash || parent.Number + 1 != ancestor.Number) return null;
-                ancestor = parent;
-            }
-            if (ancestor is not null) Require(ancestor.Number == target.Number && ancestor.Hash == signal, "Finality contradicts immutable anchor ancestry");
+            BlockHeader? anchor = _blocks.FindHeader(current.Hash, BlockTreeLookupOptions.None);
+            if (anchor is not null) _ = ProveAncestor(anchor, target, ct);
             return null;
         }
-        Hash256? canonical = target.Number == (ulong)current.To ? current.Hash
-            : _chain.TryGetValue(target.Number, out BlockHeader? header) ? header.Hash : null;
-        if (canonical is null) return null;
-        Require(canonical == signal, "Finality signal contradicts canonical ancestry");
-        Finalized.ObserveFinality(target, ct);
-        return target;
+        TraceAddressIndex.Checkpoint observed = Finalized.ObservedFinality;
+        Require(target.Number >= (ulong)observed.To, "Finality regressed below its durable watermark");
+        if (target.Number == (ulong)observed.To) Require(target.Hash == observed.Hash, "Finality hash changed at its durable watermark");
+        BlockHeader? head = _blocks.Head?.Header;
+        if (head is null) return null;
+        BlockHeader? certified;
+        if (target.Number > head.Number)
+        {
+            if (!ProveAncestor(target, head, ct)) return null;
+            certified = head;
+        }
+        else
+        {
+            Hash256? canonical = target.Number == (ulong)current.To ? current.Hash
+                : _chain.TryGetValue(target.Number, out BlockHeader? header) ? header.Hash : null;
+            if (canonical is null) return null;
+            Require(canonical == signal, "Finality signal contradicts canonical ancestry");
+            certified = target;
+        }
+        // A future signal must also descend from independently observed finality, not just the current head.
+        if (observed.To > current.To)
+        {
+            BlockHeader? previous = _blocks.FindHeader(observed.Hash, BlockTreeLookupOptions.None);
+            if (previous is null || !ProveAncestor(target, previous, ct)) return null;
+        }
+        if (_blocks.FinalizedHash != signal || _blocks.Head?.Hash != _chainHead) return null;
+        Finalized.ObserveFinality(target, ct, certified);
+        _certifiedTo = Finalized.ExecutedFinality.To;
+        return certified;
+    }
+
+    private bool ProveAncestor(BlockHeader descendant, BlockHeader ancestor, CancellationToken ct)
+    {
+        Require(descendant.Number >= ancestor.Number, "Finality ancestry regressed");
+        Hash256 key = RequiredHash(descendant), expected = RequiredHash(ancestor);
+        if (!_proofs.TryGetValue(key, out AncestryProof? proof))
+        {
+            if (_proofs.Count >= 4) _proofs.Clear();
+            _proofs.Add(key, proof = new(descendant));
+        }
+        if (proof.Verified.Contains(expected)) return true;
+        if (proof.Recent.TryGetValue(ancestor.Number, out Hash256? proven))
+        {
+            Require(proven == expected, "Finality contradicts previously proven ancestry");
+            return true;
+        }
+        while (proof.Recent.Count > 0 && proof.Recent.Keys[0] < ancestor.Number) proof.Recent.RemoveAt(0);
+        int lo = 0, hi = proof.Sparse.Count;
+        while (lo < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (proof.Sparse.Keys[mid] < ancestor.Number) lo = mid + 1;
+            else hi = mid;
+        }
+        BlockHeader cursor = proof.Sparse.Values[lo];
+        if (proof.Cursor.Number >= ancestor.Number && proof.Cursor.Number < cursor.Number) cursor = proof.Cursor;
+        for (int traversed = 0; cursor.Number > ancestor.Number && traversed < 4096; traversed++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (cursor.ParentHash is not { } parentHash || _blocks.FindHeader(parentHash, BlockTreeLookupOptions.None) is not { } parent) return false;
+            Require(parent.Hash == parentHash && parent.Number + 1 == cursor.Number, "Invalid finality ancestry link");
+            cursor = parent;
+            proof.Cursor = cursor;
+            AncestryHeadersRead++;
+            _proofProgress = true;
+            proof.Recent[cursor.Number] = RequiredHash(cursor);
+            if (proof.Recent.Count > 8192) proof.Recent.RemoveAt(proof.Recent.Count - 1);
+            if ((descendant.Number - cursor.Number) % proof.Stride == 0)
+            {
+                proof.Sparse[cursor.Number] = cursor;
+                if (proof.Sparse.Count >= 8192)
+                {
+                    proof.Stride *= 2;
+                    for (int i = proof.Sparse.Count - 1; i >= 0; i--)
+                        if ((descendant.Number - proof.Sparse.Keys[i]) % proof.Stride != 0) proof.Sparse.RemoveAt(i);
+                }
+            }
+        }
+        if (cursor.Number != ancestor.Number) return false;
+        Require(cursor.Hash == expected, "Finality contradicts previously proven ancestry");
+        if (proof.Verified.Count >= 16) proof.Verified.Remove(proof.VerifiedOrder.Dequeue());
+        if (proof.Verified.Add(expected)) proof.VerifiedOrder.Enqueue(expected);
+        return true;
+    }
+
+    private void RemoveTail(int number)
+    {
+        if (_tailAddresses.Remove(number, out Address[]? addresses))
+            foreach (Address address in addresses)
+            {
+                SortedList<int, int[]> postings = _recent[address];
+                postings.Remove(number);
+                if (postings.Count == 0) _recent.Remove(address);
+            }
+        _tail.Remove(number);
     }
 
     internal SearchResult<TraceAddressIndex.Candidates>? FindCandidates(Address address, ulong from, ulong to, bool backwards, int pageSize, CancellationToken ct)
@@ -281,18 +501,21 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         int matched = 0;
         bool lookahead = false;
         int lower = (int)Math.Max(from, (ulong)current.To + 1), upper = (int)Math.Min(to, (ulong)coverage.To);
-        for (int number = backwards ? upper : lower; number >= lower && number <= upper; number += backwards ? -1 : 1)
-        {
-            ct.ThrowIfCancellationRequested();
-            Block block = _blocks.FindBlock(RequiredHash(_tail[number]), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
-            int[] selected = Pending.FindPositions(block, address, ct);
-            if (selected.Length == 0) continue;
-            if (backwards) Array.Reverse(selected);
-            numbers.Add(number); hashes.Add(RequiredHash(block.Header)); positions.Add(selected);
-            if (lookahead) break;
-            matched += selected.Length;
-            lookahead = matched >= pageSize;
-        }
+        if (_recent.TryGetValue(address, out SortedList<int, int[]>? postings))
+            for (int i = backwards ? postings.Count - 1 : 0; i >= 0 && i < postings.Count; i += backwards ? -1 : 1)
+            {
+                ct.ThrowIfCancellationRequested();
+                int number = postings.Keys[i];
+                if (number < lower || number > upper) continue;
+                Block block = _blocks.FindBlock(RequiredHash(_tail[number]), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
+                Require(Pending.ContainsValidated(block, ct), "Certified tail record disappeared");
+                int[] selected = (int[])postings.Values[i].Clone();
+                if (backwards) Array.Reverse(selected);
+                numbers.Add(number); hashes.Add(RequiredHash(block.Header)); positions.Add(selected);
+                if (lookahead) break;
+                matched += selected.Length;
+                lookahead = matched >= pageSize;
+            }
         return new(new(current.To + 1, coverage.To, coverage.Genesis, coverage.Hash), numbers.ToArray(), hashes.ToArray(), current.Hash, positions.ToArray());
     }
 
@@ -323,6 +546,8 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             numbers.ToArray(), hashes.ToArray(), first.FirstParent, positions.ToArray());
     }
 
+    internal bool IsBeforePartialStart(ulong number) => _from > 1 && number < (ulong)_from;
+
     internal bool IsCanonical(TraceAddressIndex.Checkpoint coverage)
     {
         lock (_gate) return !_stopped && !_invalid && _blocks.GenesisHash == coverage.Genesis
@@ -346,7 +571,9 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             {
                 int built = 0;
                 while (built < 64 && BuildNext(_stop.Token)) built++;
-                if (built == 64) await Task.Yield();
+                bool proofProgress;
+                lock (_gate) { proofProgress = _proofProgress; _proofProgress = false; }
+                if (built == 64 || proofProgress) await Task.Yield();
                 else await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token);
             }
         }
@@ -381,14 +608,19 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         await StopAsync();
         lock (_gate)
         {
-            try { _pending?.Dispose(); }
+            if (_logger.IsInfo)
+            {
+                BufferSnapshot buffers = SnapshotBuffers();
+                _logger.Info($"PK64 coordinator stopped: publishedBatches={PublishedBatches}, publishedBlocks={PublishedBlocks}, finalityCommits={_finalized?.FinalityCommits ?? 0}, checkpoints={_pending?.Checkpoints ?? 0}, ancestryHeaders={AncestryHeadersRead}, encodedPayloadBuffers={buffers}.");
+            }
+            try { if (_recovery is null) _pending?.Dispose(); }
             finally
             {
                 try { _finalized?.Dispose(); }
                 finally
                 {
                     try { _base?.Dispose(); }
-                    finally { _stop.Dispose(); _tail.Clear(); _chain.Clear(); }
+                    finally { _stop.Dispose(); _tail.Clear(); _chain.Clear(); _recent.Clear(); _tailAddresses.Clear(); }
                 }
             }
         }

@@ -20,8 +20,10 @@ using Nethermind.Evm.Tracing;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
+using Nethermind.Init;
 using Nethermind.Logging;
 using Nethermind.State;
+using Nethermind.State.Flat.Migration;
 
 namespace Nethermind.JsonRpc.TraceStore;
 
@@ -75,10 +77,17 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
 
             if (packed)
             {
+                if (PackedHistory.WriterEnabled)
+                    builder.AddSingleton<PackedHistoryRecovery>(ctx => new PackedHistoryRecovery(ctx.Resolve<IDbFactory>(),
+                            ctx.Resolve<ILogManager>(), PackedHistoryRecovery.Enabled && ctx.Resolve<FlatStateActivationPolicy>().ShouldTurnOnFlatDb()
+                                && !ctx.Resolve<IFlatDbConfig>().ImportFromPruningTrieState && !ctx.Resolve<IFlatDbConfig>().MigrateFromPruningTrieState
+                                && ctx.Resolve<HalfPathMigrationCursor>().Current is null))
+                        .AddDecorator<IStatePersistenceBarrier, PackedHistoryRecoveryBarrier>()
+                        .AddSingleton<IMainProcessingModule, PackedHistoryMainProcessingModule>();
                 builder.AddSingleton<PackedHistory>(ctx => new PackedHistory(ctx.Resolve<IDbFactory>(), ctx.Resolve<IBlockTree>(),
-                    ctx.Resolve<ITraceStoreConfig>(), ctx.Resolve<ILogManager>(), PackedHistory.WriterEnabled))
+                    ctx.Resolve<ITraceStoreConfig>(), ctx.Resolve<ILogManager>(), PackedHistory.WriterEnabled,
+                    recovery: ctx.ResolveOptional<PackedHistoryRecovery>()))
                     .AddStep(typeof(StartPackedHistory));
-                if (PackedHistory.WriterEnabled) builder.AddSingleton<IMainProcessingModule, PackedHistoryMainProcessingModule>();
             }
             else if (traceStoreConfig.AddressIndexEnabled)
                 builder.AddSingleton<TraceAddressIndex>().AddStep(typeof(StartTraceAddressIndex));

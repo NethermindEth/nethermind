@@ -59,6 +59,97 @@ public class PackedHistoryPendingBlocksTests
     }
 
     [Test]
+    public void Ram_staging_writes_nothing_until_one_batched_checkpoint([Values] bool checkpoint)
+    {
+        using FaultDb db = new();
+        Block first = Block(), fork = Block(1, 1), second = Block(2);
+        using (PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true))
+        {
+            long writes = db.WritesCount;
+            int syncs = db.SyncCalls;
+            foreach (Block block in new[] { first, fork, second }) journal.Stage(block, Groups(), CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(db.WritesCount, Is.EqualTo(writes));
+                Assert.That(db.SyncCalls, Is.EqualTo(syncs));
+                Assert.That(journal.FindPositions(fork, TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+            }
+            if (checkpoint)
+            {
+                journal.Checkpoint(CancellationToken.None);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(db.SyncCalls, Is.EqualTo(syncs + 1));
+                    Assert.That(db.WritesCount - writes, Is.EqualTo(4), "three records plus one manifest");
+                }
+                journal.Checkpoint(CancellationToken.None);
+                Assert.That(db.SyncCalls, Is.EqualTo(syncs + 1), "an unchanged boundary performs no sync");
+            }
+        }
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor, buffered: true);
+        foreach (Block block in new[] { first, fork, second })
+            Assert.That(reopened.ContainsValidated(block, CancellationToken.None), Is.EqualTo(checkpoint));
+    }
+
+    [Test]
+    public void Mixed_durable_tail_and_lost_ram_regenerates_only_the_lost_records()
+    {
+        using FaultDb db = new();
+        Block first = Block(), second = Block(2), third = Block(3);
+        using (PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true))
+        {
+            journal.Stage(first, Groups(), CancellationToken.None);
+            journal.Checkpoint(CancellationToken.None);
+            journal.Stage(second, Groups(), CancellationToken.None);
+            journal.Stage(third, Groups(), CancellationToken.None);
+            journal.Prune(1, CancellationToken.None);
+        }
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor, buffered: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Count, Is.Zero, "pruning a durable prefix must not certify RAM-only survivors");
+            Assert.That(reopened.Read(second, CancellationToken.None), Is.Null);
+        }
+        reopened.Stage(second, Groups(), CancellationToken.None);
+        reopened.Stage(third, Groups(), CancellationToken.None);
+        reopened.Checkpoint(CancellationToken.None);
+        Assert.That(reopened.Count, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void Ram_checkpoint_fault_poison_and_cancellation_are_atomic([Values] bool sync)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true);
+        journal.Stage(Block(), Groups(), CancellationToken.None);
+        journal.Stage(Block(2), Groups(), CancellationToken.None);
+        using CancellationTokenSource cancelled = new(); cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => journal.Checkpoint(cancelled.Token));
+        Assert.That(journal.IsPoisoned, Is.False);
+        db.FailSync = sync; db.FailBatch = !sync;
+        Assert.Throws<IOException>(() => journal.Checkpoint(CancellationToken.None));
+        Assert.That(journal.IsPoisoned, Is.True);
+        Assert.Throws<InvalidDataException>(() => journal.Checkpoint(CancellationToken.None));
+        db.FailSync = db.FailBatch = false;
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor, buffered: true);
+        Assert.That(reopened.Count, Is.EqualTo(sync ? 2 : 0));
+    }
+
+    [Test]
+    public void Small_ram_capacity_backpressures_without_eviction([Values] bool bytesBudget)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true,
+            maxBytes: bytesBudget ? 400 : 4096, maxBlocks: bytesBudget ? 10 : 1);
+        journal.Stage(Block(), Groups(), CancellationToken.None);
+        Assert.Throws<PackedHistoryPendingBlocks.CapacityException>(() => journal.Stage(Block(2), Groups(), CancellationToken.None));
+        Assert.That(journal.FindPositions(Block(), TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+        journal.Prune(1, CancellationToken.None);
+        journal.Stage(Block(2), Groups(), CancellationToken.None);
+        Assert.That(journal.Count, Is.EqualTo(1));
+    }
+
+    [Test]
     public void Full_transaction_position_width_roundtrips()
     {
         using FaultDb db = new();

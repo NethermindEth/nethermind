@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Consensus.Processing;
@@ -32,6 +33,7 @@ using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -76,6 +78,109 @@ public class PackedHistoryTests
             Assert.That(recent.Data.Txs.Select(tx => tx.Hash), Is.EqualTo(merged.Data.Txs.Select(tx => tx.Hash)));
         }
         await history.StopAsync();
+    }
+
+    [Test]
+    public async Task Flat_main_stays_in_ram_until_boundary_and_owner_survives_worker_stop()
+    {
+        using PackedEnvironment enabled = new();
+        TraceStoreConfig config = new() { Enabled = false, AddressIndexEnabled = true };
+        HistoryFactory? factory = null;
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<IFlatDbConfig>(new FlatDbConfig { Enabled = true })
+            .AddSingleton<ITraceStoreConfig>(config)
+            .AddDecorator<IDbFactory>((_, inner) => factory = new HistoryFactory(inner))
+            .AddModule(new TraceStorePlugin(config, new JsonRpcConfig()).Module));
+        PackedHistory history = chain.Container.Resolve<PackedHistory>();
+        bool built = history.BuildNext(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(history.RamCoordinated, Is.True);
+            Assert.That(built, Is.False);
+        }
+        HistoryFactory stores = factory ?? throw new AssertionException("Missing factory");
+        long writes = stores.Pending.WritesCount;
+        int syncs = stores.Pending.SyncCalls;
+        await chain.BuildSomeBlocks(3);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(history.TailStatus.Records, Is.EqualTo(3));
+            Assert.That(stores.Pending.WritesCount, Is.EqualTo(writes), "fresh state stays RAM-only");
+            Assert.That(stores.Pending.SyncCalls, Is.EqualTo(syncs));
+        }
+        await history.StopAsync();
+        await history.DisposeAsync();
+        IStatePersistenceBarrier barrier = chain.Container.Resolve<IStatePersistenceBarrier>();
+        barrier.FlushDeferred();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stores.Pending.SyncCalls, Is.EqualTo(syncs + 1));
+            Assert.That(stores.Pending.WritesCount - writes, Is.EqualTo(4));
+        }
+    }
+
+    [Test]
+    public async Task Actual_trie_backend_uses_visible_per_block_durable_fallback()
+    {
+        using PackedEnvironment enabled = new();
+        TraceStoreConfig config = new() { Enabled = false, AddressIndexEnabled = true };
+        HistoryFactory? factory = null;
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<IFlatDbConfig>(new FlatDbConfig { Enabled = false })
+            .AddSingleton<ITraceStoreConfig>(config)
+            .AddDecorator<IDbFactory>((_, inner) => factory = new HistoryFactory(inner))
+            .AddModule(new TraceStorePlugin(config, new JsonRpcConfig()).Module));
+        PackedHistory history = chain.Container.Resolve<PackedHistory>();
+        _ = history.BuildNext(CancellationToken.None);
+        HistoryFactory stores = factory ?? throw new AssertionException("Missing factory");
+        int syncs = stores.Pending.SyncCalls;
+        await chain.BuildSomeBlocks(2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(history.RamCoordinated, Is.False);
+            Assert.That(history.TailStatus.Records, Is.EqualTo(2));
+            Assert.That(stores.Pending.SyncCalls - syncs, Is.EqualTo(2));
+            Assert.That(chain.Container.IsRegisteredWithKey<IDb>(TraceStorePlugin.DbName), Is.False);
+        }
+        await history.StopAsync();
+    }
+
+    [Test]
+    public async Task Reused_flat_state_identity_checkpoints_distinct_validated_hashes()
+    {
+        using PackedEnvironment enabled = new();
+        TraceStoreConfig config = new() { Enabled = false, AddressIndexEnabled = true };
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<IFlatDbConfig>(new FlatDbConfig { Enabled = true })
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Berlin.Instance))
+            .AddSingleton<ITraceStoreConfig>(config)
+            .AddDecorator<IDbFactory>((_, inner) => new HistoryFactory(inner))
+            .AddModule(new TraceStorePlugin(config, new JsonRpcConfig()).Module));
+        Block genesis = chain.BlockTree.Head ?? throw new AssertionException("Missing genesis");
+        Block original = await chain.AddBlock(Transfer(TestItem.AddressB));
+        PackedHistoryRecovery recovery = chain.Container.Resolve<PackedHistoryRecovery>();
+        long before = recovery.ReusedStateCheckpoints;
+        await chain.BlockProcessingQueue.StopAsync();
+        Block suggested = Build.A.Block.WithHeader(original.Header.Clone()).WithTransactions(Transfer(TestItem.AddressC)).TestObject;
+        MainProcessingContext main = (MainProcessingContext)chain.MainProcessingContext;
+        CompositeBlockTracer tracer = new();
+        tracer.AddRange(main.LifetimeScope.Resolve<IEnumerable<IBlockTracer>>());
+        Block fork = main.BranchProcessor.Process(genesis.Header, [suggested], ProcessingOptions.None, tracer)[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fork.Hash, Is.Not.EqualTo(original.Hash));
+            Assert.That(fork.StateRoot, Is.EqualTo(original.StateRoot), "same sender nonce and gas, different zero-value recipient");
+            Assert.That(chain.Container.Resolve<IStateReader>().HasStateForBlock(fork.Header), Is.True);
+            Assert.That(recovery.ReusedStateCheckpoints, Is.EqualTo(before + 1));
+        }
+        PackedHistory history = chain.Container.Resolve<PackedHistory>();
+        Adopt(chain.BlockTree, fork);
+        SearchResult<TraceAddressIndex.Candidates>? found = history.FindCandidates(TestItem.AddressC, 1, 1, false, 25, CancellationToken.None);
+        Assert.That(found?.Object?.Hashes, Is.EqualTo(new[] { fork.Hash }));
+        await history.StopAsync();
+
+        static Transaction Transfer(Address to) => Build.A.Transaction.WithNonce(0).WithTo(to).WithValue(0)
+            .WithGasPrice(1).WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
     }
 
     [Test]
@@ -413,6 +518,221 @@ public class PackedHistoryTests
     }
 
     [Test]
+    public async Task Future_finality_certifies_executed_ancestors_only_after_hash_proof([Values] bool missingProof)
+    {
+        await using Fixture f = await Fixture.Create();
+        Block first = f.Next(1), head = f.Next(1);
+        Block hidden = Child(head, 1, 0), future = Child(hidden, 1, 0);
+        f.Chain.BlockTree.SuggestBlock(hidden);
+        f.Chain.BlockTree.SuggestBlock(future);
+        f.Finalize(future);
+        await f.History.DisposeAsync();
+        bool hide = missingProof;
+        f.History = new(f.Factory, AncestryFaultTree(f.Chain.BlockTree, hash => hide && hash == hidden.Hash),
+            new TraceStoreConfig(), LimboLogs.Instance, true);
+        if (missingProof)
+        {
+            bool built = f.History.BuildNext(CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(built, Is.False);
+                Assert.That(f.History.TailStatus.Records, Is.EqualTo(2));
+                Assert.That(f.History.FinalizedCoverage?.To, Is.Zero);
+            }
+        }
+        hide = false;
+        f.Drain();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(head.Hash));
+            Assert.That(f.History.TailStatus.Records, Is.Zero);
+        }
+        await f.Reopen();
+        f.History.StageProcessedBlock(hidden, Groups(1), CancellationToken.None);
+        Adopt(f.Chain.BlockTree, hidden);
+        f.Drain();
+        Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(hidden.Hash));
+        Adopt(f.Chain.BlockTree, first);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False, "same-chain state rewind pauses for ordinary MAIN replay");
+    }
+
+    [Test]
+    public async Task Moving_execution_head_reuses_bounded_progress_of_a_distant_finalized_descendant()
+    {
+        await using Fixture f = await Fixture.Create();
+        Block head = f.Next(1);
+        List<Block> descendants = [];
+        Block cursor = head;
+        for (int i = 0; i < 8200; i++)
+        {
+            cursor = Child(cursor, 1, 0);
+            descendants.Add(cursor);
+            f.Chain.BlockTree.SuggestBlock(cursor);
+        }
+        f.Finalize(cursor);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False, "first bounded proof step");
+        for (int i = 0; i < 2; i++)
+        {
+            f.History.StageProcessedBlock(descendants[i], Groups(1), CancellationToken.None);
+            Adopt(f.Chain.BlockTree, descendants[i]);
+            if (i == 0) Assert.That(f.History.BuildNext(CancellationToken.None), Is.False, "moving head must not restart the proof");
+        }
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.True, "third proof step reaches the advancing execution head");
+        f.Drain();
+        long reads = f.History.AncestryHeadersRead;
+        f.History.StageProcessedBlock(descendants[2], Groups(1), CancellationToken.None);
+        Adopt(f.Chain.BlockTree, descendants[2]);
+        f.Drain();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(4));
+            Assert.That(f.History.AncestryHeadersRead - reads, Is.LessThanOrEqualTo(8),
+                "near-head reuse may prove a few newly published checkpoint links, but must not repeat a 4096-header descent");
+            Assert.That(reads, Is.LessThanOrEqualTo(8200));
+        }
+    }
+
+    [Test]
+    public async Task Explicit_partial_start_binds_parent_without_claiming_empty_history([Values] bool olderFinality)
+    {
+        await using Fixture f = await Fixture.Create(start: 3);
+        if (olderFinality) f.Finalize(f.Chain.BlockTree.FindBlock(1) ?? throw new AssertionException("Missing snapshot ancestor"));
+        bool built = f.History.BuildNext(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built, Is.False);
+            Assert.That(f.History.Coverage, Is.Null);
+            Assert.That(f.History.FinalizedCoverage, Is.Null);
+        }
+        Block first = f.Next(1);
+        TraceAddressIndex.Candidates found = f.Find(false, 25);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(found.Coverage.From, Is.EqualTo(3));
+            Assert.That(found.Blocks, Is.EqualTo(new[] { 3 }));
+            Assert.That(found.FirstParent, Is.EqualTo(first.ParentHash));
+        }
+        OtsRpcModule rpc = new((_, _) => throw new AssertionException("Partial history cannot trigger archive replay"),
+            f.Chain.BlockTree, f.Chain.Container.Resolve<IReceiptFinder>(), f.Chain.SpecProvider, new JsonRpcConfig(), null, f.History);
+        using ResultWrapper<OtsSearchResult> unavailable = rpc.ots_searchTransactionsBefore(TestItem.AddressF, 0, 25);
+        Assert.That(unavailable.Result.ResultType, Is.EqualTo(ResultType.Failure));
+        await f.Reopen();
+        Assert.That(f.Find(false, 25).Coverage.From, Is.EqualTo(3));
+        await f.History.DisposeAsync();
+        f.History = new(f.Factory, f.Chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = 2 }, LimboLogs.Instance, true);
+        Assert.Throws<InvalidDataException>(() => f.History.BuildNext(CancellationToken.None), "the start is part of the persistent schema binding");
+    }
+
+    [Test]
+    public async Task Restart_head_below_observed_or_published_finality_regenerates_only_ordinary_replay([Values] bool publishBeforeCrash)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 400);
+        Block saved = f.Next(1);
+        f.Recovery?.Checkpoint();
+        Block second = f.Next(1), third = f.Next(1);
+        f.Finalize(third);
+        _ = f.Find(false, 25); // A durable finality observation is not a state checkpoint.
+        if (publishBeforeCrash) while (f.History.FlushBuffered(CancellationToken.None)) { }
+        await f.CrashTo(saved);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False, "a valid state rewind must neither poison nor index-only replay");
+        SearchResult<TraceAddressIndex.Candidates>? paused = f.History.FindCandidates(TestItem.AddressA, 1, 3, false, 25, CancellationToken.None);
+        Assert.That(paused?.IsError, Is.True, "do not expose future coverage during ordinary state replay");
+        foreach (Block replayed in new[] { second, third })
+        {
+            f.History.StageProcessedBlock(replayed, Groups(1), CancellationToken.None);
+            Adopt(f.Chain.BlockTree, replayed);
+        }
+        while (f.History.FlushBuffered(CancellationToken.None)) { }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(3));
+            Assert.That(f.Find(false, 25).Blocks, Is.EqualTo(new[] { 1, 2, 3 }));
+        }
+    }
+
+    [Test]
+    public async Task Finalized_buffer_targets_batch_publication_without_forcing_it_at_state_checkpoint([Values(400, 800)] int target)
+    {
+        await using Fixture f = await Fixture.Create(buffer: target);
+        Block first = f.Next(1);
+        f.Finalize(first);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        f.Recovery?.Checkpoint();
+        Assert.That(f.History.FinalizedCoverage?.To, Is.Zero, "state pressure writes only the recovery journal");
+        Block second = f.Next(1), third = f.Next(1), fourth = f.Next(1), fifth = f.Next(1);
+        f.Finalize(fifth);
+        f.Drain();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(5));
+            Assert.That(f.History.PublishedBatches, Is.EqualTo(1));
+            Assert.That(f.History.PublishedBlocks, Is.EqualTo(5));
+            Assert.That(f.History.TailStatus.Records, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Buffer_status_distinguishes_canonical_finality_and_checkpoint_protection()
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        Block first = f.Next(1);
+        f.Next(1); f.Next(1);
+        f.Finalize(first);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        PackedHistory.BufferSnapshot before = f.History.BufferStatus;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.FinalizedNotPackedCanonicalBlocks, Is.EqualTo(1));
+            Assert.That(before.UnfinalizedCanonicalBlocks, Is.EqualTo(2));
+            Assert.That(before.UnfinalizedCanonicalEncodedBytes, Is.EqualTo(before.FinalizedNotPackedCanonicalEncodedBytes * 2));
+            Assert.That(before.UncheckpointedRamRecords, Is.EqualTo(3));
+            Assert.That(before.UncheckpointedRamEncodedBytes, Is.EqualTo(before.RetainedEncodedBytes));
+            Assert.That(before.DurableRecords, Is.Zero);
+        }
+        f.Recovery?.Checkpoint();
+        PackedHistory.BufferSnapshot checkpointed = f.History.BufferStatus;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(checkpointed.DurableRecords, Is.EqualTo(3));
+            Assert.That(checkpointed.DurableEncodedBytes, Is.EqualTo(before.RetainedEncodedBytes));
+            Assert.That(checkpointed.UncheckpointedRamEncodedBytes, Is.Zero);
+            Assert.That(checkpointed.FinalizedNotPackedCanonicalEncodedBytes, Is.EqualTo(before.FinalizedNotPackedCanonicalEncodedBytes));
+        }
+        while (f.History.FlushBuffered(CancellationToken.None)) { }
+        PackedHistory.BufferSnapshot published = f.History.BufferStatus;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(published.FinalizedNotPackedCanonicalBlocks, Is.Zero);
+            Assert.That(published.UnfinalizedCanonicalBlocks, Is.EqualTo(2));
+            Assert.That(published.DurableRecords, Is.EqualTo(2));
+            Assert.That(published.ForcedTriggers, Is.EqualTo(1));
+            Assert.That(published.PeakFinalizedCanonicalEncodedBytes, Is.EqualTo(before.FinalizedNotPackedCanonicalEncodedBytes));
+        }
+    }
+
+    [Test]
+    public async Task Publication_trigger_counters_distinguish_threshold_pressure_and_forced_drain(
+        [Values("threshold", "capacity", "forced")] string trigger)
+    {
+        await using Fixture f = await Fixture.Create(buffer: trigger == "threshold" ? 400 : 10_000,
+            maxTailBlocks: trigger == "capacity" ? 4 : PackedHistoryPendingBlocks.MaxBlocks);
+        f.Next(1); f.Next(1);
+        Block third = f.Next(1);
+        f.Finalize(third);
+        if (trigger == "forced") while (f.History.FlushBuffered(CancellationToken.None)) { }
+        else f.Drain();
+        PackedHistory.BufferSnapshot status = f.History.BufferStatus;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.PublishedBlocks, Is.EqualTo(3));
+            Assert.That(status.ThresholdTriggers, Is.EqualTo(trigger == "threshold" ? 1 : 0));
+            Assert.That(status.CapacityTriggers, Is.EqualTo(trigger == "capacity" ? 1 : 0));
+            Assert.That(status.ForcedTriggers, Is.EqualTo(trigger == "forced" ? 1 : 0));
+            Assert.That(status.PeakFinalizedCanonicalEncodedBytes, Is.GreaterThan(0));
+        }
+    }
+
+    [Test]
     public async Task Unknown_finality_pauses_publication_but_preserves_recent_tail()
     {
         await using Fixture f = await Fixture.Create();
@@ -495,6 +815,13 @@ public class PackedHistoryTests
         Assert.That(tree.TryUpdateMainChain(block.Header, true, true, block), Is.True);
     }
 
+    private sealed class PackedEnvironment : IDisposable
+    {
+        private readonly string? _previous = Environment.GetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED");
+        internal PackedEnvironment() => Environment.SetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED", "true");
+        public void Dispose() => Environment.SetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED", _previous);
+    }
+
     private sealed class PackedSwitch : IDisposable
     {
         private readonly bool _previous = PackedHistory.WriterEnabled;
@@ -502,25 +829,30 @@ public class PackedHistoryTests
         internal PackedSwitch() { AppContext.SetSwitch(PackedHistory.WriterSwitch, true); AppContext.SetData(PackedHistoryReader.PathSetting, null); }
         public void Dispose() { AppContext.SetSwitch(PackedHistory.WriterSwitch, _previous); AppContext.SetData(PackedHistoryReader.PathSetting, _path); }
     }
-    private sealed class Fixture(BasicTestBlockchain chain, HistoryFactory factory, PackedHistory history, PackedHistoryFixture? snapshot) : IAsyncDisposable
+    private sealed class Fixture(BasicTestBlockchain chain, HistoryFactory factory, PackedHistory history, PackedHistoryFixture? snapshot,
+        int start, PackedHistoryRecovery? recovery) : IAsyncDisposable
     {
         internal BasicTestBlockchain Chain => chain;
         internal HistoryFactory Factory => factory;
         internal PackedHistory History = history;
-        internal static async Task<Fixture> Create(bool immutable = false)
+        internal PackedHistoryRecovery? Recovery = recovery;
+        internal static async Task<Fixture> Create(bool immutable = false, int start = 1, long? buffer = null,
+            int maxTailBlocks = PackedHistoryPendingBlocks.MaxBlocks)
         {
             BasicTestBlockchain chain = await BasicTestBlockchain.Create();
             await chain.BlockProcessingQueue.StopAsync();
             HistoryFactory factory = new(new MemDbFactory());
             PackedHistoryFixture? snapshot = null;
+            for (int number = 1; number < start; number++) Adopt(chain.BlockTree, Child(chain.BlockTree.Head!, 0, 0));
             if (immutable)
             {
                 Block genesis = chain.BlockTree.Head!;
                 Block anchor = Child(genesis, 1, 0); Adopt(chain.BlockTree, anchor);
                 snapshot = new([genesis, anchor], [65536]);
             }
-            PackedHistory history = new(factory, chain.BlockTree, new TraceStoreConfig(), LimboLogs.Instance, true, snapshot?.Path);
-            return new(chain, factory, history, snapshot);
+            PackedHistoryRecovery? recovery = buffer is null ? null : new(factory, LimboLogs.Instance, true, buffer, maxTailBlocks: maxTailBlocks);
+            PackedHistory history = new(factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start }, LimboLogs.Instance, true, snapshot?.Path, recovery);
+            return new(chain, factory, history, snapshot, start, recovery);
         }
         internal Block Next(int transactions, Block? parent = null, byte fork = 0, bool stage = true)
         {
@@ -549,11 +881,24 @@ public class PackedHistoryTests
         internal async Task Reopen()
         {
             await History.DisposeAsync();
-            History = new(factory, chain.BlockTree, new TraceStoreConfig(), LimboLogs.Instance, true, snapshot?.Path);
+            History = new(factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start }, LimboLogs.Instance, true, snapshot?.Path, Recovery);
+        }
+        internal async Task CrashTo(Block saved)
+        {
+            await History.DisposeAsync();
+            PackedHistoryRecovery crashed = Recovery ?? throw new AssertionException("RAM owner required");
+            TraceAddressIndex.Checkpoint anchor = new(start - 1, start - 1, chain.BlockTree.GenesisHash,
+                chain.BlockTree.FindBlockHash((ulong)start - 1) ?? throw new AssertionException("Missing anchor"));
+            // Close the MemDb-backed pending owner without its graceful checkpoint, as process loss would.
+            crashed.Open(anchor).Dispose();
+            Recovery = new(factory, LimboLogs.Instance, true, crashed.FinalizedBufferBytes);
+            Adopt(chain.BlockTree, saved);
+            History = new(factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start },
+                LimboLogs.Instance, true, recovery: Recovery);
         }
         public async ValueTask DisposeAsync()
         {
-            await History.DisposeAsync(); snapshot?.Dispose(); Chain.Dispose();
+            await History.DisposeAsync(); Recovery?.Dispose(); snapshot?.Dispose(); Chain.Dispose();
         }
     }
 

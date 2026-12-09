@@ -5,12 +5,13 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
+using Nethermind.State;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
 /// <summary>Durably stages validated memberships before main processing can commit chain state.</summary>
 internal sealed class PackedHistoryBlockProcessor(
-    IBlockProcessor inner, PackedHistoryBlockTracer collector, PackedHistory index) : IBlockProcessor
+    IBlockProcessor inner, PackedHistoryBlockTracer collector, PackedHistory index, IStateReader stateReader) : IBlockProcessor
 {
     public event Action<Block>? TransactionsExecuted
     {
@@ -23,7 +24,11 @@ internal sealed class PackedHistoryBlockProcessor(
     {
         (Block block, TxReceipt[] receipts) = inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
         if (!options.ContainsFlag(ProcessingOptions.ReadOnlyChain) && !block.IsGenesis)
+        {
             index.StageProcessedBlock(block, collector.TakeCompleted(block), token);
+            // Stage first: concurrent persistence must either checkpoint this record or remain visible here.
+            if (index.RamCoordinated && stateReader.HasStateForBlock(block.Header)) index.CheckpointReusableState();
+        }
         return (block, receipts);
     }
 }

@@ -23,18 +23,22 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
     private static readonly byte[] SchemaKey = "pk64-finalized/v1/schema"u8.ToArray();
     private static readonly byte[] CurrentKey = "pk64-finalized/v1/current"u8.ToArray();
     private static readonly byte[] FinalityKey = "pk64-finalized/v1/observed-finality"u8.ToArray();
+    private static readonly byte[] ExecutedFinalityKey = "pk64-finalized/v1/executed-finality"u8.ToArray();
+    private static readonly byte[] ObservedSignalKey = "pk64-finalized/v1/observed-signal"u8.ToArray();
     private readonly IColumnsDb<PackedHistoryFinalizedColumns> _db;
     private readonly IDb _meta, _packed;
     private readonly TraceAddressIndex.Checkpoint _anchor;
     private TraceAddressIndex.Checkpoint _current;
     private TraceAddressIndex.Checkpoint _observed;
-    private bool _poisoned, _disposed;
+    private TraceAddressIndex.Checkpoint _executed;
+    private bool _poisoned, _disposed, _hasObservedSignal;
     internal bool IsPoisoned => _poisoned;
+    internal long FinalityCommits { get; private set; }
 
     internal PackedHistoryFinalizedIndex(IColumnsDb<PackedHistoryFinalizedColumns> db, TraceAddressIndex.Checkpoint anchor)
     {
         _db = db;
-        _anchor = _current = _observed = anchor;
+        _anchor = _current = _observed = _executed = anchor;
         try
         {
             _meta = db.GetColumnDb(PackedHistoryFinalizedColumns.Meta);
@@ -48,13 +52,19 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
                 foreach (PackedHistoryFinalizedColumns column in db.ColumnKeys)
                     using (IEnumerator<byte[]> keys = db.GetColumnDb(column).GetAllKeys().GetEnumerator())
                         Require(!keys.MoveNext(), "Cannot adopt nonempty finalized database");
-                Commit([new(false, SchemaKey, binding), new(false, CurrentKey, CheckpointBytes(anchor)), new(false, FinalityKey, CheckpointBytes(anchor))], anchor, CancellationToken.None);
+                Commit([new(false, SchemaKey, binding), new(false, CurrentKey, CheckpointBytes(anchor)), new(false, FinalityKey, CheckpointBytes(anchor)), new(false, ExecutedFinalityKey, CheckpointBytes(anchor))], anchor, CancellationToken.None);
             }
             else
             {
                 Require(schema.AsSpan().SequenceEqual(binding), "Finalized schema/anchor mismatch");
                 _current = ReadCheckpoint(Required(_meta, CurrentKey));
                 _observed = ReadCheckpoint(Required(_meta, FinalityKey));
+                byte[]? signal = _meta.Get(ObservedSignalKey);
+                Require(signal is null || signal.Length == 1 && signal[0] == 1, "Observed finality signal marker");
+                _hasObservedSignal = signal is not null || _observed != anchor;
+                _executed = _meta.Get(ExecutedFinalityKey) is { } executed ? ReadCheckpoint(executed) : _observed;
+                Require(_executed.From == anchor.From && _executed.Genesis == anchor.Genesis && _executed.To >= _current.To
+                    && _executed.To <= _observed.To && (_executed.To != _observed.To || _executed.Hash == _observed.Hash), "Executed finality binding");
                 Require(_observed.From == anchor.From && _observed.Genesis == anchor.Genesis && _observed.To >= _current.To
                     && (_observed.To != _current.To || _observed.Hash == _current.Hash), "Finality watermark binding");
                 Require(_current.From == anchor.From && _current.Genesis == anchor.Genesis && _current.To >= anchor.To, "Finalized checkpoint binding");
@@ -74,40 +84,68 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
     internal TraceAddressIndex.Checkpoint ObservedFinality { get { CheckUsable(); return _observed; } }
     internal TraceAddressIndex.Checkpoint? Coverage => _current.To == _anchor.To ? null : new(_anchor.To + 1, _current.To, _current.Genesis, _current.Hash);
 
-    internal void ObserveFinality(BlockHeader header, CancellationToken ct)
+    internal bool HasObservedSignal { get { CheckUsable(); return _hasObservedSignal; } }
+    internal TraceAddressIndex.Checkpoint ExecutedFinality { get { CheckUsable(); return _executed; } }
+
+    internal void ObserveFinality(BlockHeader header, CancellationToken ct, BlockHeader? certified = null)
     {
         CheckUsable();
         Require(header.Number >= (ulong)_observed.To && header.Number < int.MaxValue && header.Hash is not null,
             "Finality regressed below its durable watermark");
         if (header.Number == (ulong)_observed.To)
-        {
             Require(header.Hash == _observed.Hash, "Finality hash changed at its durable watermark");
-            return;
-        }
+        certified ??= header;
+        Require(certified.Number >= (ulong)_executed.To && certified.Number <= header.Number && certified.Hash is not null
+            && (certified.Number != (ulong)_executed.To || certified.Hash == _executed.Hash), "Executed finality regressed or changed identity");
+        if (_hasObservedSignal && header.Number == (ulong)_observed.To && certified.Number == (ulong)_executed.To) return;
         TraceAddressIndex.Checkpoint observed = new(_anchor.From, (int)header.Number, _anchor.Genesis, header.Hash);
-        Commit([new(false, FinalityKey, CheckpointBytes(observed))], _current, ct);
+        TraceAddressIndex.Checkpoint executed = new(_anchor.From, (int)certified.Number, _anchor.Genesis, certified.Hash);
+        Commit([new(false, FinalityKey, CheckpointBytes(observed)), new(false, ExecutedFinalityKey, CheckpointBytes(executed)),
+            new(false, ObservedSignalKey, [1])], _current, ct);
+        FinalityCommits++;
+        _hasObservedSignal = true;
         _observed = observed;
+        _executed = executed;
     }
 
-    internal void Append(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct)
+    internal void Append(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct) => AppendBatch([(block, groups)], ct);
+
+    internal void AppendBatch(IReadOnlyList<(Block Block, Dictionary<Address, HashSet<int>> Groups)> blocks, CancellationToken ct)
     {
         CheckUsable();
         ct.ThrowIfCancellationRequested();
-        Require(block.Number <= (ulong)_observed.To && (block.Number < (ulong)_observed.To || block.Hash == _observed.Hash),
-            "Append exceeds or contradicts observed finality");
-        Require(block.Number == (ulong)_current.To + 1 && block.Number < int.MaxValue && block.ParentHash == _current.Hash && block.Hash is not null, "Finalized nonconsecutive block/parent");
-        Require(block.Transactions.Length <= 65536 && groups.Count <= PackedHistoryBlockTracer.MaxPositions, "Finalized input bounds");
-        int total = 0;
-        foreach (HashSet<int> positions in groups.Values)
-        {
-            Require(positions.Count > 0 && positions.Count <= PackedHistoryBlockTracer.MaxPositions - total, "Finalized positions bound");
-            total += positions.Count;
-            foreach (int position in positions)
-                Require(position >= 0 && position <= ushort.MaxValue && position < block.Transactions.Length, "Finalized transaction position bounds");
-        }
+        Require(blocks.Count > 0, "Empty finalized append batch");
+        Dictionary<Address, List<ulong>> postings = [];
         List<Mutation> pending = [];
         long budget = 0;
-        foreach ((Address address, HashSet<int> positions) in groups)
+        TraceAddressIndex.Checkpoint next = _current;
+        foreach ((Block block, Dictionary<Address, HashSet<int>> groups) in blocks)
+        {
+            ct.ThrowIfCancellationRequested();
+            Require(block.Number <= (ulong)_observed.To && (block.Number < (ulong)_observed.To || block.Hash == _observed.Hash),
+                "Append exceeds or contradicts observed finality");
+            Require(block.Number == (ulong)next.To + 1 && block.Number < int.MaxValue && block.ParentHash == next.Hash && block.Hash is not null,
+                "Finalized nonconsecutive block/parent");
+            Require(block.Transactions.Length <= 65536 && groups.Count <= PackedHistoryBlockTracer.MaxPositions, "Finalized input bounds");
+            int total = 0;
+            foreach ((Address address, HashSet<int> positions) in groups)
+            {
+                Require(positions.Count > 0 && positions.Count <= PackedHistoryBlockTracer.MaxPositions - total, "Finalized positions bound");
+                total += positions.Count;
+                if (!postings.TryGetValue(address, out List<ulong>? ids)) postings.Add(address, ids = []);
+                int[] sorted = new int[positions.Count];
+                positions.CopyTo(sorted);
+                Array.Sort(sorted);
+                foreach (int position in sorted)
+                {
+                    Require(position >= 0 && position <= ushort.MaxValue && position < block.Transactions.Length, "Finalized transaction position bounds");
+                    ids.Add((block.Number << 16) | (uint)position);
+                }
+            }
+            Add(false, BlockKey((int)block.Number), [.. block.Hash.Bytes, .. next.Hash.Bytes]);
+            next = new(_anchor.From, (int)block.Number, _anchor.Genesis, block.Hash);
+        }
+        foreach ((Address address, List<ulong> ids) in postings)
         {
             ct.ThrowIfCancellationRequested();
             List<ulong> manifest = Manifest(address);
@@ -119,13 +157,9 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
                     "Finalized overlapping/nonmaximal tail chunks");
             }
             int originalCount = manifest.Count;
-            int[] sorted = new int[positions.Count];
-            positions.CopyTo(sorted);
-            Array.Sort(sorted);
             bool changed = false;
-            foreach (int position in sorted)
+            foreach (ulong id in ids)
             {
-                ulong id = (block.Number << 16) | (uint)position;
                 if (tail.Count == PackedHistoryReader.ChunkCount || tail.Count > 0 && id - tail[0] > int.MaxValue)
                 {
                     if (changed) Add(true, PackedKey(address, tail[0]), Encode(tail));
@@ -143,8 +177,6 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
             Add(true, PackedKey(address, tail[0]), Encode(tail));
             if (manifest.Count != originalCount) Add(false, ManifestKey(address), ManifestBytes(manifest));
         }
-        Add(false, BlockKey((int)block.Number), [.. block.Hash.Bytes, .. _current.Hash.Bytes]);
-        TraceAddressIndex.Checkpoint next = new(_anchor.From, (int)block.Number, _anchor.Genesis, block.Hash);
         Add(false, CurrentKey, CheckpointBytes(next));
         Commit(pending, next, ct);
 

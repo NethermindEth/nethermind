@@ -25,6 +25,12 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
     private static readonly byte[] ManifestKey = "pk64-tail/v2/manifest"u8.ToArray();
     private readonly IDb _db;
     private readonly int _anchorTo;
+    private readonly bool _buffered;
+    private readonly long _maxBytes;
+    private readonly int _maxBlocks;
+    private readonly Dictionary<Hash256, byte[]> _ram = [];
+    private readonly Dictionary<Hash256, (int Number, int Bytes)> _durable = [];
+    internal long Checkpoints { get; private set; }
     private readonly Dictionary<Hash256, (int Number, int Bytes)> _entries = [];
     private const int MaxCacheBytes = 64 * 1024 * 1024;
     private const int MaxCacheRecords = 256;
@@ -32,9 +38,16 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
     private readonly Queue<Hash256> _cacheOrder = [];
     private readonly Dictionary<Hash256, byte[]> _verified = [];
     private long _cacheBytes;
-    private long _bytes;
+    private long _bytes, _ramBytes, _durableBytes;
     internal int Count => _entries.Count;
     internal long Bytes => _bytes;
+    internal long UncheckpointedBytes => _ramBytes;
+    internal int UncheckpointedRecords => _ram.Count;
+    internal long DurableBytes => _durableBytes;
+    internal int DurableRecords => _durable.Count;
+    internal bool UnderPressure => _entries.Count >= Math.Max(1, _maxBlocks * 3 / 4) || _bytes >= _maxBytes * 3 / 4;
+    internal int RecordBytes(Hash256 hash) => _entries.TryGetValue(hash, out (int Number, int Bytes) entry) ? entry.Bytes
+        : throw new InvalidDataException("Missing staged record size");
     private sealed record CachedRecord(byte[] Bytes)
     {
         internal int Count => BinaryPrimitives.ReadInt32LittleEndian(Bytes.AsSpan(76));
@@ -44,10 +57,16 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
     internal bool IsPoisoned => _poisoned;
     internal sealed class CapacityException() : InvalidOperationException("Packed membership handoff reached its 16384-block/1-GiB budget; retry after canonical draining and pruning.") { }
 
-    internal PackedHistoryPendingBlocks(IDb db, TraceAddressIndex.Checkpoint anchor)
+    internal PackedHistoryPendingBlocks(IDb db, TraceAddressIndex.Checkpoint anchor, bool buffered = false,
+        long maxBytes = MaxBytes, int maxBlocks = MaxBlocks)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBlocks);
         _db = db;
         _anchorTo = anchor.To;
+        _buffered = buffered;
+        _maxBytes = Math.Min(maxBytes, MaxBytes);
+        _maxBlocks = Math.Min(maxBlocks, MaxBlocks);
         try
         {
             Require(!db.WasRepairedOnOpen, "Pending membership database was repaired");
@@ -81,6 +100,8 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
                 }
                 Require(_bytes <= MaxBytes, "Pending membership byte budget");
             }
+            foreach (KeyValuePair<Hash256, (int Number, int Bytes)> entry in _entries) _durable.Add(entry.Key, entry.Value);
+            _durableBytes = _bytes;
             db.SyncWal();
         }
         catch { db.Dispose(); throw; }
@@ -96,13 +117,40 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         Hash256 hash = block.Hash ?? throw new InvalidDataException("Missing staged block hash");
         if (_entries.TryGetValue(hash, out (int Number, int Bytes) existing))
         {
-            Require(existing.Number == (int)block.Number && _db.Get(Key(hash)) is { } saved && saved.AsSpan().SequenceEqual(record),
+            Require(existing.Number == (int)block.Number && (_ram.GetValueOrDefault(hash) ?? _db.Get(Key(hash))) is { } saved && saved.AsSpan().SequenceEqual(record),
                 "Different validated memberships for the same block hash");
             return;
         }
-        if (_entries.Count >= MaxBlocks || _bytes + record.Length > MaxBytes) throw new CapacityException();
-        Dictionary<Hash256, (int Number, int Bytes)> next = new(_entries) { [hash] = ((int)block.Number, record.Length) };
-        Commit([(Key(hash), record)], next, ct);
+        if (_entries.Count >= _maxBlocks || _bytes + record.Length > _maxBytes) throw new CapacityException();
+        if (_buffered)
+        {
+            _ram.Add(hash, record);
+            _ramBytes += record.Length;
+            _entries.Add(hash, ((int)block.Number, record.Length));
+            _bytes += record.Length;
+        }
+        else
+        {
+            Dictionary<Hash256, (int Number, int Bytes)> next = new(_entries) { [hash] = ((int)block.Number, record.Length) };
+            Commit([(Key(hash), record)], next, ct);
+            _entries.Add(hash, ((int)block.Number, record.Length));
+            _bytes += record.Length;
+        }
+    }
+
+    /// <summary>Checkpoints all validated forks in one batch and one throwing WAL synchronization.</summary>
+    internal void Checkpoint(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        Require(!_poisoned, "Pending membership write failed; reopen and validate");
+        ct.ThrowIfCancellationRequested();
+        if (_ram.Count == 0) return;
+        List<(byte[] Key, byte[]? Value)> writes = [with(_ram.Count)];
+        foreach ((Hash256 hash, byte[] record) in _ram) writes.Add((Key(hash), record));
+        Commit(writes, _entries, ct);
+        _ram.Clear();
+        _ramBytes = 0;
+        Checkpoints++;
     }
 
     internal bool ContainsValidated(Block block, CancellationToken ct) => ReadRecord(block, ct) is not null;
@@ -155,7 +203,7 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         Hash256 hash = block.Hash ?? throw new InvalidDataException("Missing staged block hash");
         if (!_entries.TryGetValue(hash, out (int Number, int Bytes) entry)) return null;
         bool cached = _cache.TryGetValue(hash, out CachedRecord? known);
-        byte[] bytes = known?.Bytes ?? _db.Get(Key(hash)) ?? throw new InvalidDataException("Missing staged block memberships");
+        byte[] bytes = known?.Bytes ?? _ram.GetValueOrDefault(hash) ?? _db.Get(Key(hash)) ?? throw new InvalidDataException("Missing staged block memberships");
         Require(bytes.Length == entry.Bytes && bytes.Length >= HeaderSize + 32 && bytes.AsSpan(0, 4).SequenceEqual("PKT2"u8)
             && BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)) == entry.Number && (ulong)entry.Number == block.Number
             && bytes.AsSpan(8, 32).SequenceEqual(hash.Bytes) && block.ParentHash is { } parent && bytes.AsSpan(40, 32).SequenceEqual(parent.Bytes)
@@ -228,12 +276,27 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         foreach ((Hash256 hash, (int Number, int Bytes) entry) in _entries)
         {
             ct.ThrowIfCancellationRequested();
-            if (entry.Number <= through) deletes.Add((Key(hash), null));
+            if (entry.Number <= through)
+            {
+                if (_durable.ContainsKey(hash)) deletes.Add((Key(hash), null));
+            }
             else retained.Add(hash, entry);
         }
-        if (deletes.Count != 0)
+        if (retained.Count != _entries.Count)
         {
-            Commit(deletes, retained, ct);
+            Dictionary<Hash256, (int Number, int Bytes)> durable = [];
+            foreach (KeyValuePair<Hash256, (int Number, int Bytes)> entry in _durable)
+                if (entry.Value.Number > through) durable.Add(entry.Key, entry.Value);
+            if (deletes.Count != 0) Commit(deletes, durable, ct);
+            List<Hash256> removed = [];
+            foreach (Hash256 hash in _entries.Keys)
+                if (!retained.ContainsKey(hash)) removed.Add(hash);
+            foreach (Hash256 hash in removed)
+            {
+                _bytes -= _entries[hash].Bytes;
+                _entries.Remove(hash);
+                if (_ram.Remove(hash, out byte[]? record)) _ramBytes -= record.Length;
+            }
             List<Hash256> expired = [];
             foreach (Hash256 hash in _verified.Keys)
                 if (!retained.ContainsKey(hash)) expired.Add(hash);
@@ -254,14 +317,14 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         ct.ThrowIfCancellationRequested();
         byte[] manifest = new byte[next.Count * 40];
         int offset = 0;
-        long length = 0;
+        long bytes = 0;
         foreach ((Hash256 hash, (int Number, int Bytes) entry) in next)
         {
             hash.Bytes.CopyTo(manifest.AsSpan(offset));
             BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(offset + 32), entry.Number);
             BinaryPrimitives.WriteInt32LittleEndian(manifest.AsSpan(offset + 36), entry.Bytes);
             offset += 40;
-            length += entry.Bytes;
+            bytes += entry.Bytes;
         }
         try
         {
@@ -275,9 +338,9 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
                 catch { batch.Clear(); throw; }
             }
             _db.SyncWal();
-            _entries.Clear();
-            foreach ((Hash256 hash, (int Number, int Bytes) entry) in next) _entries.Add(hash, entry);
-            _bytes = length;
+            _durable.Clear();
+            foreach ((Hash256 hash, (int Number, int Bytes) entry) in next) _durable.Add(hash, entry);
+            _durableBytes = bytes;
         }
         catch { _poisoned = true; throw; }
     }
@@ -338,8 +401,8 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         try { _db.Dispose(); }
         finally
         {
-            _cache.Clear(); _cacheOrder.Clear(); _verified.Clear(); _entries.Clear();
-            _cacheBytes = _bytes = 0;
+            _cache.Clear(); _cacheOrder.Clear(); _verified.Clear(); _entries.Clear(); _ram.Clear(); _durable.Clear();
+            _cacheBytes = _bytes = _ramBytes = _durableBytes = 0;
         }
     }
 }

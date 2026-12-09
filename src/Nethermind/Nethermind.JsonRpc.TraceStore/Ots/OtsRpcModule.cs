@@ -122,6 +122,8 @@ public sealed class OtsRpcModule : IOtsRpcModule
         while (number > 0 && number <= head.Number)
         {
             ct.ThrowIfCancellationRequested();
+            if (_packedHistory?.IsBeforePartialStart(number) == true)
+                return ResultWrapper<OtsSearchResult>.Fail("History below the explicit packed start is unavailable.", ErrorCodes.ResourceUnavailable);
             Hash256? indexedHash = null;
             if (candidates is not null && number >= (ulong)candidates.Coverage.From && number <= (ulong)candidates.Coverage.To)
             {
@@ -138,6 +140,8 @@ public sealed class OtsRpcModule : IOtsRpcModule
                 number = (ulong)candidates.Blocks[nextCandidate];
                 indexedHash = candidates.Hashes[nextCandidate++];
             }
+            if (_packedHistory is not null && (candidates is null || number < (ulong)candidates.Coverage.From || number > (ulong)candidates.Coverage.To))
+                return ResultWrapper<OtsSearchResult>.Fail("Packed memberships are unavailable outside captured execution coverage.", ErrorCodes.ResourceUnavailable);
             Block? block = blockFinder.FindBlock(number);
             if (block is null)
                 return ResultWrapper<OtsSearchResult>.Fail($"Block {number} is unavailable.", ErrorCodes.ResourceUnavailable);

@@ -1,39 +1,69 @@
-# Experimental finalized PK64 history
+# Experimental state-coordinated finalized PK64 history
 
-This mode captures address/transaction memberships during ordinary **main EVM execution**, independently of full-trace persistence. `TraceStore.Enabled=false` does not create a trace database, serializer, persisting tracer or TraceStore RPC decorator. Requested traces and uncovered history may use retained archive state; that replay never populates this index.
+This writer captures address/transaction memberships during validated **MAIN execution**. Only finalized blocks enter packed history. Canonical (currently accepted) blocks are not necessarily finalized: ordinary reorgs select another retained hash-keyed tail without rewriting finalized chunks.
 
-**Operating limitation:** this writer is currently suitable only for a matched seeded/resumed index with continuous execution handoff and usable finality. General fresh-genesis archive synchronization is not qualified. In particular, a finalized checkpoint above the processed head does not advance publication; the bounded tail can fill before historical execution catches up. Retained execution state alone, an empty index on an already-synced node, or an arbitrarily old index snapshot does not satisfy the bootstrap prerequisites.
+This is an experimental implementation, not a qualified production recovery or mainnet performance claim. Native crash/restart, power-loss ordering, actual backend identity and sustained threshold-crossing benchmarks require independent execution evidence.
 
-## Durable views
+## Runtime selection
 
-- An optional independently verified immutable PK64v1 base anchors genesis, coverage and terminal block identity.
-- `OtsPackedHistoryTail` durably stores validated memberships keyed by block hash: block identity, ordered transaction digest, sorted address/position directory and checksum. It does not contain full traces, call trees, bodies or receipts.
-- `OtsPackedHistoryFinalized` stores address-oriented packed postings, block identities, a published checkpoint and a durable observed-finality watermark. IDs remain `(blockNumber << 16) | txPosition`; chunks use the existing LogIndex compression codec, not its complete merge/compressor pipeline.
+For an actual Runner process, set:
 
-The main-only collector deduplicates memberships. Its processor decorator stages them only after successful execution and processed-block validation, before branch state commit. Ending a speculative block trace does not publish coverage. The coordinator proves adopted-head ancestry and selects staged canonical records; gaps pause certification rather than fabricate an empty result.
+```text
+TraceStore.Enabled=false
+TraceStore.AddressIndexEnabled=true
+TraceStore.AddressIndexFromBlock=1
+NETHERMIND_PK64_STATE_COORDINATED=true
+NETHERMIND_PK64_FINALIZED_BUFFER_MIB=250
+```
 
-## Reorgs and finality
+The environment opt-in accepts exactly `true` or `false`; unset means false. The buffer defaults to **250 MiB** and accepts a positive decimal integer up to **500**; use `500` for the second experiment. The unit is encoded membership-record bytes, **not measured managed-heap consumption** or RocksDB memtable size. Small byte/block budgets can be supplied internally by tests. Reset and the P1 sidecar must be off. The legacy AppContext writer switch still selects the durable fallback when the environment opt-in is absent.
 
-Ordinary unfinalized reorgs select a different retained hash-keyed tail. They do **not** roll back finalized packed chunks. Query results merge immutable/finalized postings with the contiguous canonical tail, preserving complete boundary blocks and lookahead.
+RAM coordination requires the actual `FlatStateActivationPolicy.ShouldTurnOnFlatDb()` decision, not merely `FlatDb.Enabled`. Import/migration configurations and an existing migration cursor conservatively select the **per-block-durable fallback**, as does patricia/HalfPath. One startup log reports the loaded TraceStore assembly location, its file SHA256, informational version, resolved recovery mode, range parent and encoded buffer target. Single-file or unreadable assemblies explicitly report identity unavailable; benchmark qualification must reject that rather than guess a DLL hash. Do not describe fallback measurements as RAM-coordinated results.
 
-Both published coverage and durable observed finality constrain canonical ancestry. A higher finalized signal may not replace a previously observed checkpoint on a contradictory fork, including when publication is behind that watermark. Proven contradictions/regressions fail closed; unavailable ancestry pauses. Finalized publication is atomic across packed/metadata columns and acknowledged by WAL sync. Tail records are pruned only after that acknowledged checkpoint, so restart can recover a publication/pruning boundary without duplicate IDs.
+An optional immutable base still uses `Nethermind.Ots.PackedHistoryPath`. It cannot be combined with a non-default explicit start.
 
-The writer does not infer finality from a fixed head distance. A null/unknown finality signal retains the recent tail without publishing it into finalized history. A known signal above the processed head is likewise unusable by the current proof direction. Supporting historical catch-up against a future finalized checkpoint would require a separately qualified, bounded ancestry-proof/bootstrap strategy; merely removing a height check or increasing retention is not that strategy.
+## Explicit partial history
 
-## Bounds and failure behavior
+Set `AddressIndexFromBlock=N` for a snapshot whose canonical parent is `N-1`. Both owned databases persistently bind the configured start, genesis and that parent's hash. Missing parent identity or incompatible existing bindings fail closed. This is an explicit partial range, not an empty full-history seed: coverage is absent until a captured block at `N` exists, then starts at `N`.
 
-The tail permits at most **16,384 distinct records / 1 GiB of record values**, including retained forks. This is not a whole-directory or whole-process-memory limit. Capacity refusal backpressures main processing before commit; if finality cannot drain the tail, retrying alone does not guarantee progress. A's decoded record cache is bounded at 64 MiB / 256 records, ancestry proof at 131,072 headers, and one finalized atomic append at 128 MiB. Oversized finalized publication pauses while the durable tail remains available until its own bounds.
+A finalized signal below an otherwise untouched partial anchor is allowed only with hash-parent ancestry proof; the anchor itself is not advertised as finalized history. Once real finality at/above the anchor is observed or packed publication advances, regression protections apply.
 
-Storage/validation failures fail closed until recovery/reopen; uncertified or corrupt data is not an empty-history certificate. Cancellation and capacity refusals have separate retry behavior. Shutdown joins the background builder before disposing owned stores. These policies do not claim atomicity between Ethereum state databases and index databases under power loss.
+Packed OTS searches return unavailable when traversal reaches below the partial range or an uncaptured gap. They neither silently report empty history nor replay the EVM to fill the index. A page wholly within captured coverage may succeed using whole-block lookahead. `ots_traceTransaction` remains an explicitly requested archive replay and never stages memberships. Keep canonical bodies, receipts and transaction lookup history; requested traces additionally require retained archive state.
 
-## Configuration and scope
+## Recovery ordering
 
-The prototype uses runtime switch `Nethermind.Experimental.OtsPackedHistoryWriter`, `TraceStore.AddressIndexEnabled=true`, `AddressIndexFromBlock=1`, reset disabled and the P1 sidecar disabled. An immutable base may be supplied through runtime data setting `Nethermind.Ots.PackedHistoryPath`. Its genesis/anchor must match the node and all later indexed blocks require captured handoff records. These are experimental runtime settings, not a production rollout recipe; this document does not authorize automatic migration or reuse of existing databases.
+`PackedHistoryRecovery` owns staging and its database independently of `PackedHistory`, BlockTree and the worker. A barrier decorator depends on that owner, so state teardown retains checkpoint storage after worker stop. The shared lock serializes staging, checkpointing, selection and publication; the callback never acquires the worker lock in the opposite order.
 
-With trace persistence disabled, retain archive state for requested trace RPCs plus canonical bodies, receipts and transaction lookup history. Coverage and trace availability are separate: the index certifies memberships, not the ability to replay a pruned historical state. Precompile/unsupported history follows the RPC's conservative fallback rules. Legacy stored-trace and `trace_filter` behavior remain separate.
+In flat mode, fresh validated blocks initially change RAM only, after database schema initialization. `IStatePersistenceBarrier` runs a recovery drain that writes **all validated staged hashes, including non-canonical branches**, in one record/manifest batch with one throwing `SyncWal`. A checkpoint preserves recent records; it does not require permanent packed publication.
 
-## Measurement cautions
+The following flat boundaries checkpoint before making state recoverable:
 
-Non-null tracing can force sequential BAL execution. Callbacks, staging WAL syncs, publication, watermark advancement and pruning all have costs. Recent-tail queries may inspect multiple block-keyed records and verify ordered transaction identities; do not assume the immutable-reader benchmark establishes recent-tail latency. A query that first observes new finality may itself persist its durable watermark.
+- `PersistenceManager.PersistSnapshot`: before its state write batch.
+- `ConvertCompactedRange`: once before the batch of base conversions.
+- `ConvertSingleBase`: before its first conversion.
+- `PersistPersistedSnapshot`: before folding a disk snapshot into the base.
+- `PersistInMemoryTailForShutdown`: once before tail conversion.
 
-The synthetic benchmark uses production DI/main execution and independent validity/membership gates with TraceStore disabled. Separate serial/background, retention-window and finality-cadence profiles are documented in [`scripts/packed-history-processing-benchmark.md`](../../../../scripts/packed-history-processing-benchmark.md). Neither a short synthetic run nor process-death store tests prove mature archive LSM behavior, fresh-sync liveness, end-to-end RPC performance or power-loss durability. No zero-overhead claim is made.
+`PersistedSnapshotLoader.ConvertAndRegister` fsyncs arena/blob data and publishes the catalog before the manager removes RAM snapshots. Base persistence publishes the current StateId before removing its snapshots. `FlatDbManager.HasStateForBlock` rechecks the base after repository lookup, covering the transition. Flat StateId includes block number and root, but not block hash: after staging, the MAIN processor checks `IStateReader.HasStateForBlock`. Already available state forces a conservative checkpoint before returning to branch commit/adoption. This includes RAM reuse and can produce extra writes; lookup/checkpoint failures propagate, never become “state absent.”
+
+After abrupt loss, records beyond the normal state restart boundary may disappear. Ordinary MAIN state replay regenerates them. A same-chain restart head below persisted finality observations or packed publication pauses indexing until replay catches up, with ancestry proof rather than unsigned height arithmetic. Missing proof pauses; contradictory hashes fail closed. Uncaptured state-ahead gaps never become coverage certificates. There is no indexing-only replay mechanism.
+
+Trie is deliberately not qualified for RAM coordination. Root/top batches can reach WAL before a node-storage flush, full pruning has direct persistence paths, and an already existing/empty root can be reused. Its validated memberships therefore remain synchronously durable **per block**, before branch commit. No flush-only trie safety claim is made.
+
+## Publication, queries and costs
+
+Recent canonical postings are address-oriented sorted block lists. Selection changes update those lists; a sparse address query does not load every recent block. Matching blocks still verify hash/parent/ordered transaction identity. IDs remain `(blockNumber << 16) | txPosition`, with checksums, deduplication, whole boundary blocks and lookahead preserved.
+
+The finalized-but-unpacked portion is counted separately from the unfinalized portion when deciding publication. At its target, pressure, or explicit internal `FlushBuffered`, publication drains bounded batches of up to 64 blocks / 16 MiB encoded input. An address's existing packed tail is read and merged once per batch, not once per block. Each packed checkpoint syncs once, followed by one durable-tail prune batch if needed. `BuildNext(CancellationToken)` remains the ordinary one-step/reflection entry point; `FlushBuffered(CancellationToken)` forces residual finalized publication for completion accounting.
+
+Observed finality has an independent durable signal and executed-ancestry watermark. Future finality certifies executed ancestors only by actual hash-parent proof. Proof work is limited to 4096 headers per step, retaining per-descendant sparse checkpoints plus a bounded near-head hash window; moving head does not discard traversal progress. Productive proof steps yield instead of sleeping one second. Missing ancestors retain memberships and eventually backpressure rather than drop them.
+
+**Not all disk work is batched.** Finality metadata is synchronized when observations advance; with a fixed future signal, its executed watermark can advance once per block. Queries can observe and synchronize finality. Reusable-state checkpoints may also occur before a buffer fills. These costs must be included and measured, not relabeled as amortized packed merge work. Power-of-two debug counters report checkpoint/publication progress; startup/stop logs report recovery mode and boundary/reuse calls. Internal reflection-only `BufferStatus` distinguishes canonical unfinalized and finalized-not-packed blocks/encoded bytes, all retained records, durable records, and checkpoint-unprotected RAM payload. It also exposes peak finalized encoded bytes and threshold/capacity/forced publication-trigger counts. The coordinator stop summary includes finality metadata commits, packed batches/blocks and proof-header work. These snapshots belong outside timed background observer paths; they are not heap measurements.
+
+## Bounds and remaining qualification
+
+The shared tail permits at most **16,384 distinct fork records / 1 GiB encoded values**. It is not a whole-process or exact managed-memory cap: RAM postings, dictionaries, decoded cache and proof metadata add bounded overhead. The decoded cache is limited to 64 MiB / 256 records; canonical ancestry to 131,072 headers; proof state to four descendants with at most 8192 sparse headers and 8192 recent hashes each. Sparse spacing increases when needed. A finalized atomic write batch remains capped at 128 MiB. Capacity refusal backpressures before state commit; absent finality/proof may require operator intervention rather than infinite retry.
+
+WAL/batch failures poison the affected owner until reopen. Cancellation before commit is retryable; an atomic commit is not interrupted halfway by cancellation. Successful packed synchronization precedes pruning; replay/reopen tolerates a surviving durable tail alongside already packed data. Graceful shutdown can checkpoint; abrupt crashes cannot run a final save.
+
+Non-null tracing still disables the BAL parallel execution policy. This implementation does not make collector callbacks transaction-parallel, and does not claim the no-index baseline has the same execution policy. Report MAIN-only and inclusive completion separately, including checkpoint/publication backlog, final residual drain, memory, state flush and finality metadata syncs. Existing synthetic numbers do not establish mainnet overhead or 250/500-MiB amortization.

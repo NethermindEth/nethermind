@@ -140,6 +140,106 @@ public class PersistenceManagerTests
     }
 
     [Test]
+    public void Every_base_fold_checkpoints_before_writing_state([Values] bool diskSnapshot, [Values] bool failCheckpoint)
+    {
+        bool checkpointed = false;
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        barrier.When(b => b.FlushDeferred()).Do(_ =>
+        {
+            if (failCheckpoint) throw new System.IO.IOException("Injected membership checkpoint failure");
+            checkpointed = true;
+        });
+        using PersistenceManager manager = CreateBarrierManager(barrier, _tier.Loader);
+        StateId to = CreateStateId(1);
+        using Snapshot snapshot = CreateSnapshot(Block0, to);
+        using PersistedSnapshot? persisted = diskSnapshot ? _tier.ConvertToPersistedBase(snapshot) : null;
+        FakeWriteBatch batch = new();
+        _persistence.CreateWriteBatch(Arg.Any<StateId>(), Arg.Any<StateId>()).Returns(_ =>
+        {
+            Assert.That(checkpointed, Is.True, "no state batch may commit before membership checkpoint");
+            return batch;
+        });
+        void Persist()
+        {
+            if (persisted is not null) manager.PersistPersistedSnapshot(persisted);
+            else manager.PersistSnapshot(snapshot);
+        }
+        if (failCheckpoint)
+        {
+            Assert.Throws<System.IO.IOException>(Persist);
+            _persistence.DidNotReceiveWithAnyArgs().CreateWriteBatch(default, default);
+        }
+        else
+        {
+            Persist();
+            _persistence.Received(1).CreateWriteBatch(Block0, to);
+            Assert.That(batch.SetAccountCalls, Has.Count.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task First_disk_conversion_checkpoints_the_whole_batch_before_catalog_publication(
+        [Values] bool compacted, [Values] bool failCheckpoint)
+    {
+        int checkpoints = 0, converted = 0;
+        IStatePersistenceBarrier barrier = Substitute.For<IStatePersistenceBarrier>();
+        barrier.When(b => b.FlushDeferred()).Do(_ =>
+        {
+            checkpoints++;
+            if (failCheckpoint) throw new System.IO.IOException("Injected membership checkpoint failure");
+        });
+        IPersistedSnapshotLoader loader = Substitute.For<IPersistedSnapshotLoader>();
+        loader.When(l => l.ConvertAndRegister(Arg.Any<Snapshot>())).Do(call =>
+        {
+            Snapshot snapshot = call.Arg<Snapshot>();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(checkpoints, Is.EqualTo(1), "one checkpoint precedes every member of the conversion batch");
+                Assert.That(_snapshotRepository.HasState(snapshot.To), Is.True, "memory remains available until publication");
+            }
+            _tier.Loader.ConvertAndRegister(snapshot);
+            Assert.That(_snapshotRepository.HasBasePersistedSnapshot(snapshot.To), Is.True);
+            converted++;
+        });
+        using PersistenceManager manager = CreateBarrierManager(barrier, loader);
+        StateId one = CreateStateId(1), two = CreateStateId(2);
+        using Snapshot first = CreateSnapshot(Block0, one);
+        using Snapshot second = CreateSnapshot(one, two);
+        using Snapshot? candidate = compacted ? CreateSnapshot(Block0, two, compacted: true) : null;
+        Snapshot selected = candidate ?? first;
+        selected.AcquireLease();
+        System.Reflection.MethodInfo method = typeof(PersistenceManager).GetMethod(compacted ? "ConvertCompactedRange" : "ConvertSingleBase",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?? throw new AssertionException("Missing conversion entry point");
+        Task Convert() => (Task)(method.Invoke(manager, [selected]) ?? throw new AssertionException("Missing conversion task"));
+        if (failCheckpoint)
+        {
+            await Assert.ThrowsAsync<System.IO.IOException>(Convert);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(converted, Is.Zero);
+                Assert.That(_snapshotRepository.PersistedSnapshotCount, Is.Zero);
+                Assert.That(_snapshotRepository.HasState(one), Is.True);
+            }
+        }
+        else
+        {
+            await Convert();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(converted, Is.EqualTo(compacted ? 2 : 1));
+                Assert.That(checkpoints, Is.EqualTo(1));
+                Assert.That(_snapshotRepository.HasState(one), Is.True, "disk takes over before memory is removed");
+                Assert.That(_snapshotRepository.HasBasePersistedSnapshot(one), Is.True);
+            }
+        }
+    }
+
+    private PersistenceManager CreateBarrierManager(IStatePersistenceBarrier barrier, IPersistedSnapshotLoader loader) => new(
+        _config, _tier.Resolve<ICompactionSchedule>(), _finalizedStateProvider, _persistence, _snapshotRepository,
+        barrier, LimboLogs.Instance, _persistedSnapshotCompactor, loader, Substitute.For<IProcessExitSource>());
+
+    [Test]
     public void TryWriteOnPersistedState_writes_only_on_the_expected_state_and_never_waits_for_the_lock()
     {
         IPersistence.IPersistenceReader syncReader = Substitute.For<IPersistence.IPersistenceReader>();

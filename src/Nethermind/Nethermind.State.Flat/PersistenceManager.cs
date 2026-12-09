@@ -482,6 +482,8 @@ public class PersistenceManager(
                 }
             }
 
+            // The catalog is a recoverable state tier, even before snapshots are folded into RocksDB.
+            persistenceBarrier.FlushDeferred();
             using (ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount))
             {
                 ParallelUnbalancedWork.For(
@@ -529,6 +531,7 @@ public class PersistenceManager(
     {
         try
         {
+            persistenceBarrier.FlushDeferred();
             long sw = Stopwatch.GetTimestamp();
             loader.ConvertAndRegister(baseSnap);
             Metrics.PersistedSnapshotConvertTime.Observe(Stopwatch.GetTimestamp() - sw);
@@ -818,6 +821,7 @@ public class PersistenceManager(
 
     internal void PersistPersistedSnapshot(PersistedSnapshot snapshot)
     {
+        persistenceBarrier.FlushDeferred();
         long sw = Stopwatch.GetTimestamp();
 
         // A linked CompactSized's NodeRefs scatter across the base snapshots' blob arenas, so

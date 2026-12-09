@@ -96,6 +96,26 @@ public class PersistInMemoryTailForShutdownTests
     }
 
     [Test]
+    public void A_failed_membership_checkpoint_prevents_any_shutdown_catalog_publication()
+    {
+        using TempPath dir = TempPath.GetTempDirectory();
+        MemDb catalog = new();
+        using Session session = new(Config(), dir.Path, catalog);
+        session.AddChain(Block0, 3);
+        session.Repository.SetLastCommittedStateId(State(3));
+        session.Barrier.When(barrier => barrier.FlushDeferred()).Do(_ => throw new IOException("Injected membership checkpoint failure"));
+
+        Assert.Throws<IOException>(() => session.Manager.PersistInMemoryTailForShutdown(CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new SnapshotCatalog(catalog).Load(), Is.Empty);
+            Assert.That(session.Repository.PersistedSnapshotCount, Is.Zero);
+            Assert.That(session.Repository.HasState(State(3)), Is.True, "the live RAM state remains available for normal replay after shutdown failure");
+        }
+    }
+
+    [Test]
     public void Converts_only_what_is_missing_above_the_persisted_tier()
     {
         using TempPath dir = TempPath.GetTempDirectory();
