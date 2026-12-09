@@ -23,6 +23,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       package-prefix: ${{ steps.version.outputs.package-prefix }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      tag-object: ${{ steps.tag.outputs.object }}
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -43,6 +44,7 @@ jobs:
           echo "PACKAGE_PREFIX=$package_prefix" >> $GITHUB_ENV
 
       - name: Verify signed release tag
+        id: tag
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -52,7 +54,8 @@ jobs:
             exit 1
           fi
 
-          # The signers are read from master, so a branch cannot vouch for its own release
+          # The signers are read from master, so a branch cannot vouch for its own release. This step still runs from
+          # the dispatched branch's copy of this file, so release/* branches must only accept reviewed changes.
           git fetch --no-tags --depth=1 origin \
             "+refs/heads/master:refs/remotes/origin/master" "+refs/tags/$VERSION:refs/tags/$VERSION"
 
@@ -79,6 +82,9 @@ jobs:
           gpg --batch --quiet --import "$signers"/*.asc
           git -c gpg.ssh.allowedSignersFile="$signers/allowed_signers" -c gpg.x509.program=false \
             verify-tag "refs/tags/$VERSION"
+
+          # Publishing checks that the tag is still this exact signed object, not just a tag on the same commit
+          echo "object=$(git rev-parse "refs/tags/$VERSION")" >> "$GITHUB_OUTPUT"
 
       - name: Build Nethermind.Runner
         id: build
@@ -221,7 +227,21 @@ jobs:
         env:
           GIT_TAG: ${{ needs.build.outputs.version }}
           GITHUB_TOKEN: ${{ steps.gh-app.outputs.token }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
         run: |
+          # The tag must still be the signed tag object verified in the build job. Comparing the object rather than
+          # the commit it peels to also rejects another tag re-created under this name on the same commit.
+          check_tag() {
+            local object
+            object=$(git ls-remote origin "refs/tags/$GIT_TAG" | awk -v ref="refs/tags/$GIT_TAG" '$2 == ref { print $1 }')
+            if [[ "$object" != "$TAG_OBJECT" ]]; then
+              echo "::error::Tag $GIT_TAG is now ${object:-missing}, not the verified tag object $TAG_OBJECT"
+              exit 1
+            fi
+          }
+
+          check_tag
+
           cp $PACKAGE_DIR/**/*.zip $PACKAGE_DIR/**/SHA256SUMS* $PACKAGE_DIR
           rm -rf $PACKAGE_DIR/*/
           rm -f $PACKAGE_DIR/*-ref-assemblies.zip
@@ -255,13 +275,6 @@ jobs:
           echo "Uploading assets"
           gh release upload "$GIT_TAG" *.zip SHA256SUMS SHA256SUMS.asc --clobber
 
-          # The tag must still point to the commit that was built and signed
-          tag_commit=$(git ls-remote origin "refs/tags/$GIT_TAG^{}" | cut -f1)
-          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag $GIT_TAG now points to ${tag_commit:-nothing}, not $GITHUB_SHA"
-            exit 1
-          fi
-
           # Draft assets are editable, so the release must hold exactly the signed files, byte for byte
           expected=$(sha256sum -- *.zip SHA256SUMS SHA256SUMS.asc | awk '{ print "sha256:" $1 " " $2 }' | LC_ALL=C sort)
           actual=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -273,6 +286,7 @@ jobs:
           fi
 
           if (( publish )); then
+            check_tag
             echo "Publishing release $GIT_TAG"
             if [[ -n "$prerelease" ]]; then flag="--prerelease"; else flag="--latest"; fi
             gh release edit "$GIT_TAG" --verify-tag --target "$GITHUB_SHA" -t "v$GIT_TAG" --draft=false $flag
@@ -291,19 +305,14 @@ jobs:
       contents: read
       id-token: write
     strategy:
+      # A failing sibling must not cancel a job between pushing its image and attesting it
+      fail-fast: false
       matrix:
         # One image per job, so each is attested while the job's Docker Hub token is still valid
         dockerfile: [Dockerfile, Dockerfile.chiseled]
     steps:
       - name: Check out Nethermind repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: Create GitHub app token
-        id: gh-app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          app-id: ${{ vars.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       # Both Dockerfiles cross-compile on the build platform, so no QEMU is needed. BuildKit is pinned
       # because image digests are only reproducible with the same version.
