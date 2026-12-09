@@ -2117,12 +2117,15 @@ public class ArkivStateSyncTests
     /// in the node's trie storage was then accepted, which hides the install, and the node has no state of its own: the
     /// round decides on no install and has a copy fetched. As the peer is asked for its manifest, an acceptance of block
     /// 20 with the install's own root lets the install read again. The copy the peer offers is not fetched: the install
-    /// is decided again and finished on the open store, its root kept.
+    /// is decided again and finished on the open store, its root kept. When the install reads again earlier, as the round
+    /// lists its peers, the round's check before the request sees it, and no manifest is asked for.
     /// </summary>
-    [TestCase(true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy)")]
-    [TestCase(false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own)")]
+    [TestCase(true, false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy)")]
+    [TestCase(false, false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own)")]
+    [TestCase(true, true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy, reading again as the peers are listed)")]
+    [TestCase(false, true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own, reading again as the peers are listed)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(bool fromCopy)
+    public async Task An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(bool fromCopy, bool asPeersAreListed)
     {
         using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
         Hash256 hash = B(20).Hash!;
@@ -2162,21 +2165,39 @@ public class ArkivStateSyncTests
         ISyncProgressResolver progress = composed.Resolve<ISyncProgressResolver>();
         Assert.That(progress.FindBestFullState(), Is.Zero, "no state of the node's own");
         bool readsAgain = false;
-        IArkivSyncPeer peer = Serving(source, saved);
-        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        void ReadAgain()
         {
+            if (readsAgain) return;
             node.StageRoot(hash, installRoot);
             readsAgain = node.AcceptRoot(hash) && node.PublishedInstall?.TrieRoot == installRoot;
-            return new StoreManifestMessage { Number = saved.Number, Hash = saved.Hash, Files = saved.Files };
-        });
+        }
+        IArkivSyncPeer peer = Serving(source, saved);
+        ISyncPeerPool pool = Pool(SyncPeer(TestItem.PublicKeyA, peer));
+        if (asPeersAreListed)
+        {
+            PeerInfo[] listed = pool.InitializedPeers.ToArray();
+            pool.InitializedPeers.Returns(_ =>
+            {
+                ReadAgain();
+                return listed;
+            });
+        }
+        else
+        {
+            peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                ReadAgain();
+                return new StoreManifestMessage { Number = saved.Number, Hash = saved.Hash, Files = saved.Files };
+            });
+        }
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), tree,
+        await Runner(node, Joining(), pool, await Trusting(TestItem.PublicKeyA), tree,
             composed.Resolve<ITreeSyncStore>(), progress, nodes: nodes, boundary: boundary).Run(timeout.Token);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(readsAgain, Is.True, "the install read again as the manifest was asked for");
-            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "one manifest asked for");
+            Assert.That(readsAgain, Is.True, asPeersAreListed ? "the install read again as the peers were listed" : "the install read again as the manifest was asked for");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(asPeersAreListed ? 0 : 1), asPeersAreListed ? "no manifest asked for" : "one manifest asked for");
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
             Assert.That(node.TrieRootOf(hash), Is.EqualTo(installRoot), "the install's root kept");
             Assert.That(node.PublishedInstall, Is.Null, "the install finished");

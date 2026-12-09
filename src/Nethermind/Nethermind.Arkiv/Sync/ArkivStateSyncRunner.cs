@@ -293,8 +293,9 @@ public sealed class ArkivStateSyncRunner(
         }
         // A store the round could not tell has since been checked to be the install's, or reopened so that the install no
         // longer reads as decided: by the install as it starts or by another use of the store. The round's decision is
-        // not acted on. Before the swap only: during it the open store is the copy, and the record reads as decided
-        // until the publication's batch.
+        // not acted on. During the swap the open store is the copy, which is not the install's. The replacement itself
+        // writes the install record and block-root mapping in its publication batch. A concurrent acceptance can change
+        // whether the old record is visible.
         if (basis is { Install: { } unknown, Incumbent: OpenStore.Unknown })
         {
             if (IsOpenStore(unknown))
@@ -308,8 +309,9 @@ public sealed class ArkivStateSyncRunner(
         }
         // A round decided with no install on record replaces none: an install published before the node stopped that
         // reads again since (an acceptance of its block with the install's own root lets a hidden record read again) is
-        // decided again, and finished if the open store is its own. During the swap the record reads as decided: no
-        // install record or root is written until the publication's batch.
+        // decided again, and finished if the open store is its own. The replacement itself writes the install record and
+        // block-root mapping in its publication batch, so the copy's own record is not seen here. A concurrent acceptance
+        // can change whether the old record is visible, during the swap too.
         if (basis.Install is null && chain.PublishedInstall is { } reappeared)
         {
             throw new CopyNotWantedException($"the store installed at block {reappeared.Number} ({reappeared.Hash}) before the node stopped reads again since the copy was asked for");
