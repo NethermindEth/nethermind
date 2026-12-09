@@ -25,8 +25,10 @@ namespace Nethermind.Arkiv.Rpc;
 /// history alone leaves reads at the head available. A read the check admits first runs the one-time rebuild of an
 /// older database's entity history, if one is due, and can still answer with an error; one that needs the native store,
 /// while a failed swap has left it closed, tries the store's reopen before that, and a reopen that fails again throws
-/// and runs no rebuild (the reopen itself can still have written: the recovery of a restore's journal or of an unrecorded
-/// adoption, or a whole rewind to a genesis store found in the store directory).
+/// and runs no rebuild. The reopen itself can still have written: the recovery of a restore's journal or of an unrecorded
+/// adoption, or a rewind to a genesis store found in the store directory, which stays written, whole and with its stamp,
+/// when a later step fails. A failure within the rewind writes none of it on the production database; a database whose
+/// batch writes each change at once can keep part of it.
 /// </summary>
 public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IArkivRpcModule
 {

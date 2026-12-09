@@ -478,7 +478,10 @@ public sealed class ArkivChain : IDisposable
             // history: an open that fails there does not rewind. The rewind would change its answer only for an install
             // of the genesis block itself, which a genesis store found later need not be. The rewind writes the head, the
             // history's removal and the history-tracking stamp (which the next step would write for a genesis store) in
-            // one batch, after every read it needs: a rewind that fails writes none of them.
+            // one batch, after every read it needs: a read that fails writes none of them, and so does a write that fails
+            // while the production database's batch is filled; a batch that writes each change at once keeps the writes
+            // before it (WriteGathered). A later step that fails, such as this open's next read of the stamp, leaves
+            // the whole rewind and its stamp written.
             if (recoverStartup) CheckInstalledStore();
             if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false, stampHistory: true);
             if (recoverStartup) EnsureHistoryTracking(tag);
@@ -2052,8 +2055,10 @@ public sealed class ArkivChain : IDisposable
     /// reopen again (<see cref="ReopenAfterFailedRollback"/>), before the rebuild: while the reopen still fails, the read
     /// throws its error and runs no rebuild. The reopen itself can still write before a later step of it fails: the
     /// recovery of a restore's journal (<see cref="RecoverAndOpen"/>), the recovery of an unrecorded adoption, and the
-    /// rewind to a genesis store found in the store directory, which is written whole, with its history-tracking stamp,
-    /// or not at all. Once it reopens the store, the read is admitted again over the
+    /// rewind to a genesis store found in the store directory, with its history-tracking stamp: a read that fails within
+    /// the rewind writes none of it, and so does a write that fails on the production database, whose batch applies
+    /// only when it is disposed; a batch that writes each change at once can keep part of it (<see cref="WriteGathered"/>).
+    /// Once it reopens the store, the read is admitted again over the
     /// recorded head the reopen's recovery left, which can differ (a genesis store found in the store directory takes it
     /// back to genesis). A read answered from the arkiv database alone does not try the reopen, and runs the rebuild
     /// while the store is closed. A read the store is healthy for is admitted once.
@@ -3848,7 +3853,8 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     /// <param name="stampHistory">
     /// Also writes the history-tracking stamp, read first, when it is missing: the open's rewind to a genesis store, whose
-    /// history the stamp then covers from its start, so that a failure leaves the rewind and the stamp both unwritten.
+    /// history the stamp then covers from its start, in the rewind's batch, so that a failure there leaves the rewind and
+    /// the stamp both unwritten, as <see cref="WriteGathered"/> qualifies it for a write that fails.
     /// </param>
     private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true, bool stampHistory = false)
     {
