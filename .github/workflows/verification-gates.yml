@@ -34,14 +34,19 @@ env:
   DOTNET_NOLOGO: true
 
 jobs:
-  gates:
-    name: Check LeanCIL proof gates
+  prepare:
+    name: Build gate inputs
     runs-on: ubuntu-latest
-    # The Keccak-f[1600] gate alone takes about 18 minutes on an M2 Max.
-    timeout-minutes: 90
+    timeout-minutes: 60
+    outputs:
+      gates: ${{ steps.gates.outputs.gates }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      - name: List gates
+        id: gates
+        run: echo "gates=$(jq --compact-output '[.gates[].name]' verification/gates.json)" >> "$GITHUB_OUTPUT"
 
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
@@ -49,17 +54,21 @@ jobs:
       - name: Build Nethermind.Core
         run: dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
 
-      - name: Cache Lean toolchain and packages
+      - name: Cache Lean toolchain
         uses: actions/cache@v5
         with:
-          path: |
-            ~/.elan
-            verification/.lake
-          key: verification-lean-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain', 'verification/lake-manifest.json', 'verification/lakefile.toml') }}
-          restore-keys: verification-lean-${{ runner.os }}-
+          path: ~/.elan
+          key: verification-elan-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain') }}
+
+      - name: Cache Lean packages
+        uses: actions/cache@v5
+        with:
+          path: verification/.lake
+          key: verification-lake-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain', 'verification/lake-manifest.json', 'verification/lakefile.toml') }}
+          restore-keys: verification-lake-${{ runner.os }}-
 
       - name: Install elan
-        run: |
+        run: &install-elan |
           if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
             archive="$RUNNER_TEMP/elan.tar.gz"
             curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
@@ -83,24 +92,78 @@ jobs:
           git -C leancil-source checkout --quiet FETCH_HEAD
           dotnet pack leancil-source/Extractor -c Release -o leancil-package
           dotnet tool install Nethermind.LeanCIL --tool-path leancil-tool --add-source leancil-package --prerelease
-          echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
           leancil-tool/leancil --version
 
       - name: Build Lean libraries
         working-directory: verification
         run: lake build
 
-      - name: Check gates
+      # A tarball keeps the executable bits that an artifact upload drops.
+      - name: Pack gate inputs
+        run: |
+          tar -czf "$RUNNER_TEMP/gate-inputs.tar.gz" \
+            -C "$GITHUB_WORKSPACE" verification/.lake src/Nethermind/artifacts/bin/Nethermind.Core/release \
+            -C "$RUNNER_TEMP" leancil-tool
+
+      - name: Upload gate inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-gate-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-inputs.tar.gz
+          retention-days: 1
+
+  gates:
+    name: Check gate ${{ matrix.gate }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    # The Keccak-f[1600] gate alone takes about 18 minutes on an M2 Max.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ${{ fromJSON(needs.prepare.outputs.gates) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Restore Lean toolchain
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.elan
+          key: verification-elan-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain') }}
+
+      - name: Install elan
+        run: *install-elan
+
+      - name: Download gate inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: verification-gate-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Unpack gate inputs
+        run: |
+          tar -xzf "$RUNNER_TEMP/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" \
+            verification/.lake src/Nethermind/artifacts/bin/Nethermind.Core/release
+          tar -xzf "$RUNNER_TEMP/gate-inputs.tar.gz" -C "$RUNNER_TEMP" leancil-tool
+          echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
+
+      - name: Check gate
         working-directory: verification
+        env:
+          GATE: ${{ matrix.gate }}
         run: |
           mkdir -p artifacts
-          leancil gates gates.json 2>&1 | tee artifacts/gates.log
+          leancil gates gates.json --only "$GATE" 2>&1 | tee artifacts/gates.log
 
       - name: Upload gate artifacts
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: verification-gates-${{ github.run_attempt }}
+          name: verification-gates-${{ matrix.gate }}-${{ github.run_attempt }}
           path: |
             verification/artifacts
             verification/Generated
