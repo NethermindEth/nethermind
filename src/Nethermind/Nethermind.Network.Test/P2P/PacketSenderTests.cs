@@ -182,38 +182,56 @@ namespace Nethermind.Network.Test.P2P
         public async Task Delayed_sends_keep_enqueue_order()
         {
             (IChannelHandlerContext context, IMessageSerializationService serializer, _) = SetupChannel(isActive: true);
+            const int packetCount = 10;
             List<IByteBuffer> writes = [];
+            TaskCompletionSource allWritten = new(TaskCreationOptions.RunContinuationsAsynchronously);
             context.WriteAndFlushAsync(Arg.Do<object>(message =>
             {
                 writes.Add((IByteBuffer)message);
+                if (writes.Count == packetCount)
+                {
+                    allWritten.TrySetResult();
+                }
             })).Returns(Task.CompletedTask);
 
-            TimeSpan delay = TimeSpan.FromMilliseconds(40);
-            PacketSender packetSender = new(serializer, LimboLogs.Instance, delay);
+            // Controllable delay: every enqueue starts a wait on the same gate, so timers are
+            // armed before any send runs. Releasing the gate then checks FIFO, not pacing.
+            TaskCompletionSource delayGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            PacketSender packetSender = new(
+                serializer,
+                LimboLogs.Instance,
+                TimeSpan.FromMilliseconds(1),
+                (_, _) => delayGate.Task);
             packetSender.HandlerAdded(context);
 
-            // Same delay + many packets: FIFO with enqueue-time delay, not post-send pacing.
-            // Three packets still pass against a pacing sender; ten expose the difference.
-            const int packetCount = 10;
-            for (int i = 1; i <= packetCount; i++)
+            try
             {
-                packetSender.Enqueue(new TestMessage { AdaptivePacketType = i });
-            }
-
-            await Task.Delay(delay * 4);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(writes, Has.Count.EqualTo(packetCount));
-                for (int i = 0; i < packetCount; i++)
+                for (int i = 1; i <= packetCount; i++)
                 {
-                    Assert.That(writes[i].GetByte(writes[i].ReaderIndex), Is.EqualTo(i + 1));
+                    packetSender.Enqueue(new TestMessage { AdaptivePacketType = i });
+                }
+
+                Assert.That(writes, Is.Empty, "no writes before the shared enqueue-time delay completes");
+                delayGate.SetResult();
+
+                Assert.That(await Task.WhenAny(allWritten.Task, Task.Delay(TimeSpan.FromSeconds(5))),
+                    Is.EqualTo(allWritten.Task), "timed out waiting for the last write");
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(writes, Has.Count.EqualTo(packetCount));
+                    for (int i = 0; i < packetCount; i++)
+                    {
+                        Assert.That(writes[i].GetByte(writes[i].ReaderIndex), Is.EqualTo(i + 1));
+                    }
                 }
             }
-
-            foreach (IByteBuffer buffer in writes)
+            finally
             {
-                buffer.SafeRelease();
+                foreach (IByteBuffer buffer in writes)
+                {
+                    buffer.SafeRelease();
+                }
             }
         }
 
