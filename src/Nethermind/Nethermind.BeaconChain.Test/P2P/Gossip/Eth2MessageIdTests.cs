@@ -83,13 +83,14 @@ public class Eth2MessageIdTests
     public void Max_compressed_len_of_a_negative_size_throws() =>
         Assert.That(() => Eth2MessageId.MaxCompressedLength(-1), Throws.InstanceOf<ArgumentOutOfRangeException>());
 
-    [TestCase("0x051068656c6c6f", SnappyDecodeResult.Decoded, "0x68656c6c6f", TestName = "decodes valid block data")]
-    [TestCase("0xffffffff", SnappyDecodeResult.Invalid, null, TestName = "rejects corrupt data")]
-    [TestCase("0x8080c0051068656c6c6f", SnappyDecodeResult.Invalid, null, TestName = "rejects an oversized declared length its input cannot expand to")]
-    [TestCase("0x8080800500", SnappyDecodeResult.Invalid, null, TestName = "rejects a declared length its input cannot expand to")]
-    public void Capped_decompression_reports_the_outcome(string dataHex, SnappyDecodeResult expected, string? decompressedHex)
+    [TestCase("0x051068656c6c6f", Eth2MessageId.MaxGossipSize, SnappyDecodeResult.Decoded, "0x68656c6c6f", TestName = "decodes valid block data")]
+    [TestCase("0x051068656c6c6f", 4, SnappyDecodeResult.Oversized, null, TestName = "rejects a declared length over the cap")]
+    [TestCase("0xffffffff", Eth2MessageId.MaxGossipSize, SnappyDecodeResult.Invalid, null, TestName = "rejects corrupt data")]
+    [TestCase("0x8080c0051068656c6c6f", Eth2MessageId.MaxGossipSize, SnappyDecodeResult.Invalid, null, TestName = "rejects an oversized declared length its input cannot expand to")]
+    [TestCase("0x8080800500", Eth2MessageId.MaxGossipSize, SnappyDecodeResult.Invalid, null, TestName = "rejects a declared length its input cannot expand to")]
+    public void Capped_decompression_reports_the_outcome(string dataHex, int maxSize, SnappyDecodeResult expected, string? decompressedHex)
     {
-        SnappyDecodeResult result = Eth2MessageId.TryDecompress(Bytes.FromHexString(dataHex), Eth2MessageId.MaxGossipSize, out byte[]? decompressed);
+        SnappyDecodeResult result = Eth2MessageId.TryDecompress(Bytes.FromHexString(dataHex), maxSize, out byte[]? decompressed);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(result, Is.EqualTo(expected));
         Assert.That(decompressed, Is.EqualTo(decompressedHex is null ? null : Bytes.FromHexString(decompressedHex)));

@@ -552,7 +552,7 @@ public class SocketRlpxConnectionTests
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
         test.Connection.EnableSnappy();
-        // Real data, since a declared length the payload cannot expand to is malformed rather than oversized.
+        // Snappy rejects a declared length the payload cannot expand to, so the limit is exercised with real data.
         byte[] content = Snappy.CompressToArray(new byte[SnappyParameters.MaxSnappyLength + 1]);
 
         await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
