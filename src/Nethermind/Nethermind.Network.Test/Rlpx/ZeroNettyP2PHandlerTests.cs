@@ -440,6 +440,27 @@ public class ZeroNettyP2PHandlerTests
         Assert.That(packet.ReferenceCount, Is.Zero, "the inbound packet must be released after disconnecting");
     }
 
+    [Test]
+    public void Does_not_decompress_a_message_the_session_rejects()
+    {
+        const int uncompressedLength = 1024 * 1024;
+        IByteBufferAllocator allocator = Substitute.For<IByteBufferAllocator>();
+        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
+        context.Allocator.Returns(allocator);
+        ISession session = Substitute.For<ISession>();
+        session.TryRejectMessage(0x10, uncompressedLength).Returns(true);
+        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
+        handler.EnableSnappy();
+        NettyBufferPacket packet = new(Unpooled.WrappedBuffer(Snappy.CompressToArray(new byte[uncompressedLength]))) { PacketType = 0x10 };
+
+        handler.ChannelRead(context, packet);
+
+        session.Received(1).TryRejectMessage(0x10, uncompressedLength);
+        session.DidNotReceive().ReceiveMessage(Arg.Any<ZeroPacket>());
+        allocator.DidNotReceiveWithAnyArgs().Buffer(default);
+        Assert.That(packet.ReferenceCount, Is.Zero);
+    }
+
     private static IEnumerable<TestCaseData> SnappyPayloadsExceedingMaxLength()
     {
         yield return new TestCaseData(Snappy.CompressToArray(Enumerable.Repeat<byte>(0, SnappyParameters.MaxSnappyLength + 1).ToArray()))
