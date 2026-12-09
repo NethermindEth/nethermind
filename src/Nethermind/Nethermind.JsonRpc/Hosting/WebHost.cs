@@ -208,28 +208,33 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
     /// <inheritdoc/>
     public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        TaskCompletionSource completion;
+        TaskCompletionSource? completion = null;
+        Task stopTask;
         lock (_stopLock)
         {
-            if (_stopTask is not null) return _stopTask;
-            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            _stopTask = completion.Task;
+            if (_stopTask is null)
+            {
+                completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _stopTask = completion.Task;
+            }
+
+            stopTask = _stopTask!;
         }
 
-        // Publish completion before shutdown callbacks can reenter StopAsync.
-        _ = StopCoreAsync(completion, cancellationToken);
-        return completion.Task;
+        if (completion is not null)
+        {
+            // Publish completion before shutdown callbacks can reenter StopAsync.
+            _ = StopCoreAsync(completion);
+        }
+
+        // A caller may abandon its wait without cancelling cleanup shared by other callers and disposal.
+        return cancellationToken.CanBeCanceled ? stopTask.WaitAsync(cancellationToken) : stopTask;
     }
 
-    private async Task StopCoreAsync(TaskCompletionSource completion, CancellationToken cancellationToken)
+    private async Task StopCoreAsync(TaskCompletionSource completion)
     {
         try
         {
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromMinutes(1));
-            CancellationToken stopToken = cts.Token;
-
-            // Fire IApplicationLifetime.Stopping
             _applicationLifetime?.StopApplication();
 
             Task? startupTask;
@@ -237,22 +242,22 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
             if (startupTask is not null)
                 await startupTask.ConfigureAwait(false);
 
-            await StopHostedServicesAsync(stopToken).ConfigureAwait(false);
+            // Give Kestrel and hosted workers a full drain window once startup no longer owns cleanup.
+            using CancellationTokenSource cts = new(TimeSpan.FromMinutes(1));
+            CancellationToken stopToken = cts.Token;
 
-            if (Server != null && _startedServer)
+            Task serverStopTask = StopServerAsync(stopToken);
+            Task hostedServicesStopTask = StopHostedServicesAsync(stopToken);
+            try
             {
-                try
-                {
-                    await Server.StopAsync(stopToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    _startedServer = false;
-                }
+                await Task.WhenAll(serverStopTask, hostedServicesStopTask).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Fire IApplicationLifetime.Stopped after both drains have settled, including when one faults.
+                _applicationLifetime?.NotifyStopped();
             }
 
-            // Fire IApplicationLifetime.Stopped
-            _applicationLifetime?.NotifyStopped();
             completion.TrySetResult();
         }
         catch (OperationCanceledException exception)
@@ -262,6 +267,20 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
         catch (Exception exception)
         {
             completion.TrySetException(exception);
+        }
+    }
+
+    private async Task StopServerAsync(CancellationToken cancellationToken)
+    {
+        if (Server is null || !_startedServer) return;
+
+        try
+        {
+            await Server.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _startedServer = false;
         }
     }
 

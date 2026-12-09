@@ -19,16 +19,40 @@ namespace Nethermind.Runner.Monitoring;
 
 public static class DataFeedExtensions
 {
+    /// <summary>Maps the data feed endpoint using the shared runner factory or legacy service registrations.</summary>
     public static IEndpointConventionBuilder MapDataFeeds(this IEndpointRouteBuilder endpoints, ApplicationLifetime lifetime)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentNullException.ThrowIfNull(lifetime);
         IServiceProvider services = endpoints.ServiceProvider;
 
-        DataFeed dataFeed = services.GetRequiredService<DataFeedFactory>().GetOrCreate();
+        DataFeedFactory? standaloneFactory = null;
+        try
+        {
+            DataFeedFactory factory = services.GetService<DataFeedFactory>() ?? (standaloneFactory = CreateDataFeedFactory(services));
+            IEndpointConventionBuilder mapping = endpoints.MapGet("data/events", factory.GetOrCreate().ProcessingFeedAsync);
+            if (standaloneFactory is not null)
+            {
+                lifetime.ApplicationStopping.Register(static state => ((DataFeedFactory)state!).Dispose(), standaloneFactory);
+            }
 
-        return endpoints.MapGet("data/events", dataFeed.ProcessingFeedAsync);
+            return mapping;
+        }
+        catch
+        {
+            standaloneFactory?.Dispose();
+            throw;
+        }
     }
+
+    private static DataFeedFactory CreateDataFeedFactory(IServiceProvider services) => new(
+        services.GetRequiredService<ITxPool>(),
+        services.GetRequiredService<ISpecProvider>(),
+        services.GetRequiredService<IReceiptFinder>(),
+        services.GetRequiredService<IBlockTree>(),
+        services.GetRequiredService<ISyncPeerPool>(),
+        services.GetRequiredService<IMainProcessingContext>(),
+        services.GetService<ILogManager>() ?? NullLogManager.Instance);
 }
 
 internal sealed class DataFeedFactory(

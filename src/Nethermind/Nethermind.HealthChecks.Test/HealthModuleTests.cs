@@ -17,6 +17,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
@@ -125,7 +126,11 @@ namespace Nethermind.HealthChecks.Test
             ServiceCollection publicServices = new();
             ServiceCollection engineServices = new();
             IHostedService existingHostedService = Substitute.For<IHostedService>();
+            IHostApplicationLifetime publicLifetime = Substitute.For<IHostApplicationLifetime>();
+            IHostApplicationLifetime engineLifetime = Substitute.For<IHostApplicationLifetime>();
             engineServices.AddSingleton(existingHostedService);
+            publicServices.AddSingleton(publicLifetime);
+            engineServices.AddSingleton(engineLifetime);
 
             configurer.Configure(publicServices, publicUrls);
             configurer.Configure(engineServices, engineUrls);
@@ -140,21 +145,70 @@ namespace Nethermind.HealthChecks.Test
             using IServiceScope engineScope = engineProvider.CreateScope();
             HealthChecksDb publicDb = publicScope.ServiceProvider.GetRequiredService<HealthChecksDb>();
             HealthChecksDb engineDb = engineScope.ServiceProvider.GetRequiredService<HealthChecksDb>();
+            IHostedService[] publicUiHostedServices = publicProvider.GetKeyedServices<IHostedService>(JsonRpcHosting.HostedServiceKey).ToArray();
             publicDb.Configurations.Add(new HealthCheckConfiguration { Name = "health", Uri = "http://localhost:1/health" });
             await publicDb.SaveChangesAsync();
-            static int CountUiHostedServices(ServiceCollection services) => services.Count(descriptor =>
-                descriptor.IsKeyedService &&
-                descriptor.ServiceType == typeof(IHostedService) &&
-                descriptor.ServiceKey is JsonRpcHosting.HostedServiceKey &&
-                descriptor.KeyedImplementationType?.Assembly == typeof(IHealthCheckReportCollector).Assembly);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(CountUiHostedServices(publicServices), Is.EqualTo(3));
-                Assert.That(CountUiHostedServices(engineServices), Is.Zero);
+                Assert.That(publicUiHostedServices, Has.Length.EqualTo(3));
+                Assert.That(publicUiHostedServices.Count(static service => service is HealthUiCollectorHostedService), Is.EqualTo(1));
+                Assert.That(engineProvider.GetKeyedServices<IHostedService>(JsonRpcHosting.HostedServiceKey), Is.Empty);
                 Assert.That(engineServices.Count(descriptor => descriptor.ServiceType == typeof(IHostedService)), Is.EqualTo(2));
                 Assert.That(engineServices.Any(descriptor => ReferenceEquals(descriptor.ImplementationInstance, existingHostedService)), Is.True);
                 Assert.That(await engineDb.Configurations.CountAsync(), Is.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public async Task Ui_collector_waits_for_collection_before_disposing_scope_when_stop_token_expires()
+        {
+            TaskCompletionSource collectionStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource collectionCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseCollection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource scopeDisposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenSource applicationStarted = new();
+            IHostApplicationLifetime lifetime = Substitute.For<IHostApplicationLifetime>();
+            lifetime.ApplicationStarted.Returns(applicationStarted.Token);
+            GatedReportCollector collector = new(collectionStarted, collectionCanceled, releaseCollection, scopeDisposed);
+            ServiceCollection services = new();
+            services.AddLogging();
+            services.AddSingleton(lifetime);
+            services.AddScoped<IHealthCheckReportCollector>(_ => collector);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            HealthUiCollectorHostedService hostedService = new(
+                provider,
+                TimeSpan.FromSeconds(1),
+                lifetime,
+                provider.GetRequiredService<ILogger<HealthUiCollectorHostedService>>());
+            Task stopTask = null;
+
+            try
+            {
+                await hostedService.StartAsync(CancellationToken.None);
+                applicationStarted.Cancel();
+                await collectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                using CancellationTokenSource expiredStopToken = new();
+                expiredStopToken.Cancel();
+                stopTask = hostedService.StopAsync(expiredStopToken.Token);
+                await collectionCanceled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(stopTask.IsCompleted, Is.False);
+                    Assert.That(scopeDisposed.Task.IsCompleted, Is.False);
+                }
+
+                releaseCollection.TrySetResult();
+                await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+                await scopeDisposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                releaseCollection.TrySetResult();
+                if (stopTask is not null) await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+                hostedService.Dispose();
             }
         }
 
@@ -293,6 +347,22 @@ namespace Nethermind.HealthChecks.Test
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
                 throw new InvalidOperationException("Unexpected HTTP health poll");
+        }
+
+        private sealed class GatedReportCollector(
+            TaskCompletionSource collectionStarted,
+            TaskCompletionSource collectionCanceled,
+            TaskCompletionSource releaseCollection,
+            TaskCompletionSource scopeDisposed) : IHealthCheckReportCollector, IDisposable
+        {
+            public async Task Collect(CancellationToken cancellationToken)
+            {
+                using CancellationTokenRegistration registration = cancellationToken.Register(() => collectionCanceled.TrySetResult());
+                collectionStarted.TrySetResult();
+                await releaseCollection.Task;
+            }
+
+            public void Dispose() => scopeDisposed.TrySetResult();
         }
 
         [Test]

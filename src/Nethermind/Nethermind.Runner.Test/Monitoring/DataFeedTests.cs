@@ -5,13 +5,18 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Autofac;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting.Internal;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
@@ -73,6 +78,73 @@ public class DataFeedTests
         await harness.CancelLifetimeAndWaitAsync(cancellationToken);
 
         Assert.That(harness.SubscriberCounts, Is.All.EqualTo(0));
+    }
+
+    [Test]
+    [CancelAfter(30_000)]
+    public async Task MapDataFeeds_uses_legacy_dependencies_and_stops_standalone_feed(CancellationToken cancellationToken)
+    {
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        mainProcessingContext.BlockProcessingQueue.Returns(processingQueue);
+        ApplicationLifetime lifetime = new(Substitute.For<Microsoft.Extensions.Logging.ILogger<ApplicationLifetime>>());
+        LineInterceptingTextWriter? installedConsoleWriter = InstallConsoleWriterIfMissing();
+
+        try
+        {
+            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+            builder.Services.AddRouting();
+            builder.Services.AddSingleton(Substitute.For<ITxPool>());
+            builder.Services.AddSingleton(Substitute.For<ISpecProvider>());
+            builder.Services.AddSingleton(Substitute.For<IReceiptFinder>());
+            builder.Services.AddSingleton(Substitute.For<IBlockTree>());
+            builder.Services.AddSingleton(Substitute.For<ISyncPeerPool>());
+            builder.Services.AddSingleton(mainProcessingContext);
+            await using WebApplication application = builder.Build();
+
+            Task? feed = null;
+            using CancellationTokenSource requestCancellation = new();
+            using RecordingResponseBody responseBody = new();
+            try
+            {
+                application.MapDataFeeds(lifetime);
+                Assert.That(application.Services.GetService<DataFeedFactory>(), Is.Null);
+
+                RouteEndpoint endpoint = ((IEndpointRouteBuilder)application).DataSources
+                    .SelectMany(static source => source.Endpoints)
+                    .OfType<RouteEndpoint>()
+                    .Single(item => item.RoutePattern.RawText == "data/events");
+                DefaultHttpContext request = new()
+                {
+                    RequestServices = application.Services,
+                    RequestAborted = requestCancellation.Token,
+                };
+                request.Request.QueryString = new QueryString("?events=processed");
+                request.Response.Body = responseBody;
+                feed = endpoint.RequestDelegate!(request);
+
+                Assert.That(feed.IsCompleted, Is.False);
+                processingQueue.Received(1).NewProcessingStatistics += Arg.Any<EventHandler<BlockStatistics>>();
+
+                lifetime.StopApplication();
+                await feed.WaitAsync(cancellationToken);
+                processingQueue.Received(1).NewProcessingStatistics -= Arg.Any<EventHandler<BlockStatistics>>();
+            }
+            finally
+            {
+                requestCancellation.Cancel();
+                lifetime.StopApplication();
+                if (feed is not null) await feed.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+        }
+        finally
+        {
+            if (installedConsoleWriter is not null)
+            {
+                ConsoleWriterField.SetValue(null, null);
+                installedConsoleWriter.Dispose();
+            }
+        }
     }
 
     [TestCase(null, "processed,log,forkChoice,txLinks,system,peers")]

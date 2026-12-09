@@ -30,6 +30,7 @@ public class HealthCheckJsonRpcConfigurer(
     ILogManager logManager
 ) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
+    private const string VendorCollectorHostedServiceFullName = "HealthChecks.UI.Core.HostedService.HealthCheckCollectorHostedService";
     private const string UiDatabaseName = "HealthChecksUI";
 
     private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
@@ -110,7 +111,20 @@ public class HealthCheckJsonRpcConfigurer(
 
                     if (ownsUiHost)
                     {
-                        service[i] = ServiceDescriptor.DescribeKeyed(typeof(IHostedService), JsonRpcHosting.HostedServiceKey, descriptor.ImplementationType!, descriptor.Lifetime);
+                        Type implementationType = descriptor.ImplementationType!;
+                        if (implementationType.FullName == VendorCollectorHostedServiceFullName)
+                        {
+                            // The pinned vendor type is internal, and its stop method cannot await the async ApplicationStarted callback.
+                            service[i] = ServiceDescriptor.DescribeKeyed(
+                                typeof(IHostedService),
+                                JsonRpcHosting.HostedServiceKey,
+                                (provider, _) => ActivatorUtilities.CreateInstance<HealthUiCollectorHostedService>(
+                                    provider, TimeSpan.FromSeconds(healthChecksConfig.PollingInterval)),
+                                descriptor.Lifetime);
+                            continue;
+                        }
+
+                        service[i] = ServiceDescriptor.DescribeKeyed(typeof(IHostedService), JsonRpcHosting.HostedServiceKey, implementationType, descriptor.Lifetime);
                     }
                     else
                     {
