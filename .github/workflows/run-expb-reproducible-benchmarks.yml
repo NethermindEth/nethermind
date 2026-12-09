@@ -657,6 +657,14 @@ jobs:
             should_wait_for_publish_docker="false"
           fi
 
+          image_label="nethermindeth/nethermind:${clean_branch}"
+          pk64_image="$(printf '%s\n' "${expb_env}" | tr ',' '\n' | sed -n 's/^[[:space:]]*EXPB_PK64_IMAGE=//p' | sed 's/[[:space:]]*$//')"
+          if [[ -n "${pk64_image}" ]]; then
+            [[ "${EVENT_NAME}" == "workflow_dispatch" && "${mode}" == "single" && "${client}" == "nethermind" && "${rebuild_docker}" == "false" ]] || { echo "PK64 explicit image requires single Nethermind dispatch with rebuild_docker=false"; exit 1; }
+            [[ "${pk64_image}" =~ ^nethermindeth/nethermind(:[a-zA-Z0-9_.-]+|@sha256:[a-f0-9]{64})$ ]] || { echo "Invalid PK64 image reference"; exit 1; }
+            image_label="${pk64_image}"
+          fi
+
           if [[ "${state_layout}" == "flat" && "${payload_set}" == "superblocks" ]]; then
             config_file="github-action-compressed-mainnet-flat.yaml"
           elif [[ "${state_layout}" == "flat" && "${payload_set}" == "realblocks" ]]; then
@@ -681,7 +689,7 @@ jobs:
             echo "should_wait_for_publish_docker=${should_wait_for_publish_docker}"
             echo "rebuild_docker=${rebuild_docker}"
             echo "config_file=${config_file}"
-            echo "image_label=nethermindeth/nethermind:${clean_branch}"
+            echo "image_label=${image_label}"
             echo "expb_repo=${expb_repo}"
             echo "expb_branch=${expb_branch}"
             echo "expb_data_dir=${expb_data_dir}"
@@ -1282,14 +1290,24 @@ jobs:
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"
 
+      - name: Check out pinned PK64 model tools
+        if: contains(needs.resolve.outputs.expb_env, 'EXPB_PK64_FINALITY_STEP=')
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: pk64-ci-tools
+          sparse-checkout: scripts/benchmark
+          persist-credentials: false
+
       - name: Prepare optional PK64 benchmark finality model
+        if: contains(needs.resolve.outputs.expb_env, 'EXPB_PK64_FINALITY_STEP=')
         id: pk64-finality
         shell: bash
         env:
           EXPB_ENV_PASSTHROUGH: ${{ needs.resolve.outputs.expb_env }}
           PK64_RENDERED_CONFIG: ${{ steps.render-config.outputs.rendered_config_file }}
         run: |
-          python3 scripts/benchmark/pk64-finality-config.py \
+          python3 pk64-ci-tools/scripts/benchmark/pk64-finality-config.py \
             --config "${PK64_RENDERED_CONFIG}" \
             --yq "${RUNNER_TEMP}/yq" \
             --out "${RUNNER_TEMP}/pk64-finality-model"
