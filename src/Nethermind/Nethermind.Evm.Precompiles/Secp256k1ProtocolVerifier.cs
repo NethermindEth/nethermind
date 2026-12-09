@@ -28,6 +28,11 @@ public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVer
 
     public string Name => "SECP256K1_VERIFIER";
 
+    /// <inheritdoc/>
+    /// <remarks>No spec lists it, so no precompile cache reaches it. Not metered either: pool admission and recovered
+    /// signers settle its claims around the meter, so a count would miss them.</remarks>
+    public bool SupportsCaching => false;
+
     public ulong BaseGasCost(IReleaseSpec releaseSpec) => Eip8141Constants.Secp256k1VerifierGasCost;
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
