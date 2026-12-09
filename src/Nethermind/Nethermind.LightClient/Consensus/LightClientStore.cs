@@ -427,7 +427,7 @@ internal sealed class LightClientStore
     {
         Require(header?.Beacon is { ParentRoot: not null, StateRoot: not null, BodyRoot: not null }, "Missing beacon header fields.");
         ValidateSupportedSlot(header!.Beacon!.Slot);
-        bool gloasSlot = _spec.GetEpoch(header.Beacon.Slot) >= _spec.GloasForkEpoch;
+        bool gloasSlot = _spec.IsGloasSlot(header.Beacon.Slot);
         Require(header.IsGloas || !gloasSlot, "Light-client header format does not match its fork.");
         if (header.IsGloas)
         {

@@ -1047,8 +1047,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// Stops a capture run on the block's token, as <see cref="CancellationTxTracer"/> does, and also once block
     /// processing has finished the run's transaction: its reads then help nobody.
     /// </summary>
-    private sealed class InFlightCancellationTracer(ITxTracer innerTracer, BlockCachePreWarmer preWarmer, int txIndex, CancellationToken token)
-        : CancellationTxTracer(innerTracer, token), ITxTracer
+    internal sealed class InFlightCancellationTracer(ITxTracer innerTracer, BlockCachePreWarmer preWarmer, int txIndex, CancellationToken token)
+        : CancellationTxTracer(innerTracer, token), ITxTracer, IStackIndependentCancellationPoll
     {
         bool ITxTracer.IsCancelled => base.IsCancelled || preWarmer.MainThreadTxIndex > txIndex;
     }
@@ -2134,9 +2134,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             running = true;
             TransactionResult result = scope.TransactionProcessor.Process(tx, recorder.Outcome,
                 ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup);
-            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint)
+            if (result && recorder.Finish(tx, in result, refreshed: true) is { } footprint && footprints.Store(position, footprint, seededAt))
             {
-                footprints.Store(position, footprint, seededAt);
                 Blockchain.Metrics.PrewarmRefreshesStored++;
             }
             else
