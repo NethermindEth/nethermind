@@ -16,9 +16,11 @@ namespace Nethermind.Core.Specs
     /// <c>ReleaseSpec</c> (new flags off until set) or <see cref="ReleaseSpecDecorator"/> (new flags
     /// forwarded) to absorb added flags; implementing this interface directly opts into a compile
     /// error per added flag, which is the only signal that the choice was made deliberately. The
-    /// exceptions are prototype EIPs no network schedules (<see cref="IReleaseSpec.IsEip4758Enabled"/>,
-    /// <see cref="IReleaseSpec.IsEip8483Enabled"/>), which default to off so that specs outside this repository need
-    /// no change for them; <see cref="ReleaseSpecDecorator"/> still forwards them.</remarks>
+    /// exceptions, <see cref="IReleaseSpec.IsEip4758Enabled"/> and <see cref="IReleaseSpec.IsEip8483Enabled"/>,
+    /// default to off so that specs outside this repository need no change for them; <see cref="ReleaseSpecDecorator"/>
+    /// still forwards them. <c>Bogota</c> enables EIP-8483 and <c>bogotaTime</c> schedules it on hegota-devnet-0, so a
+    /// spec outside this repository that implements this interface directly reports EIP-8483 off there unless it
+    /// overrides the flag.</remarks>
     public interface IReleaseSpec : IEip1559Spec, IReceiptSpec
     {
         public string Name { get; }
