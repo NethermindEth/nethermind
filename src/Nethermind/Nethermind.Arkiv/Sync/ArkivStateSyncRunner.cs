@@ -49,7 +49,11 @@ namespace Nethermind.Arkiv.Sync;
 /// mode, if its block is still on that chain and the open store is that install's (<see cref="ArkivChain.InstalledPeerStore"/>),
 /// as all of that reads once the open store has been checked (which can reopen it); a record gone or changed during that
 /// check is decided again, whichever use of the store reopened it; otherwise a copy of a block on that chain replaces
-/// it. A copy of a block below the store's recorded head is not taken while that head is on that chain
+/// it. A store that stays closed through that check can be reopened later, by a later decision, by the round's own
+/// check of the store, by the install as it starts, or by another use of the store: an install the node waited for or
+/// was to replace that no longer reads then, or no longer as the round decided, is decided again, and the node's own
+/// state is looked for, before a manifest is asked for or a copy installed. A copy of a block below the store's
+/// recorded head is not taken while that head is on that chain
 /// (the store holds later state, executed by the node or installed and finished), unless the head is the block of a
 /// published install and the open store is another store, whose own head is of another block: the head then names that
 /// install, not the store open at the location, which a copy replaces. A store that cannot be told (closed, or at the
@@ -87,6 +91,10 @@ namespace Nethermind.Arkiv.Sync;
 /// again after state sync while it is served but not yet written (<see cref="RecordStateOnceStored"/>). Without it only
 /// a trie already in <paramref name="nodeStorage"/> counts.
 /// </param>
+/// <param name="timeProvider">
+/// The clock the later attempts to record that block wait on (<see cref="RecordStateOnceStored"/>); the system clock
+/// when none is given.
+/// </param>
 public sealed class ArkivStateSyncRunner(
     ArkivChain chain,
     IArkivConfig config,
@@ -100,7 +108,8 @@ public sealed class ArkivStateSyncRunner(
     IFileSystem fileSystem,
     ILogManager logManager,
     IStateBoundary? stateBoundary = null,
-    IWorldStateManager? worldStateManager = null) : IStateSyncRunner
+    IWorldStateManager? worldStateManager = null,
+    TimeProvider? timeProvider = null) : IStateSyncRunner
 {
     private const int ChunkSize = ArkivSyncProtocol.MaxChunk;
     // With MaxChunk, at most 2 MiB queued at the serving peer: under its 3 MB outbound buffer.
@@ -123,6 +132,7 @@ public sealed class ArkivStateSyncRunner(
     private readonly FailedCopies _failedCopies = new(FailedCopyRetryDelay, FailedCopiesKept);
 
     private readonly long _maxStateSyncBytes = StateSyncLimit(config);
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     // The block of a published install that waits for its header (ResumeInstall), for the progress log.
     private ulong? _installAwaitingHeader;
@@ -183,7 +193,7 @@ public sealed class ArkivStateSyncRunner(
         }
         if (resume == InstallResume.Finished) return;
         // A store installed at a block that left the chain is not the state the node reports: a copy replaces it.
-        if (resume == InstallResume.None && HasStateOfItsOwn()) return;
+        if (resume == InstallResume.None && HasStateOfItsOwn(token)) return;
 
         while (true)
         {
@@ -191,7 +201,7 @@ public sealed class ArkivStateSyncRunner(
             // come back to the chain this node follows, and the install is then finished as at a start.
             if (!InStateSyncMode)
             {
-                if (ResumeInstall() == InstallResume.Finished) return;
+                if (InstallEndsSync(token, out _)) return;
                 await WaitForStateSyncMode(token);
                 continue;
             }
@@ -246,10 +256,11 @@ public sealed class ArkivStateSyncRunner(
     /// when the node processed a block meanwhile; or the store installed before the node stopped, open as that store
     /// when the round decided, is of a block on the chain this node follows again, and is finished instead if it still
     /// reads as that install (<see cref="ResumeInstall"/>); or a store the round could not tell has been checked since to
-    /// be that install's (reopened by the install itself as it starts, or by another use of the store), and the install
-    /// is then decided again. Asked before the download, as each chunk arrives, around the local trie and, under
-    /// the chain's execution lock, as the install publishes (<see cref="ArkivChain.InstallStore"/>): a refusal there
-    /// rolls the swapped stores back. The round then decides again whether state sync is needed
+    /// be that install's, or reopened so that the install no longer reads as the round decided (rewound, or hidden by an
+    /// acceptance of its block with another root), by the install itself as it starts or by another use of the store,
+    /// and the install is then decided again. Asked before the download, as each chunk arrives, around the local trie
+    /// and, under the chain's execution lock, as the install publishes (<see cref="ArkivChain.InstallStore"/>): a
+    /// refusal there rolls the swapped stores back. The round then decides again whether state sync is needed
     /// (<see cref="SyncNoLongerNeeded"/>).
     /// </summary>
     private void ThrowIfCopyNotWanted(ulong copyNumber)
@@ -272,12 +283,20 @@ public sealed class ArkivStateSyncRunner(
         {
             throw new CopyNotWantedException($"block {installed.Number} ({installed.Hash}), whose store was installed before the node stopped, is on the chain this node follows again");
         }
-        // A store the round could not tell has since been checked to be the install's: reopened, by the install as it
-        // starts or by another use of the store. The round's decision is not acted on. Before the swap only: during it
-        // the open store is the copy.
-        if (basis is { Install: { } unknown, Incumbent: OpenStore.Unknown } && IsOpenStore(unknown))
+        // A store the round could not tell has since been checked to be the install's, or reopened so that the install no
+        // longer reads as decided: by the install as it starts or by another use of the store. The round's decision is
+        // not acted on. Before the swap only: during it the open store is the copy, and the record reads as decided
+        // until the publication's batch.
+        if (basis is { Install: { } unknown, Incumbent: OpenStore.Unknown })
         {
-            throw new CopyNotWantedException($"the open store has been checked, since the copy was asked for, to be the one installed at block {unknown.Number} ({unknown.Hash}) before the node stopped");
+            if (IsOpenStore(unknown))
+            {
+                throw new CopyNotWantedException($"the open store has been checked, since the copy was asked for, to be the one installed at block {unknown.Number} ({unknown.Hash}) before the node stopped");
+            }
+            if (chain.PublishedInstall != unknown)
+            {
+                throw new CopyNotWantedException($"the store installed at block {unknown.Number} ({unknown.Hash}) before the node stopped no longer reads as when the copy was asked for");
+            }
         }
     }
 
@@ -311,18 +330,39 @@ public sealed class ArkivStateSyncRunner(
     /// that waits for its header, or that a copy is to replace, keeps the node syncing.
     /// </summary>
     /// <returns>True when state sync has ended.</returns>
-    private bool SyncNoLongerNeeded()
+    private bool SyncNoLongerNeeded(CancellationToken token)
     {
         switch (ResumeInstall())
         {
             case InstallResume.Finished:
                 return true;
             case InstallResume.None:
-                return HasStateOfItsOwn();
+                return HasStateOfItsOwn(token);
             default:
                 return false;
         }
     }
+
+    /// <summary>
+    /// A decision of <see cref="ResumeInstall"/> after the first one <see cref="Sync"/> takes, in
+    /// <paramref name="resume"/>.
+    /// </summary>
+    /// <returns>
+    /// True when state sync has ended: the install was finished, or an install the node waited for or was to replace
+    /// no longer reads (<see cref="InstallResume.None"/>: a later reopen of its store rewound it, or let an acceptance
+    /// of its block with another root hide it) and the node has state of its own (<see cref="HasStateOfItsOwn"/>), as
+    /// at the first decision. A node with no install on record before keeps syncing.
+    /// </returns>
+    private bool InstallEndsSync(CancellationToken token, out InstallResume resume)
+    {
+        bool pending = _installPending;
+        resume = ResumeInstall();
+        return resume == InstallResume.Finished || resume == InstallResume.None && pending && HasStateOfItsOwn(token);
+    }
+
+    // Whether the last decision of ResumeInstall kept the node syncing for a published install: it waits for its
+    // header, or a copy is to replace it (InstallEndsSync).
+    private bool _installPending;
 
     /// <summary>
     /// Whether the node reports state of its own (<see cref="ISyncProgressResolver.FindBestFullState"/>), which ends
@@ -343,11 +383,11 @@ public sealed class ArkivStateSyncRunner(
     /// different trie root for it), and is not finished, but the node serves the block's state and would otherwise
     /// report none available. An oldest block already on record is kept, and nothing is flushed for it.
     /// </remarks>
-    private bool HasStateOfItsOwn()
+    private bool HasStateOfItsOwn(CancellationToken token)
     {
         ulong found = syncProgressResolver.FindBestFullState();
         if (found == 0) return false;
-        _stateToRecord = RecordInstalledState(found) ? found : null;
+        _stateToRecord = RecordInstalledState(found, token) ? found : null;
         if (_logger.IsInfo) _logger.Info("Arkiv state sync unnecessary - already have state.");
         return true;
     }
@@ -361,22 +401,32 @@ public sealed class ArkivStateSyncRunner(
     /// </summary>
     /// <returns>
     /// Whether the block is still to be recorded once its trie is in the node storage: the node serves it, but the
-    /// trie store's cache was persisted without it (<see cref="HoldsTrie"/>).
+    /// trie store's cache was persisted without it (<see cref="HoldsTrie"/>), and the installed store, the followed
+    /// block and the empty oldest block still hold after that.
     /// </returns>
-    private bool RecordInstalledState(ulong found)
+    private bool RecordInstalledState(ulong found, CancellationToken token)
     {
-        bool servedOnly = false;
-        // The record is read first, before the trie, identity, canonicality and header checks, and again just before
+        // The record is read first, before the identity, header, canonicality and trie checks, and again just before
         // the block is recorded, which narrows the window but does not close it: a writer that records an oldest block
         // after the second read is overwritten by this block if its own is lower (the boundary refuses only to move an
         // oldest block back). Full pruning, which records the block whose state it persisted, is refused on an Arkiv node.
-        if (stateBoundary is { OldestStateBlock: null }
-            && chain.InstalledPeerStore is { } installed && installed.Number == found && chain.KeepsInstallRecord(installed.Hash)
-            && blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None) is { } header && header.Number == installed.Number
-            && HoldsTrie(header, installed.TrieRoot, out servedOnly)
-            && chain.InstalledPeerStore == installed
-            && chain.IsCanonical(installed.Number, installed.Hash)
-            && stateBoundary.OldestStateBlock is null)
+        // The block is checked to be followed before the trie is looked up and the cache persisted, and the store, the
+        // block and the record again after that: a block that left the chain is not persisted for, nor looked for again.
+        if (stateBoundary is not { OldestStateBlock: null }
+            || chain.InstalledPeerStore is not { } installed || installed.Number != found || !chain.KeepsInstallRecord(installed.Hash)
+            || blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None) is not { } header || header.Number != installed.Number
+            || !chain.IsCanonical(installed.Number, installed.Hash))
+        {
+            return false;
+        }
+        bool held = HoldsTrie(header, installed.TrieRoot, token, out bool servedOnly);
+        if (chain.InstalledPeerStore != installed
+            || !chain.IsCanonical(installed.Number, installed.Hash)
+            || stateBoundary.OldestStateBlock is not null)
+        {
+            return false;
+        }
+        if (held)
         {
             treeSyncStore.FinalizeSync(header);
             if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: state from block {header.ToString(BlockHeader.Format.Short)}, whose store was installed from a peer, recorded as available (local trie root {installed.TrieRoot})");
@@ -389,16 +439,20 @@ public sealed class ArkivStateSyncRunner(
 
     /// <summary>
     /// Records the block <see cref="HasStateOfItsOwn"/> found served but whose trie the persisted cache did not hold
-    /// (<see cref="_stateToRecord"/>), once a later persistence of the cache writes it: a trie committed into the trie
-    /// store's commit buffer during memory pruning reaches the cache, and so a persistence, only once the buffer is
-    /// emptied, at the end of the block processing scope that used it or as the next one starts.
+    /// (<see cref="_stateToRecord"/>), once a later persistence of the cache writes it: the persistence does not empty an
+    /// active commit buffer of the trie store, whose tries reach the cache, and so a persistence, only as a block
+    /// processing scope ends, as memory pruning finishes, or as a later scope starts.
     /// </summary>
     /// <remarks>
-    /// Each attempt, after a pause that doubles up to <see cref="MaxStateRecordDelay"/>, makes every check of the first
-    /// again (<see cref="RecordInstalledState"/>): no oldest block on record, the installed store still the open one at
-    /// the block, its record kept, its header, the trie served, persisted and in the node storage, the block followed.
-    /// It ends once the block is recorded, once any of those no longer holds, after <see cref="StateRecordAttempts"/>
-    /// attempts, or at shutdown. State sync has ended meanwhile: nothing else waits for this.
+    /// Up to <see cref="StateRecordAttempts"/> attempts follow, each after a pause that doubles up to
+    /// <see cref="MaxStateRecordDelay"/> (2, 4, 8, 16, 30 and 30 s), on the runner's clock. Each makes the checks of the
+    /// first in order (<see cref="RecordInstalledState"/>): no oldest block on record, the installed store still the open
+    /// one at the block, its record kept, its header, the block followed; then the trie served, persisted and in the
+    /// node storage; then the store, the block and the empty oldest block again. It ends once the block is recorded,
+    /// once any check fails, after the last attempt (the node then serves the block's state without recording it, until
+    /// a later start finds it again), or at shutdown. State sync has ended meanwhile: nothing else waits for this.
+    /// Shutdown cancels the pauses and is checked before each persistence, which it stops at its next step; it can wait
+    /// for a persistence already under way, or for the trie store's pruning lock (<see cref="HoldsTrie"/>).
     /// </remarks>
     private async Task RecordStateOnceStored(CancellationToken token)
     {
@@ -412,8 +466,8 @@ public sealed class ArkivStateSyncRunner(
             }
             try
             {
-                await Task.Delay(delay, token);
-                _stateToRecord = RecordInstalledState(found) ? found : null;
+                await Task.Delay(delay, _time, token);
+                _stateToRecord = RecordInstalledState(found, token) ? found : null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -442,9 +496,11 @@ public sealed class ArkivStateSyncRunner(
     /// The flush writes the trie store's sealed commit sets and its cached nodes and holds the store's pruning lock while
     /// it does: a block processing scope that starts meanwhile waits for it, unless memory pruning already had the trie
     /// store commit into its separate commit buffer, which keeps serving outside the flush. A trie committed into that
-    /// buffer is not written by the flush, and its root is then still missing from the node storage.
+    /// buffer is not written by the flush, and its root is then still missing from the node storage. Shutdown
+    /// (<paramref name="token"/>) is checked before the flush, which is given it and stops at its next step: the flush
+    /// can still wait for the pruning lock, and finish the step under way, before it returns.
     /// </remarks>
-    private bool HoldsTrie(BlockHeader header, Hash256 trieRoot, out bool servedOnly)
+    private bool HoldsTrie(BlockHeader header, Hash256 trieRoot, CancellationToken token, out bool servedOnly)
     {
         servedOnly = false;
         if (trieRoot == Keccak.EmptyTreeHash) return true;
@@ -457,8 +513,9 @@ public sealed class ArkivStateSyncRunner(
         }
         if (nodeStorage.KeyExists(null, TreePath.Empty, trieRoot.ValueHash256)) return true;
         if (worldStateManager is null) return false;
+        token.ThrowIfCancellationRequested();
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: persisting the trie store's cache, so that the local trie of block {header.ToString(BlockHeader.Format.Short)} (root {trieRoot}), which the node serves, is in its database before that block is recorded as the oldest with state");
-        worldStateManager.FlushCache(CancellationToken.None);
+        worldStateManager.FlushCache(token);
         servedOnly = !nodeStorage.KeyExists(null, TreePath.Empty, trieRoot.ValueHash256);
         return !servedOnly;
     }
@@ -548,7 +605,10 @@ public sealed class ArkivStateSyncRunner(
     /// follows; a record gone or changed during the check is decided again; otherwise a copy of a block on that chain
     /// replaces the store. <see cref="Run"/> waits for the header before anything else and asks again while it waits
     /// for state sync mode, and every round of <see cref="TrySync"/> asks again, as does a round whose copy is no longer
-    /// wanted.
+    /// wanted. A store that stayed closed through the first decision can be reopened by a later one: an install the
+    /// node waited for or was to replace that no longer reads then has the node's own state looked for, as at the first
+    /// decision (<see cref="InstallEndsSync"/>); so does one the round's own check of the store, or a later reopen
+    /// before the copy is installed, leaves reading otherwise than the round decided (<see cref="ThrowIfCopyNotWanted"/>).
     /// </para>
     /// <para>
     /// A replacement of an install that was the open store when the round decided is abandoned once the install's block
@@ -577,6 +637,7 @@ public sealed class ArkivStateSyncRunner(
         {
             if (_logger.IsDebug) _logger.Debug("Arkiv state sync: the install changed as its store was checked: deciding again");
         }
+        _installPending = decided.Value is InstallResume.Waiting or InstallResume.Replace;
         return decided.Value;
     }
 
@@ -589,10 +650,11 @@ public sealed class ArkivStateSyncRunner(
     /// The open store is checked first (<see cref="Identify"/>): a store closed since a failed swap is reopened there, as
     /// by any use of the store, and the reopen can rewind it, hide the install (an acceptance of its block with another
     /// root) or let the chain move. The record is then read again, and the header and the followed chain only after
-    /// that, so the decision is the same whichever use of the store reopened it: a record gone or changed is decided
-    /// again (as none, when it no longer reads), and only a record that still reads as the install is finished (the
-    /// install's own store, its block followed and its header at that height) or replaced (its block no longer followed,
-    /// or another store or one not told open).
+    /// that, so a decision taken on a reopen that succeeds is the same whichever use of the store reopened it: a record
+    /// gone or changed is decided again (as none, when it no longer reads), and only a record that still reads as the
+    /// install is finished (the install's own store, its block followed and its header at that height) or replaced (its
+    /// block no longer followed, or another store or one not told open). A reopen that fails leaves the store closed and
+    /// not told, and the install to be replaced; a later reopen is followed up by the caller.
     /// </remarks>
     private InstallResume? SettleInstall()
     {
@@ -656,15 +718,19 @@ public sealed class ArkivStateSyncRunner(
 
     private async Task<bool> TrySync(CancellationToken token)
     {
-        switch (ResumeInstall())
-        {
-            case InstallResume.Finished: return true;
-            case InstallResume.Waiting: return false;
-        }
+        if (InstallEndsSync(token, out InstallResume resume)) return true;
+        if (resume == InstallResume.Waiting) return false;
         // A copy this round asks for replaces what is decided here; once that moves, the copy is not taken (ThrowIfCopyNotWanted).
         (ulong Number, Hash256 Hash, Hash256 TrieRoot)? incumbent = chain.PublishedInstall;
         CopyBasis decided = new(chain.Head, incumbent, incumbent is { } current ? Identify(current) : OpenStore.Unknown);
         _replacing = decided;
+        // That check can reopen a store still closed, as the decision's can: an install it rewound or hid is decided
+        // again, and the node's own state looked for, before a peer is asked for anything.
+        if (chain.PublishedInstall != incumbent)
+        {
+            if (_logger.IsDebug) _logger.Debug("Arkiv state sync: the install changed as its store was checked for the round: deciding again");
+            return SyncNoLongerNeeded(token);
+        }
 
         // Nethermind's forward sync starts after its sync pivot, so the state has to be at a block past it.
         ulong minNumber = blockTree.SyncPivot.BlockNumber + 1;
@@ -687,7 +753,7 @@ public sealed class ArkivStateSyncRunner(
             if (chain.Head != decided.Head)
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: the store moved on from block {decided.Head.Number} ({decided.Head.Hash}) while a manifest was awaited");
-                return SyncNoLongerNeeded();
+                return SyncNoLongerNeeded(token);
             }
             if (manifest is null || manifest.Number < minNumber) continue;
             if (_failedCopies.IsWaiting(key, manifest, DateTime.UtcNow))
@@ -714,7 +780,7 @@ public sealed class ArkivStateSyncRunner(
             if (HeadPast(manifest.Number, chain.Head) is { } past)
             {
                 if (_logger.IsDebug) _logger.Debug($"Arkiv state sync: a peer serves block {manifest.Number} ({manifest.Hash}), behind block {past.Number} ({past.Hash}) the store is at on the chain this node follows");
-                if (SyncNoLongerNeeded()) return true;
+                if (SyncNoLongerNeeded(token)) return true;
                 continue;
             }
 
@@ -764,7 +830,7 @@ public sealed class ArkivStateSyncRunner(
             catch (CopyNotWantedException e)
             {
                 if (_logger.IsInfo) _logger.Info($"Arkiv state sync: the store copy at block {manifest.Number} ({manifest.Hash}) is not fetched or installed: {e.Message}");
-                return SyncNoLongerNeeded();
+                return SyncNoLongerNeeded(token);
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
             {
