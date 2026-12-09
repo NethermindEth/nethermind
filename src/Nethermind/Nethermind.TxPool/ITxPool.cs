@@ -75,23 +75,32 @@ namespace Nethermind.TxPool
 
         AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler);
 
-        /// <summary>Reports that <paramref name="requestHandler"/> answered a pooled transaction request without this
-        /// transaction, so it can be requested from another peer that announced it.</summary>
-        void NotifyUndelivered(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> requestHandler) { }
+        /// <summary>Registers an announced transaction and returns the request-attempt identity used for correlation.</summary>
+        /// <remarks>The default keeps existing pool implementations compatible while leaving the attempt untracked.</remarks>
+        AnnounceResult NotifyAboutTx(
+            in ValueHash256 txhash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+        {
+            requestGeneration = 0;
+            return NotifyAboutTx(in txhash, retryHandler);
+        }
 
-        /// <summary>Reports several transactions omitted by one pooled transaction response.</summary>
+        /// <summary>Reports an omitted transaction for the specific request attempt that carried it.</summary>
+        /// <remarks>The default is a no-op because a pool that does not issue attempt identities cannot correlate it safely.</remarks>
+        void NotifyUndelivered(
+            in ValueHash256 txhash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration) { }
+
+        /// <summary>Reports omitted transactions together with the request-attempt identity for each transaction.</summary>
         /// <param name="txhashes">A borrowed view used only during this synchronous call; implementations must not retain it.</param>
-        /// <remarks>The default implementation preserves compatibility for pools that only support the
-        /// single-transaction notification.</remarks>
+        /// <param name="requestGenerations">The attempt token corresponding to each hash.</param>
+        /// <remarks>The default is a no-op because a pool that does not issue attempt identities cannot correlate it safely.</remarks>
         void NotifyUndelivered(
             ReadOnlyMemory<ValueHash256> txhashes,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
-        {
-            foreach (ref readonly ValueHash256 txhash in txhashes.Span)
-            {
-                NotifyUndelivered(in txhash, requestHandler);
-            }
-        }
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler) { }
 
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
@@ -294,22 +303,4 @@ namespace Nethermind.TxPool
         void ResetTxPoolState();
     }
 
-    /// <summary>Exposes request-attempt identity to the network requestor without changing ordinary pool contracts.</summary>
-    internal interface IRequestGenerationTxPool
-    {
-        AnnounceResult NotifyAboutTx(
-            in ValueHash256 hash,
-            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
-            out long requestGeneration);
-
-        void NotifyUndelivered(
-            in ValueHash256 hash,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
-            long requestGeneration);
-
-        void NotifyUndelivered(
-            ReadOnlyMemory<ValueHash256> hashes,
-            ReadOnlyMemory<long> requestGenerations,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler);
-    }
 }

@@ -437,7 +437,6 @@ public class Eth72ProtocolHandler(
         int toRequestCount = 0;
         ArrayPoolList<ValueHash256>? hashesToRequest = null;
         ArrayPoolList<long>? generationsToRequest = null;
-        bool captureRequestGenerations = _txPool is IRequestGenerationTxPool;
 
         // Resolved on the first type-6 byte, so a batch without one does no head lookup.
         bool? frameTxsEnabled = null;
@@ -477,14 +476,14 @@ public class Eth72ProtocolHandler(
 
             long requestGeneration = 0;
             bool shouldRequestTx = !_txPool.IsKnown(hash)
-                && NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired;
+                && _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired;
 
             if (shouldRequestTx
                 && (_blobSupportEnabled || !supportsBlobs))
             {
                 SetTxShape(in hash, (txSize, txType));
                 hashesToRequest ??= [with(Math.Min(hashes.Length - i, 256))];
-                if (captureRequestGenerations) generationsToRequest ??= [with(Math.Min(hashes.Length - i, 256))];
+                generationsToRequest ??= [with(Math.Min(hashes.Length - i, 256))];
 
                 if ((txSize > packetSizeLeft && toRequestCount > 0) || toRequestCount >= 256)
                 {
@@ -505,7 +504,7 @@ public class Eth72ProtocolHandler(
                         }
                     }
                     hashesToRequest = [with(Math.Min(hashes.Length - i, 256))];
-                    generationsToRequest = captureRequestGenerations ? [with(Math.Min(hashes.Length - i, 256))] : null;
+                    generationsToRequest = [with(Math.Min(hashes.Length - i, 256))];
                     packetSizeLeft = TransactionsMessage.MaxPacketSize;
                     toRequestCount = 0;
                 }

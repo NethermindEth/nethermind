@@ -332,7 +332,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             for (int start = 0; start < hashesSpan.Length; start += MaxNumberOfTxsInOneMsg)
             {
                 int count = Math.Min(MaxNumberOfTxsInOneMsg, hashesSpan.Length - start);
-                ArrayPoolList<long>? requestGenerations = registerForRetry && _txPool is IRequestGenerationTxPool ? new(count) : null;
+                ArrayPoolList<long>? requestGenerations = registerForRetry ? new(count) : null;
                 try
                 {
                     ArrayPoolList<ValueHash256> newTxHashes = AddMarkUnknownHashes(hashesSpan.Slice(start, count), registerForRetry, requestGenerations);
@@ -369,7 +369,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                 ref readonly ValueHash256 hash = ref hashes[i];
                 long requestGeneration = 0;
                 if (!_txPool.IsKnown(in hash)
-                    && (!registerForRetry || NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired))
+                    && (!registerForRetry || _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired))
                 {
                     discoveredTxHashesAndSizes.Add(hash);
                     requestGenerations?.Add(requestGeneration);

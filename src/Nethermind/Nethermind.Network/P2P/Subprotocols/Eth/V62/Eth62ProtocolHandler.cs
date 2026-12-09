@@ -84,50 +84,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         private protected void IgnorePooledTransactionResponse() => _floodController.ClearPooledTransactionRequests();
 
-        private protected AnnounceResult NotifyAboutTx(
-            in ValueHash256 hash,
-            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
-            out long requestGeneration)
-        {
-            if (_txPool is IRequestGenerationTxPool generationAwarePool)
-            {
-                return generationAwarePool.NotifyAboutTx(in hash, retryHandler, out requestGeneration);
-            }
-
-            requestGeneration = 0;
-            return _txPool.NotifyAboutTx(in hash, retryHandler);
-        }
-
-        private protected void NotifyUndelivered(
-            in ValueHash256 hash,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
-            long requestGeneration)
-        {
-            if (_txPool is IRequestGenerationTxPool generationAwarePool)
-            {
-                generationAwarePool.NotifyUndelivered(in hash, requestHandler, requestGeneration);
-            }
-            else
-            {
-                _txPool.NotifyUndelivered(in hash, requestHandler);
-            }
-        }
-
-        private protected void NotifyUndelivered(
-            ReadOnlyMemory<ValueHash256> hashes,
-            ReadOnlyMemory<long> requestGenerations,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
-        {
-            if (_txPool is IRequestGenerationTxPool generationAwarePool)
-            {
-                generationAwarePool.NotifyUndelivered(hashes, requestGenerations, requestHandler);
-            }
-            else
-            {
-                _txPool.NotifyUndelivered(hashes, requestHandler);
-            }
-        }
-
         public static string Code => Protocol.Eth;
         public override byte ProtocolVersion => EthVersions.Eth62;
         public override string ProtocolCode => Protocol.Eth;
@@ -423,7 +379,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
             }
 
-            if (requestGenerations.IsEmpty && _txPool is IRequestGenerationTxPool)
+            if (requestGenerations.IsEmpty)
             {
                 return;
             }
@@ -431,14 +387,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             ReadOnlySpan<long> generations = requestGenerations.Span;
             if (delivered.Length == 0)
             {
-                if (generations.IsEmpty)
-                {
-                    _txPool.NotifyUndelivered(requested, requester);
-                }
-                else
-                {
-                    NotifyUndelivered(requested, requestGenerations, requester);
-                }
+                _txPool.NotifyUndelivered(requested, requestGenerations, requester);
 
                 return;
             }
@@ -459,10 +408,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 }
                 else
                 {
-                    if (undelivered.Count < maximumUndelivered && (generations.IsEmpty || generations[i] != 0))
+                    if (undelivered.Count < maximumUndelivered && generations[i] != 0)
                     {
                         undelivered.Add(hash);
-                        if (!generations.IsEmpty) undeliveredGenerations.Add(generations[i]);
+                        undeliveredGenerations.Add(generations[i]);
                     }
                 }
             }
@@ -480,22 +429,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             if (hashes.Count is 1)
             {
                 ValueHash256 hash = hashes[0];
-                if (generations.Count is 0)
-                {
-                    _txPool.NotifyUndelivered(in hash, requester);
-                }
-                else
-                {
-                    NotifyUndelivered(in hash, requester, generations[0]);
-                }
-            }
-            else if (generations.Count is 0)
-            {
-                _txPool.NotifyUndelivered(hashes.AsReadOnlyMemory(), requester);
+                _txPool.NotifyUndelivered(in hash, requester, generations[0]);
             }
             else
             {
-                NotifyUndelivered(hashes.AsReadOnlyMemory(), generations.AsReadOnlyMemory(), requester);
+                _txPool.NotifyUndelivered(hashes.AsReadOnlyMemory(), generations.AsReadOnlyMemory(), requester);
             }
         }
 

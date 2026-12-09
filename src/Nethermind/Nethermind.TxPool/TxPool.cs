@@ -46,7 +46,7 @@ namespace Nethermind.TxPool
     /// Stores all pending transactions. These will be used by block producer if this node is a miner / validator
     /// or simply for broadcasting and tracing in other cases.
     /// </summary>
-    public partial class TxPool : ITxPool, IAsyncDisposable, IRecyclableTxPool, IRequestGenerationTxPool
+    public partial class TxPool : ITxPool, IAsyncDisposable, IRecyclableTxPool
     {
         private const int RevalidationAbandonmentWarningThreshold = 3;
         private const int MarkerPublicationDeferralWarningThreshold = 3;
@@ -2029,19 +2029,13 @@ namespace Nethermind.TxPool
             }
         }
 
-        public void NotifyUndelivered(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
-            _retryCache.Undelivered(in hash, requestHandler);
-
-        void IRequestGenerationTxPool.NotifyUndelivered(
+        public void NotifyUndelivered(
             in ValueHash256 hash,
             IMessageHandler<PooledTransactionRequestMessage> requestHandler,
             long requestGeneration) =>
             _retryCache.Undelivered(in hash, requestHandler, requestGeneration);
 
-        public void NotifyUndelivered(ReadOnlyMemory<ValueHash256> hashes, IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
-            _retryCache.Undelivered(hashes.Span, requestHandler);
-
-        void IRequestGenerationTxPool.NotifyUndelivered(
+        public void NotifyUndelivered(
             ReadOnlyMemory<ValueHash256> hashes,
             ReadOnlyMemory<long> requestGenerations,
             IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
@@ -2050,7 +2044,7 @@ namespace Nethermind.TxPool
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
             => NotifyAboutTxCore(in hash, retryHandler, out _);
 
-        AnnounceResult IRequestGenerationTxPool.NotifyAboutTx(
+        public AnnounceResult NotifyAboutTx(
             in ValueHash256 hash,
             IMessageHandler<PooledTransactionRequestMessage> retryHandler,
             out long requestGeneration)

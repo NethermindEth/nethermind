@@ -59,6 +59,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
             _syncManager = Substitute.For<ISyncServer>();
             _transactionPool = Substitute.For<ITxPool>();
+            _transactionPool.NotifyAboutTx(
+                Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>()).Returns(callInfo =>
+                {
+                    callInfo[2] = 1L;
+                    return AnnounceResult.RequestRequired;
+                });
             _specProvider = Substitute.For<ISpecProvider>();
             _genesisBlock = Build.A.Block.Genesis.TestObject;
             _syncManager.Head.Returns(_genesisBlock.Header);
@@ -270,7 +278,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.Hashes.Count == txCount - 256));
             _transactionPool.DidNotReceive().NotifyAboutTx(
                 Arg.Any<ValueHash256>(),
-                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>());
         }
 
         private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage

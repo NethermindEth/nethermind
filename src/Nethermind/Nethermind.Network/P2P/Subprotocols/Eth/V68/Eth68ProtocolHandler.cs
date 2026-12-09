@@ -175,7 +175,6 @@ public class Eth68ProtocolHandler(ISession session,
     {
         using ArrayPoolList<long>? requestGenerationsByIndex = requestGenerations.IsEmpty
             && registerForRetry
-            && _txPool is IRequestGenerationTxPool
                 ? new(sizes.Length, sizes.Length)
                 : null;
         using ArrayPoolListRef<int> newTxHashesIndexes = AddMarkUnknownHashes(hashes, start, sizes, types, registerForRetry, requestGenerationsByIndex);
@@ -433,7 +432,7 @@ public class Eth68ProtocolHandler(ISession session,
                 }
 
                 long requestGeneration = 0;
-                if (!registerForRetry || NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired)
+                if (!registerForRetry || _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired)
                 {
                     discoveredTxHashesAndSizes.Add(i);
                     if (requestGenerations is not null) requestGenerations[i] = requestGeneration;
