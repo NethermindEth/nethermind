@@ -47,17 +47,18 @@ public class GethLikeTxFileTracer : GethLikeTxTracer<GethTxFileTraceEntry>
         Action<GethTxFileTraceEntry> dumpCallback,
         GethTraceOptions options,
         long destroyRefund = 0,
-        ulong? standardIntrinsicGas = null) : this(new EntryCallbackSink(dumpCallback), options, destroyRefund, standardIntrinsicGas, false)
+        ulong? standardIntrinsicGas = null,
+        bool isPostMerge = false) : this(new EntryCallbackSink(dumpCallback), options, destroyRefund, standardIntrinsicGas, false, isPostMerge)
     {
     }
 
     internal GethLikeTxFileTracer(IGethFileTraceSink sink, GethTraceOptions options,
-        long destroyRefund, ulong? standardIntrinsicGas) : this(sink, options, destroyRefund, standardIntrinsicGas, true)
+        long destroyRefund, ulong? standardIntrinsicGas, bool isPostMerge = false) : this(sink, options, destroyRefund, standardIntrinsicGas, true, isPostMerge)
     {
     }
 
     private GethLikeTxFileTracer(IGethFileTraceSink sink, GethTraceOptions options,
-        long destroyRefund, ulong? standardIntrinsicGas, bool traceActionEnds) : base(options, destroyRefund)
+        long destroyRefund, ulong? standardIntrinsicGas, bool traceActionEnds, bool isPostMerge = false) : base(options, destroyRefund, isPostMerge)
     {
         _sink = sink;
         _gasTracker = new(standardIntrinsicGas);

@@ -24,7 +24,7 @@ public class GethLikeTxMemoryTracer : GethLikeTxTracer<GethTxMemoryTraceEntry>, 
     private bool LimitReached => (_limit != 0 && _resultSize > _limit)
         || (_stepLimit > 0 && Trace.Entries.Count >= _stepLimit);
 
-    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0) : base(options, destroyRefund)
+    public GethLikeTxMemoryTracer(Transaction? transaction, GethTraceOptions options, long destroyRefund = 0, bool isPostMerge = false) : base(options, destroyRefund, isPostMerge)
     {
         _transaction = transaction;
         _limit = options.Limit;

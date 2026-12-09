@@ -89,7 +89,7 @@ public class GethLikeBlockFileTracer : BlockTracerBase<GethLikeTxTrace, GethLike
         _jsonWriter = new(_file);
 
         ulong? standardIntrinsicGas = TopLevelGasTracker.GetStandardIntrinsicGas(tx, _spec, _block.Header.GasLimit);
-        return _txTracer = new(this, _options, (long)_spec.GasCosts.DestroyRefund, standardIntrinsicGas);
+        return _txTracer = new(this, _options, (long)_spec.GasCosts.DestroyRefund, standardIntrinsicGas, _block.Header.IsPostMerge);
     }
 
     void IGethFileTraceSink.WriteEntry(GethTxFileTraceEntry entry) => DumpTraceEntry(entry);

@@ -27,6 +27,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     private Hash256? _blockHash;
     private Address? _coinbase;
     private UInt256 _baseFee;
+    private bool _isPostMerge;
 
     private static TracerRuntime? CreateRuntime(GethTraceOptions options)
     {
@@ -48,6 +49,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         _baseFee = block.BaseFeePerGas;
         _index = options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
         _indexedCall = options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
+        _isPostMerge = block.Header.IsPostMerge;
         base.StartNewBlockTrace(block);
     }
 
@@ -68,7 +70,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         Engine engine = new(spec, _runtime);
         try
         {
-            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options)
+            return _currentTxTracer = new GethLikeJavaScriptTxTracer(engine, _db, _ctx, options, _isPostMerge)
             {
                 IsFrameTransaction = tx!.SupportsFrames
             };

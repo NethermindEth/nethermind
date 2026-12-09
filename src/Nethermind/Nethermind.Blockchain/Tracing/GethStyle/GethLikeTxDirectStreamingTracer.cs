@@ -81,6 +81,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
     private long _resultSize;
     private long _flushedBytes;
     private bool _disposed;
+    private bool _isPostMerge;
 
     public GethLikeTxDirectStreamingTracer(
         Transaction? transaction,
@@ -89,8 +90,9 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         PipeWriter? pipeWriter,
         CancellationToken cancellationToken,
         int flushThresholdBytes = DefaultFlushThresholdBytes,
-        long destroyRefund = 0)
-        : base(options, destroyRefund)
+        long destroyRefund = 0,
+        bool isPostMerge = false)
+        : base(options, destroyRefund, isPostMerge)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(flushThresholdBytes);
@@ -103,15 +105,17 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _cancellationToken = cancellationToken;
         _flushThresholdBytes = flushThresholdBytes;
         _flushedBytes = writer.BytesCommitted;
+        _isPostMerge = isPostMerge;
         IsTracingMemory = IsTracingFullMemory;
         IsTracingRefunds = true;
         IsTracingActions = true;
     }
 
-    internal void ResetForNextTx(Transaction? transaction)
+    internal void ResetForNextTx(Transaction? transaction, bool isPostMerge = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _transaction = transaction;
+        _isPostMerge = isPostMerge;
         _hasPendingOpcode = false;
         _pendingPc = 0;
         _pendingOpcode = default;
@@ -240,7 +244,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
             _pendingError ??= $"invalid opcode: {OpcodeJsonNames.GetUndefinedName(_pendingOpcode)}";
         }
         _pendingError ??= GetStepError(error, _pendingOpcode, _immediate, _stackHead, _stackFailure, _pendingGas,
-            _calculatedGasCost, _gasError);
+            _calculatedGasCost, _gasError, _isPostMerge);
         _pendingGasCost = 0;
     }
 
@@ -370,7 +374,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         if (_pendingUndefined)
             _writer.WriteString("op"u8, OpcodeJsonNames.GetUndefinedName(_pendingOpcode));
         else
-            _writer.WriteString("op"u8, OpcodeJsonNames.Get(_pendingOpcode));
+            _writer.WriteString("op"u8, OpcodeJsonNames.Get(_pendingOpcode, _isPostMerge));
         _writer.WriteNumber("gas"u8, _pendingGas);
         _writer.WriteNumber("gasCost"u8, _pendingGasCost);
         _writer.WriteNumber("depth"u8, _pendingDepth);

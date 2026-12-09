@@ -14,14 +14,16 @@ namespace Nethermind.Blockchain.Tracing.GethStyle;
 public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOperationStorage
 {
     private readonly RefundTracker? _refundTracker;
+    protected bool IsPostMerge { get; }
 
-    protected GethLikeTxTracer(GethTraceOptions options, long? destroyRefund = null)
+    protected GethLikeTxTracer(GethTraceOptions options, long? destroyRefund = null, bool isPostMerge = false)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         if (destroyRefund.HasValue)
             _refundTracker = new(destroyRefund.Value);
 
+        IsPostMerge = isPostMerge;
         IsTracingOpLevelStorage = !options.DisableStorage;
         IsTracingStack = !options.DisableStack;
         IsTracingFullMemory = options.EnableMemory;
@@ -109,17 +111,17 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     /// gas, so such a step that also cannot pay reports running out of gas.
     /// </remarks>
     protected static string? GetStepError(EvmExceptionType error, Instruction opcode, byte immediate, int stackHead,
-        string? stackFailure, ulong gas, ulong? gasCost, string? gasError) =>
+        string? stackFailure, ulong gas, ulong? gasCost, string? gasError, bool isPostMerge = false) =>
         stackFailure
         ?? (error == EvmExceptionType.StaticCallViolation && gas < gasCost ? "out of gas" : null)
         ?? gasError
         ?? error switch
         {
             EvmExceptionType.BadInstruction when opcode is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE =>
-                $"invalid opcode: {OpcodeJsonNames.GetName(opcode)} (operand: 0x{immediate:x2})",
-            EvmExceptionType.BadInstruction => $"invalid opcode: {OpcodeJsonNames.GetName(opcode)}",
+                $"invalid opcode: {OpcodeJsonNames.GetName(opcode, isPostMerge)} (operand: 0x{immediate:x2})",
+            EvmExceptionType.BadInstruction => $"invalid opcode: {OpcodeJsonNames.GetName(opcode, isPostMerge)}",
             // Geth gives INVALID no constant cost, so it never runs out of gas there.
-            EvmExceptionType.OutOfGas when opcode == Instruction.INVALID => $"invalid opcode: {OpcodeJsonNames.GetName(opcode)}",
+            EvmExceptionType.OutOfGas when opcode == Instruction.INVALID => $"invalid opcode: {OpcodeJsonNames.GetName(opcode, isPostMerge)}",
             EvmExceptionType.StackOverflow => StackOverflowError,
             EvmExceptionType.StackUnderflow when opcode is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE =>
                 $"stack underflow ({stackHead} <=> {GetEip8024StackDepth(opcode, immediate)})",
@@ -203,7 +205,7 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     public virtual GethLikeTxTrace BuildResult() => Trace;
 }
 
-public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? destroyRefund = null) : GethLikeTxTracer(options, destroyRefund), ITraceOperationGasCost, ITraceOperationStart where TEntry : GethTxTraceEntry, new()
+public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? destroyRefund = null, bool isPostMerge = false) : GethLikeTxTracer(options, destroyRefund, isPostMerge), ITraceOperationGasCost, ITraceOperationStart where TEntry : GethTxTraceEntry, new()
 {
     protected TEntry? CurrentTraceEntry { get; set; }
 
@@ -227,7 +229,7 @@ public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? d
         CurrentTraceEntry = CreateTraceEntry(opcode);
         CurrentTraceEntry.Depth = env.GetGethTraceDepth();
         CurrentTraceEntry.Gas = gas;
-        CurrentTraceEntry.Opcode = OpcodeJsonNames.GetName(opcode);
+        CurrentTraceEntry.Opcode = OpcodeJsonNames.GetName(opcode, IsPostMerge);
         CurrentTraceEntry.ProgramCounter = pc;
         CurrentTraceEntry.Refund = CurrentRefund != 0 ? CurrentRefund : null;
         _gasCostAlreadySetForCurrentOp = false;
@@ -282,7 +284,7 @@ public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? d
             return;
 
         CurrentTraceEntry.Error ??= GetStepError(error, _opcode, _immediate, _stackHead, _stackFailure,
-            CurrentTraceEntry.Gas, _calculatedGasCost, _gasError);
+            CurrentTraceEntry.Gas, _calculatedGasCost, _gasError, IsPostMerge);
         // As in Geth, an opcode that runs out of gas reports the cost it could not pay rather than the gas it had.
         if (error == EvmExceptionType.OutOfGas && !_gasCostReportedForCurrentOp && _calculatedGasCost is ulong gasCost)
             CurrentTraceEntry.GasCost = gasCost;

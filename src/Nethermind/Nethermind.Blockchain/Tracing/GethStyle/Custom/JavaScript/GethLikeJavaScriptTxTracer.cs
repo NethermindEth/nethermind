@@ -67,7 +67,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         Engine engine,
         Db db,
         Context ctx,
-        GethTraceOptions options) : base(options, destroyRefund: 0)
+        GethTraceOptions options,
+        bool isPostMerge = false) : base(options, destroyRefund: 0, isPostMerge)
     {
         IsTracingRefunds = true;
         IsTracingActions = true;
@@ -267,7 +268,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         CheckDeadline();
         _log.refund = CurrentRefund;
         _log.pc = pc;
-        _log.op = Log.Opcode.Of(opcode);
+        _log.op = Log.Opcode.Of(opcode, IsPostMerge);
         _log.gas = gas;
         _log.depth = env.GetGethTraceDepth();
         _log.error = null;

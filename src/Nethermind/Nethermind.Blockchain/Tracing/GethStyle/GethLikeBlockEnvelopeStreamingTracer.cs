@@ -28,6 +28,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
     private readonly long _destroyRefund;
     private bool _innerEnvelopeOpen;
     private bool _isDisposed;
+    private bool _isPostMerge;
     private Hash256? _currentTxHash;
     private GethLikeTxDirectStreamingTracer? _reusableTxTracer;
 
@@ -36,7 +37,8 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         Utf8JsonWriter writer,
         PipeWriter? pipeWriter,
         CancellationToken cancellationToken,
-        long destroyRefund = 0)
+        long destroyRefund = 0,
+        bool isPostMerge = false)
         : base(options.TxHash)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -46,6 +48,13 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
         _destroyRefund = destroyRefund;
+        _isPostMerge = isPostMerge;
+    }
+
+    public override void StartNewBlockTrace(Block block)
+    {
+        base.StartNewBlockTrace(block);
+        _isPostMerge = block.Header.IsPostMerge || _isPostMerge;
     }
 
     protected override GethLikeTxDirectStreamingTracer OnStart(Transaction? tx)
@@ -59,11 +68,11 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _currentTxHash = tx?.Hash;
         if (_reusableTxTracer is null)
         {
-            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken, destroyRefund: _destroyRefund);
+            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken, destroyRefund: _destroyRefund, isPostMerge: _isPostMerge);
         }
         else
         {
-            _reusableTxTracer.ResetForNextTx(tx);
+            _reusableTxTracer.ResetForNextTx(tx, _isPostMerge);
         }
         return _reusableTxTracer;
     }

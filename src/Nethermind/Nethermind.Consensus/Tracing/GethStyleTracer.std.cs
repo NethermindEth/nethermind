@@ -37,6 +37,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Forks;
 
 namespace Nethermind.Consensus.Tracing;
 
@@ -92,6 +93,7 @@ public partial class GethStyleTracer(
         Block block = new(header.Clone(), BlockBody.WithOneTransactionOnly(tx));
         TransactionProcessorAdapterFactory previousAdapterFactory = transactionProcessorAdapter.CurrentAdapterFactory;
         (BlockHeader callHeader, IReleaseSpec callSpec) = PrepareCallHeader(block, options);
+        block.Header.IsPostMerge = callHeader.IsPostMerge;
         UInt256? blobBaseFee = GetCallBlobBaseFee(tx, options);
         transactionProcessorAdapter.CurrentAdapterFactory = processor =>
             blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null
@@ -168,13 +170,14 @@ public partial class GethStyleTracer(
         GethTraceOptions options, IWorldState state, IReleaseSpec spec, CancellationToken cancellationToken,
         Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool tracePreceding, int callIndex, BlockLogIndex? logIndex)
     {
+        bool isPostMerge = header.IsPostMerge || spec is NamedReleaseSpec { IsPostMerge: true };
         GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : call.Hash, ExecutionCancellationToken = cancellationToken };
         return writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
                 effective => CreateOptionsTracer(header, filtered with { DeadlineScope = effective.DeadlineScope }, state, specProvider,
                     logIndex is null ? null : (_, _) => tracePreceding ? logIndex : new BlockLogIndex(logIndex.Next)),
                 options with { TxHash = call.Hash }, cancellationToken, callIndex)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund);
+            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund, isPostMerge);
     }
 
     private static Block CreateCallReplay(Block block, Transaction call, ulong index)
@@ -502,13 +505,15 @@ public partial class GethStyleTracer(
 
         options = options with { ExecutionCancellationToken = cancellationToken };
         GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : txHash };
+        if (!block.Header.IsPostMerge) poSSwitcher.RestorePostMergeForCall(block.Header);
         IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        bool isPostMerge = block.Header.IsPostMerge || spec is NamedReleaseSpec { IsPostMerge: true };
         long destroyRefund = (long)spec.GasCosts.DestroyRefund;
         IBlockTracer<GethLikeTxTrace> tracer = writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
                 effective => CreateOptionsTracer(block.Header, filtered with { DeadlineScope = effective.DeadlineScope }, components.WorldState, specProvider, logIndex is null ? null : (_, _) => logIndex),
                 options with { TxHash = txHash }, cancellationToken)
-            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, destroyRefund);
+            : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, destroyRefund, isPostMerge);
 
         try
         {
@@ -550,8 +555,11 @@ public partial class GethStyleTracer(
         Func<Block, Transaction, BlockLogIndex>? logIndex, CancellationToken cancellationToken) =>
         CreateOptionsTracer(block, options with { ExecutionCancellationToken = cancellationToken }, worldState, specProvider, logIndex);
 
-    public static IBlockTracer<GethLikeTxTrace> CreateOptionsTracer(BlockHeader block, GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex = null) =>
-        options switch
+    public static IBlockTracer<GethLikeTxTrace> CreateOptionsTracer(BlockHeader block, GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex = null)
+    {
+        IReleaseSpec spec = specProvider.GetSpec(block);
+        bool isPostMerge = block.IsPostMerge || spec is NamedReleaseSpec { IsPostMerge: true };
+        return options switch
         {
             { Tracer: GethLikeBlockMuxTracer.TracerName } => new GethLikeBlockMuxTracer(options,
                 child => child.Tracer != GethLikeBlockMuxTracer.TracerName && IsJavaScriptTracer(child)
@@ -561,8 +569,9 @@ public partial class GethStyleTracer(
             { Tracer.Length: > 0, CaptureJavaScriptErrors: true } => new RecoveringJavaScriptBlockTracer(
                 () => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options), options.TxHash, options.DeadlineScope),
             { Tracer.Length: > 0 } => new GethLikeBlockJavaScriptTracer(worldState, specProvider.GetSpec(block), options),
-            _ => new GethLikeBlockMemoryTracer(options, (long)specProvider.GetSpec(block).GasCosts.DestroyRefund),
+            _ => new GethLikeBlockMemoryTracer(options, (long)spec.GasCosts.DestroyRefund, isPostMerge),
         };
+    }
 
     private static NativeTracerFactory CreateNativeTracerFactory(GethTraceOptions options, IWorldState worldState, ISpecProvider specProvider, Func<Block, Transaction, BlockLogIndex>? logIndex) =>
         (b, tx) => GethLikeNativeTracerFactory.CreateTracer(
@@ -633,7 +642,10 @@ public partial class GethStyleTracer(
 
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverrideAtTarget(block.Header, options.StateOverrides);
 
-        long destroyRefund = (long)specProvider.GetSpec(block.Header).GasCosts.DestroyRefund;
+        if (!block.Header.IsPostMerge) poSSwitcher.RestorePostMergeForCall(block.Header);
+        IReleaseSpec spec = specProvider.GetSpec(block.Header);
+        bool isPostMerge = block.Header.IsPostMerge || spec is NamedReleaseSpec { IsPostMerge: true };
+        long destroyRefund = (long)spec.GasCosts.DestroyRefund;
         Func<Block, Transaction, BlockLogIndex>? logIndex = sharedLogIndex is null ? null : (_, _) => sharedLogIndex;
         IBlockTracer<GethLikeTxTrace> tracer = writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
@@ -641,7 +653,7 @@ public partial class GethStyleTracer(
                 options with { TxHash = keptTxHash ?? options.TxHash }, cancellationToken)
             : streamsNative
                 ? new GethLikeBlockNativeStreamingTracer(CreateNativeTracerFactory(options, scope.Component.WorldState, specProvider, logIndex), writer, pipeWriter, cancellationToken, includeErrorResult)
-                : new GethLikeBlockEnvelopeStreamingTracer(options, writer, pipeWriter, cancellationToken, destroyRefund);
+                : new GethLikeBlockEnvelopeStreamingTracer(options, writer, pipeWriter, cancellationToken, destroyRefund, isPostMerge);
 
         try
         {

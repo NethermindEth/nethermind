@@ -869,11 +869,12 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         AssertResult(traces, expectedStrings);
     }
 
-    [TestCase(Instruction.PREVRANDAO, "DIFFICULTY")]
-    [TestCase((Instruction)0x0f, "opcode 0xf not defined")]
-    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected)
+    [TestCase(Instruction.PREVRANDAO, "DIFFICULTY", false)]
+    [TestCase(Instruction.PREVRANDAO, "PREVRANDAO", true)]
+    [TestCase((Instruction)0x0f, "opcode 0xf not defined", false)]
+    public void Log_opcode_to_string_uses_geth_names(Instruction instruction, string expected, bool isPostMerge)
     {
-        Log.Opcode opcode = Log.Opcode.Of(instruction);
+        Log.Opcode opcode = Log.Opcode.Of(instruction, isPostMerge);
 
         Assert.That(opcode.toString(), Is.EqualTo(expected));
     }

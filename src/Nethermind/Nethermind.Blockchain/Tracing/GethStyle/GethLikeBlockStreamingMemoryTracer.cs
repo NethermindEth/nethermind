@@ -21,21 +21,29 @@ public sealed class GethLikeBlockStreamingMemoryTracer(
     Utf8JsonWriter writer,
     PipeWriter? pipeWriter,
     CancellationToken cancellationToken,
-    long destroyRefund = 0)
+    long destroyRefund = 0,
+    bool isPostMerge = false)
     : BlockTracerBase<GethLikeTxTrace, GethLikeTxDirectStreamingTracer>(options.TxHash), IDisposable
 {
     private GethLikeTxDirectStreamingTracer? _reusableTxTracer;
+    private bool _isPostMerge = isPostMerge;
+
+    public override void StartNewBlockTrace(Block block)
+    {
+        base.StartNewBlockTrace(block);
+        _isPostMerge = block.Header.IsPostMerge || _isPostMerge;
+    }
 
     protected override GethLikeTxDirectStreamingTracer OnStart(Transaction? tx)
     {
         options.ResolveTimeout();
         if (_reusableTxTracer is null)
         {
-            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, options, writer, pipeWriter, cancellationToken, destroyRefund: destroyRefund);
+            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, options, writer, pipeWriter, cancellationToken, destroyRefund: destroyRefund, isPostMerge: _isPostMerge);
         }
         else
         {
-            _reusableTxTracer.ResetForNextTx(tx);
+            _reusableTxTracer.ResetForNextTx(tx, _isPostMerge);
         }
         return _reusableTxTracer;
     }

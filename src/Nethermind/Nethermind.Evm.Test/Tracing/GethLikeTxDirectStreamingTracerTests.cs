@@ -28,10 +28,11 @@ namespace Nethermind.Evm.Test.Tracing;
 [Parallelizable(ParallelScope.Self)]
 public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
 {
-    [TestCase(Instruction.PREVRANDAO, "DIFFICULTY")]
-    [TestCase((Instruction)0xd0, "DATALOAD")]
-    [TestCase((Instruction)0x0f, "opcode 0xf not defined")]
-    public void Streams_geth_opcode_name(Instruction opcode, string expectedName)
+    [TestCase(Instruction.PREVRANDAO, "DIFFICULTY", false)]
+    [TestCase(Instruction.PREVRANDAO, "PREVRANDAO", true)]
+    [TestCase((Instruction)0xd0, "DATALOAD", false)]
+    [TestCase((Instruction)0x0f, "opcode 0xf not defined", false)]
+    public void Streams_geth_opcode_name(Instruction opcode, string expectedName, bool isPostMerge)
     {
         List<StructLog> logs = StreamLogs(GethTraceOptions.Default, tracer =>
         {
@@ -40,7 +41,7 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
 
             tracer.StartOperation(0, opcode, 100, in environment);
             tracer.ReportOperationRemainingGas(100);
-        });
+        }, isPostMerge: isPostMerge);
 
         Assert.That(logs.Single().Op, Is.EqualTo(expectedName));
     }
@@ -480,11 +481,12 @@ public class GethLikeTxDirectStreamingTracerTests : GethLikeTracerTestsBase
         GethTraceOptions options,
         Action<ITxTracer> execute,
         Transaction? transaction = null,
-        long destroyRefund = 0)
+        long destroyRefund = 0,
+        bool isPostMerge = false)
     {
         using MemoryStream stream = new();
         using (Utf8JsonWriter writer = new(stream))
-        using (GethLikeBlockStreamingMemoryTracer blockTracer = new(options, writer, null, CancellationToken.None, destroyRefund))
+        using (GethLikeBlockStreamingMemoryTracer blockTracer = new(options, writer, null, CancellationToken.None, destroyRefund, isPostMerge))
         {
             writer.WriteStartArray();
             execute(((IBlockTracer)blockTracer).StartNewTxTrace(transaction));

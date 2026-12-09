@@ -9,17 +9,24 @@ namespace Nethermind.Blockchain.Tracing.GethStyle;
 /// <summary>Provides go-ethereum opcode names for trace output.</summary>
 public static class OpcodeJsonNames
 {
+    private const string Prevrandao = "PREVRANDAO";
+    private static readonly JsonEncodedText _prevrandaoJson = JsonEncodedText.Encode(Prevrandao);
+
     private static readonly (string Name, JsonEncodedText JsonName)[] _lookup = BuildLookup();
 
     /// <summary>Gets the go-ethereum JSON name for an opcode.</summary>
     /// <param name="opcode">Opcode byte.</param>
+    /// <param name="isPostMerge">Whether the step executes in a post-merge block.</param>
     /// <returns>The pre-encoded opcode name.</returns>
-    public static JsonEncodedText Get(Instruction opcode) => _lookup[(byte)opcode].JsonName;
+    public static JsonEncodedText Get(Instruction opcode, bool isPostMerge = false) =>
+        isPostMerge && opcode == Instruction.PREVRANDAO ? _prevrandaoJson : _lookup[(byte)opcode].JsonName;
 
     /// <summary>Gets the go-ethereum name for an opcode.</summary>
     /// <param name="opcode">Opcode byte.</param>
+    /// <param name="isPostMerge">Whether the step executes in a post-merge block.</param>
     /// <returns>The unescaped opcode name.</returns>
-    public static string GetName(Instruction opcode) => _lookup[(byte)opcode].Name;
+    public static string GetName(Instruction opcode, bool isPostMerge = false) =>
+        isPostMerge && opcode == Instruction.PREVRANDAO ? Prevrandao : _lookup[(byte)opcode].Name;
 
     private static (string Name, JsonEncodedText JsonName)[] BuildLookup()
     {

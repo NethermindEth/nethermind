@@ -45,27 +45,34 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript
         public sealed class Opcode
         {
             // Shared per instruction so each step hands the script an existing host object rather than a new box.
-            private static readonly Opcode[] All = CreateAll();
+            private static readonly Opcode[] PreMerge = CreateAll(isPostMerge: false);
+            private static readonly Opcode[] PostMerge = CreateAll(isPostMerge: true);
 
-            private Opcode(Instruction value) => Value = value;
+            private Opcode(Instruction value, bool isPostMerge)
+            {
+                Value = value;
+                _isPostMerge = isPostMerge;
+            }
 
             [NoScriptAccess]
             public Instruction Value { get; }
+            private readonly bool _isPostMerge;
 
-            internal static Opcode Of(Instruction value) => All[(byte)value];
+            internal static Opcode Of(Instruction value, bool isPostMerge = false) =>
+                (isPostMerge ? PostMerge : PreMerge)[(byte)value];
 
-            private static Opcode[] CreateAll()
+            private static Opcode[] CreateAll(bool isPostMerge)
             {
                 Opcode[] all = new Opcode[byte.MaxValue + 1];
                 for (int i = 0; i < all.Length; i++)
                 {
-                    all[i] = new Opcode((Instruction)i);
+                    all[i] = new Opcode((Instruction)i, isPostMerge);
                 }
                 return all;
             }
 
             public int toNumber() => (int)Value;
-            public string toString() => OpcodeJsonNames.GetName(Value);
+            public string toString() => OpcodeJsonNames.GetName(Value, _isPostMerge);
             public bool isPush() => Value is >= Instruction.PUSH0 and <= Instruction.PUSH32;
         }
 
