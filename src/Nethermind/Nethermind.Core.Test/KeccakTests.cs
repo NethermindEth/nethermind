@@ -259,10 +259,9 @@ namespace Nethermind.Core.Test
                 Assert.Ignore("The required intrinsics are not supported on this machine.");
             }
 
-            const int stateLength = 25;
-            ulong[] actual = new ulong[stateLength * KeccakHash.InterleavedStates];
+            ulong[] actual = new ulong[KeccakPermutation.StateLanes * KeccakPermutation.InterleavedStates];
             ulong[] expected = new ulong[actual.Length];
-            ulong[] state = new ulong[stateLength];
+            ulong[] state = new ulong[KeccakPermutation.StateLanes];
             Random random = new(count);
 
             for (int testCase = 0; testCase < 16; testCase++)
@@ -271,9 +270,9 @@ namespace Nethermind.Core.Test
                 actual.CopyTo(expected, 0);
                 for (int k = 0; k < count; k++)
                 {
-                    for (int lane = 0; lane < stateLength; lane++) state[lane] = expected[KeccakHash.InterleavedStates * lane + k];
+                    for (int lane = 0; lane < KeccakPermutation.StateLanes; lane++) state[lane] = expected[KeccakPermutation.InterleavedStates * lane + k];
                     KeccakHash.KeccakF1600Scalar(ref state[0]);
-                    for (int lane = 0; lane < stateLength; lane++) expected[KeccakHash.InterleavedStates * lane + k] = state[lane];
+                    for (int lane = 0; lane < KeccakPermutation.StateLanes; lane++) expected[KeccakPermutation.InterleavedStates * lane + k] = state[lane];
                 }
 
                 switch (path)
