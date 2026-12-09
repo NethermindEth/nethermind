@@ -113,42 +113,60 @@ theorem littleEndianLane_drop (bytes : List UInt8) (i : Nat) :
     littleEndianLane bytes i = littleEndianLane (bytes.drop (8 * i)) 0 := by
   simp only [littleEndianLane, Nat.mul_zero, Nat.zero_add, List.getD_eq_getElem?_getD, List.getElem?_drop]
 
+/-- One more byte multiplies the place value by 256. -/
+theorem pow_byte (k : Nat) : 2 ^ (8 * (k + 1)) = 256 * 2 ^ (8 * k) := by
+  rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
+
+/-- Appending a byte adds it at the next place value. -/
+theorem byteNumber_append (l : List (BitVec 8)) (x : BitVec 8) :
+    CIL.Safety.byteNumber (l ++ [x]) = CIL.Safety.byteNumber l + x.toNat * 2 ^ (8 * l.length) := by
+  induction l with
+  | nil => simp [CIL.Safety.byteNumber]
+  | cons y l ih =>
+    simp only [CIL.Safety.byteNumber, List.cons_append, List.foldr_cons, List.length_cons] at *
+    rw [ih, pow_byte, Nat.mul_add, Nat.mul_left_comm]
+    omega
+
+/-- The first `n` bytes of `littleEndianLane bytes 0`, ORed in from the least significant. -/
+def lanePrefix (bytes : List UInt8) (n : Nat) : UInt64 :=
+  (List.range n).foldl (fun acc k => acc ||| ((bytes.getD k 0).toUInt64 <<< (8 * k).toUInt64)) 0
+
+/-- The first `n` bytes of a lane are the `byteNumber` of those bytes, below `2 ^ (8 * n)`. -/
+theorem lanePrefix_toNat (bytes : List UInt8) (n : Nat) (le : n ≤ 8) :
+    (lanePrefix bytes n).toNat = CIL.Safety.byteNumber ((bytes.map UInt8.toBitVec).take n) ∧
+      (lanePrefix bytes n).toNat < 2 ^ (8 * n) := by
+  induction n with
+  | zero => simp [lanePrefix, CIL.Safety.byteNumber]
+  | succ n ih =>
+    obtain ⟨eq, lt⟩ := ih (by omega)
+    have step : lanePrefix bytes (n + 1) = lanePrefix bytes n ||| ((bytes.getD n 0).toUInt64 <<< (8 * n).toUInt64) := by
+      simp [lanePrefix, List.range_succ, List.foldl_append]
+    have byte := (bytes.getD n 0).toNat_lt
+    have high : (bytes.getD n 0).toNat * 2 ^ (8 * n) ≤ 255 * 2 ^ (8 * n) :=
+      Nat.mul_le_mul_right _ (by simp only [Nat.reducePow] at byte; omega)
+    rw [step, lane_step _ _ n (by omega) lt]
+    refine ⟨?_, by rw [pow_byte]; omega⟩
+    rw [eq, List.take_add_one]
+    rcases h : bytes[n]? with _ | b
+    · simp [h]
+    · have : bytes.getD n 0 = b := by simp [List.getD_eq_getElem?_getD, h]
+      have len : n < bytes.length := by
+        rcases Nat.lt_or_ge n bytes.length with l | l
+        · exact l
+        · simp [List.getElem?_eq_none l] at h
+      simp only [List.getElem?_map, h, Option.map_some, Option.toList_some, byteNumber_append, this,
+        List.length_take, List.length_map, Nat.min_eq_left (Nat.le_of_lt len), UInt8.toNat_toBitVec]
+
 /-- leanVM's little-endian lane of 8 bytes is the `byteNumber` the CIL model reads. -/
-theorem littleEndianLane_toBitVec (bytes : List UInt8) (i : Nat) (long : 8 * i + 8 ≤ bytes.length) :
+theorem littleEndianLane_toBitVec (bytes : List UInt8) (i : Nat) :
     (littleEndianLane bytes i).toBitVec =
       BitVec.ofNat 64 (CIL.Safety.byteNumber (((bytes.map UInt8.toBitVec).drop (8 * i)).take 8)) := by
   rw [littleEndianLane_drop, ← List.map_drop]
-  have rest : 8 ≤ (bytes.drop (8 * i)).length := by simp; omega
-  generalize bytes.drop (8 * i) = tail at rest ⊢
-  match tail, rest with
-  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: tail, _ =>
-    have lane : littleEndianLane (b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: tail) 0 = (((((((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) ||| (b3.toUInt64 <<< (8 * 3).toUInt64)) ||| (b4.toUInt64 <<< (8 * 4).toUInt64)) ||| (b5.toUInt64 <<< (8 * 5).toUInt64)) ||| (b6.toUInt64 <<< (8 * 6).toUInt64)) ||| (b7.toUInt64 <<< (8 * 7).toUInt64)) := rfl
-    rw [lane]
-    apply BitVec.eq_of_toNat_eq
-    have l0 := b0.toNat_lt
-    have l1 := b1.toNat_lt
-    have l2 := b2.toNat_lt
-    have l3 := b3.toNat_lt
-    have l4 := b4.toNat_lt
-    have l5 := b5.toNat_lt
-    have l6 := b6.toNat_lt
-    have l7 := b7.toNat_lt
-    have t0 := lane_step (0 : UInt64) b0 0 (by decide) (by simp)
-    have t1 := lane_step ((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) b1 1 (by decide) (by rw [t0]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t2 := lane_step (((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) b2 2 (by decide) (by rw [t1]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t3 := lane_step ((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) b3 3 (by decide) (by rw [t2]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t4 := lane_step (((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) ||| (b3.toUInt64 <<< (8 * 3).toUInt64)) b4 4 (by decide) (by rw [t3]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t5 := lane_step ((((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) ||| (b3.toUInt64 <<< (8 * 3).toUInt64)) ||| (b4.toUInt64 <<< (8 * 4).toUInt64)) b5 5 (by decide) (by rw [t4]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t6 := lane_step (((((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) ||| (b3.toUInt64 <<< (8 * 3).toUInt64)) ||| (b4.toUInt64 <<< (8 * 4).toUInt64)) ||| (b5.toUInt64 <<< (8 * 5).toUInt64)) b6 6 (by decide) (by rw [t5]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    have t7 := lane_step ((((((((0 : UInt64) ||| (b0.toUInt64 <<< (8 * 0).toUInt64)) ||| (b1.toUInt64 <<< (8 * 1).toUInt64)) ||| (b2.toUInt64 <<< (8 * 2).toUInt64)) ||| (b3.toUInt64 <<< (8 * 3).toUInt64)) ||| (b4.toUInt64 <<< (8 * 4).toUInt64)) ||| (b5.toUInt64 <<< (8 * 5).toUInt64)) ||| (b6.toUInt64 <<< (8 * 6).toUInt64)) b7 7 (by decide) (by rw [t6]; simp only [Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *; omega)
-    rw [UInt64.toNat_toBitVec, t7, t6, t5, t4, t3, t2, t1, t0]
-    simp only [List.map_cons, List.take_succ_cons, List.take_zero, CIL.Safety.byteNumber, List.foldr,
-      BitVec.toNat_ofNat]
-    have : b0.toNat * 2 ^ (8 * 0) + b1.toNat * 2 ^ (8 * 1) + b2.toNat * 2 ^ (8 * 2) + b3.toNat * 2 ^ (8 * 3) + b4.toNat * 2 ^ (8 * 4) + b5.toNat * 2 ^ (8 * 5) + b6.toNat * 2 ^ (8 * 6) + b7.toNat * 2 ^ (8 * 7) < 2 ^ 64 := by
-      simp only [Nat.reducePow, Nat.reduceMul] at *; omega
-    simp only [UInt8.toNat_toBitVec, Nat.reducePow, Nat.reduceMul, UInt64.toNat_zero] at *
-    rw [Nat.mod_eq_of_lt (by omega)]
-    omega
+  have lane : littleEndianLane (bytes.drop (8 * i)) 0 = lanePrefix (bytes.drop (8 * i)) 8 := by
+    simp only [littleEndianLane, lanePrefix, Nat.mul_zero, Nat.zero_add]
+  obtain ⟨eq, lt⟩ := lanePrefix_toNat (bytes.drop (8 * i)) 8 (by decide)
+  apply BitVec.eq_of_toNat_eq
+  rw [lane, UInt64.toNat_toBitVec, eq, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by rw [← eq]; exact lt)]
 
 /-- Lanes `0` to `16` XORed with a block's little-endian words `w 0` to `w 16`. -/
 def xorBlock (v : KeccakProof.Round.Lanes) (w : Nat → BitVec 64) : KeccakProof.Round.Lanes :=
@@ -166,7 +184,7 @@ def wordsOf (bytes : List (BitVec 8)) (i j : Nat) : BitVec 64 :=
   BitVec.ofNat 64 (CIL.Safety.byteNumber ((bytes.drop (136 * i + 8 * j)).take 8))
 
 /-- One leanVM block absorb, over 64-bit vectors: `xorBlock` with the block's words, then 24 rounds. -/
-theorem absorbBlock_toBitVec (state : KeccakState) (block : List UInt8) (long : rate ≤ block.length) :
+theorem absorbBlock_toBitVec (state : KeccakState) (block : List UInt8) :
     (absorbBlock state block).map UInt64.toBitVec =
       KeccakProof.Round.rounds 24 (xorBlock (state.map UInt64.toBitVec) (wordsOf (block.map UInt8.toBitVec) 0)) := by
   rw [absorbBlock, absorbBlockWith, Id.run]
@@ -180,7 +198,7 @@ theorem absorbBlock_toBitVec (state : KeccakState) (block : List UInt8) (long : 
     simp [Keccak.lane, Array.getD, bound]
   by_cases low : i < 17
   · simp only [low, ↓reduceIte, UInt64.toBitVec_xor, lane]
-    rw [littleEndianLane_toBitVec block i (by simp only [rate] at long; omega)]
+    rw [littleEndianLane_toBitVec block i]
     simp [Fin.getElem_fin]
   · simp [low, lane, Fin.getElem_fin]
 
@@ -214,7 +232,7 @@ theorem absorbBlocks_toBitVec (n : Nat) (state : KeccakState) (data : List UInt8
       simp only [wordsOf, List.map_drop, List.drop_drop, hr]
       rw [show 136 + (136 * i + 8 * j) = 136 * (i + 1) + 8 * j by omega]
     rw [absorbBlocks, absorbLanes, ih _ _ (by rw [List.length_drop, length, hr]; omega),
-      absorbBlock_toBitVec _ _ (by rw [List.length_take, length, hr]; omega), first, rest]
+      absorbBlock_toBitVec, first, rest]
 
 /-- Keccak-256 of any message, over 64-bit vectors: digest lane `i` is lane `i` of `absorbLanes` over
     the padded message's words, from the zero state. -/

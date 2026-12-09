@@ -94,7 +94,7 @@ With LeanCIL's library cached, on a 12-core, 32 GB Mac:
 | --- | --- | --- |
 | `RoundConstantsSpan-scalar` | 15 s | 1.6 GB |
 | `KeccakF1600-scalar` | 18 min | 5.5 GB |
-| `AbsorbBlocksScalar-scalar` | 15 min | 6.4 GB |
+| `AbsorbBlocksScalar-scalar` | 19 min | 6.4 GB |
 
 Nearly all of the permutation's time is `Loop.lean` (about 11 minutes; the 306- and 309-step
 symbolic walks of the two rounds) and `Finish.lean` (about 4 minutes); `Entry.lean` takes about a
@@ -102,5 +102,6 @@ minute. Built locally with `lake build Nethermind.Core.Crypto.Keccak.Gates.Kecca
 (after `leancil workspace` for the editor extraction), Lake caches each module, so editing `Entry`
 does not re-elaborate the loop.
 
-The absorbing gate rebuilds the permutation's `Frame`, `Finish` and `Loop` modules it imports
-(most of its time); its own `Block.lean` takes about 2 minutes and `Absorb.lean` about 1.
+The absorbing gate rebuilds the permutation's `Frame`, `Finish` and `Loop` modules against its own
+extraction. Lake builds them in parallel where it can: `Frame` first (about 3 minutes), then `Loop`
+(about 13) with `Finish` and the gate's `Block.lean` alongside it, then `Absorb.lean` (about 1).
