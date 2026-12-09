@@ -3815,6 +3815,70 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
+    /// Same restored-precompile rule as <see cref="eth_simulateV1_delegation_to_restored_precompile_runs_empty_code"/>,
+    /// but the designator is written by a signed authorization rather than a code override (#16464).
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_authorization_delegation_to_restored_precompile_runs_empty_code([Values] bool balPath)
+    {
+        Address sha256 = Address.FromNumber(2);
+        byte[] input = Bytes.FromHexString("0x1234");
+        byte[] sha256OfInput = Bytes.FromHexString("0x3a103a4e5729ad68c02a678ae39accfbc0ae208096437401b7ceab63cca0622f");
+
+        using TestRpcBlockchain chain = balPath ? await BuildAmsterdamBalChain() : await EthRpcSimulateTestsBase.CreateChain(Osaka.Instance);
+        AuthorizationTuple authorization = new EthereumEcdsa(chain.SpecProvider.ChainId)
+            .Sign(TestItem.PrivateKeyB, chain.SpecProvider.ChainId, sha256, 0);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { sha256, new AccountOverride { Code = Return42Code } },
+                        { TestItem.AddressB, new AccountOverride { Code = [] } }
+                    },
+                    Calls =
+                    [
+                        new SetCodeTransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressC,
+                            AuthorizationList = AuthorizationListForRpc.FromAuthorizationList([authorization]),
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                },
+                new()
+                {
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Input = input, GasPrice = UInt256.Zero },
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = sha256, Input = input, GasPrice = UInt256.Zero }
+                    ]
+                }
+            ]
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        IReadOnlyList<SimulateBlockResult<SimulateCallResult>> blocks = result.Data!;
+        Assert.That(blocks, Has.Count.EqualTo(2));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.SelectMany(static b => b.Calls).Select(static c => c.Error), Is.All.Null);
+            Assert.That(blocks[1].Calls.ElementAt(0).ReturnData, Is.Empty);
+            Assert.That(blocks[1].Calls.ElementAt(1).ReturnData, Is.EqualTo(sha256OfInput));
+        }
+    }
+
+    /// <summary>
     /// Regression test: a delegation to a move destination runs empty code (EIP-7702), both from the transaction and
     /// from a nested <c>CALL</c>, on the EIP-7928 path and on the sequential one. A plain call to the destination
     /// still runs the precompile.
