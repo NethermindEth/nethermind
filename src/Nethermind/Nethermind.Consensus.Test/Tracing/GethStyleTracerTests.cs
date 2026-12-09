@@ -530,7 +530,8 @@ public class GethStyleTracerTests
             NullPrefixStateSeedSource.Instance,
             Substitute.For<IOverridableCodeInfoRepository>(),
             LimboLogs.Instance,
-            NoPoS.Instance);
+            NoPoS.Instance,
+            NullCallTransactionProcessorDecorator.Instance);
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>

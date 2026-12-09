@@ -64,7 +64,7 @@ namespace Nethermind.Facade
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
-        ICallTransactionProcessorDecorator? callProcessorDecorator = null)
+        ICallTransactionProcessorDecorator callProcessorDecorator)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -293,7 +293,7 @@ namespace Nethermind.Facade
 
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
-            if (callProcessorDecorator is not null) txProcessor = callProcessorDecorator.Decorate(txProcessor);
+            txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
             CallOutputTracer tracer = new();
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
@@ -466,7 +466,7 @@ namespace Nethermind.Facade
             // Before PrepareCall, which sets the header's blob gas used to the call's.
             FundedRunContext fundedRunContext = CreateFundedRunContext(header, blobFeeCapFill);
             BlockExecutionContext blockContext = PrepareCall(worldState, header, tx, blobBaseFeeOverride);
-            GasEstimation estimation = new GasEstimator(txProcessor, worldState).Estimate(
+            GasEstimation estimation = new GasEstimator(callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.EstimateGas), worldState).Estimate(
                 tx, in blockContext, (ulong)errorMargin, gasCap, fundedRunContext, cancellationToken);
 
             return new CallOutput
@@ -523,6 +523,7 @@ namespace Nethermind.Facade
         private CallOutput ConvergeAccessList(IWorldState nonceSource, ITransactionProcessor txProcessor, UInt256? blobBaseFeeOverride,
             BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken)
         {
+            txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.CreateAccessList);
             (CallOutput output, EvmExceptionType failure) = AccessListExecutor.Create(nonceSource, header, tx, specProvider.GetSpec(header), ecdsa, specProvider.ChainId, optimize,
                 tracer => TryCallAndRestore(nonceSource, txProcessor, header, tx, blobBaseFeeOverride, tracer), cancellationToken);
             if (!output.InputError && output.Error is not null && !output.ExecutionReverted)

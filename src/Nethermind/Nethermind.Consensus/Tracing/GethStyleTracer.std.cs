@@ -52,6 +52,7 @@ public partial class GethStyleTracer(
     IOverridableCodeInfoRepository codeInfoRepository,
     ILogManager logManager,
     IPoSSwitcher poSSwitcher,
+    ICallTransactionProcessorDecorator callDecorator,
     IParallelBlockTracer? parallelTracer = null,
     GethStyleTracer.TraceCallRequestState? callRequestState = null,
     IBlockExecutionContextFactory? blockExecutionContextFactory = null
@@ -93,8 +94,10 @@ public partial class GethStyleTracer(
         TransactionProcessorAdapterFactory previousAdapterFactory = transactionProcessorAdapter.CurrentAdapterFactory;
         (BlockHeader callHeader, IReleaseSpec callSpec) = PrepareCallHeader(block, options);
         UInt256? blobBaseFee = GetCallBlobBaseFee(tx, options);
+        // Only the call adapter hands the processor it runs the block execution context, which a wrapped processor needs.
+        bool wrapsCall = callDecorator.Wraps(RpcCallKind.TraceCall);
         transactionProcessorAdapter.CurrentAdapterFactory = processor =>
-            blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null
+            blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null || wrapsCall
                 ? CreateCallAdapter(processor, callHeader, callSpec, options.BlockOverrides, blobBaseFee)
                 : new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
 
@@ -206,7 +209,7 @@ public partial class GethStyleTracer(
     private TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
         BlockHeader header, IReleaseSpec spec, BlockOverride? overrides, UInt256? blobBaseFee)
     {
-        TraceCallTransactionProcessorAdapter adapter = new(processor, overrides, blobBaseFee);
+        TraceCallTransactionProcessorAdapter adapter = new(callDecorator.DecorateFor(processor, RpcCallKind.TraceCall), overrides, blobBaseFee);
         adapter.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
         return adapter;
     }
