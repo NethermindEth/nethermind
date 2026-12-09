@@ -672,10 +672,15 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>A codeless sender's self-signed transaction: self-verify, then <paramref name="frames"/>.</summary>
-    private static Transaction SelfSignedFrameTx(params TxFrame[] frames)
+    private static Transaction SelfSignedFrameTx(params TxFrame[] frames) => SelfSignedFrameTx(null, frames);
+
+    /// <summary>As <see cref="SelfSignedFrameTx(TxFrame[])"/>, plus a canonical-hash signature by <paramref name="cosigner"/> if given.</summary>
+    private static Transaction SelfSignedFrameTx(PrivateKey? cosigner, params TxFrame[] frames)
     {
         Transaction tx = FrameTx(nonce: 0, [SelfVerifyFrame(), .. frames]);
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        TxFrameSignature placeholder = new(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength]);
+        tx.FrameSignatures = cosigner is null ? [placeholder] : [placeholder, placeholder];
+        if (cosigner is not null) SignCanonicalHash(tx, index: 1, cosigner, cosigner.Address);
         SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
         return tx;
     }
@@ -702,7 +707,7 @@ public partial class FrameTxProcessorTests
         SetUpCodelessSenderAndMarkingDelegate();
 
         TransactionResult result = Process(SelfSignedFrameTx(
-            Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: SetDelegateData(SetDelegateTarget)),
+            Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget)),
             Frame(FrameMode.Sender)));
 
         using (Assert.EnterMultipleScope())
@@ -804,9 +809,12 @@ public partial class FrameTxProcessorTests
     {
         UseBogotaWithFrames(eip7851: true);
         SetUpCodelessSenderAndMarkingDelegate();
-        Address codeless = TestItem.AddressD;
+        // The other target signs the transaction too, so only the target rule keeps its frame from delegating it.
+        PrivateKey codelessKey = TestItem.PrivateKeyD;
+        Address codeless = codelessKey.Address;
+        DeployContract(codeless, [], 1);
 
-        TransactionResult result = Process(SelfSignedFrameTx(Frame(mode, target: targetsSender ? null : codeless, data: SetDelegateData(SetDelegateTarget))));
+        TransactionResult result = Process(SelfSignedFrameTx(codelessKey, Frame(mode, target: targetsSender ? null : codeless, data: SetDelegateData(SetDelegateTarget))));
 
         using (Assert.EnterMultipleScope())
         {
