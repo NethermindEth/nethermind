@@ -1027,10 +1027,10 @@ public partial class VirtualMachine<TGasPolicy>(
 
     private void WritePendingCodeHash(IReleaseSpec spec, in PendingCodeHash pending)
     {
-        if (_worldState.GetCodeHash(pending.Address) == pending.CodeHash) return;
-
-        if (spec.IsEip8298Enabled) _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
-        else _worldState.InsertCode(pending.Address, pending.CodeHash, pending.Code, spec);
+        if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+        {
+            _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
+        }
     }
 
     [SkipLocalsInit]
@@ -1914,7 +1914,7 @@ public partial class VirtualMachine<TGasPolicy>(
         _worldState.AddAccountRead(recovered);
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
-        if (!code.IsEmpty && !(Eip7702Constants.IsDelegatedCode(code) && !Eip7702Constants.IsEcdsaDisabledDelegation(code))
+        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
             && !IsEcRecoverVouched(recovered, input))
         {
             output = [];

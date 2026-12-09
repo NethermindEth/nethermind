@@ -1011,8 +1011,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (WorldState.HasCode(authorizationTuple.Authority))
             {
                 hasDelegation = _codeInfoRepository.TryGetDelegation(authorizationTuple.Authority, spec, out _);
-                if (!hasDelegation
-                    || (spec.IsEip7851Enabled && Eip7702Constants.IsEcdsaDisabledDelegation(WorldState.GetCode(authorizationTuple.Authority).Span)))
+                if (!hasDelegation)
                 {
                     if (Logger.IsDebug) DebugLogInvalidAuthorization(authorizationTuple, $"Authority ({authorizationTuple.Authority}) has code deployed.");
                     return AuthorizationTupleResult.InvalidAsCodeDeployed;
@@ -1264,16 +1263,6 @@ namespace Nethermind.Evm.TransactionProcessing
                 && WorldState.IsInvalidContractSender(spec, tx.SenderAddress!, _codeInfoRepository))
             {
                 TraceLogInvalidTx(tx, "SENDER_IS_CONTRACT");
-                return TransactionResult.SenderHasDeployedCode;
-            }
-
-            if (validate
-                && !SkipSenderChecks
-                && spec.IsEip7851Enabled
-                && !tx.SupportsFrames
-                && Eip7702Constants.IsEcdsaDisabledDelegation(WorldState.GetCode(tx.SenderAddress!).Span))
-            {
-                TraceLogInvalidTx(tx, "SENDER_ECDSA_DISABLED");
                 return TransactionResult.SenderHasDeployedCode;
             }
 

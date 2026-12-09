@@ -176,16 +176,6 @@ public class Eip8151Tests : VirtualMachineTestsBase
         Assert.That(output, Is.EqualTo(vouches && sameInput ? AsWord(Signer) : SentinelWord));
     }
 
-    [Test]
-    public void Ecdsa_disabled_delegation_is_rejected()
-    {
-        DeploySigner(Bytes.FromHexString("0xef0101" + new string('4', 40)));
-
-        Run(MeasureEcRecover(Prepare.EvmCode, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput).Done);
-
-        Assert.That(Read(0).Output, Is.EqualTo(SentinelWord));
-    }
-
     private static byte[] VouchSlot(byte[] input) =>
         Keccak.Compute(Bytes.Concat(Eip8151Constants.VouchPrefix.ToArray(), input)).BytesToArray();
 

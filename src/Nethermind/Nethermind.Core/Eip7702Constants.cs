@@ -22,13 +22,7 @@ public static class Eip7702Constants
     /// <summary> Gas cost to process one authorization tuple and set the delegation destination. </summary>
     public const ulong PerAuthBaseCost = 12_500;
 
-    public const byte EcdsaDisabledDelegationVersion = 0x01;
-
     public static bool IsDelegatedCode(ReadOnlySpan<byte> code) =>
         code.Length == DelegationHeaderLength + Address.Size
-        && DelegationHeader[..2].SequenceEqual(code[..2])
-        && (code[2] == DelegationHeader[2] || code[2] == EcdsaDisabledDelegationVersion);
-
-    public static bool IsEcdsaDisabledDelegation(ReadOnlySpan<byte> code) =>
-        IsDelegatedCode(code) && code[2] == EcdsaDisabledDelegationVersion;
+        && DelegationHeader.SequenceEqual(code[..DelegationHeaderLength]);
 }

@@ -215,7 +215,6 @@ public sealed class FrameTxValidationTracer(
             case Instruction.PAY when spec.IsEip5920Enabled:
             case Instruction.BALANCE:
             case Instruction.SELFBALANCE:
-            case Instruction.SETCODEFROM when spec.IsEip7851Enabled:
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
             case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
