@@ -68,6 +68,13 @@ internal static class KeccakSingleTests
             CheckFirst4("PermuteFirst4, AVX-512", KeccakF1600Single.PermuteFirst4Avx512, random);
             CheckAbsorb("Absorb17, AVX-512", KeccakF1600Single.Absorb17Avx512, random);
         }
+#if NET11_0_OR_GREATER
+        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
+        {
+            CheckFirst4("PermuteFirst4, Arm64 SHA3", KeccakF1600Single.PermuteFirst4LanesSha3, random);
+            CheckAbsorb("Absorb17, Arm64 SHA3", KeccakF1600Single.Absorb17LanesSha3, random);
+        }
+#endif
     }
 
     private static void RandomState(Random random, ulong[] state, int trial)

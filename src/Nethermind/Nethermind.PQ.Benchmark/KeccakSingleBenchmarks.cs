@@ -41,6 +41,13 @@ internal static class KeccakSingleBenchmarks
             () => KeccakF1600Single.Absorb17(ref state[0], ref lanes[0], 8),
             () => XorAndPermute(state, lanes, KeccakF1600Single.Permute),
             () => XorAndPermute(state, lanes, KeccakF1600.PermutePlain));
+#if NET11_0_OR_GREATER
+        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
+        {
+            Bench.Row("lanes 0 to 3 only, fallback", () => KeccakF1600Single.PermuteFirst4Fallback(ref state[0]), null, null);
+            Bench.Row("sponge, 8 blocks of 17 lanes, fallback", () => KeccakF1600Single.Absorb17Fallback(ref state[0], ref lanes[0], 8), null, null);
+        }
+#endif
     }
 
     private delegate void Permutation(ref ulong state);

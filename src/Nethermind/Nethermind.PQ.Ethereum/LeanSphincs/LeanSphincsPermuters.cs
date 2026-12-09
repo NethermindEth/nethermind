@@ -30,7 +30,11 @@ internal readonly struct DefaultPermuter : ILeanSphincsPermuter
     public static void Permute(ref ulong state, int used) => KeccakF1600.PermuteX8(ref state);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void PermuteFirst(ref ulong state) => OneState.Permute(ref state);
+    public static void PermuteFirst(ref ulong state)
+    {
+        if (Avx512F.IsSupported) KeccakF1600.PermuteX8(ref state);
+        else OneState.Permute(ref state);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void CountUseful(long permutations) { }
@@ -38,8 +42,9 @@ internal readonly struct DefaultPermuter : ILeanSphincsPermuter
 
 /// <summary>State 0 of eight kept lane by lane, permuted on its own with the one-state Keccak-f[1600].</summary>
 /// <remarks>
-/// A chain of dependent hashes (T_l's sponge, Tree.fold) has nothing to put in the other seven states. The one-state
-/// permutation costs a fraction of the eight-state one wherever the latter is not a single AVX-512 pass.
+/// A chain of dependent hashes (the sponges of T_k and T_v, Tree.fold) has nothing to put in the other seven states.
+/// The one-state permutation costs a fraction of the eight-state one wherever the latter is not a single AVX-512
+/// pass; with AVX-512 the two cost about the same, so <see cref="DefaultPermuter"/> keeps the eight-state call there.
 /// </remarks>
 internal static class OneState
 {
