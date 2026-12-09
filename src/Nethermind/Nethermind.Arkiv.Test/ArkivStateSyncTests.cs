@@ -1947,6 +1947,166 @@ public class ArkivStateSyncTests
     }
 
     /// <summary>
+    /// As above, with two failing reopens, and the reopen that succeeds made by a registered read on another thread while
+    /// the runner looks up block 20's header in its second decision, after that decision read the install's record: the
+    /// decision still has a copy replace the store, but the round checks the install again before it asks a peer for a
+    /// manifest, finds that it no longer reads, and finds the node's own state at block 20. A peer offers a copy of block
+    /// 20, or none: no manifest is asked for, and the accepted root is kept. With the registered reads first, the same.
+    /// </summary>
+    [TestCase(false, true, TestName = "A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(read first, copy offered)")]
+    [TestCase(false, false, TestName = "A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(read first, no copy offered)")]
+    [TestCase(true, true, TestName = "A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(read as the header is looked up, copy offered)")]
+    [TestCase(true, false, TestName = "A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(read as the header is looked up, no copy offered)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(bool inLookup, bool offered)
+    {
+        using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
+        using ArkivChain node = ClosedOlderLayoutInstall(saved, 2, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted);
+        Hash256 hash = B(20).Hash!;
+        ArkivStateReader reader = new(new StateReader(new RawTrieStore(nodes), new MemDb(), LimboLogs.Instance), new ArkivRoots(node));
+        StateBoundaryStore boundary = new(new MemDb(), new MemDb(), null);
+        using IContainer composed = Composed(node, reader, B(20), boundary);
+        IBlockTree tree = composed.Resolve<IBlockTree>();
+        tree.Head.Returns(B(20));
+        ISyncProgressResolver progress = composed.Resolve<ISyncProgressResolver>();
+        Nethermind.Arkiv.Rpc.ArkivRpcModule rpc = new(node, tree);
+        int lookups = 0;
+        bool reopenedInLookup = false;
+        if (inLookup)
+        {
+            tree.FindHeader(Arg.Is<Hash256>(h => h == hash), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(_ =>
+            {
+                // The second decision's lookup: the read is served on another thread, as a registered read is.
+                if (++lookups == 2)
+                {
+                    reopenedInLookup = Task.Run(() => rpc.arkiv_getEntityCount()).GetAwaiter().GetResult().Result.ResultType == Nethermind.Core.ResultType.Success
+                        && node.PublishedInstall is null;
+                }
+                return B(20).Header;
+            });
+        }
+        else
+        {
+            for (int i = 0; i < 2; i++) Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>(), "a registered read fails");
+            Assert.That(rpc.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(Nethermind.Core.ResultType.Success), "a registered read reopens the store");
+        }
+        IArkivSyncPeer peer = offered ? Serving(source, saved) : Substitute.For<IArkivSyncPeer>();
+        if (!offered) peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<StoreManifestMessage>(new TimeoutException("no copy offered")));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), tree,
+            composed.Resolve<ITreeSyncStore>(), progress, nodes: nodes, boundary: boundary).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopenedInLookup, Is.EqualTo(inLookup), "the read reopened the store, and hid the install, as the header was looked up");
+            Assert.That(db.FailingReads, Is.Zero, "every failing reopen tried");
+            Assert.That(node.Handle, Is.Not.Zero, "the store open");
+            Assert.That(node.Head.Number, Is.EqualTo(20UL), "the store's head");
+            Assert.That(node.PublishedInstall, Is.Null, "the install no longer reads");
+            Assert.That(node.TrieRootOf(hash), Is.EqualTo(accepted), "the accepted root kept");
+            Assert.That(progress.FindBestFullState(), Is.EqualTo(20UL), "the node's own state");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Zero, "no manifest asked for");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+        }
+    }
+
+    /// <summary>
+    /// As above, with three failing reopens: neither of the runner's decisions nor its check before it asks the first
+    /// peer for a manifest can tell the closed store. As that peer is asked (it offers no copy), a registered read on
+    /// another thread reopens the store, which hides the install. The round checks the install again before it asks the
+    /// next peer, which offers a copy of block 20: that peer is not asked, the accepted root is kept, and the runner
+    /// finds the node's own state at block 20.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided()
+    {
+        using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
+        using ArkivChain node = ClosedOlderLayoutInstall(saved, 3, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted);
+        Hash256 hash = B(20).Hash!;
+        ArkivStateReader reader = new(new StateReader(new RawTrieStore(nodes), new MemDb(), LimboLogs.Instance), new ArkivRoots(node));
+        StateBoundaryStore boundary = new(new MemDb(), new MemDb(), null);
+        using IContainer composed = Composed(node, reader, B(20), boundary);
+        IBlockTree tree = composed.Resolve<IBlockTree>();
+        tree.Head.Returns(B(20));
+        ISyncProgressResolver progress = composed.Resolve<ISyncProgressResolver>();
+        Nethermind.Arkiv.Rpc.ArkivRpcModule rpc = new(node, tree);
+        bool reopened = false;
+        IArkivSyncPeer first = Substitute.For<IArkivSyncPeer>();
+        first.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            reopened = Task.Run(() => rpc.arkiv_getEntityCount()).GetAwaiter().GetResult().Result.ResultType == Nethermind.Core.ResultType.Success
+                && node.PublishedInstall is null;
+            return Task.FromException<StoreManifestMessage>(new TimeoutException("no copy offered"));
+        });
+        IArkivSyncPeer second = Serving(source, saved);
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, first), SyncPeer(TestItem.PublicKeyB, second)),
+            await Trusting(TestItem.PublicKeyA, TestItem.PublicKeyB), tree, composed.Resolve<ITreeSyncStore>(), progress, nodes: nodes, boundary: boundary).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened, Is.True, "the read reopened the store, and hid the install, as the first peer was asked");
+            Assert.That(db.FailingReads, Is.Zero, "every failing reopen tried");
+            Assert.That(Calls(first, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "the first peer asked");
+            Assert.That(Calls(second, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Zero, "the next peer not asked");
+            Assert.That(Calls(second, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
+            Assert.That(node.PublishedInstall, Is.Null, "the install no longer reads");
+            Assert.That(node.TrieRootOf(hash), Is.EqualTo(accepted), "the accepted root kept");
+            Assert.That(progress.FindBestFullState(), Is.EqualTo(20UL), "the node's own state");
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+        }
+    }
+
+    /// <summary>
+    /// A copy of block 20 was installed and published, then a second install of block 20 was refused and its swap
+    /// rolled back, with the store's reopen failing: the store is closed, with its installed-store record. Reopening it
+    /// fails twice more, so neither of the runner's decisions can tell the store, and both have a copy replace it; the
+    /// round's check before it asks for a manifest reopens the store and finds it to be the install's. The install is
+    /// decided again and finished, and no manifest is asked for.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task A_peer_is_not_asked_for_a_copy_once_the_store_is_told_to_be_the_install()
+    {
+        InstalledStoreReadFailingDb db = new();
+        using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
+        Hash256 hash = B(20).Hash!;
+        Hash256 installRoot = Keccak.Compute("the install's account trie");
+        using ArkivChain node = Joiner("node", db, () => hash);
+        ArkivChain.CopyDirectory(saved.Directory, node.IncomingStoreDirectory);
+        node.InstallStore(B(20).Header, _ => installRoot);
+        ArkivChain.CopyDirectory(saved.Directory, node.IncomingStoreDirectory);
+        db.Failing = true;
+        Assert.That(() => node.InstallStore(B(20).Header, _ => installRoot, () => throw new IOException("copy no longer wanted")),
+            Throws.TypeOf<IOException>().With.Message.EqualTo("copy no longer wanted"));
+        db.Failing = false;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Handle, Is.Zero, "the store closed");
+            Assert.That(node.PublishedInstall?.Number, Is.EqualTo(20UL), "the install published");
+        }
+        db.FailingReads = 2;
+        IArkivSyncPeer peer = Serving(source, saved);
+        ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store)
+            .Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(db.FailingReads, Is.Zero, "every failing reopen tried");
+            Assert.That(node.Handle != 0 && NativeTag(node) == hash, Is.True, "the install's store open");
+            Assert.That(store.ReceivedCalls().Where(c => c.GetMethodInfo().Name == nameof(ITreeSyncStore.FinalizeSync)).Select(c => ((BlockHeader)c.GetArguments()[0]!).Number),
+                Is.EqualTo(new[] { 20UL }), "the install finished");
+            Assert.That(node.PublishedInstall, Is.Null, "the install record dropped");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Zero, "no manifest asked for");
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+        }
+    }
+
+    /// <summary>
     /// A node on which <paramref name="saved"/>, a copy of block 20, was installed and published, then a second install
     /// of block 20 refused and its swap rolled back, with the store's reopen failing: the store is closed, at the older
     /// layout (no installed-store record). An import has staged the root of a trie in <paramref name="nodes"/>,
@@ -2183,18 +2343,22 @@ public class ArkivStateSyncTests
     /// buffer), state sync ends and the block is looked for again, with every check, after pauses of 2, 4, 8, 16, 30 and
     /// 30 s on the runner's clock (here one that does not wait): it is recorded once a later persistence writes the trie;
     /// not once another writer has recorded an oldest block before the next attempt, nor once the block has left the
-    /// chain the node follows, before the next attempt (which then persists nothing) or during the first persistence
-    /// (no further attempt); while the trie is never written, the cache is persisted on the first attempt and again on
-    /// each of the six later ones, and nothing is recorded. Shutdown as an attempt looks the trie up ends the run
-    /// before that attempt persists anything; each persistence is given the run's cancellation.
+    /// chain the node follows, before the next attempt (which then persists nothing), during the first lookup (nothing
+    /// persisted, no further attempt) or during the first persistence (no further attempt); while the trie is never
+    /// written, the cache is persisted on the first attempt and again on each of the six later ones, and nothing is
+    /// recorded. Shutdown as an attempt looks the trie up ends the run before that attempt persists anything; shutdown
+    /// during a persistence that writes the trie ends it before the sync store is finalized. Each persistence is given
+    /// the run's cancellation.
     /// </summary>
     [TestCase("not served", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(not served)")]
     [TestCase("persisted later", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, persisted by a later attempt)")]
     [TestCase("recorded meanwhile", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, an oldest block recorded before the next attempt)")]
     [TestCase("never persisted", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, never persisted)")]
     [TestCase("left before the next attempt", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, the block left the chain before the next attempt)")]
+    [TestCase("left during the lookup", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, the block left the chain during the lookup)")]
     [TestCase("left during the persistence", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, the block left the chain during the persistence)")]
     [TestCase("shutdown", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, shutdown as the next attempt looks the trie up)")]
+    [TestCase("shutdown during the persistence", TestName = "State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(served, shutdown during a persistence that writes it)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
     public async Task State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage(string trie)
     {
@@ -2211,6 +2375,7 @@ public class ArkivStateSyncTests
         reader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(_ =>
         {
             if (++lookups == 2 && trie == "shutdown") timeout.Cancel();
+            if (trie == "left during the lookup") followed = sibling.Hash!;
             return trie != "not served";
         });
         IWorldStateManager state = Substitute.For<IWorldStateManager>();
@@ -2222,6 +2387,11 @@ public class ArkivStateSyncTests
             cancellable &= c.Arg<CancellationToken>().CanBeCanceled;
             if (++flushes == 2 && trie == "persisted later") nodes.Set(null, TreePath.Empty, written.ValueHash256, new byte[] { 0xc0 });
             if (trie == "left during the persistence") followed = sibling.Hash!;
+            if (trie == "shutdown during the persistence")
+            {
+                nodes.Set(null, TreePath.Empty, written.ValueHash256, new byte[] { 0xc0 });
+                timeout.Cancel();
+            }
         });
         IStateBoundary boundary = Substitute.For<IStateBoundary>();
         // Read twice by each attempt: before the lookup and before the block is recorded.
@@ -2237,25 +2407,26 @@ public class ArkivStateSyncTests
         TimeSpan[] schedule = [.. new[] { 2, 4, 8, 16, 30, 30 }.Select(static s => TimeSpan.FromSeconds(s))];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(timeout.IsCancellationRequested, Is.EqualTo(trie == "shutdown"), "the run ended on its own");
+            Assert.That(timeout.IsCancellationRequested, Is.EqualTo(trie is "shutdown" or "shutdown during the persistence"), "the run ended on its own");
             Assert.That(reader.ReceivedCalls().Select(c => (BlockHeader)c.GetArguments()[0]!).Select(h => (h.Number, h.Hash, h.StateRoot)).Distinct(),
                 Is.EqualTo(new[] { (20UL, (Hash256?)null, (Hash256?)written) }), "looked up by the written root and no hash");
             Assert.That(clock.Pauses, Is.EqualTo(trie switch
             {
-                "not served" or "left during the persistence" => Array.Empty<TimeSpan>(),
+                "not served" or "left during the lookup" or "left during the persistence" or "shutdown during the persistence" => Array.Empty<TimeSpan>(),
                 "never persisted" => schedule,
                 _ => schedule[..1],
             }), "the pauses before later attempts");
             Assert.That(flushes, Is.EqualTo(trie switch
             {
-                "not served" => 0,
+                "not served" or "left during the lookup" => 0,
                 "persisted later" => 2,
                 "never persisted" => 7,
                 _ => 1,
             }), "the cache persisted");
             Assert.That(lookups, Is.EqualTo(trie switch
             {
-                "not served" or "recorded meanwhile" or "left before the next attempt" or "left during the persistence" => 1,
+                "not served" or "recorded meanwhile" or "left before the next attempt" or "left during the lookup" or "left during the persistence"
+                    or "shutdown during the persistence" => 1,
                 "never persisted" => 7,
                 _ => 2,
             }), "lookups");
@@ -3220,8 +3391,10 @@ public class ArkivStateSyncTests
         Roomy(),
         LimboLogs.Instance,
         boundary,
-        state,
-        time);
+        state)
+    {
+        StateRecordClock = time ?? TimeProvider.System,
+    };
 
     /// <summary>A clock whose timers fire at once, keeping each pause asked for.</summary>
     private sealed class ImmediateClock : TimeProvider
