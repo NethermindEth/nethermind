@@ -23,10 +23,12 @@ namespace Nethermind.Synchronization.SnapSync
         // that keeps failing while staying the allocator's favorite would re-trip the same path forever without
         // ever being punished. Holds the nodes the heuristic fired for, cleared by the first useful range
         // response from anyone; only a node in it failing through a second streak is treated as the offender.
-        // A set, not the last node only, so two failing peers that take turns cannot clear each other's mark.
+        // Several nodes, not the last one only, so two failing peers that take turns cannot clear each other's mark.
+        // Bounded, oldest evicted first, so peers that leave during a long stall do not pile up until a range succeeds.
         // Keyed on the node id rather than the PeerInfo instance, which the pool replaces on every reconnect -
         // a peer that drops and comes back between two streaks would otherwise start over as a first offender.
-        private readonly HashSet<PublicKey> _stalePivotUpdateTriggers = [];
+        private readonly List<PublicKey> _stalePivotUpdateTriggers = [];
+        internal const int MaxStalePivotUpdateTriggers = 16;
 
         // A snap request that produced nothing usable is otherwise recorded only at Trace (a timeout) or in a
         // detailed-only metric (a bad range), while ProgressTracker keeps reporting the same percentage - so a
@@ -297,7 +299,7 @@ namespace Nethermind.Synchronization.SnapSync
                                         PublicKey? peerNodeId = peer.SyncPeer?.Node?.Id;
                                         // Armed on the request, not on the move: a pivot that declines to move is the
                                         // case this guard is for, and the peer still has to be punished for it.
-                                        bool repeatOffender = peerNodeId is not null && !_stalePivotUpdateTriggers.Add(peerNodeId);
+                                        bool repeatOffender = peerNodeId is not null && !TryMarkStalePivotUpdateTrigger(peerNodeId);
                                         _snapProvider.UpdatePivot();
 
                                         _resultLog.Clear();
@@ -329,6 +331,25 @@ namespace Nethermind.Synchronization.SnapSync
 
                 return SyncResponseHandlingResult.OK;
             }
+        }
+
+        /// <summary>Marks the node as having triggered a stale-pivot update.</summary>
+        /// <returns><see langword="false"/> if the node was already marked.</returns>
+        /// <remarks>Must be called under <see cref="_syncLock"/>.</remarks>
+        private bool TryMarkStalePivotUpdateTrigger(PublicKey nodeId)
+        {
+            if (_stalePivotUpdateTriggers.Contains(nodeId))
+            {
+                return false;
+            }
+
+            if (_stalePivotUpdateTriggers.Count == MaxStalePivotUpdateTriggers)
+            {
+                _stalePivotUpdateTriggers.RemoveAt(0);
+            }
+
+            _stalePivotUpdateTriggers.Add(nodeId);
+            return true;
         }
 
         /// <summary>Records a snap request that yielded no usable range.</summary>
