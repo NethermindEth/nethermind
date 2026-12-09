@@ -192,6 +192,28 @@ public class Eip8151Tests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Vouch_is_checked_again_when_it_is_cleared_between_identical_recoveries()
+    {
+        byte[] vouchSlot = VouchSlot(ValidInput);
+        Prepare toggleVouch = Prepare.EvmCode.PushData(vouchSlot).Op(Instruction.TLOAD).Op(Instruction.ISZERO).PushData(vouchSlot).Op(Instruction.TSTORE).Op(Instruction.STOP);
+        TestState.CreateAccountIfNotExists(Signer, 1.Ether);
+        TestState.InsertCode(Signer, toggleVouch.Done, _spec);
+        Prepare code = Prepare.EvmCode.Call(Signer, 100_000).Op(Instruction.POP);
+        code = MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput);
+        code = code.Call(Signer, 100_000).Op(Instruction.POP);
+        code = MeasureEcRecover(code, 1, Instruction.STATICCALL, PrecompileGasLimit, ValidInput);
+
+        Run(code.Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(0).Output, Is.EqualTo(AsWord(Signer)), "vouched output");
+            Assert.That(Read(1).Output, Is.EqualTo(SentinelWord), "cleared output");
+            Assert.That(Read(1).ReturnDataSize, Is.EqualTo(UInt256.Zero), "cleared return data size");
+        }
+    }
+
     private static byte[] CreateInputOfLength(int length)
     {
         byte[] input = new byte[length];
