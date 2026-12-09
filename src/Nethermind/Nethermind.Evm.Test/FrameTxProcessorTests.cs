@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -606,23 +607,27 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    // EIP-7851: a frame of a frame transaction ends a top-level frame, so a later frame already follows the delegation
-    // an earlier one set with SETSELFDELEGATE; a reverted frame drops what it recorded.
+    // EIP-7851: a later frame follows the delegation an earlier one set with SETSELFDELEGATE; a reverted frame
+    // reverts the write with its other state changes.
     [Test]
-    public void Execute_SetSelfDelegateInAFrame_WritesTheDelegationBeforeTheNextFrame([Values] bool firstFrameReverts)
+    public void Execute_SetSelfDelegateInAFrame_LaterFrameRunsTheNewDelegate([Values] bool firstFrameReverts)
     {
         UseBogotaWithFrames(eip7851: true);
         Address wallet = TestItem.AddressD;
         Address newDelegate = TestItem.AddressF;
+        Address reverter = TestItem.AddressE;
         byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. wallet.Bytes];
-        Prepare record = Prepare.EvmCode.SETSELFDELEGATE(newDelegate).POP();
-        DeployContract(wallet, firstFrameReverts ? record.REVERT(0, 0).Done : record.STOP().Done);
+        // Redelegates only when called without calldata, so the second frame, which passes some, cannot redelegate itself.
+        byte[] redelegate = Prepare.EvmCode.SETSELFDELEGATE(newDelegate).Done;
+        DeployContract(wallet, [.. Prepare.EvmCode.CALLDATASIZE().PushData((byte)(4 + redelegate.Length)).Op(Instruction.JUMPI).Done,
+            .. redelegate, (byte)Instruction.JUMPDEST]);
         DeployContract(newDelegate, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+        DeployContract(reverter, Prepare.EvmCode.Call(Observer, 100_000).POP().REVERT(0, 0).Done);
         DeployContract(Observer, delegation);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
 
         TransactionResult result = Process(FrameTx(nonce: 0, SelfVerifyFrame(),
-            Frame(FrameMode.Sender, target: Observer), Frame(FrameMode.Sender, target: Observer)));
+            Frame(FrameMode.Sender, target: firstFrameReverts ? reverter : Observer), Frame(FrameMode.Sender, target: Observer, data: [1])));
 
         using (Assert.EnterMultipleScope())
         {
@@ -634,7 +639,7 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    // EIP-7851 writes a delegation between frames, so a later frame calling the same account runs a delegate
+    // EIP-7851 changes code during execution, so a later frame calling the same account runs a delegate
     // that the prestate tracer must record too.
     [Test]
     public void Execute_SetSelfDelegateInAFrameTracedWithPrestateTracer_RecordsTheNewDelegate()
@@ -643,7 +648,7 @@ public partial class FrameTxProcessorTests
         Address wallet = TestItem.AddressD;
         Address newDelegate = TestItem.AddressF;
         Address caller = TestItem.AddressE;
-        DeployContract(wallet, Prepare.EvmCode.SETSELFDELEGATE(newDelegate).POP().STOP().Done);
+        DeployContract(wallet, Prepare.EvmCode.SETSELFDELEGATE(newDelegate).Done);
         DeployContract(newDelegate, Prepare.EvmCode.STOP().Done);
         DeployContract(Observer, [.. Eip7702Constants.DelegationHeader, .. wallet.Bytes]);
         DeployContract(caller, Prepare.EvmCode.Call(Observer, 100_000).POP().STOP().Done);
@@ -653,6 +658,162 @@ public partial class FrameTxProcessorTests
             Frame(FrameMode.Sender, target: caller), Frame(FrameMode.Sender, target: caller)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
 
         Assert.That(document.RootElement.TryGetProperty(newDelegate.ToString(), out _), Is.True);
+    }
+
+    private static readonly Address SetDelegateTarget = TestItem.AddressF;
+
+    /// <summary>EIP-8141 <c>setDelegate(address)</c> calldata, left-padding <paramref name="delegateAddress"/> to 32 bytes.</summary>
+    private static byte[] SetDelegateData(Address delegateAddress)
+    {
+        byte[] data = new byte[Eip8141Constants.SetDelegateDataLength];
+        BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.SetDelegateSelector);
+        delegateAddress.Bytes.CopyTo(data.AsSpan(Eip8141Constants.SetDelegateDataLength - Address.Size));
+        return data;
+    }
+
+    /// <summary>A codeless sender's self-signed transaction: self-verify, then <paramref name="frames"/>.</summary>
+    private static Transaction SelfSignedFrameTx(params TxFrame[] frames)
+    {
+        Transaction tx = FrameTx(nonce: 0, [SelfVerifyFrame(), .. frames]);
+        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        return tx;
+    }
+
+    /// <summary>Funds the codeless sender and deploys a delegate that marks slot 0 of whoever runs it.</summary>
+    private void SetUpCodelessSenderAndMarkingDelegate()
+    {
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        DeployContract(SetDelegateTarget, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).STOP().Done);
+    }
+
+    private UInt256 SenderMarker()
+    {
+        _stateProvider.Get(new StorageCell(Sender, UInt256.Zero), out UInt256 marker);
+        return marker;
+    }
+
+    // EIP-8141 + EIP-7851: the default code of a SENDER frame to the codeless sender applies SETSELFDELEGATE, so the
+    // next frame already runs the delegate. Without EIP-7851 the frame runs empty code and the sender stays codeless.
+    [Test]
+    public void Execute_SetDelegateFromCodelessSender_DelegatesTheSenderBeforeTheNextFrame([Values] bool eip7851)
+    {
+        UseBogotaWithFrames(eip7851: eip7851);
+        SetUpCodelessSenderAndMarkingDelegate();
+
+        TransactionResult result = Process(SelfSignedFrameTx(
+            Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: SetDelegateData(SetDelegateTarget)),
+            Frame(FrameMode.Sender)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(),
+                Is.EqualTo(eip7851 ? (byte[])[.. Eip7851Constants.DelegationHeader, .. SetDelegateTarget.Bytes] : Array.Empty<byte>()), "sender code");
+            Assert.That(SenderMarker(), Is.EqualTo(eip7851 ? UInt256.One : UInt256.Zero), "the next frame ran the delegate");
+        }
+    }
+
+    public enum SetDelegateRefusal
+    {
+        /// <summary>One byte past <c>SET_DELEGATE_DATA_LENGTH</c>: reverts.</summary>
+        LongData,
+        /// <summary>A non-zero padding byte above the address: reverts.</summary>
+        DirtyPadding,
+        /// <summary>The zero delegate: halts.</summary>
+        ZeroDelegate,
+        /// <summary>A state budget below the indicator's state gas, with no execution gas to spill into: halts.</summary>
+        StateGasShort,
+        /// <summary>The atomic batch's next frame reverts, unrolling the write.</summary>
+        BatchPartnerReverts,
+    }
+
+    // A revert consumes only the entry access, a halt all of the frame's execution gas; neither keeps state gas.
+    [TestCase(SetDelegateRefusal.LongData, Eip8038Constants.WarmAccess)]
+    [TestCase(SetDelegateRefusal.DirtyPadding, Eip8038Constants.WarmAccess)]
+    [TestCase(SetDelegateRefusal.ZeroDelegate, 200_000UL)]
+    [TestCase(SetDelegateRefusal.StateGasShort, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas)]
+    [TestCase(SetDelegateRefusal.BatchPartnerReverts, null)]
+    public void Execute_SetDelegateRefused_LeavesTheSenderCodeless(SetDelegateRefusal refusal, ulong? frameGasUsed)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpCodelessSenderAndMarkingDelegate();
+        Address reverter = TestItem.AddressE;
+        DeployContract(reverter, Prepare.EvmCode.REVERT(0, 0).Done);
+        byte[] data = SetDelegateData(refusal == SetDelegateRefusal.ZeroDelegate ? Address.Zero : SetDelegateTarget);
+        if (refusal == SetDelegateRefusal.LongData) data = [.. data, 0];
+        if (refusal == SetDelegateRefusal.DirtyPadding) data[sizeof(uint)] = 1;
+        // Exactly the entry access plus SETSELFDELEGATE_GAS, so a short state budget cannot spill into execution gas.
+        TxFrame setDelegate = refusal == SetDelegateRefusal.StateGasShort
+            ? new(FrameMode.Sender, FrameFlags.None, target: null, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas,
+                (ulong)GasCostOf.PerAuthBaseState - 1, UInt256.Zero, data)
+            : Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(SelfSignedFrameTx(setDelegate, Frame(FrameMode.Sender, target: reverter)), tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            if (frameGasUsed is not null)
+            {
+                Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure), "set-delegate frame status");
+                Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(frameGasUsed), "set-delegate frame gas");
+            }
+            Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
+        }
+    }
+
+    // SETSELFDELEGATE_GAS and the new indicator's EIP-8037 state gas on top of the frame's entry access, plus the
+    // sender's account when it does not exist yet, which only a sponsor approving payment later allows.
+    [Test]
+    public void Execute_SetDelegateFromCodelessSender_ChargesSetSelfDelegateAndStateGas([Values] bool senderExists)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        DeployContract(SetDelegateTarget, Prepare.EvmCode.STOP().Done);
+        Address sponsor = TestItem.AddressD;
+        DeployContract(sponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
+        if (senderExists) DeployContract(Sender, [], 1);
+
+        Transaction tx = FrameTx(nonce: 0,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(FrameMode.Sender, data: SetDelegateData(SetDelegateTarget), stateGasLimit: (ulong)(GasCostOf.PerAuthBaseState + GasCostOf.NewAccountState)),
+            new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, sponsor, executionGasLimit: 200_000, (ulong)GasCostOf.NewAccountState, UInt256.Zero, default));
+        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default)];
+        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas), "execution gas");
+            Assert.That(tracer.FrameReceipts[1].StateGasUsed,
+                Is.EqualTo((ulong)(GasCostOf.PerAuthBaseState + (senderExists ? 0 : GasCostOf.NewAccountState))), "state gas");
+            Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.Zero, "payment approval creates no account");
+            Assert.That(_stateProvider.GetCode(Sender).Length, Is.EqualTo(Eip7702Constants.DelegationHeaderLength + Address.Size), "sender code");
+        }
+    }
+
+    // The exception to EIP-7851's empty-code halt is a SENDER frame whose resolved target is tx.sender, nothing else.
+    [TestCase(FrameMode.Sender, true, true)]
+    [TestCase(FrameMode.Sender, false, false)]
+    [TestCase(FrameMode.Default, true, false)]
+    public void Execute_SetDelegateData_DelegatesOnlyInASenderFrameToTheSender(FrameMode mode, bool targetsSender, bool delegates)
+    {
+        UseBogotaWithFrames(eip7851: true);
+        SetUpCodelessSenderAndMarkingDelegate();
+        Address codeless = TestItem.AddressD;
+
+        TransactionResult result = Process(SelfSignedFrameTx(Frame(mode, target: targetsSender ? null : codeless, data: SetDelegateData(SetDelegateTarget))));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetCode(Sender).Length, Is.EqualTo(delegates ? Eip7702Constants.DelegationHeaderLength + Address.Size : 0), "sender code");
+            Assert.That(_stateProvider.GetCode(codeless).ToArray(), Is.Empty, "other account's code");
+        }
     }
 
     [Test]

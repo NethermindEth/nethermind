@@ -20,6 +20,13 @@ public static class Eip8141Constants
     public const ulong P256VerificationGasCost = 6_700;
     public const int ExpiryDataLength = 8;
 
+    /// <summary><c>SET_DELEGATE_SELECTOR</c>: the selector of <c>setDelegate(address)</c>, which the default code of a
+    /// <c>SENDER</c> frame to the sender itself answers with the EIP-7851 set-delegate operation.</summary>
+    public const uint SetDelegateSelector = 0xca5eb5e1;
+
+    /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by one ABI-encoded address.</summary>
+    public const int SetDelegateDataLength = 4 + 32;
+
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
     public const ulong MaxVerifyGas = 300_000;
 

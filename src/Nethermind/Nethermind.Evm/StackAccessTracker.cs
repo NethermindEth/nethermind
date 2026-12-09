@@ -31,7 +31,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
-    private nint _selfDelegationsSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -130,17 +129,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// EIP-7851 <c>SETSELFDELEGATE</c> delegation indicators pending for the current top-level frame, in the order recorded,
-    /// or <see langword="null"/> while none has been recorded since the tracker was rented.
-    /// </summary>
-    /// <remarks>Journaled with the call frames, so a reverted or halted frame drops what it and its children recorded.</remarks>
-    public readonly JournalCollection<PendingSelfDelegation>? PendingSelfDelegations => _trackingState.PendingSelfDelegations;
-
-    /// <summary>Records an EIP-7851 pending delegation of <paramref name="authority"/> to <paramref name="delegateAddress"/>.</summary>
-    public readonly void RecordSelfDelegation(Address authority, Address delegateAddress) =>
-        (_trackingState.PendingSelfDelegations ??= []).Add(new PendingSelfDelegation(authority, delegateAddress));
-
     /// <summary>Makes this tracker share the tracked state of <paramref name="parent"/>; take a snapshot before use.</summary>
     /// <remarks>
     /// Copies no snapshot positions, as the caller overwrites them. Where cached frames keep their references
@@ -159,7 +147,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
-        _selfDelegationsSnapshots = _trackingState.PendingSelfDelegations?.TakeSnapshot() ?? -1;
     }
 
     public readonly void Restore()
@@ -173,7 +160,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
-        _trackingState.PendingSelfDelegations?.Restore((int)_selfDelegationsSnapshots);
     }
 
     public void Dispose()
@@ -204,7 +190,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
-        public JournalCollection<PendingSelfDelegation>? PendingSelfDelegations;
         public bool PrecompilesCleared;
 
         public void ClearAccessedAddresses()
@@ -224,12 +209,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             DestroyList.Clear();
             CreateList.Clear();
             TransientCreates = null;
-            PendingSelfDelegations?.Clear();
             ClearWarmthHints();
             PrecompilesCleared = false;
         }
     }
 }
-
-/// <summary>An EIP-7851 delegation indicator <c>SETSELFDELEGATE</c> recorded for <paramref name="Authority"/>, written when the top-level frame succeeds.</summary>
-public readonly record struct PendingSelfDelegation(Address Authority, Address Delegate);
