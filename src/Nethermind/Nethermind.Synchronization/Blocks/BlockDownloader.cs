@@ -259,7 +259,7 @@ namespace Nethermind.Synchronization.Blocks
                     }
                 }
 
-                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) RecordInvalidBody(invalidBodyEntry);
+                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) OnInvalidBlockBody(invalidBodyEntry.Header);
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
@@ -427,6 +427,10 @@ namespace Nethermind.Synchronization.Blocks
                             EncodedAccessList: null)
                         { AccessListStored = IsAccessListStored(blockHeader) });
                 }
+
+                // Neither a block whose body is invalid nor its descendants are downloaded.
+                if (entry.HasInvalidBody) break;
+
                 entry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
                 parentHeader = blockHeader;
 
@@ -647,7 +651,7 @@ namespace Nethermind.Synchronization.Blocks
                         continue;
                     }
 
-                    if (wideVBodies is not null && wideVBodies[i] != WideVBody.None)
+                    if (entry is not null && wideVBodies is not null && wideVBodies[i] != WideVBody.None)
                     {
                         if (RejectInvalidBody(header, entry, wideVBodies[i])) invalidBodiesCount++;
                         else undecodableBodyFits = true;
@@ -705,7 +709,7 @@ namespace Nethermind.Synchronization.Blocks
                     continue;
                 }
 
-                if (wideVBodies is not null && wideVBodies[bodyIndex] != WideVBody.None)
+                if (entry is not null && wideVBodies is not null && wideVBodies[bodyIndex] != WideVBody.None)
                 {
                     if (RejectInvalidBody(header, entry, wideVBodies[bodyIndex])) invalidBodiesCount++;
                     else undecodableBodyFits = true;
@@ -1123,6 +1127,7 @@ namespace Nethermind.Synchronization.Blocks
         /// <remarks>
         /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
         /// so that its parent is processed or queued for processing, as for a block that fails validation when suggested.
+        /// Called again on each later pass that reaches the block, so that a record that is no longer kept is made again.
         /// </remarks>
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
@@ -1132,11 +1137,11 @@ namespace Nethermind.Synchronization.Blocks
         /// </summary>
         /// <remarks>A rejected body is not downloaded again.</remarks>
         /// <returns>Whether the body is rejected; otherwise the body is not proven invalid and the peer is at fault.</returns>
-        private bool RejectInvalidBody(BlockHeader header, BlockEntry? entry, WideVBody wideVBody)
+        private bool RejectInvalidBody(BlockHeader header, BlockEntry entry, WideVBody wideVBody)
         {
-            if (entry is null || entry.Block is not null || !HeaderValidator.ValidateHash(header))
+            if (entry.Block is not null || !HeaderValidator.ValidateHash(header))
             {
-                entry?.RetryBlockRequest();
+                entry.RetryBlockRequest();
                 return false;
             }
 
@@ -1152,14 +1157,6 @@ namespace Nethermind.Synchronization.Blocks
             if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: a legacy transaction has a v invalid in it and too wide to decode");
             entry.RejectBody();
             return true;
-        }
-
-        private void RecordInvalidBody(BlockEntry entry)
-        {
-            if (entry.IsInvalidBodyRecorded) return;
-
-            entry.IsInvalidBodyRecorded = true;
-            OnInvalidBlockBody(entry.Header);
         }
 
         /// <summary>Returns the pooled transactions of the bodies that hold a <c>v</c> too wide to decode.</summary>
@@ -1398,13 +1395,12 @@ namespace Nethermind.Synchronization.Blocks
             public bool HasAccessList => AccessListStored || (CanExecuteMissingData && (SkipAccessListDownload || NoAccessListPeer)) || Header.BlockAccessListHash is null || EncodedAccessList is not null || Block?.BlockAccessList is not null;
             public bool HasReceipt => (CanExecuteMissingData && (SkipReceiptDownload || SkipAccessListDownload || (NoAccessListPeer && !AccessListStored && EncodedAccessList is null))) || !Header.HasTransactions || Receipts?.Length > 0;
             private DateTimeOffset _blockRequestDeadline = DateTimeOffset.MinValue;
-            public bool NeedBodyDownload => Block is null && !HasInvalidBody && _blockRequestDeadline < DateTimeOffset.Now;
+            public bool NeedBodyDownload => Block is null && _blockRequestDeadline < DateTimeOffset.Now;
             public void MarkBlockRequestSent() => _blockRequestDeadline = DateTimeOffset.UtcNow + RequestHardTimeout;
             public void RetryBlockRequest() => _blockRequestDeadline = DateTimeOffset.MinValue;
 
             /// <summary>Whether the body is invalid in its block, so that it is not downloaded again.</summary>
             public bool HasInvalidBody { get; private set; }
-            public bool IsInvalidBodyRecorded { get; set; }
             public void RejectBody() => HasInvalidBody = true;
 
             private DateTimeOffset _accessListRequestDeadline = DateTimeOffset.MinValue;

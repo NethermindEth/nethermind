@@ -83,10 +83,12 @@ namespace Nethermind.Merge.Plugin.Synchronization
         /// <remarks>
         /// Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are
         /// answered invalid, and linked to its parent as a suggested block is, so that a parent that fails later moves the
-        /// last valid hash back.
+        /// last valid hash back. A block the tracker already knows as invalid is left as it is.
         /// </remarks>
         protected override void OnInvalidBlockBody(BlockHeader header)
         {
+            if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out _)) return;
+
             invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);
             invalidChainTracker.SetChildParent(header.Hash!, header.ParentHash!);
         }

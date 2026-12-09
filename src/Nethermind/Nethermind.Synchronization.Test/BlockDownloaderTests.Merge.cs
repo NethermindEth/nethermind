@@ -549,18 +549,21 @@ public partial class BlockDownloaderTests
         ctx.FullSyncUntilNoRequest(new PeerInfo(syncPeer));
     }
 
-    public enum WideVReply { Committed, ParentPending, NotCommitted, NonCanonicalR, OwnChainV, OwnChainVBeforeEip155, ChainIdNotValidated, MalformedSibling, NotMerge }
+    public enum WideVReply { Committed, ParentPending, ParentStored, EntryGone, NotCommitted, NonCanonicalR, OwnChainV, OwnChainVBeforeEip155, ChainIdNotValidated, MalformedSibling, NotMerge }
 
     // The v items hold chain ids 2^64 - 1 and 2^64, and a 32-byte v. A non-canonical r has a leading zero, which the
-    // wide v diagnostic reads past. 2^64 - 1 is the chain id of the OwnChainV nodes, so its v is valid there once
-    // EIP-155 is enabled, and a chain that does not validate chain ids accepts any v.
+    // wide v diagnostic reads past. 2^64 - 1 is the chain id of the OwnChainV nodes, so its v of either parity is valid
+    // there once EIP-155 is enabled, and a chain that does not validate chain ids accepts any v.
     [TestCase("0x020000000000000021", WideVReply.Committed, TestName = "Committed body with chain id 2^64 - 1 in v marks its block invalid and keeps its sibling")]
     [TestCase("0x020000000000000023", WideVReply.Committed, TestName = "Committed body with chain id 2^64 in v marks its block invalid and keeps its sibling")]
     [TestCase("0x0100000000000000000000000000000000000000000000000000000000000000", WideVReply.Committed, TestName = "Committed body with a 32-byte v marks its block invalid and keeps its sibling")]
     [TestCase("0x020000000000000023", WideVReply.ParentPending, TestName = "Committed body with chain id 2^64 in v is not requested again and marks its block invalid once its pending parent is suggested")]
+    [TestCase("0x020000000000000023", WideVReply.ParentStored, TestName = "Committed body with chain id 2^64 in v marks its block invalid when its parent is stored")]
+    [TestCase("0x020000000000000023", WideVReply.EntryGone, TestName = "Committed body with chain id 2^64 in v that arrives after the buffer is cleared is not a breach")]
     [TestCase("0x020000000000000023", WideVReply.NotCommitted, TestName = "Body with chain id 2^64 in v that the header does not commit to is a breach")]
     [TestCase("0x020000000000000023", WideVReply.NonCanonicalR, TestName = "Body with chain id 2^64 in v and a non-canonical r is a breach")]
     [TestCase("0x020000000000000021", WideVReply.OwnChainV, TestName = "Committed body with the v of the chain id of the node is a breach")]
+    [TestCase("0x020000000000000022", WideVReply.OwnChainV, TestName = "Committed body with the parity one v of the chain id of the node is a breach")]
     [TestCase("0x020000000000000021", WideVReply.OwnChainVBeforeEip155, TestName = "Committed body with the v of the chain id of the node before EIP-155 marks its block invalid")]
     [TestCase("0x020000000000000023", WideVReply.ChainIdNotValidated, TestName = "Committed body with chain id 2^64 in v on a chain that does not validate chain ids is a breach")]
     [TestCase("0x020000000000000023", WideVReply.MalformedSibling, TestName = "Committed body with chain id 2^64 in v beside a malformed body is a breach")]
@@ -606,15 +609,18 @@ public partial class BlockDownloaderTests
 
         BlockHeader genesis = ctx.BlockTree.Genesis!;
         BlockHeader validChild = Build.A.BlockHeader.WithParent(genesis).TestObject;
-        BlockHeader invalidChild = Build.A.BlockHeader.WithParent(validChild)
+        BlockHeader parent = reply == WideVReply.ParentStored ? genesis : validChild;
+        BlockHeader invalidChild = Build.A.BlockHeader.WithParent(parent)
             .WithTransactionsRoot(reply == WideVReply.NotCommitted ? Keccak.Compute("another body") : txRoot).TestObject;
+        BlockHeader?[] chain = reply == WideVReply.ParentStored ? [genesis, invalidChild] : [genesis, validChild, invalidChild];
         headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
-            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(3, [genesis, validChild, invalidChild])));
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
 
         BlockDownloader downloader = ctx.FullSyncFeedComponent.BlockDownloader;
         BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
-        Assert.That(request.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { validChild.Hash, invalidChild.Hash }));
-        request.OwnedBodies = reply == WideVReply.ParentPending ? Encoded(invalidBody) : Encoded(siblingBody, invalidBody);
+        Assert.That(request.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(chain[1..].Select(static header => header!.Hash)));
+        request.OwnedBodies = reply is WideVReply.ParentPending or WideVReply.ParentStored ? Encoded(invalidBody) : Encoded(siblingBody, invalidBody);
+        if (reply == WideVReply.EntryGone) downloader.PruneDownloadBuffer();
 
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
         SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
@@ -635,17 +641,20 @@ public partial class BlockDownloaderTests
 
         retry?.Dispose();
 
-        bool tracked = reply is WideVReply.Committed or WideVReply.ParentPending or WideVReply.OwnChainVBeforeEip155;
+        bool tracked = reply is WideVReply.Committed or WideVReply.ParentPending or WideVReply.ParentStored or WideVReply.OwnChainVBeforeEip155;
         string? breach = reply switch
         {
-            WideVReply.Committed or WideVReply.ParentPending or WideVReply.OwnChainVBeforeEip155 => null,
+            WideVReply.Committed or WideVReply.ParentPending or WideVReply.ParentStored or WideVReply.EntryGone or WideVReply.OwnChainVBeforeEip155 => null,
             WideVReply.NotCommitted => "invalid block received: body matches none of the requested headers",
             _ => "invalid block bodies received"
         };
-        bool siblingStored = reply is not (WideVReply.NonCanonicalR or WideVReply.MalformedSibling or WideVReply.NotMerge);
+        bool siblingStored = reply is not (WideVReply.ParentStored or WideVReply.EntryGone or WideVReply.NonCanonicalR or WideVReply.MalformedSibling or WideVReply.NotMerge);
+        // The tracker answers the zero hash for a block whose parent precedes the merge, as genesis does here.
+        Hash256 parentLastValid = reply == WideVReply.ParentStored ? Keccak.Zero : parent.Hash!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(breach is null ? SyncResponseHandlingResult.OK : SyncResponseHandlingResult.LesserQuality));
+            // A reply none of whose bodies is used makes the peer sleep.
+            Assert.That(result, Is.EqualTo(breach is null && reply != WideVReply.EntryGone ? SyncResponseHandlingResult.OK : SyncResponseHandlingResult.LesserQuality));
             if (breach is null)
             {
                 ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
@@ -658,7 +667,7 @@ public partial class BlockDownloaderTests
             if (tracker is not null)
             {
                 Assert.That(tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash), Is.EqualTo(tracked));
-                Assert.That(lastValidHash, Is.EqualTo(tracked ? validChild.Hash : null));
+                Assert.That(lastValidHash, Is.EqualTo(tracked ? parentLastValid : null));
                 Assert.That(tracker.IsOnKnownInvalidChain(validChild.Hash!, out _), Is.False, "the valid sibling must not be marked");
             }
 
@@ -668,10 +677,26 @@ public partial class BlockDownloaderTests
 
         if (tracked)
         {
-            tracker!.OnInvalidBlock(validChild.Hash!, genesis.Hash);
-            tracker.IsOnKnownInvalidChain(validChild.Hash!, out Hash256? parentLastValidHash);
-            tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash);
-            Assert.That(lastValidHash, Is.EqualTo(parentLastValidHash), "a parent found invalid later must move the last valid hash back");
+            // A reply that omits the body ends the wait for it, and newer nodes evict the record from the tracker.
+            downloader.HandleResponse(new BlocksRequest { BodiesRequests = new ArrayPoolList<BlockHeader>(1, [invalidChild]) }, peerInfo);
+            for (int i = 0; i < 1024; i++) tracker!.SetChildParent(Keccak.Compute($"child {i}"), Keccak.Compute($"parent {i}"));
+            Assert.That(tracker!.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.False, "the record must be evicted");
+
+            chain = [parent, invalidChild, Build.A.BlockHeader.WithParent(invalidChild).TestObject];
+            using (BlocksRequest? again = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(again, Is.Null, "neither the rejected body nor its descendant may be requested");
+                    Assert.That(tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash), Is.True, "an evicted record must be made again");
+                    Assert.That(lastValidHash, Is.EqualTo(parentLastValid));
+                }
+            }
+
+            tracker.OnInvalidBlock(parent.Hash!, parent.ParentHash);
+            tracker.IsOnKnownInvalidChain(parent.Hash!, out Hash256? parentLastValidHash);
+            tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? movedLastValidHash);
+            Assert.That(movedLastValidHash, Is.EqualTo(parentLastValidHash), "a parent found invalid later must move the last valid hash back");
         }
 
         static OwnedBlockBodies Encoded(params byte[][] bodies)
