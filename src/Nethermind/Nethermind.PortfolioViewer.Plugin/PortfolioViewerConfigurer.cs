@@ -30,7 +30,7 @@ namespace Nethermind.PortfolioViewer.Plugin;
 public sealed class PortfolioViewerConfigurer(
     IPortfolioViewerConfig config, IInitConfig initConfig, IBackgroundTaskScheduler scheduler,
     ILogFinder logFinder, IBlockFinder blockFinder, ISpecProvider specProvider, ILogManager logManager,
-    IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
+    IJsonRpcConfig jsonRpcConfig, IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
     public void Configure(IServiceCollection services) => ConfigureCore(services);
 
@@ -46,7 +46,9 @@ public sealed class PortfolioViewerConfigurer(
         DetectionCache cache = new(initConfig.BaseDbPath, logManager);
         services.AddSingleton(config);
         services.AddSingleton(logManager);
-        services.AddSingleton<ISiblingNodeRegistry, SiblingNodeRegistry>();
+        // The host's URL collection holds only its own listeners; exclude every port of this node from sibling probes.
+        services.AddSingleton<ISiblingNodeRegistry>(_ => new SiblingNodeRegistry(
+            config, new JsonRpcUrlCollection(NullLogManager.Instance, jsonRpcConfig, initConfig.WebSocketsEnabled), logManager));
         services.AddSingleton<IDetectionCache>(cache);
         services.AddSingleton<IPinnedCidStore>(new PinnedCidStore(initConfig.BaseDbPath, logManager));
         services.AddSingleton<IDetectionScanner>(new DetectionScanner(scheduler, logFinder, blockFinder, cache, logManager, specProvider.ChainId, historyPruner));

@@ -146,6 +146,11 @@ namespace Nethermind.Runner.Ethereum
                     if (_logger.IsInfo) _logger.Info($"JSON-RPC is listening on {urlsString:hide}");
                 }
             }
+            catch when (published && Volatile.Read(ref _disposed) == 1)
+            {
+                // Shutdown won after publication and owns both hosts, so the interrupted start is not a failure.
+                if (_logger.IsDebug) _logger.Debug("JSON RPC start interrupted by shutdown");
+            }
             catch
             {
                 if (published)
@@ -257,30 +262,17 @@ namespace Nethermind.Runner.Ethereum
 
         private async Task DisposeHostsAsync(WebHost? webApp, WebHost? engineWebApp)
         {
+            // DisposeHostAsync logs its own failures, so the combined task never faults.
             Task cleanupTask = Task.WhenAll(DisposeHostAsync(webApp), DisposeHostAsync(engineWebApp));
-            Task cleanupObservation = ObserveCleanupAsync(cleanupTask);
-            // WebHost gives Kestrel and workers a 60-second drain; allow that to finish before the runner caller returns.
-            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(75), DisposalTimeProvider);
             try
             {
-                await cleanupObservation.WaitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-            {
-                if (_logger.IsWarn) _logger.Warn("JSON RPC service shutdown is still in progress; cleanup continues in the background.");
-            }
-        }
-
-        private async Task ObserveCleanupAsync(Task cleanupTask)
-        {
-            try
-            {
-                await cleanupTask.ConfigureAwait(false);
+                // WebHost gives Kestrel and workers a 60-second drain; allow that to finish before the runner caller returns.
+                await cleanupTask.WaitAsync(TimeSpan.FromSeconds(75), DisposalTimeProvider);
                 if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
             }
-            catch (Exception exception)
+            catch (TimeoutException)
             {
-                if (_logger.IsError) _logger.Error("Error when stopping JSON RPC service", exception);
+                if (_logger.IsWarn) _logger.Warn("JSON RPC service shutdown is still in progress; cleanup continues in the background.");
             }
         }
 

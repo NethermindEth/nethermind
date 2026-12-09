@@ -29,7 +29,7 @@ public static class DataFeedExtensions
         DataFeedFactory? standaloneFactory = null;
         try
         {
-            DataFeedFactory factory = services.GetService<DataFeedFactory>() ?? (standaloneFactory = CreateDataFeedFactory(services));
+            DataFeedFactory factory = services.GetService<DataFeedFactory>() ?? (standaloneFactory = DataFeedFactory.Create(services));
             IEndpointConventionBuilder mapping = endpoints.MapGet("data/events", factory.GetOrCreate().ProcessingFeedAsync);
             if (standaloneFactory is not null)
             {
@@ -44,15 +44,6 @@ public static class DataFeedExtensions
             throw;
         }
     }
-
-    private static DataFeedFactory CreateDataFeedFactory(IServiceProvider services) => new(
-        services.GetRequiredService<ITxPool>(),
-        services.GetRequiredService<ISpecProvider>(),
-        services.GetRequiredService<IReceiptFinder>(),
-        services.GetRequiredService<IBlockTree>(),
-        services.GetRequiredService<ISyncPeerPool>(),
-        services.GetRequiredService<IMainProcessingContext>(),
-        services.GetService<ILogManager>() ?? NullLogManager.Instance);
 }
 
 internal sealed class DataFeedFactory(
@@ -68,6 +59,16 @@ internal sealed class DataFeedFactory(
     private readonly CancellationTokenSource _lifetime = new();
     private DataFeed? _dataFeed;
     private bool _stopped;
+
+    /// <summary>Creates a factory from the services registered in a JSON-RPC host.</summary>
+    public static DataFeedFactory Create(IServiceProvider services) => new(
+        services.GetRequiredService<ITxPool>(),
+        services.GetRequiredService<ISpecProvider>(),
+        services.GetRequiredService<IReceiptFinder>(),
+        services.GetRequiredService<IBlockTree>(),
+        services.GetRequiredService<ISyncPeerPool>(),
+        services.GetRequiredService<IMainProcessingContext>(),
+        services.GetService<ILogManager>() ?? NullLogManager.Instance);
 
     public DataFeed GetOrCreate()
     {
@@ -92,9 +93,9 @@ internal sealed class DataFeedFactory(
         {
             if (_stopped) return;
             _stopped = true;
+            // Not disposed: late requests still link to its token, and only an undisposed source cancels the link reliably.
             _lifetime.Cancel();
             _dataFeed?.Dispose();
-            _lifetime.Dispose();
         }
     }
 

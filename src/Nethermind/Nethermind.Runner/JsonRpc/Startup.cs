@@ -32,12 +32,9 @@ using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
-using Nethermind.Blockchain.Receipts;
-using Nethermind.Consensus.Processing;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Specs;
 using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
@@ -46,9 +43,6 @@ using Nethermind.Logging;
 using Nethermind.Runner.Monitoring;
 using Nethermind.Serialization.Json;
 using Nethermind.Sockets;
-using Nethermind.Synchronization.Peers;
-using Nethermind.TxPool;
-using IBlockTree = Nethermind.Blockchain.IBlockTree;
 
 namespace Nethermind.Runner.JsonRpc;
 
@@ -107,14 +101,7 @@ public class Startup : IStartup
 
     public void ConfigureServices(IServiceCollection services)
     {
-        services.TryAddSingleton<DataFeedFactory>(static provider => new DataFeedFactory(
-            provider.GetRequiredService<ITxPool>(),
-            provider.GetRequiredService<ISpecProvider>(),
-            provider.GetRequiredService<IReceiptFinder>(),
-            provider.GetRequiredService<IBlockTree>(),
-            provider.GetRequiredService<ISyncPeerPool>(),
-            provider.GetRequiredService<IMainProcessingContext>(),
-            provider.GetService<ILogManager>() ?? NullLogManager.Instance));
+        services.TryAddSingleton(DataFeedFactory.Create);
 
         ServiceProvider sp = Build(services);
         IConfigProvider? configProvider = sp.GetService<IConfigProvider>() ?? throw new ApplicationException($"{nameof(IConfigProvider)} could not be resolved");
@@ -698,7 +685,7 @@ public class Startup : IStartup
                     await responseSink.CompleteAsync(ctx.RequestAborted);
                 }
 
-                Interlocked.Add(ref Nethermind.JsonRpc.Metrics.JsonRpcBytesReceivedHttp, collectedBody.BytesRead);
+                Interlocked.Add(ref Metrics.JsonRpcBytesReceivedHttp, collectedBody.BytesRead);
             }
             finally
             {

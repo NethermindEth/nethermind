@@ -135,25 +135,7 @@ public class JsonRpcRunnerTests
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
         int port = FreePort();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = IPAddress.Loopback.ToString(), Port = port, WebSocketsPort = port };
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
-        await using JsonRpcRunner runner = new(
-            Substitute.For<IJsonRpcProcessor>(),
-            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: true),
-            StartupTests.JsonRpcWebSocketsManager(),
-            new ConfigProvider(rpcConfig, new InitConfig { WebSocketsEnabled = true }, new HealthChecksConfig()),
-            Substitute.For<IRpcAuthentication>(),
-            LimboLogs.Instance,
-            [],
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<IMainProcessingContext>());
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [], webSocketsEnabled: true);
         await runner.Start(deadline.Token);
         using ClientWebSocket client = new();
         await client.ConnectAsync(new Uri($"ws://{IPAddress.Loopback}:{port}"), deadline.Token);
@@ -185,28 +167,10 @@ public class JsonRpcRunnerTests
         int enginePort = FreePort();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = port, EngineHost = host, EnginePort = enginePort };
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         JsonRpcUrlCollection urls = new(LimboLogs.Instance, rpcConfig, includeWebSockets: false);
         ScopedConfigurer configurer = new();
         Assert.That(urls.Values.Count(static url => url.IsAuthenticated), Is.EqualTo(1), "the fixture must configure an engine URL");
-        await using JsonRpcRunner runner = new(
-            Substitute.For<IJsonRpcProcessor>(),
-            urls,
-            StartupTests.JsonRpcWebSocketsManager(),
-            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
-            Substitute.For<IRpcAuthentication>(),
-            LimboLogs.Instance,
-            [configurer],
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<IMainProcessingContext>());
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
 
         await runner.Start(deadline.Token);
 
@@ -245,11 +209,6 @@ public class JsonRpcRunnerTests
         HealthChecksConfig healthChecksConfig = new() { Enabled = true, UIEnabled = true, PollingInterval = 60 };
         INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
         nodeHealthService.CheckHealth().Returns(new CheckHealthResult { Healthy = true, Errors = [], Messages = [] });
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         HealthCheckJsonRpcConfigurer configurer = new(
             nodeHealthService,
             healthChecksConfig,
@@ -263,20 +222,7 @@ public class JsonRpcRunnerTests
 
         try
         {
-            await using JsonRpcRunner runner = new(
-                Substitute.For<IJsonRpcProcessor>(),
-                new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
-                StartupTests.JsonRpcWebSocketsManager(),
-                new ConfigProvider(rpcConfig, new InitConfig(), healthChecksConfig),
-                Substitute.For<IRpcAuthentication>(),
-                LimboLogs.Instance,
-                [configurer],
-                Substitute.For<ITxPool>(),
-                Substitute.For<ISpecProvider>(),
-                Substitute.For<IReceiptFinder>(),
-                Substitute.For<IBlockTree>(),
-                Substitute.For<ISyncPeerPool>(),
-                Substitute.For<IMainProcessingContext>());
+            await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer], healthChecksConfig: healthChecksConfig);
 
             await runner.Start(deadline.Token);
             using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -316,29 +262,11 @@ public class JsonRpcRunnerTests
         int enginePort = FreePort();
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         TaskCompletionSource requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource engineStopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ConcurrentShutdownConfigurer configurer = new(requestStarted, releaseRequest, engineStopping);
-        await using JsonRpcRunner runner = new(
-            Substitute.For<IJsonRpcProcessor>(),
-            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
-            StartupTests.JsonRpcWebSocketsManager(),
-            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
-            Substitute.For<IRpcAuthentication>(),
-            LimboLogs.Instance,
-            [configurer],
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<IMainProcessingContext>());
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
 
         await runner.Start(deadline.Token);
         using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(10) };
@@ -385,29 +313,8 @@ public class JsonRpcRunnerTests
         ManualTimeProvider timeProvider = new();
         int port = FreePort();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = IPAddress.Loopback.ToString(), Port = port };
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         GatedHostedServiceConfigurer configurer = new();
-        await using JsonRpcRunner runner = new(
-            Substitute.For<IJsonRpcProcessor>(),
-            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
-            StartupTests.JsonRpcWebSocketsManager(),
-            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
-            Substitute.For<IRpcAuthentication>(),
-            LimboLogs.Instance,
-            [configurer],
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<IMainProcessingContext>())
-        {
-            DisposalTimeProvider = timeProvider
-        };
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer], disposalTimeProvider: timeProvider);
         Task disposeTask = null;
         GatedHostedService hostedService = null;
         try
@@ -461,29 +368,11 @@ public class JsonRpcRunnerTests
         while (enginePort == publicPort);
         string host = IPAddress.Loopback.ToString();
         JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
-        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
-        Bootstrap.Instance.LogManager = LimboLogs.Instance;
-        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
-        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
-        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
         TaskCompletionSource publicHostBuilt = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource engineHostBuildStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseEngineHostBuild = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GatedBuildConfigurer configurer = new(publicHostBuilt, engineHostBuildStarted, releaseEngineHostBuild);
-        await using JsonRpcRunner runner = new(
-            Substitute.For<IJsonRpcProcessor>(),
-            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
-            StartupTests.JsonRpcWebSocketsManager(),
-            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
-            Substitute.For<IRpcAuthentication>(),
-            LimboLogs.Instance,
-            [configurer],
-            Substitute.For<ITxPool>(),
-            Substitute.For<ISpecProvider>(),
-            Substitute.For<IReceiptFinder>(),
-            Substitute.For<IBlockTree>(),
-            Substitute.For<ISyncPeerPool>(),
-            Substitute.For<IMainProcessingContext>());
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
 
         Task startTask = Task.Run(() => runner.Start(deadline.Token));
         try
@@ -508,6 +397,75 @@ public class JsonRpcRunnerTests
             releaseEngineHostBuild.TrySetResult();
             await startTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
+    }
+
+    /// <summary>Startup rolls back the engine host it already started when the public port cannot bind.</summary>
+    [Test]
+    [NonParallelizable]
+    public async Task Start_releases_engine_port_when_public_port_is_taken()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        using TcpListener occupied = new(IPAddress.Loopback, 0);
+        occupied.Start();
+        int publicPort = ((IPEndPoint)occupied.LocalEndpoint).Port;
+        int enginePort = FreePort();
+        string host = IPAddress.Loopback.ToString();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, []);
+
+        Assert.That(async () => await runner.Start(deadline.Token), Throws.InstanceOf<PortInUseException>());
+
+        using TcpListener engine = new(IPAddress.Loopback, enginePort);
+        Assert.That(engine.Start, Throws.Nothing);
+    }
+
+    /// <summary>Shutdown that lands after the hosts are published owns them, so the interrupted start must not fail.</summary>
+    [Test]
+    [NonParallelizable]
+    public async Task Start_returns_when_shutdown_interrupts_published_host_startup()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int port = FreePort();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = IPAddress.Loopback.ToString(), Port = port };
+        BlockingStartConfigurer configurer = new();
+        await using JsonRpcRunner runner = CreateRunner(rpcConfig, [configurer]);
+
+        Task startTask = Task.Run(() => runner.Start(deadline.Token));
+        await configurer.StartEntered.Task.WaitAsync(deadline.Token);
+        await runner.DisposeAsync().AsTask().WaitAsync(deadline.Token);
+
+        Assert.That(async () => await startTask.WaitAsync(deadline.Token), Throws.Nothing);
+    }
+
+    private static JsonRpcRunner CreateRunner(
+        JsonRpcConfig rpcConfig,
+        IJsonRpcServiceConfigurer[] configurers,
+        HealthChecksConfig healthChecksConfig = null,
+        bool webSocketsEnabled = false,
+        TimeProvider disposalTimeProvider = null)
+    {
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        return new(
+            Substitute.For<IJsonRpcProcessor>(),
+            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, webSocketsEnabled),
+            StartupTests.JsonRpcWebSocketsManager(),
+            new ConfigProvider(rpcConfig, new InitConfig { WebSocketsEnabled = webSocketsEnabled }, healthChecksConfig ?? new HealthChecksConfig()),
+            Substitute.For<IRpcAuthentication>(),
+            LimboLogs.Instance,
+            configurers,
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<IMainProcessingContext>())
+        {
+            DisposalTimeProvider = disposalTimeProvider ?? TimeProvider.System
+        };
     }
 
     private static int FreePort()
@@ -587,6 +545,25 @@ public class JsonRpcRunnerTests
             engineHostBuildStarted.TrySetResult();
             releaseEngineHostBuild.Task.GetAwaiter().GetResult();
         }
+    }
+
+    private sealed class BlockingStartConfigurer : IJsonRpcServiceConfigurer
+    {
+        public TaskCompletionSource StartEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Configure(IServiceCollection services) =>
+            services.AddKeyedSingleton<IHostedService>(JsonRpcHosting.HostedServiceKey, (_, _) => new BlockingStartHostedService(StartEntered));
+    }
+
+    private sealed class BlockingStartHostedService(TaskCompletionSource startEntered) : IHostedService
+    {
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            startEntered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class ScopeProbe : IDisposable
