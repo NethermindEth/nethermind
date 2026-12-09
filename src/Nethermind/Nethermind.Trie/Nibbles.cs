@@ -102,20 +102,11 @@ namespace Nethermind.Trie
             byte[]? array = null;
             try
             {
-                Span<byte> nibbles = (nibblesCount < StackAllocLengthLimit
+                Span<byte> buffer = nibblesCount < StackAllocLengthLimit
                     ? stackalloc byte[nibblesCount]
-                    : array = ArrayPool<byte>.Shared.Rent(nibblesCount))[..nibblesCount];
+                    : array = ArrayPool<byte>.Shared.Rent(nibblesCount);
 
-                BytesToNibbleBytes(compactPath, nibbles[..(2 * compactPath.Length)]);
-                nibbles[^1] = 16;
-
-                if (nibbles[0] < 2)
-                {
-                    nibbles = nibbles[..^1];
-                }
-
-                int chop = 2 - (nibbles[0] & 1);
-                return nibbles[chop..].ToArray();
+                return CompactToHexEncode(compactPath, buffer).ToArray();
             }
             finally
             {
@@ -124,6 +115,32 @@ namespace Nethermind.Trie
                     ArrayPool<byte>.Shared.Return(array);
                 }
             }
+        }
+
+        /// <summary>
+        /// Decodes a compact (hex-prefix) encoded path into nibbles written to <paramref name="buffer"/>.
+        /// </summary>
+        /// <param name="compactPath">The compact encoded path.</param>
+        /// <param name="buffer">Scratch space of at least <c>2 * compactPath.Length + 1</c> bytes.</param>
+        /// <returns>The slice of <paramref name="buffer"/> that holds the nibbles, including the leaf terminator <c>16</c> if present.</returns>
+        public static Span<byte> CompactToHexEncode(ReadOnlySpan<byte> compactPath, Span<byte> buffer)
+        {
+            if (compactPath.Length == 0)
+            {
+                return buffer[..0];
+            }
+
+            Span<byte> nibbles = buffer[..(compactPath.Length * 2 + 1)];
+            BytesToNibbleBytes(compactPath, nibbles[..^1]);
+            nibbles[^1] = 16;
+
+            if (nibbles[0] < 2)
+            {
+                nibbles = nibbles[..^1];
+            }
+
+            int chop = 2 - (nibbles[0] & 1);
+            return nibbles[chop..];
         }
 
         public static byte[] ToCompactHexEncoding(ReadOnlySpan<byte> nibbles)

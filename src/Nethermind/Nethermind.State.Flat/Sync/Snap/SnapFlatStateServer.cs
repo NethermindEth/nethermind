@@ -74,6 +74,7 @@ public class SnapFlatStateServer(
             bool abort = false;
             long responseSize = 0;
             int lookups = 0;
+            Span<byte> hexPathBuffer = stackalloc byte[2 * (Hash256.Size + 1) + 1];
 
             for (int i = 0; i < pathLength && !abort && responseSize < byteLimit && lookups < ISnapStateServer.MaxTrieNodeLookups && !cancellationToken.IsCancellationRequested; i++)
             {
@@ -87,7 +88,7 @@ public class SnapFlatStateServer(
                         {
                             byte[]? rlp = requestedPath[0].Length > Hash256.Size + 1
                                 ? null
-                                : tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0]), stateRoot);
+                                : tree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[0], hexPathBuffer), stateRoot);
                             lookups++;
                             writer.WriteValue(rlp);
                             responseSize += rlp?.Length ?? 0;
@@ -114,7 +115,7 @@ public class SnapFlatStateServer(
                                 {
                                     byte[]? sRlp = requestedPath[reqStorage].Length > Hash256.Size + 1
                                         ? null
-                                        : sTree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[reqStorage]));
+                                        : sTree.GetNodeByPath(Nibbles.CompactToHexEncode(requestedPath[reqStorage], hexPathBuffer));
                                     lookups++;
                                     writer.WriteValue(sRlp);
                                     responseSize += sRlp?.Length ?? 0;

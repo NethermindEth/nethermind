@@ -36,7 +36,9 @@ public class NibbleTests
         for (int i = 0; i < _compactEncoding.Length; i++)
         {
             byte[]? encoded = _compactEncoding[i];
+            using IDisposable _ = Assert.EnterMultipleScope();
             Assert.That(Nibbles.CompactToHexEncode(encoded), Is.EqualTo(_hexEncoding[i]));
+            Assert.That(Nibbles.CompactToHexEncode(encoded, new byte[encoded.Length * 2 + 1]).ToArray(), Is.EqualTo(_hexEncoding[i]));
         }
     }
 
