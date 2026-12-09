@@ -130,13 +130,14 @@ public class EthSimulateTestsBlocksAndTransactions
 
     [Test]
     public async Task Simulate_rejects_a_priority_fee_above_the_fee_cap(
-        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool validation)
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool validation, [Values(null, 1UL)] ulong? feeCap)
     {
         using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        string fees = (feeCap is null ? "" : $",\"maxFeePerGas\":\"0x{feeCap.Value:x}\"") + ",\"maxPriorityFeePerGas\":\"0x2\"";
 
-        string response = await SimulateWithFees(chain, method, FeeCapBelowPriorityFee, validation);
+        string response = await SimulateWithFees(chain, method, fees, validation);
 
-        AssertError(response, ErrorCodes.InvalidParams, RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2));
+        AssertError(response, ErrorCodes.InvalidParams, RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap ?? 0, 2));
     }
 
     [TestCase(false, ",\"gasPrice\":\"0x1\"", RpcTransactionErrors.GasPriceInEip1559, TestName = "Simulate reports gasPrice with EIP-1559 fees before the fee order")]

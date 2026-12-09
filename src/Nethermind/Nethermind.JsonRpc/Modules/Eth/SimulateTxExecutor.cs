@@ -77,11 +77,10 @@ public class SimulateTxExecutor<TTrace>(
 
                         // After London a priority fee above the fee cap fails with or without validation: as invalid
                         // params, as in geth's simulate, or as invalid input for calls, as eth_call fails it.
-                        if (callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee }
-                            && feeCap < priorityFee)
+                        if (GetFeeOrderError(callTransactionModel, tx, spec) is { } feeOrderError)
                         {
                             errorCode = callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
-                            return RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee);
+                            return feeOrderError;
                         }
 
                         // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
@@ -115,6 +114,20 @@ public class SimulateTxExecutor<TTrace>(
             BlockStateCalls = blockStateCalls
         };
     }
+
+    /// <summary>The rejection of a call whose priority fee is above its fee cap, or <see langword="null"/>.</summary>
+    /// <remarks>
+    /// As in geth's call defaults, a fee cap omitted with no <c>gasPrice</c> to stand in for it is zero. A frame
+    /// transaction is checked only for an explicit pair, as its <c>max_fee</c> budget caps its tip.
+    /// </remarks>
+    private static string? GetFeeOrderError(TransactionForRpc request, Transaction tx, IReleaseSpec spec) => request switch
+    {
+        EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee } when feeCap < priorityFee
+            => RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee),
+        EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } when tx.GetTipAboveFeeCapError(spec) is not null
+            => RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas),
+        _ => null
+    };
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         SimulatePayload<TransactionForRpc> call,
