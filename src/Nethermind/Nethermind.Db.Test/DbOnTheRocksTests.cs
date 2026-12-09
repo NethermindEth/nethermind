@@ -28,10 +28,16 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
+using Nethermind.Db.Rpc;
+using Nethermind.Init;
 using Nethermind.Init.Modules;
+using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
+using Nethermind.Serialization.Json;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -2068,26 +2074,23 @@ namespace Nethermind.Db.Test
 
         // History pruning drops receipt ranges with a range tombstone, which compaction later moves into a level above
         // the receipts it covers. A tailing iterator reading such a file fails with "Range tombstones unsupported with
-        // ForwardIterator", and the receipt storage reads the first key of its column when it opens.
+        // ForwardIterator", and the receipt storage reads the first key of its column when it opens, also through the
+        // wrappers the read-only and RPC diagnostic modes put around the column.
         [Test]
-        public void Receipt_storage_reopens_over_a_pruned_range_compacted_above_the_receipts()
+        public void Receipt_storage_reopens_over_a_pruned_range_compacted_above_the_receipts(
+            [Values(DiagnosticMode.None, DiagnosticMode.ReadOnlyDb, DiagnosticMode.RpcDb)] DiagnosticMode diagnosticMode)
         {
-            // A base level far smaller than the receipts pushes them below L1, so the tombstone's own L0 file compacts
-            // into L1 above them, rather than into the last level, where it would be dropped with the receipts it covers.
-            IDbConfig config = new DbConfig
-            {
-                ReceiptsBlocksDbAdditionalRocksDbOptions = "max_bytes_for_level_base=1048576;level0_file_num_compaction_trigger=1;compression=kNoCompression;"
-            };
+            IDbConfig config = new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = SmallBaseLevelOptions };
             RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             using ColumnsDb<ReceiptsColumns> receiptsDb = TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(DbPath, GetRocksDbSettings(DbPath, "Receipts"), config, configFactory);
             ColumnDb blocks = (ColumnDb)receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
 
             TestSpecProvider specProvider = new(Byzantium.Instance);
             ReceiptsRecovery recovery = new(new EthereumEcdsa(specProvider.ChainId), specProvider);
-            PersistentReceiptStorage Open() => new(receiptsDb, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
+            PersistentReceiptStorage Open(IColumnsDb<ReceiptsColumns> db) => new(db, specProvider, recovery, Substitute.For<IBlockTree>(), Substitute.For<IBlockStore>(), new ReceiptConfig(), logManager: LimboLogs.Instance);
 
             Block retained = Build.A.Block.WithNumber(200).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).WithReceiptsRoot(TestItem.KeccakA).TestObject;
-            Open().Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
+            Open(receiptsDb).Insert(retained, [Build.A.Receipt.WithCalculatedBloom().TestObject], ensureCanonical: false);
 
             byte[] receipts = new byte[16384];
             for (ulong number = 1; number <= 128; number++)
@@ -2095,18 +2098,97 @@ namespace Nethermind.Db.Test
                 blocks.PutSpan(BlockKey(number, 0xAA), receipts, WriteFlags.None);
             }
 
-            blocks.Flush();
-            Assert.That(() => blocks.GatherProperty("rocksdb.num-files-at-level0") + blocks.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("00").After(10_000, 50),
-                "the receipts have to settle below L1");
+            SettleBelowL1(blocks);
+            CompactRemovedRangeIntoL1(blocks, () => blocks.DeleteBlockNumberRange(1, 33));
 
-            blocks.DeleteBlockNumberRange(1, 33);
-            blocks.Flush();
-            Assert.That(() => blocks.GatherProperty("rocksdb.num-files-at-level0") + blocks.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("01").After(10_000, 50),
-                "the tombstone's L0 file has to be compacted into L1, above the receipts it covers");
-
-            TxReceipt[] read = Open().Get(retained);
+            TxReceipt[] read = Open(WrapForDiagnosticMode(receiptsDb, diagnosticMode)).Get(retained);
             Assert.That(read.Select(static receipt => receipt.TxHash), Is.EqualTo(retained.Transactions.Select(static tx => tx.Hash)),
                 "a restart has to open the storage and serve the receipts history pruning kept");
+        }
+
+        // A resync wipe drops each flat column with a range tombstone and gives back only the files it can, so the
+        // files it could not give back may lie below that tombstone once compaction moves it out of L0.
+        [Test]
+        public void Flat_activation_reads_the_columns_over_a_wipe_tombstone_compacted_above_their_data()
+        {
+            DbSettings settings = GetRocksDbSettings(DbPath, nameof(DbNames.Flat));
+            ColumnsDb<FlatDbColumns> OpenFlat(string accountOptions)
+            {
+                IDbConfig config = new DbConfig { FlatAccountDbAdditionalRocksDbOptions = accountOptions };
+                RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+                return TestRocksDbFactory.OpenColumnsDb<FlatDbColumns>(DbPath, settings, config, configFactory);
+            }
+
+            using (ColumnsDb<FlatDbColumns> filled = OpenFlat(SmallBaseLevelOptions))
+            {
+                ColumnDb filledAccounts = (ColumnDb)filled.GetColumnDb(FlatDbColumns.Account);
+                byte[] value = new byte[16384];
+                foreach (byte[] key in CreateAccountKeys()[..128])
+                {
+                    filledAccounts.PutSpan(key, value, WriteFlags.None);
+                }
+
+                SettleBelowL1(filledAccounts);
+            }
+
+            // Range deletions count the data they cover towards their level's size, so a tombstone covering more than
+            // the base level is compacted down with that data. A base level larger than the data, as on a node whose
+            // wipe left less than that behind, keeps it in L1.
+            using ColumnsDb<FlatDbColumns> flatDb = OpenFlat("level0_file_num_compaction_trigger=1;");
+            ColumnDb accounts = (ColumnDb)flatDb.GetColumnDb(FlatDbColumns.Account);
+            CompactRemovedRangeIntoL1(accounts, () => accounts.RemoveRange([], Enumerable.Repeat((byte)0xFF, 64).ToArray()));
+
+            MemDb patriciaState = new();
+            patriciaState.Set([1], [1]);
+            FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
+                new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
+                new RealFileSystem(), LimboLogs.Instance);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(policy.ShouldTurnOnFlatDb(), Is.True);
+                Assert.That(BasePersistence.ReadMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(MigrationCursor.Start),
+                    "a flat DB whose data was all removed holds no leftover data to refuse the migration over");
+            }
+        }
+
+        // A base level far smaller than the data pushes it below L1, so the tombstone's own L0 file compacts into L1
+        // above it, rather than into the last level, where it would be dropped with the data it covers.
+        private const string SmallBaseLevelOptions = "max_bytes_for_level_base=1048576;level0_file_num_compaction_trigger=1;compression=kNoCompression;";
+
+        private static void SettleBelowL1(ColumnDb column)
+        {
+            column.Flush();
+            Assert.That(() => column.GatherProperty("rocksdb.num-files-at-level0") + column.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("00").After(10_000, 50),
+                "the data has to settle below L1");
+        }
+
+        private static void CompactRemovedRangeIntoL1(ColumnDb column, Action removeRange)
+        {
+            removeRange();
+            column.Flush();
+            Assert.That(() => column.GatherProperty("rocksdb.num-files-at-level0") + column.GatherProperty("rocksdb.num-files-at-level1"), Is.EqualTo("01").After(10_000, 50),
+                "the tombstone's L0 file has to be compacted into L1, above the data it covers");
+        }
+
+        /// <summary>Wraps the receipts DB as the diagnostic mode does, with an RPC node serving the same receipts.</summary>
+        private static IColumnsDb<ReceiptsColumns> WrapForDiagnosticMode(IColumnsDb<ReceiptsColumns> receiptsDb, DiagnosticMode diagnosticMode)
+        {
+            if (diagnosticMode == DiagnosticMode.ReadOnlyDb) return new ReadOnlyColumnsDb<ReceiptsColumns>(receiptsDb, true);
+            if (diagnosticMode != DiagnosticMode.RpcDb) return receiptsDb;
+
+            const string dbName = "Receipts";
+            IJsonRpcClient rpcClient = Substitute.For<IJsonRpcClient>();
+            rpcClient.Post("debug_getFromDb", Arg.Any<object?[]>()).Returns(call =>
+            {
+                object?[] parameters = call.ArgAt<object?[]>(1);
+                ReceiptsColumns column = Enum.Parse<ReceiptsColumns>(((string)parameters[0]!)[dbName.Length..]);
+                return Task.FromResult<string?>(receiptsDb.GetColumnDb(column).Get(Bytes.FromHexString((string)parameters[1]!))?.ToHexString(true) ?? string.Empty);
+            });
+            IJsonSerializer serializer = Substitute.For<IJsonSerializer>();
+            serializer.Deserialize<JsonRpcSuccessResponse>(Arg.Any<string>())
+                .Returns(static call => new JsonRpcSuccessResponse { Result = call.Arg<string>() is { Length: > 0 } hex ? hex : null });
+            return new ReadOnlyColumnsDb<ReceiptsColumns>(new RpcColumnsDb<ReceiptsColumns>(dbName, serializer, rpcClient, LimboLogs.Instance, receiptsDb), true);
         }
 
         [Test]
