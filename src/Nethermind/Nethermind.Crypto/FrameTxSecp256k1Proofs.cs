@@ -9,13 +9,18 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Crypto;
 
-/// <summary>EIP-8141 <c>SECP256K1_VERIFIER</c> proof frames whose signer is recovered ahead of execution.</summary>
-/// <remarks>Recovery never decides validity: a proof that does not recover is left to the protocol verifier, which applies
-/// the same <see cref="IsCanonical"/> rule so a recovered signer never settles a proof the verifier rejects.</remarks>
-internal static class FrameTxSecp256k1Proofs
+/// <summary>Recovers the signers of EIP-8141 <c>SECP256K1_VERIFIER</c> proof frames ahead of execution, and decides which
+/// proofs are canonical.</summary>
+/// <remarks>A proof frame is recoverable when it targets <c>SECP256K1_VERIFIER</c>, carries a full claim and a 65-byte
+/// canonical proof. Recovery never decides validity: a proof that does not recover is left to the protocol verifier, which
+/// applies the same <see cref="IsCanonical"/> rule, so a recovered signer never settles a proof the verifier rejects.</remarks>
+public static class FrameTxSecp256k1Proofs
 {
-    /// <summary>Whether <paramref name="proof"/> is a canonical <c>v || r || s</c> signature: 65 bytes, a 0/1 recovery id,
-    /// <c>0 &lt; r &lt; N</c> and <c>0 &lt; s &lt;= N/2</c> per EIP-2.</summary>
+    /// <summary>Whether <paramref name="proof"/> is a canonical EIP-8141 secp256k1 proof.</summary>
+    /// <remarks>Canonical means a 65-byte <c>v || r || s</c> with a 0/1 recovery id <c>v</c>, <c>0 &lt; r &lt; N</c> and
+    /// <c>0 &lt; s &lt;= N/2</c> (low <c>s</c>, per EIP-2), so each signature has one encoding.</remarks>
+    /// <param name="proof">The proof bytes of a proof frame.</param>
+    /// <returns><see langword="true"/> if the proof is canonical; otherwise <see langword="false"/>.</returns>
     public static bool IsCanonical(ReadOnlySpan<byte> proof)
     {
         if (proof.Length != Eip8141Constants.Secp256k1ProofLength || proof[0] > 1) return false;
@@ -27,13 +32,17 @@ internal static class FrameTxSecp256k1Proofs
 
     /// <summary>Whether <paramref name="frame"/> proves to <c>SECP256K1_VERIFIER</c> with a full claim and a canonical proof.</summary>
     /// <param name="sender">Stands in for an omitted target.</param>
-    public static bool IsRecoverable(TxFrame frame, Address? sender) =>
+    internal static bool IsRecoverable(TxFrame frame, Address? sender) =>
         frame.IsProof
         && (frame.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
         && frame.Data.Length == TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength
         && IsCanonical(frame.Proof.Span);
 
-    /// <summary>Records the signer of every recoverable proof frame of <paramref name="tx"/> on the frame.</summary>
+    /// <summary>Records on each recoverable proof frame of <paramref name="tx"/> the signer its proof recovers to.</summary>
+    /// <remarks>A frame already holding a signer for its message is skipped, and recovery goes through the sender cache, so
+    /// a proof verified on admission is not recovered again. A proof that does not recover is left unrecorded.</remarks>
+    /// <param name="tx">The frame transaction whose proof frames to recover.</param>
+    /// <param name="ecdsa">Recovers the signer from a proof and its message.</param>
     public static void Recover(Transaction tx, IEthereumEcdsa ecdsa)
     {
         ValueHash256? sigHash = null;
@@ -47,13 +56,14 @@ internal static class FrameTxSecp256k1Proofs
                 : new ValueHash256(frame.GetProofMsg());
             if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
 
-            // Through the sender cache, so a proof the pool verified is not recovered again.
             Address? signer = ecdsa.RecoverAddressCached(proof[1..], proof[0], in message);
             if (signer is not null) frame.SetSecp256k1Recovery(in message, signer);
         }
     }
 
     /// <summary>Whether every recoverable proof frame of <paramref name="tx"/> has its signer recorded.</summary>
+    /// <param name="tx">The frame transaction to check.</param>
+    /// <returns><see langword="false"/> if any recoverable proof frame still lacks a recorded signer.</returns>
     public static bool AllRecovered(Transaction tx)
     {
         foreach (TxFrame frame in tx.Frames ?? [])
