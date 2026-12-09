@@ -48,12 +48,15 @@ class FinalityTests(unittest.TestCase):
             root = Path(directory)
             blocks, choices = self.fixture(root)
             config = root / 'temporary.yaml'
-            original = {'scenarios': {'test': {'payloads': str(blocks), 'fcus': str(choices), 'warmup': 2, 'amount': 6}}}
+            original = {'paths': {'work': str(root / 'work')}, 'scenarios': {'test': {'payloads': str(blocks), 'fcus': str(choices), 'warmup': 2, 'amount': 6, 'snapshot_source': str(root / 'snapshot')}}}
+            (root / 'snapshot').mkdir()
+            (root / 'snapshot' / 'data').write_bytes(b'unchanged source')
             config.write_text('original temporary YAML')
             with mock.patch('sys.stdout', new=io.StringIO()):
                 self.assertFalse(finality.apply(config, root / 'unused-yq', '', root / 'untouched'))
             self.assertEqual(config.read_text(), 'original temporary YAML')
             with mock.patch.object(finality.subprocess, 'check_output', return_value=json.dumps(original)), \
+                    mock.patch.object(finality.shutil, 'disk_usage', return_value=mock.Mock(free=2 ** 60)), \
                     mock.patch('sys.stdout', new=io.StringIO()), mock.patch.dict(finality.os.environ, {}, clear=True):
                 self.assertTrue(finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy', root / 'model'))
             rewritten = json.loads(config.read_text())
@@ -63,6 +66,11 @@ class FinalityTests(unittest.TestCase):
             self.assertEqual(proof['lag'], 2)
             self.assertEqual(proof['snapshotBackend'], 'copy')
             self.assertEqual(rewritten['scenarios']['test']['snapshot_backend'], 'copy')
+            self.assertEqual((root / 'snapshot' / 'data').read_bytes(), b'unchanged source')
+            with mock.patch.object(finality.subprocess, 'check_output', return_value=json.dumps(original)), \
+                    mock.patch.object(finality.shutil, 'disk_usage', return_value=mock.Mock(free=1)):
+                with self.assertRaisesRegex(ValueError, 'Insufficient copy snapshot space'):
+                    finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy', root / 'refused')
 
     def test_refuses_source_overwrite_and_short_input(self):
         with tempfile.TemporaryDirectory() as directory:

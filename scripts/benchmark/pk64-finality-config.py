@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -117,7 +118,22 @@ def apply(config_path, yq, raw, out):
     if backend is not None:
         if backend != "copy":
             raise ValueError("PK64 snapshot override supports only the nonvolatile copy backend")
+        source = Path(scenario["snapshot_source"]).resolve(strict=True)
+        source_bytes = 0
+        for entry in source.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError("Copy snapshot guard refuses linked source entries")
+            if entry.is_file():
+                source_bytes += entry.stat().st_size
+        destination = Path(scenario.get("snapshot_path") or Path(config.get("paths", {}).get("work", "work")) / "snapshot").resolve()
+        while not destination.exists():
+            destination = destination.parent
+        free = shutil.disk_usage(destination).free
+        reserve = max(256 * 1024 ** 3, source_bytes // 4)
+        if free < source_bytes + reserve:
+            raise ValueError(f"Insufficient copy snapshot space: source={source_bytes}, free={free}, reserve={reserve}")
         scenario["snapshot_backend"] = backend
+        print(f"PK64_COPY_SPACE source={source}, sourceBytes={source_bytes}, destinationFilesystem={destination}, freeBytes={free}, reserveBytes={reserve}")
     skip = positive(env.get("EXPB_SKIP_OVERRIDE", scenario.get("skip", 0)), "skip", True)
     warmup = positive(env.get("EXPB_WARMUP_OVERRIDE", scenario.get("warmup", 0)), "warmup")
     amount = positive(scenario["amount"], "amount")
