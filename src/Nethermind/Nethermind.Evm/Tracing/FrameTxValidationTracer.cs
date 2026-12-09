@@ -135,48 +135,58 @@ public sealed class FrameTxValidationTracer(
         _inExpiryFrame = _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
         _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
-        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below.
-        // A deploy frame requires an undelegated existing contract; a delegated non-canonical paymaster runs
-        // its EIP-7702 delegate under the EIP-8141 paymaster cap, so its delegate must be an undelegated
-        // contract satisfying the EIP-8298 mutability rule and is tracked in CodeDependencies; any other
-        // non-sender prefix frame may be a codeless EOA running default verify code, must not be delegated,
-        // and must satisfy EIP-8298 mutability.
-        if (isDeployFrame)
+        // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
+        // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
+        // authority, which is the dependency that rule exists to close.
+        if (isDeployFrame && IsForbiddenCallTarget(target))
         {
-            if (IsForbiddenCallTarget(target))
-            {
-                Violate($"deploy frame target {target} is not an undelegated contract");
-            }
-            else if (HasMutableCode(target))
-            {
-                Violate($"deploy frame target {target} has mutable code");
-            }
+            Violate($"deploy frame target {target} is not an undelegated contract");
         }
-        else if (target != sender && !spec.IsPrecompile(target))
+        else if (isDeployFrame && HasMutableCode(target))
         {
-            if (spec.IsEip7702Enabled && ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(target), out Address? delegateAddress))
-            {
-                if (!_inPaymasterFrame)
-                {
-                    Violate($"prefix frame target {target} is a delegated account");
-                }
-                else if (spec.IsPrecompile(delegateAddress) || !state.IsContract(delegateAddress) || state.IsDelegatedCode(delegateAddress))
-                {
-                    Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
-                }
-                else if (HasMutableCode(delegateAddress))
-                {
-                    Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
-                }
-                else if (delegateAddress != sender)
-                {
-                    AddCodeDependency(delegateAddress, state.GetCodeHash(delegateAddress));
-                }
-            }
-            else if (HasMutableCode(target))
-            {
-                Violate($"prefix frame target {target} has mutable code");
-            }
+            Violate($"deploy frame target {target} has mutable code");
+        }
+        else if (!isDeployFrame && target != sender && !spec.IsPrecompile(target))
+        {
+            CheckPrefixFrameTarget(target);
+        }
+    }
+
+    /// <summary>Applies the CALL* target rules to a prefix frame target other than tx.sender or a precompile.</summary>
+    /// <remarks>
+    /// A codeless EOA may run default verify code. A paymaster may be an EIP-7702 delegated account: it then runs
+    /// its delegate under the EIP-8141 paymaster cap, so the delegate must be an undelegated contract satisfying the
+    /// EIP-8298 mutability rule, and is recorded in <see cref="CodeDependencies"/>. Any other target must not be delegated.
+    /// </remarks>
+    private void CheckPrefixFrameTarget(Address target)
+    {
+        ValueHash256 codeHash = state.GetCodeHash(target);
+        if (codeHash == ValueKeccak.OfAnEmptyString) return;
+
+        if (!spec.IsEip7702Enabled || !ICodeInfoRepository.TryGetDelegatedAddress(state.GetCodeSpan(in codeHash), out Address? delegateAddress))
+        {
+            if (HasMutableCode(target, codeHash)) Violate($"prefix frame target {target} has mutable code");
+            return;
+        }
+
+        if (!_inPaymasterFrame)
+        {
+            Violate($"prefix frame target {target} is a delegated account");
+            return;
+        }
+
+        ValueHash256 delegateCodeHash = state.GetCodeHash(delegateAddress);
+        if (spec.IsPrecompile(delegateAddress) || delegateCodeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} is not an undelegated contract");
+        }
+        else if (HasMutableCode(delegateAddress, delegateCodeHash))
+        {
+            Violate($"prefix frame target {target} delegate {delegateAddress} has mutable code");
+        }
+        else if (delegateAddress != sender)
+        {
+            AddCodeDependency(delegateAddress, delegateCodeHash);
         }
     }
 
@@ -406,11 +416,15 @@ public sealed class FrameTxValidationTracer(
     /// implementation, is admitted but recorded in <see cref="CodeDependencies"/>, so the pool revalidates
     /// when its code changes and caps how many pending transactions rely on that account.
     /// </remarks>
-    private bool HasMutableCode(Address target)
-    {
-        if (!spec.IsEip8298Enabled || target == sender || spec.IsPrecompile(target)) return false;
+    private bool HasMutableCode(Address target) =>
+        spec.IsEip8298Enabled && target != sender && !spec.IsPrecompile(target) && HasMutableCode(target, state.GetCodeHash(target));
 
-        ValueHash256 codeHash = state.GetCodeHash(target);
+    /// <inheritdoc cref="HasMutableCode(Address)"/>
+    /// <param name="codeHash">The code hash of <paramref name="target"/>, already read by the caller; <paramref name="target"/> must not be a precompile.</param>
+    private bool HasMutableCode(Address target, in ValueHash256 codeHash)
+    {
+        if (!spec.IsEip8298Enabled || target == sender) return false;
+
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
         if (!MutableCodeCache.TryGet(key, out CodeMutability mutability))
         {
