@@ -14,9 +14,10 @@ internal struct KeySeeds
 }
 
 /// <summary>
-/// The hashing of leanSPHINCS on eight Keccak states at once. Every method fills the lanes of the states directly;
-/// hash values are kept as pairs of lanes. Generic over the permutation so that tests can pick the engine path or
-/// count permutations at no cost to the public API.
+/// The hashing of leanSPHINCS on eight Keccak states at once, and on one state for the chains of dependent hashes
+/// (<see cref="Compress"/>, <see cref="TreeFold"/>). Every method fills the lanes of the states directly; hash values
+/// are kept as pairs of lanes. Generic over the permutation so that tests can pick the engine path or count
+/// permutations at no cost to the public API.
 /// </summary>
 [SkipLocalsInit]
 internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphincsPermuter
