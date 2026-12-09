@@ -3,7 +3,9 @@
 # from a node that executed and validated it (debug_getRawBlock), so a benchmark replays exactly what the consensus
 # client handed that node — no peers, no waiting for blocks. Needs the payloads example of src/native/arkiv-ffi
 # (cargo build --release --example payloads there), or PAYLOADS_BIN naming a build of it elsewhere.
-# Batches start at 50 blocks and halve when the node refuses one as too large (-32005, its batch response cap).
+# Batches start at 50 blocks and halve when the node refuses one as too large (-32005, its batch response cap). A batch
+# counts only when it holds exactly one response per block asked, each with a result and no error; a single block
+# that still fails stops the run.
 set -euo pipefail
 rpc=$1; from=$2; to=$3; out=$4
 checkout=$(realpath "$(dirname "$(realpath "$0")")/../../..")
@@ -25,7 +27,7 @@ while [ "$n" -le "$to" ]; do
     | curl -sf -m 120 -X POST -H 'content-type: application/json' --data-binary @- "$rpc" > "$chunk"
   if jq -e --argjson first "$n" --argjson last "$last" '
     type == "array" and
-    all(.[]; .result != null) and
+    all(.[]; .result != null and (has("error") | not)) and
     ([.[].id] | sort) == [range($first; $last + 1)]
   ' "$chunk" >/dev/null; then
     jq -r 'sort_by(.id)[] | .result' "$chunk" >> "$raw"
