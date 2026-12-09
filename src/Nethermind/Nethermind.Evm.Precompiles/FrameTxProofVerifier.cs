@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -17,12 +19,16 @@ namespace Nethermind.Evm.Precompiles;
 /// limit covers the warm access plus the verifier's gas and the verifier succeeds.</remarks>
 public static class FrameTxProofVerifier
 {
+    /// <summary>The EIP-8141 protocol verifiers by address: the one list the node and its precompile provider build on.</summary>
+    public static FrozenDictionary<AddressAsKey, IPrecompile> ProtocolVerifiers { get; } = new Dictionary<AddressAsKey, IPrecompile>
+    {
+        [Secp256k1ProtocolVerifier.Address] = Secp256k1ProtocolVerifier.Instance,
+        [P256ProtocolVerifier.Address] = P256ProtocolVerifier.Instance,
+        [LeanSphincsProtocolVerifier.Address] = LeanSphincsProtocolVerifier.Instance,
+    }.ToFrozenDictionary();
+
     /// <summary>The protocol verifier at <paramref name="verifier"/>, or <see langword="null"/> when it names none.</summary>
-    public static IPrecompile? GetProtocolVerifier(Address verifier) =>
-        verifier == Eip8141Constants.Secp256k1VerifierAddress ? Secp256k1ProtocolVerifier.Instance
-        : verifier == Eip8141Constants.P256VerifierAddress ? P256ProtocolVerifier.Instance
-        : verifier == Eip8141Constants.LeanSphincsVerifierAddress ? LeanSphincsProtocolVerifier.Instance
-        : null;
+    public static IPrecompile? GetProtocolVerifier(Address verifier) => ProtocolVerifiers.GetValueOrDefault(verifier);
 
     /// <summary>Evaluates, in frame order, the claims of <paramref name="tx"/>'s proof frames whose verifier is a protocol
     /// verifier, stopping at the first that does not hold.</summary>
