@@ -8,7 +8,9 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Container;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Test.Builders;
@@ -39,8 +41,10 @@ public partial class EthRpcModuleTests
     /// <summary>A context whose calls of <paramref name="appliesTo"/> follow <paramref name="chargeFees"/> and <paramref name="validateLegacy"/>,
     /// composed around the chain's processor as a plugin would; only the default decorator when <paramref name="chargeFees"/> is null.</summary>
     private static Task<Context> FeePolicyContext(bool? chargeFees = false, bool validateLegacy = false,
-        FeePolicyExecutions? executions = null, RpcCallKind appliesTo = RpcCallKind.Call) => Context.Create(new TestSpecProvider(London.Instance), configurer: builder =>
+        FeePolicyExecutions? executions = null, RpcCallKind appliesTo = RpcCallKind.Call, IBlockPreprocessorStep? preprocessorStep = null) =>
+        Context.Create(new TestSpecProvider(London.Instance), configurer: builder =>
     {
+        if (preprocessorStep is not null) builder.AddLast<IBlockPreprocessorStep>(_ => preprocessorStep);
         if (!chargeFees.HasValue) return;
         RpcCallFeeDecorator decorator = new(chargeFees.Value, validateLegacy, appliesTo);
         builder.AddScoped<ITransactionProcessor, RpcCallFeeTransactionProcessor>();
@@ -295,6 +299,26 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task RpcCallFeePolicy_debug_traceCall_sees_what_preprocessing_fills_in([Values] bool optedIn, [Values] bool prevRandaoOverride)
+    {
+        AuthorRecovery authorRecovery = new();
+        using Context ctx = await FeePolicyContext(chargeFees: optedIn ? false : null, appliesTo: RpcCallKind.TraceCall, preprocessorStep: authorRecovery);
+        TestRpcBlockchain chain = ctx.Test;
+        // Set once the chain is built, so only the traced call's block gets the author.
+        authorRecovery.Author = TestItem.AddressF;
+        // COINBASE, returned as a word.
+        Dictionary<string, object> state = new() { [FeePolicyTarget] = new { code = "0x4160005260206000f3" } };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", FeePolicyRequest(""), "latest",
+            new { tracer = "callTracer", stateOverrides = state, blockOverrides = prevRandaoOverride ? new { prevRandao = TestItem.KeccakA } : null });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That((string?)json["result"]?["output"], Is.EqualTo(TestItem.AddressF.Bytes.PadLeft(32).ToHexString(true)), response);
+        }
+    }
+
     [TestCase("eth_simulateV1", 0)]
     [TestCase("debug_traceCallMany", 0)] // A bundle with its own override runs the bundles as a simulation.
     [TestCase("trace_rawTransaction", 0)]
@@ -386,6 +410,17 @@ public partial class EthRpcModuleTests
             Assert.That((string?)calls[0]?["status"], Is.EqualTo("0x1"), response.ToString());
             Assert.That((string?)calls[1]?["status"], Is.EqualTo("0x1"), response.ToString());
             Assert.That((string?)calls[1]?["returnData"], Is.EqualTo(FeePolicyWords(20, 1, 7_580_000, 7_580_000, 7, 0)), response.ToString());
+        }
+    }
+
+    /// <summary>Sets the author of the blocks it preprocesses once <see cref="Author"/> is set, as Clique's author recovery does.</summary>
+    private sealed class AuthorRecovery : IBlockPreprocessorStep
+    {
+        public Address? Author { get; set; }
+
+        public void RecoverData(Block block)
+        {
+            if (Author is not null) block.Header.Author = Author;
         }
     }
 
