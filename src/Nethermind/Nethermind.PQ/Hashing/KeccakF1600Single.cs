@@ -28,8 +28,12 @@ public static class KeccakF1600Single
     /// <summary>The number of lanes that <see cref="Absorb17"/> takes per block: the rate of SHA3-256 and Keccak-256.</summary>
     public const int Rate17 = 17;
 
-    /// <summary>True when this class uses AVX-512 on this machine (not its Arm64 SHA3 paths).</summary>
-    public static bool IsAccelerated => Avx512F.IsSupported;
+    /// <summary>True when this class uses vector instructions here: AVX-512, or Arm64 SHA3 on .NET 11.</summary>
+    public static bool IsAccelerated =>
+#if NET11_0_OR_GREATER
+        Sha3.IsSupported ||
+#endif
+        Avx512F.IsSupported;
 
     private static ReadOnlySpan<ulong> RoundConstants =>
     [

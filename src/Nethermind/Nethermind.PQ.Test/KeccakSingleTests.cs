@@ -53,7 +53,11 @@ internal static class KeccakSingleTests
 #else
         Console.WriteLine("KeccakSingleTests: .NET 10; the Arm64 SHA3 designs are not built and not tested.");
 #endif
-        Check.Equal(Avx512F.IsSupported, KeccakF1600Single.IsAccelerated, "IsAccelerated");
+        bool accelerated = Avx512F.IsSupported;
+#if NET11_0_OR_GREATER
+        accelerated |= Sha3.IsSupported;
+#endif
+        Check.Equal(accelerated, KeccakF1600Single.IsAccelerated, "IsAccelerated");
 
         int count = TestOptions.Quick ? 200 : 2000;
         Random random = new(0x4b53);
