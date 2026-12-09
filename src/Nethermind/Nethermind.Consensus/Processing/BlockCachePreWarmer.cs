@@ -2187,7 +2187,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         ArrayPoolList<Address>? addresses = null;
         try
         {
-            foreach (Transaction tx in block.Transactions)
+            foreach (Transaction tx in block.Transactions.AsSpan())
             {
                 if (cancellationToken.IsCancellationRequested) return addresses;
                 ReadOnlySpan<byte> data = tx.Data.Span;
