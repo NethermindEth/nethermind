@@ -9,7 +9,7 @@ statement (`Specs/LeanVm/Keccak.lean`).
 | --- | --- | --- |
 | `RoundConstantsSpan-scalar` | `KeccakHash::get_RoundConstantsSpan()` | `KeccakProof.RoundConstants.scalar_correctness` |
 | `KeccakF1600-scalar` | `KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)` | `KeccakProof.KeccakF1600.correctness` |
-| `AbsorbBlocksScalar-scalar` | `KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)` | `KeccakProof.KeccakF1600.absorb_correctness` |
+| `AbsorbBlocksScalar-scalar` | `KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)` | `KeccakProof.Absorb.absorb_correctness` |
 
 From any well-formed memory with a valid static world, the getter returns, without fault and
 without changing caller memory, a span of 24 `ulong`s over static data whose 192 bytes are

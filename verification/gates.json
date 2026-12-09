@@ -40,7 +40,7 @@
       "method": "KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)",
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/AbsorbBlocksScalar.lean",
-      "theorem": "KeccakProof.KeccakF1600.absorb_correctness"
+      "theorem": "KeccakProof.Absorb.absorb_correctness"
     }
   ]
 }

@@ -3,7 +3,9 @@ import Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.Frame
 open CIL.Safety
 open CIL (W32 W64)
 
-namespace KeccakProof.KeccakF1600
+open KeccakProof.KeccakF1600
+
+namespace KeccakProof.Absorb
 
 set_option maxRecDepth 100000
 -- The `bind_*` commands and `cil_contract_steps` elaborate pretty-printed terms; elided subterms
@@ -2205,4 +2207,4 @@ theorem tailRound (memory : Memory) (p : Reference) (b : W32) (state output h2 h
     k ⟨(0, v), storedLocal, ⟨confinedEnd, formedEnd, homesEnd, snapsEnd⟩⟩ rfl below (by assumption)
   exact ⟨cost, final, results, ran, posted⟩
 
-end KeccakProof.KeccakF1600
+end KeccakProof.Absorb

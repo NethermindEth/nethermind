@@ -6,7 +6,9 @@ import Nethermind.Core.Crypto.Keccak.Sponge
 open CIL.Safety
 open CIL (W32 W64)
 
-namespace KeccakProof.KeccakF1600
+open KeccakProof.KeccakF1600
+
+namespace KeccakProof.Absorb
 
 set_option maxRecDepth 100000
 -- The `bind_*` commands and `cil_contract_steps` elaborate pretty-printed terms; elided subterms
@@ -732,4 +734,4 @@ theorem absorbHolds : absorbContract.Holds Extracted.program 0 := by
   rw [count, words] at stored
   exact stored
 
-end KeccakProof.KeccakF1600
+end KeccakProof.Absorb
