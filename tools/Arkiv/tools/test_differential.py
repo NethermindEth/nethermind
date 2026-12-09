@@ -445,7 +445,11 @@ class VectorReplayTests(unittest.TestCase):
 
     def test_a_recorded_response_that_is_not_valid_fails_the_call(self) -> None:
         for recorded in ({"jsonrpc": "2.0", "id": 0, "error": "unavailable"}, {"jsonrpc": "1.0", "id": 0, "error": self.VALID},
-                         {"jsonrpc": "2.0", "id": 0, "result": "0x0", "error": self.VALID}):
+                         {"jsonrpc": "2.0", "id": 0, "result": "0x0", "error": self.VALID},
+                         {"jsonrpc": "2.0", "id": [], "error": self.VALID}, {"jsonrpc": "2.0", "id": {}, "error": self.VALID},
+                         {"jsonrpc": "2.0", "error": self.VALID}, {"jsonrpc": "2.0", "id": True, "error": self.VALID},
+                         {"jsonrpc": "2.0", "id": "0", "error": self.VALID}, {"jsonrpc": "2.0", "id": 0.0, "error": self.VALID},
+                         {"jsonrpc": "2.0", "id": None, "error": self.VALID}):
             with self.subTest(recorded=recorded):
                 code, report = self.replay(recorded, {"jsonrpc": "2.0", "error": self.VALID})
                 compared, mismatches, failures = self.outcome(report)

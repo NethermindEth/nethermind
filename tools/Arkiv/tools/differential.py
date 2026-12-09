@@ -156,6 +156,8 @@ def recorded_answer(response):
     if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
         return Unanswered(error={"message": f"not a JSON-RPC 2.0 response: {json.dumps(response)[:200]}"})
     rid = response.get("id")
+    if type(rid) is not int:
+        return Unanswered(error={"message": f"invalid response id: {json.dumps(rid)[:200]}"})
     return lone_answer(rid, {rid: response}, {rid: 1}, [response])
 
 
