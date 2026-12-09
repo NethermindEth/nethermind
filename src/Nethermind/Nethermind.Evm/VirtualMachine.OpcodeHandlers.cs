@@ -769,7 +769,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // if (spec.IsEip8298Enabled)
         //     lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
         if (spec.IsEip7851Enabled)
-            lookup[(int)Instruction.SETSELFDELEGATE] = OpcodeHandler<SetSelfDelegateOpcode, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SETSELFDELEGATE] = OpcodeHandler<SetSelfDelegateOpcode<EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>
@@ -1493,10 +1493,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct SetSelfDelegateOpcode : IOpcodeBody
+    private readonly struct SetSelfDelegateOpcode<TSpec> : IOpcodeBody where TSpec : struct, EvmInstructions.IAccessSpec
     {
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            EvmInstructions.InstructionSetSelfDelegate(ref stack, ref gas, vm);
+            EvmInstructions.InstructionSetSelfDelegate<TGasPolicy, TSpec>(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]

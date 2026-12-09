@@ -40,6 +40,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
 
     // EIP-8298 is on in both so the SETCODEFROM cases run with and without EIP-8279; likewise EIP-5920 for PAY.
     private static readonly IReleaseSpec Spec8279 = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip8298Enabled = true, IsEip8151Enabled = true, IsEip5920Enabled = true };
+    private static readonly IReleaseSpec Spec7851 = new OverridableReleaseSpec(Bogota.Instance) { IsEip8131Enabled = true, IsEip8279Enabled = true, IsEip7851Enabled = true };
     private static readonly IReleaseSpec Spec8131Only = new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8131Enabled = true, IsEip8298Enabled = true, IsEip5920Enabled = true };
     private static readonly Address Executing = TestItem.AddressB;
     private static readonly Address ColdAccount = TestItem.AddressC;
@@ -51,6 +52,7 @@ public class Eip8279Tests : VirtualMachineTestsBase
     private static readonly Address Precompile = new("0x0000000000000000000000000000000000000004");
     private static readonly PrivateKey EcRecoverSigner = TestItem.PrivateKeys[9];
     private static readonly Address CodeSource = new("0x00000000000000000000000000000000000c0de8");
+    private static readonly Address SelfDelegatingWallet = new("0x00000000000000000000000000000000000c0de9");
     private static readonly byte[] AdoptedCode = [1, 2, 3, 4, 5, 6, 7];
 
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
@@ -215,6 +217,26 @@ public class Eip8279Tests : VirtualMachineTestsBase
             Assert.That(tracer.StatusCode, Is.EqualTo(affordable ? StatusCode.Success : StatusCode.Failure));
             Assert.That(gasSpent, Is.EqualTo(gasLimit));
             Assert.That(bal.GetAccountChanges(ColdAccount), affordable ? Is.Not.Null : Is.Null);
+        }
+    }
+
+    // EIP-8279's static per-auth term covers only authorization-list delegations, so the SETSELFDELEGATE write is metered at runtime.
+    [TestCase(true, TestName = "SETSELFDELEGATE meters the delegation indicator bytes")]
+    [TestCase(false, TestName = "SETSELFDELEGATE meter out of gas halts before the code write")]
+    public void SetSelfDelegate_meters_the_delegation_indicator(bool affordable)
+    {
+        ulong baseline = RunSelfDelegatingWallet(Prepare.EvmCode.STOP().Done, GasLimit).GasSpent;
+        ulong delegationCost = Eip8279Constants.DelegationCodeBytes * Eip8131Constants.FloorGasPerByte;
+        ulong gasLimit = affordable ? GasLimit : baseline + delegationCost - 1;
+
+        (ulong gasSpent, CallOutputTracer tracer) = RunSelfDelegatingWallet(Prepare.EvmCode.SETSELFDELEGATE(CodeSource).Done, gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(affordable ? StatusCode.Success : StatusCode.Failure));
+            Assert.That(gasSpent, Is.EqualTo(affordable ? baseline + delegationCost : gasLimit));
+            Assert.That(TestState.GetCode(Executing).ToArray(),
+                Is.EqualTo(affordable ? Eip7851Constants.CreateEcdsaDisabledDelegation(CodeSource) : [.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes]));
         }
     }
 
@@ -406,6 +428,15 @@ public class Eip8279Tests : VirtualMachineTestsBase
         (Block block, Transaction tx) = PrepareFloorBindingTx(code, gasLimit);
         (ulong gasSpent, CallOutputTracer tracer, BlockAccessListAtIndex bal, _) = Execute(block, tx);
         return (gasSpent, IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas, tracer, bal);
+    }
+
+    private (ulong GasSpent, CallOutputTracer Tracer) RunSelfDelegatingWallet(byte[] walletCode, ulong gasLimit)
+    {
+        TestState.CreateAccount(SelfDelegatingWallet, 0);
+        TestState.InsertCode(SelfDelegatingWallet, walletCode, Spec7851);
+        (Block block, Transaction tx) = PrepareFloorBindingTx([.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes], gasLimit);
+        (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
+        return (gasSpent, tracer);
     }
 
     private (Block Block, Transaction Tx) PrepareFloorBindingTx(byte[] code, ulong gasLimit)

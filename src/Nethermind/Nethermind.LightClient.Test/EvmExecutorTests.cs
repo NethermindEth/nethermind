@@ -1705,6 +1705,7 @@ public class EvmExecutorTests
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task Simulate_runs_code_adopted_at_overridden_precompile_address()
     {
         byte[] return42 = Bytes.FromHexString("0x602a60005260206000f3");
