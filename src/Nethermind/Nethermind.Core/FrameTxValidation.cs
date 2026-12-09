@@ -132,7 +132,7 @@ public static class FrameTxValidation
                     return false;
                 }
             }
-            else if (frame.Flags > (TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch))
+            else if ((frame.Flags & ~(TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch)) != 0)
             {
                 error = InvalidFlags;
                 return false;
