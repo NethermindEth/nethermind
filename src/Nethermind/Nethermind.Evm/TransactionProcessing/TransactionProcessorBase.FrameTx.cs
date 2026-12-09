@@ -1083,7 +1083,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 + (WorldState.IsDeadAccount(sender) ? TGasPolicy.GetNewAccountStateCost() : 0);
             if (delegateAddress == Address.Zero) outcome = EvmExceptionType.BadInstruction;
             else if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateGas)
-                || !TGasPolicy.TryConsumeStateGas(ref frameGas, stateCost)) outcome = EvmExceptionType.OutOfGas;
+                || !TGasPolicy.TryConsumeStateGas(ref frameGas, stateCost)
+                // EIP-8279: inert until frame transactions carry a BAL meter.
+                || VirtualMachine.TxExecutionContext.BalDataMeter?.TryMeter(Eip8279Constants.DelegationCodeBytes) == false) outcome = EvmExceptionType.OutOfGas;
             else
             {
                 WorldState.CreateAccountIfNotExists(sender, UInt256.Zero);

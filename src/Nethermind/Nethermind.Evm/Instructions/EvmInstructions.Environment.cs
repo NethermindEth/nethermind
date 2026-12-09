@@ -754,8 +754,9 @@ public static partial class EvmInstructions
     /// EIP-8141 <c>SENDER</c> frame is reachable only through the default code's set-delegate operation, never here.
     /// </remarks>
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TSpec : struct, IAccessSpec
     {
         VmState<TGasPolicy> vmState = vm.VmState;
         if (vmState.IsStatic) goto StaticCallViolation;
@@ -770,6 +771,8 @@ public static partial class EvmInstructions
         if (!Eip7851Constants.IsAnyDelegatedCode(vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, spec).CodeSpan)
             || delegateAddress == Address.Zero)
             goto BadInstruction;
+        // EIP-8279: the static per-auth term covers only authorization-list delegations, so meter this write here.
+        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes)) goto OutOfGas;
 
         vm.CodeInfoRepository.InsertCode(vm.WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress), authority, spec);
 
