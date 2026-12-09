@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import differential
@@ -90,13 +91,15 @@ mode = os.environ["STUB_MODE"]
 node = sys.argv[-1].endswith("/node")
 X, OTHER = "0x" + "ab" * 32, "0x" + "ac" * 32
 MOVE = {"code": -32603, "message": "Arkiv serves state at the chain head only"}
-out = []
+out, calls = [], 0
 for req in json.loads(sys.stdin.read()):
     f, p, r, extra = req["method"], req["params"], {"jsonrpc": "2.0", "id": req["id"]}, []
     if f == "eth_blockNumber":
         r["result"] = "0x1"
         if mode == "initial-dup" and node:
             extra = [dict(r)]
+        if mode == "padded-height" and node:
+            r["result"] = "0x01"
     elif f == "eth_getBlockByNumber":
         r["result"] = {"hash": X, "number": "0x1", "transactions": []}
         latest = p[0] == "latest"
@@ -108,7 +111,13 @@ for req in json.loads(sys.stdin.read()):
             extra = [dict(r, result=dict(r["result"], hash=OTHER))]
     elif f == "eth_call":
         r["result"] = "0x01" if node else "0x00"
-        if node and mode == "valid-move":
+        calls += 1
+        if node and calls == 1 and mode in ("first-move", "unversioned-move", "v1-move"):
+            # Only the batch's first call says the head moved; the other answers, unlike the reference.
+            r = {"id": req["id"], "error": MOVE}
+            if mode != "unversioned-move":
+                r["jsonrpc"] = "1.0" if mode == "v1-move" else "2.0"
+        elif node and mode == "valid-move":
             r = {"jsonrpc": "2.0", "id": req["id"], "error": MOVE}
         elif node and mode == "contradictory-move":
             r["error"] = MOVE
@@ -126,6 +135,12 @@ for req in json.loads(sys.stdin.read()):
     elif f == "eth_getBalance" and node and mode == "duplicate-calls":
         r["result"] = "0x0"
         out.append({"jsonrpc": "2.0", "id": req["id"], "error": MOVE})
+    elif node and (mode == "duplicate-count" and f == "arkiv_getEntityCount"
+                   or mode == "duplicate-page" and f == "arkiv_query" and "limit" in p[1]):
+        r["result"] = "0x0"
+        extra = [dict(r)]
+        with open(os.environ["STUB_LOG"], "a") as log:
+            print(f, req["id"], file=log)
     elif f == "eth_getProof":
         r["result"] = {"accountProof": ["0xc0"], "balance": "0x0", "nonce": "0x0"}
     elif f == "eth_getLogs":
@@ -139,13 +154,14 @@ sys.stdout.write(json.dumps(out))
 MODES = (
     "valid", "valid-move", "duplicate-move-first", "duplicate-move-last", "contradictory-move", "duplicate-neutral",
     "string-error-move", "codeless-error-move", "ref-duplicate-move", "duplicate-calls", "duplicate-tip",
-    "error-plus-ref", "initial-dup", "list-id",
+    "error-plus-ref", "initial-dup", "list-id", "first-move", "unversioned-move", "v1-move", "padded-height",
+    "duplicate-count", "duplicate-page",
 )
 
 
-def run_differential(mode: str) -> tuple[int, dict | None, str]:
-    """The real script against the stub, one sample; its exit code, its report (None if none was written) and the
-    end of its output."""
+def run_differential(mode: str) -> tuple[int, dict | None, str, str]:
+    """The real script against the stub, one sample; its exit code, its report (None if none was written), the end of
+    its output, and the last line of the stub's log (the last call it answered twice; empty if none)."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         bin_dir = root / "bin"
@@ -156,6 +172,8 @@ def run_differential(mode: str) -> tuple[int, dict | None, str]:
         environment = os.environ.copy()
         environment["PATH"] = os.pathsep.join((str(bin_dir), environment["PATH"]))
         environment["STUB_MODE"] = mode
+        log_path = root / "stub.log"
+        environment["STUB_LOG"] = str(log_path)
         report_path = root / "report.json"
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--node", "http://127.0.0.1:8545/node", "--reference",
@@ -163,11 +181,12 @@ def run_differential(mode: str) -> tuple[int, dict | None, str]:
             cwd=root, env=environment, text=True, capture_output=True, check=False, timeout=600,
         )
         report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else None
-        return result.returncode, report, (result.stdout + result.stderr)[-300:]
+        logged = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else [""]
+        return result.returncode, report, (result.stdout + result.stderr)[-300:], logged[-1]
 
 
 class DifferentialReplyTests(unittest.TestCase):
-    runs: dict[str, tuple[int, dict | None, str]] = {}
+    runs: dict[str, tuple[int, dict | None, str, str]] = {}
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -178,7 +197,7 @@ class DifferentialReplyTests(unittest.TestCase):
             cls.runs = dict(zip(MODES, pool.map(run_differential, MODES)))
 
     def outcome(self, mode: str) -> tuple[int, dict]:
-        code, report, tail = self.runs[mode]
+        code, report, tail, _ = self.runs[mode]
         self.assertIsNotNone(report, f"{mode}: no report ({tail!r})")
         return code, report
 
@@ -236,6 +255,102 @@ class DifferentialReplyTests(unittest.TestCase):
         code, report = self.outcome("list-id")
         self.assertEqual(code, 1)
         self.assertIn("no response", self.failures(report, "live:eth_call"))
+
+    def test_a_valid_movement_error_for_one_call_skips_the_chain_head_calls(self) -> None:
+        code, report = self.outcome("first-move")
+        self.assertEqual(code, 0, report["failures"])
+        self.assertEqual(report["mismatch_count"], 0)
+        self.assertEqual(report["skipped"], {"live:eth_call": {"chain-head call: a side moved on during it": 2}})
+
+    def test_a_movement_error_that_is_not_json_rpc_2_0_skips_nothing(self) -> None:
+        # The other call's answer differs from the reference's: skipping it would hide that behind exit 0.
+        for mode in ("unversioned-move", "v1-move"):
+            with self.subTest(mode=mode):
+                code, report = self.outcome(mode)
+                self.assertEqual(code, 1)
+                self.assertEqual(report["skipped"], {})
+                self.assertNotIn("live:eth_call", report["checks"])
+                self.assertIn("not a JSON-RPC 2.0 response", self.failures(report, "live"))
+                self.assertIn("(the node's eth_call, request id", self.failures(report, "live"))
+
+    def test_a_starting_height_with_a_leading_zero_is_a_startup_failure(self) -> None:
+        code, report = self.outcome("padded-height")
+        self.assertEqual(code, 1)
+        self.assertIsNone(report["node_head"])
+        self.assertEqual(report["random_heights"], 0)
+        self.assertIn('not a block number: \\"0x01\\"', self.failures(report, "startup"))
+
+    def test_the_live_failure_names_the_last_unanswered_call(self) -> None:
+        reasons = {}
+        for mode, method in (("duplicate-count", "arkiv_getEntityCount"), ("duplicate-page", "arkiv_query")):
+            with self.subTest(mode=mode):
+                code, report = self.outcome(mode)
+                logged_method, logged_id = self.runs[mode][3].split()
+                self.assertEqual(code, 1)
+                self.assertEqual(logged_method, method)
+                reasons[mode] = self.failures(report, "live")
+                self.assertIn(f"(the node's {method}, request id {logged_id})", reasons[mode])
+        self.assertNotEqual(reasons["duplicate-count"], reasons["duplicate-page"])
+
+
+class VersionTests(unittest.TestCase):
+    """Rpc.batch takes a response as an endpoint's answer only when it says it is JSON-RPC 2.0."""
+
+    def batch(self, response: dict) -> dict:
+        reply = subprocess.CompletedProcess([], 0, json.dumps([response]).encode())
+        with unittest.mock.patch.object(differential.subprocess, "run", return_value=reply):
+            return differential.Rpc("http://127.0.0.1:8545/").batch([("eth_call", [])])[0]
+
+    def test_a_response_of_another_version_is_the_clients_diagnosis(self) -> None:
+        for body in ({"result": "0x01"}, {"error": {"code": -32006, "message": MOVED_TEXT}}):
+            for version in ({}, {"jsonrpc": "1.0"}, {"jsonrpc": 2.0}):
+                with self.subTest(body=body, version=version):
+                    answer = self.batch({"id": 0, **body, **version})
+                    self.assertIsInstance(answer, differential.Unanswered)
+                    self.assertTrue(answer["error"]["message"].startswith("not a JSON-RPC 2.0 response: "))
+                    self.assertEqual(answer.request, ("eth_call", 0))
+
+    def test_a_json_rpc_2_0_response_is_the_endpoints_answer(self) -> None:
+        for response in ({"jsonrpc": "2.0", "id": 0, "result": "0x01"},
+                         {"jsonrpc": "2.0", "id": 0, "error": {"code": -32006, "message": MOVED_TEXT}}):
+            with self.subTest(response=response):
+                answer = self.batch(response)
+                self.assertNotIsInstance(answer, differential.Unanswered)
+                self.assertEqual(answer, response)
+
+
+class StartHeightTests(unittest.TestCase):
+    """A starting head is a minimal hex quantity: 0x0, or 0x and a nonzero first digit."""
+
+    class Endpoint:
+        def __init__(self, result: object) -> None:
+            self.result = result
+
+        def call(self, method: str, params: list) -> dict:
+            return {"jsonrpc": "2.0", "id": 0, "result": self.result}
+
+    class Report:
+        def __init__(self) -> None:
+            self.failures: list[tuple] = []
+
+        def fail(self, kind: str, label: object, reason: object) -> None:
+            self.failures.append((kind, label, reason))
+
+    def start(self, result: object) -> tuple[int | None, list[tuple]]:
+        report = self.Report()
+        return differential.start_height(self.Endpoint(result), "node", report), report.failures
+
+    def test_a_minimal_quantity_is_the_head(self) -> None:
+        for result, head in (("0x0", 0), ("0x1", 1), ("0x1f", 31), ("0xAB", 171)):
+            with self.subTest(result=result):
+                self.assertEqual(self.start(result), (head, []))
+
+    def test_any_other_result_is_a_startup_failure(self) -> None:
+        for result in ("0x00", "0x01", "0x", "1", "0X1", " 0x1", 1, None):
+            with self.subTest(result=result):
+                head, failures = self.start(result)
+                self.assertIsNone(head)
+                self.assertEqual([kind for kind, _, _ in failures], ["startup"])
 
 
 if __name__ == "__main__":
