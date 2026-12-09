@@ -1,0 +1,108 @@
+name: Verification gates
+
+on:
+  pull_request:
+    # The gate inputs: every proof source, the C# the gates extract and the build inputs of its assembly.
+    # Add the source files of each newly verified method here.
+    paths: &gate-inputs
+      - .github/workflows/verification-gates.yml
+      - global.json
+      - src/Nethermind/Directory.Build.props
+      - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
+      - verification/**
+  push:
+    branches: [master]
+    paths: *gate-inputs
+  # Catches a gate broken by a change outside the path filter.
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+
+jobs:
+  gates:
+    name: Check LeanCIL proof gates
+    runs-on: ubuntu-latest
+    # The Keccak-f[1600] gate alone takes about 18 minutes on an M2 Max.
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Build Nethermind.Core
+        run: dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
+
+      - name: Cache Lean toolchain and packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.elan
+            verification/.lake
+          key: verification-lean-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain', 'verification/lake-manifest.json', 'verification/lakefile.toml') }}
+          restore-keys: verification-lean-${{ runner.os }}-
+
+      - name: Install elan
+        run: |
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            archive="$RUNNER_TEMP/elan.tar.gz"
+            curl --fail --location --retry 3 --retry-all-errors --output "$archive" \
+              https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+            echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  $archive" | sha256sum --check
+            tar -xzf "$archive" -C "$RUNNER_TEMP"
+            "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(< verification/lean-toolchain)"
+
+      # Built outside the repository so that its NuGet source mapping does not reject the local package.
+      - name: Install leancil
+        working-directory: ${{ runner.temp }}
+        env:
+          MANIFEST: ${{ github.workspace }}/verification/lake-manifest.json
+        run: |
+          revision=$(jq -r '.packages[] | select(.name == "leancil") | .rev' "$MANIFEST")
+          git init --quiet leancil-source
+          git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$revision"
+          git -C leancil-source checkout --quiet FETCH_HEAD
+          dotnet pack leancil-source/Extractor -c Release -o leancil-package
+          dotnet tool install Nethermind.LeanCIL --tool-path leancil-tool --add-source leancil-package --prerelease
+          echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
+          leancil-tool/leancil --version
+
+      - name: Build Lean libraries
+        working-directory: verification
+        run: lake build
+
+      - name: Check gates
+        working-directory: verification
+        run: |
+          mkdir -p artifacts
+          leancil gates gates.json 2>&1 | tee artifacts/gates.log
+
+      - name: Upload gate artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-gates-${{ github.run_attempt }}
+          path: |
+            verification/artifacts
+            verification/Generated
+          if-no-files-found: ignore
+          retention-days: 14
