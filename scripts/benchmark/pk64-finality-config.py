@@ -116,6 +116,9 @@ def apply(config_path, yq, raw, out):
     if len(scenarios) != 1:
         raise ValueError("PK64 single-run model requires exactly one scenario")
     scenario = next(iter(scenarios.values()))
+    exports_disabled = env.get("EXPB_PK64_DISABLE_EXPORTS") == "1"
+    if exports_disabled:
+        config["export"] = None
     backend = env.get("EXPB_PK64_SNAPSHOT_BACKEND")
     if backend is not None:
         if backend not in {"copy", "overlay"}:
@@ -150,6 +153,7 @@ def apply(config_path, yq, raw, out):
                     skip, warmup, amount, step, lag)
     scenario["fcus"] = str(out / "fcus.jsonl")
     config_path.write_text(json.dumps(config, indent=2) + "\n")
+    proof["externalExportsDisabled"] = exports_disabled
     proof["snapshotBackend"] = scenario.get("snapshot_backend", "overlay(default; volatile in pinned EXPB)")
     proof["overlayVolatileRequested"] = env.get("EXPB_OVERLAY_VOLATILE", "1") != "0" if proof["snapshotBackend"] == "overlay" else None
     proof["temporaryConfigSHA256"] = hashlib.sha256(config_path.read_bytes()).hexdigest()

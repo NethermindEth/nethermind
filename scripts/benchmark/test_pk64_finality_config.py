@@ -58,12 +58,14 @@ class FinalityTests(unittest.TestCase):
             with mock.patch.object(finality.subprocess, 'check_output', return_value=json.dumps(original)), \
                     mock.patch.object(finality.shutil, 'disk_usage', return_value=mock.Mock(free=2 ** 60)), \
                     mock.patch('sys.stdout', new=io.StringIO()), mock.patch.dict(finality.os.environ, {}, clear=True):
-                self.assertTrue(finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy,EXPB_PK64_ENABLE_OTS=1', root / 'model'))
+                self.assertTrue(finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy,EXPB_PK64_ENABLE_OTS=1,EXPB_PK64_DISABLE_EXPORTS=1', root / 'model'))
             rewritten = json.loads(config.read_text())
             self.assertEqual(rewritten['scenarios']['test']['fcus'], str(root / 'model/fcus.jsonl'))
             proof = json.loads((root / 'model/proof.json').read_text())
             self.assertEqual(proof['amount'], 6)
             self.assertEqual(proof['measuredGasUsed'], sum(range(3, 9)))
+            self.assertTrue(proof['externalExportsDisabled'])
+            self.assertIsNone(rewritten['export'])
             self.assertEqual(proof['lag'], 2)
             self.assertEqual(proof['snapshotBackend'], 'copy')
             self.assertEqual(rewritten['scenarios']['test']['snapshot_backend'], 'copy')
