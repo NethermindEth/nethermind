@@ -144,7 +144,7 @@ def apply(config_path, yq, raw, out):
         print(f"PK64_SNAPSHOT_SPACE backend={backend}, source={source}, copiedSourceBytes={source_bytes}, destinationFilesystem={destination}, freeBytes={free}, reserveBytes={reserve}")
     if env.get("EXPB_PK64_ENABLE_OTS") == "1":
         scenario["extra_flags"] = [flag for flag in scenario.get("extra_flags", []) if not flag.startswith("--JsonRpc.EnabledModules=")]
-        scenario["extra_flags"].append("--JsonRpc.EnabledModules=Eth,Net,Web3,Ots,Engine")
+
     skip = positive(env.get("EXPB_SKIP_OVERRIDE", scenario.get("skip", 0)), "skip", True)
     warmup = positive(env.get("EXPB_WARMUP_OVERRIDE", scenario.get("warmup", 0)), "warmup")
     amount = positive(scenario["amount"], "amount")
@@ -154,6 +154,7 @@ def apply(config_path, yq, raw, out):
     scenario["fcus"] = str(out / "fcus.jsonl")
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     proof["externalExportsDisabled"] = exports_disabled
+    proof["otsModuleRequested"] = env.get("EXPB_PK64_ENABLE_OTS") == "1"
     proof["snapshotBackend"] = scenario.get("snapshot_backend", "overlay(default; volatile in pinned EXPB)")
     proof["overlayVolatileRequested"] = env.get("EXPB_OVERLAY_VOLATILE", "1") != "0" if proof["snapshotBackend"] == "overlay" else None
     proof["temporaryConfigSHA256"] = hashlib.sha256(config_path.read_bytes()).hexdigest()

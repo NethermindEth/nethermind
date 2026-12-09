@@ -69,7 +69,8 @@ class FinalityTests(unittest.TestCase):
             self.assertEqual(proof['lag'], 2)
             self.assertEqual(proof['snapshotBackend'], 'copy')
             self.assertEqual(rewritten['scenarios']['test']['snapshot_backend'], 'copy')
-            self.assertIn('--JsonRpc.EnabledModules=Eth,Net,Web3,Ots,Engine', rewritten['scenarios']['test']['extra_flags'])
+            self.assertTrue(proof['otsModuleRequested'])
+            self.assertFalse(any(flag.startswith('--JsonRpc.EnabledModules=') for flag in rewritten['scenarios']['test']['extra_flags']))
             self.assertEqual((root / 'snapshot' / 'data').read_bytes(), b'unchanged source')
             with mock.patch.object(finality.subprocess, 'check_output', return_value=json.dumps(original)), \
                     mock.patch.object(finality.shutil, 'disk_usage', return_value=mock.Mock(free=1)):
