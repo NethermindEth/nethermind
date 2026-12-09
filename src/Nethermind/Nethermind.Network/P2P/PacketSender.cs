@@ -16,18 +16,38 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P;
 
-public class PacketSender(IMessageSerializationService messageSerializationService, ILogManager logManager,
-    TimeSpan sendLatency, Func<TimeSpan, CancellationToken, Task>? delayAsync = null) : ChannelHandlerAdapter, IPacketSender
+public class PacketSender : ChannelHandlerAdapter, IPacketSender
 {
-    private readonly IMessageSerializationService _messageSerializationService = messageSerializationService ?? throw new ArgumentNullException(nameof(messageSerializationService));
-    private readonly ILogger _logger = logManager?.GetClassLogger<PacketSender>() ?? throw new ArgumentNullException(nameof(logManager));
-    private readonly TimeSpan _sendLatency = sendLatency;
-    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync = delayAsync ?? Task.Delay;
+    private readonly IMessageSerializationService _messageSerializationService;
+    private readonly ILogger _logger;
+    private readonly TimeSpan _sendLatency;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _sendOrderLock = new();
     private Task _sendOrder = Task.CompletedTask;
     private IChannelHandlerContext _context;
     private Action<Task, object?> _observeWriteCompletion;
+
+    public PacketSender(
+        IMessageSerializationService messageSerializationService,
+        ILogManager logManager,
+        TimeSpan sendLatency)
+        : this(messageSerializationService, logManager, sendLatency, delayAsync: null)
+    {
+    }
+
+    /// <summary>Test overload: inject a delay clock without changing the public constructor metadata.</summary>
+    internal PacketSender(
+        IMessageSerializationService messageSerializationService,
+        ILogManager logManager,
+        TimeSpan sendLatency,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync)
+    {
+        _messageSerializationService = messageSerializationService ?? throw new ArgumentNullException(nameof(messageSerializationService));
+        _logger = logManager?.GetClassLogger<PacketSender>() ?? throw new ArgumentNullException(nameof(logManager));
+        _sendLatency = sendLatency;
+        _delayAsync = delayAsync ?? Task.Delay;
+    }
 
     // Thread-safe: Netty guarantees single-threaded channel event delivery,
     // so ??= is never racing on this field. Enqueue can race across threads,
