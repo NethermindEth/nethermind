@@ -175,58 +175,13 @@ jobs:
               body: `🚀 **Gas Benchmark Starting**\n\nGas benchmarks are now running${filterText}...\n\n⏳ This may take a while. Results will be posted when complete.\n\n[View workflow run](${context.payload.repository.html_url}/actions/runs/${context.runId})`
             });
 
-  setup:
-    # Also waits on the image so the VM is not created until there is work for it:
-    # max_run_duration runs from boot, so idling through the build eats the benchmark's budget.
-    needs: [resolve-inputs, publish-docker]
-    if: needs.resolve-inputs.outputs.should-run == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    # Normally ~3 min; caps apt mirror hangs that otherwise burn the 6h default
-    timeout-minutes: 15
-    outputs:
-      runner-label: ${{ steps.label.outputs.value }}
-    steps:
-      - name: Derive runner label
-        id: label
-        run: echo "value=gas-benchmark-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      - name: Create a runner
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: create
-          runner_label: ${{ steps.label.outputs.value }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          machine_type: c2-standard-8
-          local_ssd_count: 1
-          provisioning_model: SPOT
-          max_run_duration: 7h
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
   gas-benchmark:
+    # Waits on the image, so the VM is not created until there is work for it.
     needs:
       - resolve-inputs
-      - setup
       - publish-docker
     if: needs.resolve-inputs.outputs.should-run == 'true'
-    runs-on: ${{ needs.setup.outputs.runner-label }}
+    runs-on: [gcp-broker, "id=gas-benchmark-${{ github.run_id }}-${{ github.run_attempt }}", machine=c2-standard-8, lssd=1, model=SPOT, duration=7h, zones=listed]
     timeout-minutes: 360
     env:
       GAS_BENCHMARK_RUNS: "${{ needs.resolve-inputs.outputs.runs }}"
@@ -268,7 +223,7 @@ jobs:
           postgresPassword: ${{ secrets.GAS_BENCHMARKS_DB_PASSWORD }}
 
   post-results-comment:
-    needs: [resolve-inputs, gas-benchmark, cleanup]
+    needs: [resolve-inputs, gas-benchmark, report]
     if: always() && needs.resolve-inputs.outputs.should-run == 'true' && github.event_name == 'pull_request'
     runs-on: ubuntu-slim
     permissions:
@@ -281,11 +236,13 @@ jobs:
         env:
           FILTER: ${{ needs.resolve-inputs.outputs.filter }}
           BENCHMARK_STATUS: ${{ needs.gas-benchmark.result }}
-          PREEMPTED: ${{ needs.cleanup.outputs.preempted }}
+          PREEMPTED: ${{ needs.report.outputs.preempted }}
+          SPOT_EXHAUSTED: ${{ needs.report.outputs.spot-exhausted }}
         with:
           script: |
             const benchmarkStatus = process.env.BENCHMARK_STATUS || '';
             const preempted = process.env.PREEMPTED === 'true';
+            const spotExhausted = process.env.SPOT_EXHAUSTED === 'true';
             const filter = process.env.FILTER || '';
             const filterText = filter ? ` with filter: \`${filter}\`` : '';
             const workflowUrl = `${context.payload.repository.html_url}/actions/runs/${context.runId}`;
@@ -300,6 +257,10 @@ jobs:
               emoji = '♻️';
               title = 'Gas Benchmark Interrupted';
               message = `The spot machine running the benchmarks${filterText} was reclaimed by the provider, so the run did not finish. This is not a benchmark failure — re-run the workflow.`;
+            } else if (spotExhausted) {
+              emoji = '♻️';
+              title = 'Gas Benchmark Not Started';
+              message = `No spot machine was available for the benchmarks${filterText}. This is not a benchmark failure — re-run the workflow later.`;
             } else if (benchmarkStatus === 'failure') {
               emoji = '❌';
               title = 'Gas Benchmark Failed';
@@ -307,7 +268,7 @@ jobs:
             } else if (benchmarkStatus === 'skipped') {
               emoji = '❌';
               title = 'Gas Benchmark Failed to Start';
-              message = `Gas benchmarks could not start${filterText}. A setup step (Docker build or runner provisioning) may have failed.`;
+              message = `Gas benchmarks could not start${filterText}. The Docker build may have failed.`;
             } else {
               emoji = '⚠️';
               title = 'Gas Benchmark Cancelled';
@@ -321,49 +282,29 @@ jobs:
               body: `${emoji} **${title}**\n\n${message}\n\n📊 [View workflow run and artifacts](${workflowUrl})`
             });
 
-  cleanup:
-    needs: [resolve-inputs, setup, gas-benchmark]
-    # A skipped setup means no VM was ever requested, so there is nothing to reap. A failed
-    # setup still needs teardown: creation may have got part way before giving up.
-    if: always() && needs.resolve-inputs.outputs.should-run == 'true' && needs.setup.result != 'skipped'
+  report:
+    needs: [resolve-inputs, gas-benchmark]
+    # A skipped benchmark never requested a VM, so there is nothing to report.
+    if: always() && needs.resolve-inputs.outputs.should-run == 'true' && needs.gas-benchmark.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     timeout-minutes: 15
     outputs:
-      terminated-by: ${{ steps.destroy.outputs.terminated_by }}
-      preempted: ${{ steps.destroy.outputs.preempted }}
+      terminated-by: ${{ steps.report.outputs.terminated_by }}
+      preempted: ${{ steps.report.outputs.preempted }}
+      spot-exhausted: ${{ steps.report.outputs.spot_exhausted }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
+      - name: Read the broker record
+        id: report
+        uses: ./.github/actions/gcp-broker-report
         with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      - name: Destroy runner
-        id: destroy
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: destroy
-          runner_label: ${{ needs.setup.outputs.runner-label }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          expect_instance: ${{ needs.setup.result == 'success' }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
+          id: gas-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
-      - name: Report teardown
-        if: always()
-        env:
-          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
-          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
-        run: echo "terminated_by=${TERMINATED_BY} preempted=${PREEMPTED}"
+          service_account: ${{ vars.GCP_BROKER_READER_SA }}
