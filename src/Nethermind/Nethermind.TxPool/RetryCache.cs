@@ -824,46 +824,32 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         RetryBatches? batchedRetryRequests = null;
         try
         {
-            if (!_retryRequests.TryGetValue(resourceId, out RetryRequestEntry entry)
-                || entry.SourceHandler is null
-                || !ReferenceEquals(entry.RequestHandler, requestHandler)
-                || !TryReserveExpiringQueueSlot())
-            {
-                return;
-            }
+            UndeliveredCore(in resourceId, requestHandler, ref batchedRetryRequests);
+            SendBatchedRetryRequests(batchedRetryRequests);
+        }
+        finally
+        {
+            ReturnBatchedRetryRequests(batchedRetryRequests);
+            ExitOperation();
+        }
+    }
 
-            bool queueSlotTransferred = false;
-            try
+    /// <summary>Requests several resources from the next announcers in one retry operation.</summary>
+    /// <param name="resourceIds">Resources whose current request was answered without the resource.</param>
+    /// <param name="requestHandler">The handler that made the current request for every resource.</param>
+    public void Undelivered(ReadOnlySpan<TResourceId> resourceIds, IMessageHandler<TMessage> requestHandler)
+    {
+        if (!TryEnterOperation())
+        {
+            return;
+        }
+
+        RetryBatches? batchedRetryRequests = null;
+        try
+        {
+            foreach (ref readonly TResourceId resourceId in resourceIds)
             {
-                BatchedHandlerPreference handlerPreference = new(
-                    batchedRetryRequests?.Requests,
-                    _maxPreferredRetryResourcesPerHandlerPerTick);
-                if (_retryRequests.TryTakeRetryHandler(
-                        resourceId,
-                        entry.RequestGeneration,
-                        Interlocked.Increment(ref _requestGeneration),
-                        requestHandler,
-                        ref handlerPreference,
-                        out RetryRequestEntry currentEntry,
-                        out IMessageHandler<TMessage>? retryHandler,
-                        out bool removeEntry))
-                {
-                    ReleaseHandlerSlot(retryHandler!);
-                    Enqueue(resourceId, currentEntry);
-                    queueSlotTransferred = true;
-                    CollectRetryRequest(resourceId, retryHandler!, ref batchedRetryRequests);
-                }
-                else if (removeEntry)
-                {
-                    RetireRetryEntry(resourceId, currentEntry);
-                }
-            }
-            finally
-            {
-                if (!queueSlotTransferred)
-                {
-                    Interlocked.Decrement(ref _expiringQueueCounter);
-                }
+                UndeliveredCore(in resourceId, requestHandler, ref batchedRetryRequests);
             }
 
             SendBatchedRetryRequests(batchedRetryRequests);
@@ -872,6 +858,54 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         {
             ReturnBatchedRetryRequests(batchedRetryRequests);
             ExitOperation();
+        }
+    }
+
+    private void UndeliveredCore(
+        in TResourceId resourceId,
+        IMessageHandler<TMessage> requestHandler,
+        ref RetryBatches? batchedRetryRequests)
+    {
+        if (!_retryRequests.TryGetValue(resourceId, out RetryRequestEntry entry)
+            || entry.SourceHandler is null
+            || !ReferenceEquals(entry.RequestHandler, requestHandler)
+            || !TryReserveExpiringQueueSlot())
+        {
+            return;
+        }
+
+        bool queueSlotTransferred = false;
+        try
+        {
+            BatchedHandlerPreference handlerPreference = new(
+                batchedRetryRequests?.Requests,
+                _maxPreferredRetryResourcesPerHandlerPerTick);
+            if (_retryRequests.TryTakeRetryHandler(
+                    resourceId,
+                    entry.RequestGeneration,
+                    Interlocked.Increment(ref _requestGeneration),
+                    requestHandler,
+                    ref handlerPreference,
+                    out RetryRequestEntry currentEntry,
+                    out IMessageHandler<TMessage>? retryHandler,
+                    out bool removeEntry))
+            {
+                ReleaseHandlerSlot(retryHandler!);
+                Enqueue(resourceId, currentEntry);
+                queueSlotTransferred = true;
+                CollectRetryRequest(resourceId, retryHandler!, ref batchedRetryRequests);
+            }
+            else if (removeEntry)
+            {
+                RetireRetryEntry(resourceId, currentEntry);
+            }
+        }
+        finally
+        {
+            if (!queueSlotTransferred)
+            {
+                Interlocked.Decrement(ref _expiringQueueCounter);
+            }
         }
     }
 
@@ -1186,7 +1220,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         IMessageHandler<TMessage> retryHandler,
         ref RetryBatches? batchedRetryRequests)
     {
-        if (_logger.IsTrace) _logger.Trace($"Sending a retry request for {resourceId} after timeout");
+        if (_logger.IsTrace) _logger.Trace($"Sending a retry request for {resourceId}");
 
         if (retryHandler is IBatchMessageHandler<TMessage, TResourceId> batchRetryHandler)
         {

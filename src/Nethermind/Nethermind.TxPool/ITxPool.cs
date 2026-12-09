@@ -78,6 +78,20 @@ namespace Nethermind.TxPool
         /// <summary>Reports that <paramref name="requestHandler"/> answered a pooled transaction request without this
         /// transaction, so it can be requested from another peer that announced it.</summary>
         void NotifyUndelivered(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> requestHandler) { }
+
+        /// <summary>Reports several transactions omitted by one pooled transaction response.</summary>
+        /// <param name="txhashes">A borrowed view used only during this synchronous call; implementations must not retain it.</param>
+        /// <remarks>The default implementation preserves compatibility for pools that only support the
+        /// single-transaction notification.</remarks>
+        void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> txhashes,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
+        {
+            foreach (ref readonly ValueHash256 txhash in txhashes.Span)
+            {
+                NotifyUndelivered(in txhash, requestHandler);
+            }
+        }
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
         /// Validates a sparse blob transaction before sampler cell retrieval without inserting it

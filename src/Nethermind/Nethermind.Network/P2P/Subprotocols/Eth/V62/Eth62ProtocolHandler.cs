@@ -358,14 +358,15 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         /// <summary>Reports the requested transactions that a pooled transactions response left out, so the pool can
         /// request them from another peer that announced them instead of waiting for the retry timeout.</summary>
-        /// <remarks>A response lists what it delivers in request order, so one pass pairs the two up. A response out of
-        /// that order reports nothing rather than reporting transactions it did deliver.</remarks>
+        /// <remarks>A response lists what it delivers in request order, so only omissions before its last returned
+        /// transaction are reportable. The unexamined suffix remains on the ordinary announcement path. A response
+        /// out of that order reports nothing rather than reporting transactions it did deliver.</remarks>
         private protected void ReportUndeliveredTransactions(
             ReadOnlySpan<ValueHash256> requested,
             ReadOnlySpan<MempoolTransaction> delivered,
             IMessageHandler<PooledTransactionRequestMessage> requester)
         {
-            if (delivered.Length >= requested.Length) return;
+            if (delivered.Length == 0 || delivered.Length >= requested.Length) return;
 
             using ArrayPoolListRef<ValueHash256> undelivered = new(requested.Length - delivered.Length);
             int next = 0;
@@ -374,6 +375,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
                 {
                     next++;
+                    if (next == delivered.Length) break;
                 }
                 else
                 {
@@ -382,10 +384,15 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             }
 
             if (next != delivered.Length) return;
-
-            foreach (ValueHash256 hash in undelivered.AsSpan())
+            if (undelivered.Count is 0) return;
+            if (undelivered.Count is 1)
             {
+                ValueHash256 hash = undelivered[0];
                 _txPool.NotifyUndelivered(in hash, requester);
+            }
+            else
+            {
+                _txPool.NotifyUndelivered(undelivered.AsReadOnlyMemory(), requester);
             }
         }
 
