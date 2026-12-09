@@ -3289,7 +3289,7 @@ public partial class DebugRpcModuleTests
             if (includePrecompiles)
             {
                 Assert.That(rows[1]!["action"]!["value"]!.Value<string>(), Is.EqualTo("0x1"));
-                Assert.That(rows[2]!["action"]!["value"], Is.Null);
+                Assert.That(rows[2]!["action"]!["value"]!.Value<string>(), Is.EqualTo("0x0"));
             }
         }
     }

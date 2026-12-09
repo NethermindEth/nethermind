@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -44,13 +45,29 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             _blockHash = block.Hash;
             _blockNumber = block.Number;
             _txHash = tx.Hash;
-            _position = Array.IndexOf(block.Transactions, tx);
+            _position = PositionOf(block.Transactions, tx);
         }
         _inner = new NativeCallTracer(tx, spec, options with { Tracer = NativeCallTracer.CallTracer, TracerConfig = null });
         IsTracingActions = true;
         IsTracingStack = false;
         IsTracingOpLevelStorage = false;
         IsTracingReturnData = false;
+    }
+
+    [ThreadStatic] private static int _nextPosition;
+
+    /// <remarks>
+    /// A whole block is traced in order on one thread, so the slot after the last match is checked first;
+    /// a linear search for every transaction would make tracing a block quadratic.
+    /// </remarks>
+    private static int PositionOf(Transaction[] transactions, Transaction tx)
+    {
+        int hint = _nextPosition;
+        int position = (uint)hint < (uint)transactions.Length && ReferenceEquals(transactions[hint], tx)
+            ? hint
+            : Array.IndexOf(transactions, tx);
+        _nextPosition = position + 1;
+        return position;
     }
 
     internal static JsonConfig ParseConfig(JsonElement? config) =>
@@ -136,21 +153,33 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         using (Utf8JsonWriter writer = new(buffer))
         {
             writer.WriteStartArray();
-            Stack<(NativeCallTracerCallFrame Frame, int[] Path)> pending = new();
-            pending.Push((root, []));
-            while (pending.TryPop(out (NativeCallTracerCallFrame Frame, int[] Path) item))
+            WriteFrame(writer, root, [], root.CallsSpan.Length);
+            // Preorder walk: path holds the trace address of the current frame, parents its ancestors.
+            List<NativeCallTracerCallFrame> parents = [];
+            List<int> path = [];
+            NativeCallTracerCallFrame parent = root;
+            int next = 0;
+            while (true)
             {
-                _options.ExecutionCancellationToken.ThrowIfCancellationRequested();
-                _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
-                ReadOnlySpan<NativeCallTracerCallFrame> calls = item.Frame.CallsSpan;
-                WriteFrame(writer, item.Frame, item.Path, calls.Length);
-                for (int i = calls.Length - 1; i >= 0; i--)
+                ReadOnlySpan<NativeCallTracerCallFrame> calls = parent.CallsSpan;
+                if (next < calls.Length)
                 {
-                    NativeCallTracerCallFrame child = calls[i];
-                    int[] path = new int[item.Path.Length + 1];
-                    item.Path.CopyTo(path, 0);
-                    path[^1] = i;
-                    pending.Push((child, path));
+                    _options.ExecutionCancellationToken.ThrowIfCancellationRequested();
+                    _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
+                    NativeCallTracerCallFrame child = calls[next];
+                    path.Add(next);
+                    WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
+                    parents.Add(parent);
+                    parent = child;
+                    next = 0;
+                }
+                else
+                {
+                    if (parents.Count == 0) break;
+                    parent = parents[^1];
+                    parents.RemoveAt(parents.Count - 1);
+                    next = path[^1] + 1;
+                    path.RemoveAt(path.Count - 1);
                 }
             }
             writer.WriteEndArray();
@@ -162,7 +191,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         };
     }
 
-    private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, int[] path, int children)
+    private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, ReadOnlySpan<int> path, int children)
     {
         bool create = frame.Type is Instruction.CREATE or Instruction.CREATE2;
         bool suicide = frame.Type == Instruction.SELFDESTRUCT;
@@ -184,7 +213,8 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             writer.WriteString("gas", Quantity(frame.Gas));
             WriteBytes(writer, create ? "init" : "input", frame.Input);
             if (!create && frame.To is { } to) writer.WriteString("to", to.ToString());
-            if (frame.Value is { } value) writer.WriteString("value", Quantity(value));
+            // Geth gives nested frames without a value (STATICCALL) a zero value.
+            if ((frame.Value ?? (path.IsEmpty ? null : UInt256.Zero)) is { } value) writer.WriteString("value", Quantity(value));
         }
         writer.WriteEndObject();
         writer.WriteString("blockHash", _blockHash?.ToString());
@@ -224,6 +254,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         "return data out of bounds" => "Out of bounds",
         "stack limit reached 1024 (1023)" => "Out of stack",
         "precompiled failed" or "invalid input length" => "Built-in failed",
+        _ when error.StartsWith("out of gas:", StringComparison.Ordinal) => "Out of gas",
         _ when error.StartsWith("invalid opcode:", StringComparison.Ordinal) => "Bad instruction",
         _ when error.StartsWith("stack underflow", StringComparison.Ordinal) => "Stack underflow",
         _ => error
