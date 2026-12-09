@@ -26,9 +26,9 @@ over the 25 symbolic lanes; stepping one round body costs about 2 minutes and 2.
 - LeanCIL `b3e1a935a6339c974c0f3b318547d1da210486dd` (Lean 4.35.0, .NET SDK 11.0.100).
 - `Statement/Keccak.lean` is `formal/Statement/Keccak.lean` from
   [leanEthereum/leanVM](https://github.com/leanEthereum/leanVM) at
-  `7ae421fbc928e4e561daef4afee31d809a3e180d`, copied verbatim under leanVM's licence (MIT or Apache-2.0, `Statement/LICENSE-*`). It is vendored
-  because leanVM's `formal/` targets Lean 4.36.0; the file imports only Lean core and builds on
-  4.35.0.
+  `7ae421fbc928e4e561daef4afee31d809a3e180d`, copied verbatim under leanVM's licence (MIT or
+  Apache-2.0, `Statement/LICENSE-*`). It is vendored because leanVM's `formal/` targets Lean
+  4.36.0; the file imports only Lean core and builds on 4.35.0.
 
 ## Run
 
