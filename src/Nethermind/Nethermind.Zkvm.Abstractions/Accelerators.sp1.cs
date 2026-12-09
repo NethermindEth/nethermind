@@ -8,30 +8,6 @@ namespace Nethermind.Zkvm.Abstractions;
 public static partial class Accelerators
 {
     /// <summary>
-    /// Extends a SHA-256 message schedule: fills words 16 to 63 from the first sixteen.
-    /// </summary>
-    /// <param name="w">The 64-word schedule.</param>
-    /// <remarks>
-    /// Calls SP1's <c>sha256_extend</c> precompile. The schedule holds each 32-bit word, as SHA-256 reads it
-    /// big-endian, in the low half of a 64-bit slot. Unchecked for hot paths: the caller guarantees 64 slots,
-    /// 8-byte aligned.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe void Sha256Extend(ulong* w) => zkvm_sha256_extend(w);
-
-    /// <summary>
-    /// Performs the SHA-256 compression function on a state and one extended message schedule.
-    /// </summary>
-    /// <param name="w">The 64-word schedule, extended by <see cref="Sha256Extend"/>.</param>
-    /// <param name="state">The eight 32-bit state words, updated in place.</param>
-    /// <remarks>
-    /// Calls SP1's <c>sha256_compress</c> precompile. Both buffers hold one word per 64-bit slot as described on
-    /// <see cref="Sha256Extend"/>, 8-byte aligned and not overlapping. Padding the message is up to the caller.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe void Sp1Sha256Compress(ulong* w, ulong* state) => zkvm_sha256_compress(w, state);
-
-    /// <summary>
     /// Computes <c>x = (x * y) mod m</c> for 256-bit integers in place, with <c>m</c> the 256-bit integer that
     /// follows <paramref name="y"/>.
     /// </summary>

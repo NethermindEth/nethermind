@@ -8,10 +8,8 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.BeaconChain.Spec;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
-using Nethermind.Db;
 using Nethermind.Libp2p.Core;
 using Nethermind.Logging;
 using NSubstitute;
@@ -133,7 +131,7 @@ public class PeerSessionCloseTests
     public async Task A_closed_session_puts_no_dial_backoff_on_the_peers_address(CancellationToken token)
     {
         Node node = Create();
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
@@ -205,7 +203,7 @@ public class PeerSessionCloseTests
     {
         Node node = Create();
         node.Config.FaultDisconnectsBeforeBan = 2;
-        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(node.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(node.P2P);
         await node.P2P.StartAsync(token);
@@ -338,7 +336,7 @@ public class PeerSessionCloseTests
     {
         Node remote = Create();
         Node local = Create();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), new ManualTimestamper(), LimboLogs.Instance);
         await using PeerHostScope hosts = new(local.P2P, remote.P2P);
         await hosts.StartAsync(token, remote.P2P, local.P2P);

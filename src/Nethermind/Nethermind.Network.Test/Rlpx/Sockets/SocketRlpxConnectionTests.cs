@@ -563,6 +563,27 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Does_not_decompress_a_snappy_packet_the_session_rejects()
+    {
+        const int rejectedLength = 1024 * 1024;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        test.Session.TryRejectMessage(0x10, rejectedLength).Returns(true);
+        test.Connection.EnableSnappy();
+        byte[] accepted = Content(100, 1);
+
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, new byte[rejectedLength], EncodingMode.Snappy), .. test.Peer.Encode(0x11, accepted, EncodingMode.Snappy)]);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, accepted) }));
+            Assert.That(test.Pool.Rented, Has.None.GreaterThanOrEqualTo(rejectedLength));
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Keeps_a_leased_packet_readable_after_later_packets_and_the_connection_stop([Values] bool snappy)
     {
         IMemoryOwner<byte>? lease = null;

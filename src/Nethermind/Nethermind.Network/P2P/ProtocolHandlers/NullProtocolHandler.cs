@@ -15,9 +15,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public byte ProtocolVersion => 0;
         public string ProtocolCode => "nul";
         public int MessageIdSpaceSize => 0;
-        public void Init() { }
+        public void Init(IProtocolRegistrar registrar) { }
         public void HandleMessage(Packet message) { }
         public void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public void RegisterWith(ISession session, IProtocolRegistrar registrar) { }
     }
 }

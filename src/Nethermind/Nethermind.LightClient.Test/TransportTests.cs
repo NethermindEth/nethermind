@@ -5058,7 +5058,7 @@ public class TransportTests
                         break;
                 }
             });
-            _handler.Init();
+            _handler.Init(Substitute.For<IProtocolRegistrar>());
             if (version >= 69)
             {
                 using StatusMessage69 status = new()
