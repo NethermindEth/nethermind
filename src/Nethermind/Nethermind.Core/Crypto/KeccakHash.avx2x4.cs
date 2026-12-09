@@ -345,12 +345,18 @@ public sealed partial class KeccakHash
     }
 
     /// <summary><see cref="PermuteInterleaved"/> with AVX2, four adjacent states per pass.</summary>
+    /// <remarks>A single leftover state goes through <see cref="KeccakF"/>, which is cheaper than a four-state pass.</remarks>
     internal static void PermuteInterleavedQuadsAvx2(ref ulong states, int count)
     {
         for (int k = 0; k < count; k += 4)
         {
-            if (count - k >= 4) PermuteInterleavedQuadAvx2<OnFlag>(ref Unsafe.Add(ref states, k), 4);
-            else PermuteInterleavedQuadAvx2<OffFlag>(ref Unsafe.Add(ref states, k), count - k);
+            ref ulong quad = ref Unsafe.Add(ref states, k);
+            switch (count - k)
+            {
+                case >= 4: PermuteInterleavedQuadAvx2<OnFlag>(ref quad, 4); break;
+                case 1: PermuteInterleavedEach(ref quad, 1); break;
+                default: PermuteInterleavedQuadAvx2<OffFlag>(ref quad, count - k); break;
+            }
         }
     }
 
