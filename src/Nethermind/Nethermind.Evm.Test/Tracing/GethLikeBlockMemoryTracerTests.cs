@@ -130,6 +130,7 @@ public class GethLikeBlockMemoryTracerTests
             "streaming" => new GethLikeBlockStreamingMemoryTracer(GethTraceOptions.Default, writer, null, CancellationToken.None),
             _ => new GethLikeBlockEnvelopeStreamingTracer(GethTraceOptions.Default, writer, null, CancellationToken.None)
         };
+        using IDisposable? tracerLifetime = blockTracer as IDisposable;
 
         writer.WriteStartArray();
         blockTracer.StartNewBlockTrace(block);
