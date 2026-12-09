@@ -534,26 +534,30 @@ JWT=/tmp/arkiv-devnet/jwt.hex tools/Arkiv/tools/devnet_build.py 5      # build f
 Against the live network: `python3 tools/Arkiv/tools/differential.py --node URL --vectors samples.jsonl` (see the sync
 report). It exits 1 when anything mismatched or failed (a call that failed on either side, a failed fetch of the blocks
 it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
-`--no-live` drops the live section. Recorded errors are compared as data; a query vector the node answers -32006 below
-its head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
-parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
-used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
-paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
-call needs exactly one response for its id: a JSON-RPC 2.0 response (`"jsonrpc": "2.0"`) with exactly one of result
-and error, an error being an object with an integer code and a string message; anything else (no response, two,
-another version, both or neither, an error of another shape) is the tool's own error for that call, never one of its
-answers, and never a sign that a side moved on: only an endpoint's error object (-32006, or the plugin's "chain head
-only" text) is. A head lookup that gives no block hash (an error, no block, a malformed hash, or no answer after the
-tool's retries) is retried, never taken for a held block, and so is an attempt whose pairing reads or rereads give an
-error or a malformed hash, or whose compared calls, the chain-head calls included, got no valid response on either
-side; if no attempt gets past them, the run fails and still writes its report, which for compared calls names the
-last one left without a valid response (its side, method and request id). A starting head (`eth_blockNumber` on
-either side) is decided by the first reply that parses: an error, the tool's own included, or a result that is not a
-minimal hex quantity (`0x0`, or `0x` and a nonzero first digit; `0x01` is not one) fails startup at once; a transport
-failure or a reply that is not JSON is retried within the tool's retries and fails startup once they run out. No
-section then runs, and the report is written. Besides the starting heads, only the node's head lookup is retried when
-its transport gives up: a reference that stops answering later, and a result of the wrong type, can still stop the
-tool without a report. `tools/Arkiv/tools/test_differential.py` checks the batch validator directly and runs the
-whole script through a stub `curl`, and `test_record_corpus.py` runs the corpus recorder through one
-(`python3 <file>` from the checkout; the stub runs need a POSIX shell, the recorder's also jq); the Arkiv workflow
-runs both on both of its runners.
+`--no-live` drops the live section. Recorded error objects are compared as data, and a vector call whose node reply
+holds no valid response, or whose recorded response is not one, fails (the sampler keeps the reference's reply as it
+came); a query vector the node answers -32006 below its head is skipped, as neither client keeps past query state. A
+node holding its head block pairs at the committed parent; the entityNonce `eth_call`, which the node serves at its
+chain head only, is then skipped. Block hashes are used only when they are well formed (0x and 64 hex digits) and are
+compared in lowercase, so another spelling of the paired block's hash is that block; only a different block hash in
+the node's head reply counts as another head. Every call needs exactly one response for its id: a JSON-RPC 2.0
+response (`"jsonrpc": "2.0"`) with exactly one of result and error, an error being an object with an integer code and
+a string message; anything else (no response, two, another version, both or neither, an error of another shape) is
+the tool's own error for that call, never one of its answers (a vector's included), and never a sign that a side
+moved on: only an endpoint's error object (-32006, or the plugin's "chain head only" text) is. A head lookup that
+gives no block hash (an error, no block, a malformed hash, or no answer after the tool's retries) is retried, never
+taken for a held block, and so is an attempt whose pairing reads or rereads give an error or a malformed hash, or
+whose compared calls, the chain-head calls included, got no valid response on either side; if no attempt gets past
+them, the run fails and still writes its report, which for compared calls names the last one left without a valid
+response (its side, method and request id), and for pairing reads the read and its last unusable observation. The
+report holds at most 200 failure details, all of them counted; past that, the live section's own are kept and the
+others fill the rest. A starting head (`eth_blockNumber` on either side) is decided by the first value that decodes,
+checked once: an error, the tool's own included, or a result that is not a minimal hex quantity (`0x0`, or `0x` and a
+nonzero first digit; `0x01` is not one) fails startup at once; transport errors and JSON decoder exceptions are
+retried within the tool's retries and fail startup once they run out (Python's decoder takes `NaN` and `Infinity`,
+so such a reply is checked, not retried). No section then runs, and the report is written. Besides the starting
+heads, only the node's head lookup is retried when its transport gives up: a reference that stops answering later,
+and a result of the wrong type, can still stop the tool without a report. `tools/Arkiv/tools/test_differential.py`
+checks the batch validator directly and runs the whole script through a stub `curl`, and `test_record_corpus.py`
+runs the corpus recorder through one (`python3 <file>` from the checkout; the stub runs need a POSIX shell, the
+recorder's also jq); the Arkiv workflow runs both on both of its runners.

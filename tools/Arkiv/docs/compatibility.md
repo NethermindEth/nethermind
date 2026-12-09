@@ -180,8 +180,8 @@ Notes:
   in both caller orders, with and without an offer; with three, a fetched copy refused as the store reopens, and a
   registered read while the first of two peers is asked, that peer offering nothing or a copy (the second, which has
   one, is never asked); with two, a registered read during the decision's header lookup, with and without an offer;
-  and an install hidden at the decision that reads again as a manifest is asked for, installed from a copy or with a
-  trie of its own. After identification as the
+  and an install hidden at the decision that reads again as the runner lists its peers (no manifest is asked for) or
+  as a manifest is asked for, installed from a copy or with a trie of its own. After identification as the
   installed store, its record, its header at the recorded height and its followed block are checked before it is
   finished. It logs
   `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
