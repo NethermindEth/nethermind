@@ -17,11 +17,12 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Network.P2P;
 
 public class PacketSender(IMessageSerializationService messageSerializationService, ILogManager logManager,
-    TimeSpan sendLatency) : ChannelHandlerAdapter, IPacketSender
+    TimeSpan sendLatency, Func<TimeSpan, CancellationToken, Task>? delayAsync = null) : ChannelHandlerAdapter, IPacketSender
 {
     private readonly IMessageSerializationService _messageSerializationService = messageSerializationService ?? throw new ArgumentNullException(nameof(messageSerializationService));
     private readonly ILogger _logger = logManager?.GetClassLogger<PacketSender>() ?? throw new ArgumentNullException(nameof(logManager));
     private readonly TimeSpan _sendLatency = sendLatency;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync = delayAsync ?? Task.Delay;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _sendOrderLock = new();
     private Task _sendOrder = Task.CompletedTask;
@@ -136,7 +137,8 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
                 lock (_sendOrderLock)
                 {
                     Task previous = _sendOrder;
-                    Task delayTask = Task.Delay(_sendLatency, _cts.Token);
+                    // Start the delay at enqueue time; the async chain only serializes writes.
+                    Task delayTask = _delayAsync(_sendLatency, _cts.Token);
                     _sendOrder = DelayThenSubmit(previous, delayTask, buffer);
                 }
                 return;
@@ -152,67 +154,31 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         StartWrite(buffer);
     }
 
-    private Task DelayThenSubmit(Task previous, Task delayTask, IByteBuffer buffer)
+    private async Task DelayThenSubmit(Task previous, Task delayTask, IByteBuffer buffer)
     {
+        // Owns `buffer` until StartWrite hands it to the pipeline.
         try
         {
-            if (delayTask.IsCompletedSuccessfully)
-            {
-                return SubmitAfterPrevious(previous, buffer);
-            }
-
-            return delayTask.ContinueWith(
-                static (delay, s) =>
-                {
-                    (PacketSender self, Task prev, IByteBuffer buf) = ((PacketSender, Task, IByteBuffer))s!;
-                    if (delay.IsFaulted)
-                    {
-                        buf.Release();
-                        self.HandleSendFailure(delay.Exception?.GetBaseException() ?? delay.Exception!);
-                        return Task.CompletedTask;
-                    }
-
-                    if (delay.IsCanceled)
-                    {
-                        buf.Release();
-                        self.HandleSendFailure(new TaskCanceledException(delay));
-                        return Task.CompletedTask;
-                    }
-
-                    return self.SubmitAfterPrevious(prev, buf);
-                },
-                (this, previous, buffer),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default).Unwrap();
+            await delayTask.ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             buffer.Release();
             HandleSendFailure(exception);
-            return Task.CompletedTask;
+            return;
         }
-    }
 
-    private Task SubmitAfterPrevious(Task previous, IByteBuffer buffer)
-    {
-        if (previous.IsCompleted)
+        try
         {
+            // Prior send failure must not drop this packet once its own delay elapsed.
+            await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             StartWrite(buffer);
-            return Task.CompletedTask;
         }
-
-        // Prior send failure must not drop this packet once its own delay elapsed.
-        return previous.ContinueWith(
-            static (_, state) =>
-            {
-                (PacketSender self, IByteBuffer buf) = ((PacketSender, IByteBuffer))state!;
-                self.StartWrite(buf);
-            },
-            (this, buffer),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        catch (Exception exception)
+        {
+            buffer.Release();
+            HandleSendFailure(exception);
+        }
     }
 
     private void StartWrite(IByteBuffer buffer)
