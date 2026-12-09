@@ -77,6 +77,17 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         }
     }
 
+    /// <summary>The pool and the eth namespace resolve a protocol verifier statically; execution resolves it through the
+    /// node's precompile provider, so the two must agree.</summary>
+    [Test]
+    public void ProtocolVerifier_StaticRegistryMatchesThePrecompileProvider([Values(0x81a1, 0x81a2, 0x81a3)] int address)
+    {
+        Address verifier = Address.FromNumber((UInt256)address);
+
+        Assert.That(new EthereumPrecompileProvider().GetPrecompiles()[verifier].Precompile,
+            Is.Not.Null.And.SameAs(FrameTxProofVerifier.GetProtocolVerifier(verifier)));
+    }
+
     /// <summary>A leanSPHINCS verifier that cannot reach a verdict is a fault of the node, so it escapes rather than failing
     /// the claim.</summary>
     [Test]

@@ -174,7 +174,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
     private static void RecoverSecp256k1Proofs(IEthereumEcdsa ecdsa, Transaction[] transactions, TxFrame[]?[] rejoined) =>
         ParallelUnbalancedWork.For(0, transactions.Length, (ecdsa, transactions, rejoined), static (i, state) =>
         {
-            if (state.rejoined[i] is not null) RecoverSignatures.RecoverSecp256k1Proofs(state.ecdsa, state.transactions[i]);
+            if (state.rejoined[i] is not null) FrameTxSecp256k1Proofs.Recover(state.transactions[i], state.ecdsa);
             return state;
         });
 
