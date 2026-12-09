@@ -48,7 +48,12 @@ public class MovedPrecompileCodeInfoRepository(ICodeInfoRepository codeInfoRepos
             return codeInfo;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        // Same as OverridableCodeInfoRepository: follow through GetDelegatedCodeInfo so a restored precompile
+        // (stale override bytecode still in state) answers empty for authorization-set designators (#16464).
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>

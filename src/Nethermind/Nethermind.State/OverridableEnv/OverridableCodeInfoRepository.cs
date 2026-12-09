@@ -43,7 +43,13 @@ public class OverridableCodeInfoRepository(
                 : result;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        // Always resolve the designator without following it here, then route through GetDelegatedCodeInfo so a
+        // restored precompile (stale override bytecode still in state) answers empty code. Letting the inner
+        // repository followDelegation would skip that check for authorization-set designators (#16464).
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     /// <inheritdoc/>
