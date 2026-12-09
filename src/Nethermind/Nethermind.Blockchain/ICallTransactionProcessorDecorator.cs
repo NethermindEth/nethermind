@@ -16,7 +16,11 @@ public enum RpcCallKind
     /// <summary><c>eth_createAccessList</c>.</summary>
     CreateAccessList = 2,
     /// <summary><c>eth_estimateGas</c>.</summary>
-    /// <remarks>A priced estimate still caps its gas at what the sender's balance pays for, before any wrapped run.</remarks>
+    /// <remarks>
+    /// A priced estimate caps the gas it searches at what the sender's balance pays for. As in geth, a plain transfer first
+    /// runs once at 21,000 gas outside that cap and relies on that run's own balance check, so a wrapped run that charges
+    /// no fee returns 21,000 for it even when the sender cannot pay for that much gas.
+    /// </remarks>
     EstimateGas = 4,
     /// <summary>
     /// <c>debug_traceCall</c>, <c>debug_traceCallMany</c> when none of its bundles carries its own override, <c>trace_call</c>
