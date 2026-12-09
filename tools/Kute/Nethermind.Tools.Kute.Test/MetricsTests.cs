@@ -4,6 +4,7 @@
 using Nethermind.Tools.Kute.Metrics;
 using NSubstitute;
 using NUnit.Framework;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,6 +24,33 @@ public class MetricsTests
         string json = $$"""[{{string.Join(", ", singles.Select(s => s.ToJsonString()))}}]""";
         return new JsonRpc.Request.Batch(JsonNode.Parse(json)!);
     }
+
+    [Test]
+    public async Task ConsoleProgressReporter_CancelledWaitDoesNotReleaseSemaphore()
+    {
+        ConsoleProgressReporter reporter = new();
+        SemaphoreSlim semaphore = GetProgressSemaphore(reporter);
+        using CancellationTokenSource cancellation = new();
+
+        Assert.That(semaphore.Wait(0), Is.True);
+        try
+        {
+            Task message = reporter.Message(cancellation.Token);
+            Assert.That(message.IsCompleted, Is.False);
+
+            await cancellation.CancelAsync();
+            await Assert.CatchAsync<OperationCanceledException>(() => message.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            Assert.That(semaphore.CurrentCount, Is.Zero);
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_semaphore")]
+    private static extern ref SemaphoreSlim GetProgressSemaphore(ConsoleProgressReporter reporter);
 
     [Test]
     public async Task MemoryMetricsReporter_GeneratesValidReport()
