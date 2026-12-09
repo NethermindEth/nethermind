@@ -4,9 +4,11 @@
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -31,13 +33,17 @@ public class FlatTrieVerifier
     private const int PartitionCount = 8;
     private const int AccountSpoolBufferBytes = 64 * 1024 * 1024;
     private const long AccountSpoolLogInterval = 10_000_000;
+    private const int VerifiedCodeHashCacheCapacity = 8 * 1024;
 
     private readonly IFlatDbManager? _flatDbManager;
     private readonly IPersistence? _persistence;
+    private readonly IDb? _codeDb;
     private readonly ILogManager _logManager;
     private readonly ILogger _logger;
     private readonly string _scratchDirectory;
     private readonly Lock _verificationLock = new();
+    private ClockCache<ValueHash256, int>? _verifiedCodeHashes;
+    private bool _verifyCode;
 
     private readonly int _storageWorkerCount = Math.Max(1, Environment.ProcessorCount - 1);
 
@@ -49,14 +55,30 @@ public class FlatTrieVerifier
     private long _missingInTrie;
     private long _hashMismatches;
     private long _missingTrieNodes;
+    private long _missingCode;
     private int _busyStorageWorkers;
     private int _offloadedPartitions;
 
+    /// <summary>Creates a verifier without a code database, preserving the diagnostic-only verification path.</summary>
     /// <param name="scratchDirectory">Where preimage mode spools flat state while re-sorting it by hash.</param>
     public FlatTrieVerifier(IFlatDbManager flatDbManager, IPersistence persistence, ILogManager logManager, string scratchDirectory)
+        : this(flatDbManager, persistence, logManager, scratchDirectory, null)
+    {
+    }
+
+    /// <summary>Creates a verifier with the bytecode database used by state-sync verification.</summary>
+    /// <param name="scratchDirectory">Where preimage mode spools flat state while re-sorting it by hash.</param>
+    /// <param name="codeDb">Contract bytecode keyed by its Keccak hash.</param>
+    public FlatTrieVerifier(
+        IFlatDbManager flatDbManager,
+        IPersistence persistence,
+        ILogManager logManager,
+        string scratchDirectory,
+        IDb? codeDb)
     {
         _flatDbManager = flatDbManager;
         _persistence = persistence;
+        _codeDb = codeDb;
         _logManager = logManager;
         _logger = logManager.GetClassLogger<FlatTrieVerifier>();
         _scratchDirectory = scratchDirectory;
@@ -103,7 +125,7 @@ public class FlatTrieVerifier
         using ReadOnlySnapshotBundle bundle = _flatDbManager.GatherReadOnlySnapshotBundle(stateId, ReaderFlags.FullScan);
         ReadOnlyStateTrieStoreAdapter trieStore = new(bundle);
 
-        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken);
+        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false);
     }
 
     /// <summary>Verifies the trie physically written by sync against the requested state root.</summary>
@@ -119,14 +141,14 @@ public class FlatTrieVerifier
         using Lock.Scope _ = _verificationLock.EnterScope();
         ArgumentNullException.ThrowIfNull(_persistence);
 
-        ResetCounters();
+        ResetCounters(verifyCode: false);
         if (stateAtBlock.StateRoot is not { } stateRoot) return false;
 
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync);
         if (!PersistedRootMatches(reader, stateRoot)) return false;
 
         using IPersistence.IPersistenceReader trieReader = _persistence.CreateReader(ReaderFlags.Sync | ReaderFlags.FullScan);
-        return VerifyCore(reader, new PersistenceReaderTrieStore(trieReader, null), stateRoot, cancellationToken);
+        return VerifyCore(reader, new PersistenceReaderTrieStore(trieReader, null), stateRoot, cancellationToken, verifyCode: true);
     }
 
     /// <summary>Whether the physically stored state trie is compatible with <paramref name="stateRoot"/>.</summary>
@@ -142,12 +164,17 @@ public class FlatTrieVerifier
     internal bool Verify(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken)
     {
         using Lock.Scope _ = _verificationLock.EnterScope();
-        return VerifyCore(reader, trieStore, stateRoot, cancellationToken);
+        return VerifyCore(reader, trieStore, stateRoot, cancellationToken, verifyCode: false);
     }
 
-    private bool VerifyCore(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken)
+    private bool VerifyCore(
+        IPersistence.IPersistenceReader reader,
+        IScopedTrieStore trieStore,
+        Hash256 stateRoot,
+        CancellationToken cancellationToken,
+        bool verifyCode)
     {
-        ResetCounters();
+        ResetCounters(verifyCode);
 
         using CancellationTokenSource verificationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         CancellationToken verificationToken = verificationCancellation.Token;
@@ -225,14 +252,16 @@ public class FlatTrieVerifier
 
         bool isOk = stats.MismatchedAccount == 0 && stats.MismatchedSlot == 0 &&
                     stats.MissingInFlat == 0 && stats.MissingInTrie == 0 &&
-                    stats.HashMismatches == 0 && stats.MissingTrieNodes == 0;
+                    stats.HashMismatches == 0 && stats.MissingTrieNodes == 0 &&
+                    Volatile.Read(ref _missingCode) == 0;
 
         if (!isOk)
         {
             if (_logger.IsWarn) _logger.Warn(
                 $"Verification failed: {stats.MismatchedAccount} mismatched accounts, {stats.MismatchedSlot} mismatched slots, " +
                 $"{stats.MissingInFlat} missing in flat, {stats.MissingInTrie} missing in trie, " +
-                $"{stats.HashMismatches} trie node hash mismatches, {stats.MissingTrieNodes} missing trie nodes");
+                $"{stats.HashMismatches} trie node hash mismatches, {stats.MissingTrieNodes} missing trie nodes, " +
+                $"{Volatile.Read(ref _missingCode)} missing or mismatched code entries");
         }
 
         if (_logger.IsInfo) _logger.Info($"Verification complete. {Stats}");
@@ -250,7 +279,7 @@ public class FlatTrieVerifier
     /// are all joined before a run returns, so no task from an earlier run can update a later run's counters. The
     /// storage-worker and offload counters are left alone: their owning task balances each reservation.
     /// </remarks>
-    private void ResetCounters()
+    private void ResetCounters(bool verifyCode)
     {
         Interlocked.Exchange(ref _accountCount, 0);
         Interlocked.Exchange(ref _slotCount, 0);
@@ -260,6 +289,12 @@ public class FlatTrieVerifier
         Interlocked.Exchange(ref _missingInTrie, 0);
         Interlocked.Exchange(ref _hashMismatches, 0);
         Interlocked.Exchange(ref _missingTrieNodes, 0);
+        Interlocked.Exchange(ref _missingCode, 0);
+        _verifyCode = verifyCode;
+        if (verifyCode)
+        {
+            (_verifiedCodeHashes ??= new ClockCache<ValueHash256, int>(VerifiedCodeHashCacheCapacity)).Clear();
+        }
     }
 
     /// <summary>
@@ -552,10 +587,46 @@ public class FlatTrieVerifier
 
         if (trieAccount is not null)
         {
+            VerifyCode(trieAccount, cancellationToken);
             Hash256 fullPath = triePath.Path.ToCommitment();
             StorageVerificationJob job = new(flatKey, fullPath, trieAccount.StorageRoot, isPreimageMode);
             storageWriter.WriteAsync(job, cancellationToken).AsTask().Wait(cancellationToken);
         }
+    }
+
+    private void VerifyCode(Account account, CancellationToken cancellationToken)
+    {
+        if (!_verifyCode || !account.HasCode) return;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ValueHash256 codeHash = account.CodeHash.ValueHash256;
+        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return;
+
+        if (_codeDb is null)
+        {
+            Interlocked.Increment(ref _missingCode);
+            if (_logger.IsWarn) _logger.Warn($"Code verification failed. Code database is unavailable. Expected: {codeHash}");
+            return;
+        }
+
+        byte[]? code = _codeDb.Get(codeHash.Bytes);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ValueHash256 actualCodeHash = code is null ? default : ValueKeccak.Compute(code);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (code is null || actualCodeHash != codeHash)
+        {
+            Interlocked.Increment(ref _missingCode);
+            if (_logger.IsWarn)
+            {
+                string actual = code is null ? "missing" : actualCodeHash.ToString();
+                _logger.Warn($"Code verification failed. Expected: {codeHash}, Actual: {actual}");
+            }
+            return;
+        }
+
+        _verifiedCodeHashes!.Set(codeHash, code.Length);
     }
 
     private async Task ProcessStorageQueue(

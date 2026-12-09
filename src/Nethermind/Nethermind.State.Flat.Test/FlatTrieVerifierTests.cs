@@ -824,7 +824,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             }
             storageTree.Commit();
 
-            Account account = new(1, 100, storageTree.RootHash, Keccak.Compute([1]));
+            Account account = new(1, 100, storageTree.RootHash, Keccak.OfAnEmptyString);
             StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
             stateTree.Set(address, account);
             stateTree.Commit();
@@ -854,6 +854,50 @@ public class FlatTrieVerifierTests(FlatLayout layout)
                 Assert.That(verifier.Stats.HashMismatches, withStaleNode ? Is.GreaterThan(0) : Is.Zero);
             }
             AssertAccountStats(verifier, accountCount: 1, mismatched: 0, missingInFlat: 0, missingInTrie: 0);
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [TestCase(CodeVerificationCase.Missing, ExpectedResult = false)]
+    [TestCase(CodeVerificationCase.Mismatched, ExpectedResult = false)]
+    [TestCase(CodeVerificationCase.Valid, ExpectedResult = true)]
+    public bool VerifySyncedState_VerifiesContractCode(CodeVerificationCase verificationCase)
+    {
+        byte[] code = [1, 2, 3];
+        Hash256 codeHash = Keccak.Compute(code);
+        Account account = new(1, 100, Keccak.EmptyTreeHash, codeHash);
+        Hash256 stateRoot;
+
+        using (IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync))
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
+            stateTree.Set(TestItem.AddressA, account);
+            stateTree.Commit();
+            batch.SetAccount(TestItem.AddressA, account);
+            stateRoot = stateTree.RootHash;
+        }
+
+        using MemDb codeDb = new();
+        if (verificationCase is CodeVerificationCase.Valid)
+        {
+            codeDb[codeHash.Bytes] = code;
+        }
+        else if (verificationCase is CodeVerificationCase.Mismatched)
+        {
+            codeDb[codeHash.Bytes] = [4, 5, 6];
+        }
+
+        string scratch = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch, codeDb);
+            BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
+            return verifier.VerifySyncedState(pivot, CancellationToken.None);
         }
         finally
         {
@@ -931,6 +975,13 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         Assert.That(() => verifier.VerifySyncedState(pivot, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
         Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.True);
         AssertAccountStats(verifier, accountCount: 0, mismatched: 0, missingInFlat: 0, missingInTrie: 0);
+    }
+
+    public enum CodeVerificationCase
+    {
+        Missing,
+        Mismatched,
+        Valid
     }
 
     /// <summary>
