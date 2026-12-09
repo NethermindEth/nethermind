@@ -1282,6 +1282,27 @@ jobs:
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"
 
+      - name: Prepare optional PK64 benchmark finality model
+        id: pk64-finality
+        shell: bash
+        env:
+          EXPB_ENV_PASSTHROUGH: ${{ needs.resolve.outputs.expb_env }}
+          PK64_RENDERED_CONFIG: ${{ steps.render-config.outputs.rendered_config_file }}
+        run: |
+          python3 scripts/benchmark/pk64-finality-config.py \
+            --config "${PK64_RENDERED_CONFIG}" \
+            --yq "${RUNNER_TEMP}/yq" \
+            --out "${RUNNER_TEMP}/pk64-finality-model"
+
+      - name: Upload PK64 benchmark finality proof
+        if: steps.pk64-finality.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-finality-${{ matrix.cell.id }}-run${{ matrix.run }}
+          path: ${{ runner.temp }}/pk64-finality-model
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Install or upgrade expb
         shell: bash
         env:
