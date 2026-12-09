@@ -175,7 +175,7 @@ public class TransactionForRpcDeserializationTests
             static TestCaseData Make(TxType expected, string json, IReleaseSpec? spec) =>
                 new(json, spec) { TestName = $"Resolves to {expected} from {json} on {spec?.Name ?? "null"}", ExpectedResult = expected };
 
-            // Defaulted type before London → Legacy (Berlin has access lists but not EIP-1559)
+            // Defaulted type before London → Legacy
             yield return Make(TxType.Legacy, """{}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{}""", Berlin.Instance);
             yield return Make(TxType.Legacy, """{"nonce":"0x0","input":null}""", Istanbul.Instance);
@@ -191,7 +191,7 @@ public class TransactionForRpcDeserializationTests
             yield return Make(TxType.Legacy, """{"type":"0x2"}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"type":"0x1"}""", Istanbul.Instance);
 
-            // accessList alone: 0x1 before London, 0x2 from London (execution-apis#999)
+            // accessList alone: 0x1 before London, 0x2 from London
             yield return Make(TxType.AccessList, """{"accessList":[]}""", Berlin.Instance);
             yield return Make(TxType.EIP1559, """{"accessList":[]}""", London.Instance);
             yield return Make(TxType.AccessList, """{"gasPrice":"0x1","accessList":[]}""", London.Instance);

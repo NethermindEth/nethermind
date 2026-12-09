@@ -153,10 +153,6 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
-    /// <summary>
-    /// execution-apis#999 / issue #16204: accessList alone records type 0x2 after London; only gasPrice
-    /// (or a block before London) selects 0x1. A default call on Berlin records 0x0, not 0x2.
-    /// </summary>
     [Test]
     public async Task Simulate_selects_tx_type_per_fee_fields_and_fork()
     {

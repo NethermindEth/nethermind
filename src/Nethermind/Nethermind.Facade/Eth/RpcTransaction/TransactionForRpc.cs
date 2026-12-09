@@ -158,8 +158,7 @@ public abstract class TransactionForRpc
     private TxType ResolveType(IReleaseSpec? spec)
     {
         TxType type = Type ?? default;
-        // execution-apis#999: gasPrice, or a block before London, selects 0x1 with accessList and 0x0
-        // without; every other call is 0x2. accessList alone is not enough for 0x1 after London.
+        // After London, accessList alone gives 0x2; only gasPrice with accessList gives 0x1.
         if (spec is null) return type;
         if (IsTypeDefaulted)
             return spec.IsEip1559Enabled ? type : TxType.Legacy;
