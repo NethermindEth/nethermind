@@ -788,7 +788,7 @@ public class HostMemoryFastPathTests
                 OpcodeHandlers = captureHandlers,
                 Vm = state.Vm,
                 Memory = ref state.Memory,
-                StackAddress = state.StackAddress,
+                FrameStack = ref state.FrameStack,
                 Code = ref state.Code,
                 CancellationPollAt = state.CancellationPollAt,
             };
@@ -948,7 +948,7 @@ public class HostMemoryFastPathTests
                     OpcodeHandlers = dispatch,
                     Vm = _vm,
                     Memory = ref _vm.VmState.Memory,
-                    StackAddress = Unsafe.AsPointer(ref evmStack),
+                    FrameStack = ref Unsafe.As<EvmStack, byte>(ref evmStack),
                     Code = ref evmStack.Code,
                     CancellationPollAt = CancellationPollInterval,
                 };

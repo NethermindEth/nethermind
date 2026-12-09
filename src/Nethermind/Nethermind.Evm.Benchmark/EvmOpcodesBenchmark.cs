@@ -766,7 +766,7 @@ public unsafe class EvmOpcodesBenchmark
         OpcodeHandlers = _continuationHandlers,
         Vm = _vm,
         Memory = ref _vm.VmState.Memory,
-        StackAddress = Unsafe.AsPointer(ref stack),
+        FrameStack = ref Unsafe.As<EvmStack, byte>(ref Unsafe.AsRef(in stack)),
         Code = ref Unsafe.AsRef(in stack.Code),
     };
 

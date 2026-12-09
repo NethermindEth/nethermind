@@ -31,15 +31,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>The running frame's code, so the next handler resolves without going through <see cref="Stack"/>.</summary>
         public ref byte Code;
 
-        /// <summary>The address of the running frame's stack; see <see cref="Stack"/>.</summary>
-        public void* StackAddress;
+        /// <summary>The running frame's stack, as a reference to its first byte; see <see cref="Stack"/>.</summary>
+        /// <remarks>A ref field cannot refer to a ref struct, so the reference is typed as <see langword="byte"/>.</remarks>
+        public ref byte FrameStack;
 
         /// <summary>The running frame's stack.</summary>
         /// <remarks>
         /// The handlers carry the stack head in their first argument, so <see cref="EvmStack.Head"/> is current only
         /// around the bodies that take this stack, and once the chain leaves.
         /// </remarks>
-        public readonly ref EvmStack Stack => ref Unsafe.AsRef<EvmStack>(StackAddress);
+        public readonly ref EvmStack Stack => ref Unsafe.As<byte, EvmStack>(ref FrameStack);
 
         /// <summary>Where the chain stopped. Written only as the chain leaves.</summary>
         /// <remarks>
@@ -187,7 +188,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     OpcodeHandlers = opcodeHandlers,
                     Vm = this,
                     Memory = ref VmState.Memory,
-                    StackAddress = Unsafe.AsPointer(ref stack),
+                    FrameStack = ref Unsafe.As<EvmStack, byte>(ref stack),
                     Code = ref stack.Code,
                 };
 
@@ -209,7 +210,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 OpcodeHandlers = opcodeHandlers,
                 Vm = this,
                 Memory = ref VmState.Memory,
-                StackAddress = Unsafe.AsPointer(ref stack),
+                FrameStack = ref Unsafe.As<EvmStack, byte>(ref stack),
                 Code = ref stack.Code,
                 // At or below zero once a runner ran a whole interval: the first taken jump then polls.
                 CancellationPollAt = CancellationPollInterval - opCodesSincePoll,
