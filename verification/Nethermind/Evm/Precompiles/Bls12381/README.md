@@ -61,7 +61,9 @@ LeanCIL's pin `b3e1a935` cannot extract the rest of the file yet:
 
 `Contracts.lean` states `tryInvertPlainContract` against the intended extraction, for a gate once
 `Int128` and static arrays are supported. Its arithmetic is `Divsteps.correct`, and its limb steps
-are `Carry` and `Negate`. `TryEncode`'s gates will state their output as `encodeG1` and `encodeG2`,
+are `Carry` and `Negate`. It takes a cap of 1 to 18 batches, so the cap ends the loop without
+theorem 11.2. `Divsteps.correct` assumes `x` shares no factor with `p`; for every `x` in `[1, p)`
+that needs `p` prime, which that gate will take from a primality certificate. `TryEncode`'s gates will state their output as `encodeG1` and `encodeG2`,
 given contracts for blst's native calls.
 
 ## Spec pins
