@@ -3392,9 +3392,9 @@ public class ArkivStateSyncTests
         LimboLogs.Instance,
         boundary,
         state)
-    {
-        StateRecordClock = time ?? TimeProvider.System,
-    };
+        {
+            StateRecordClock = time ?? TimeProvider.System,
+        };
 
     /// <summary>A clock whose timers fire at once, keeping each pause asked for.</summary>
     private sealed class ImmediateClock : TimeProvider
