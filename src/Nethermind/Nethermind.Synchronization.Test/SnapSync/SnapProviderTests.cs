@@ -109,10 +109,12 @@ public partial class SnapProviderTests
         Assert.That(snapProvider.AddAccountRange(accountRange, accountsAndProofs), Is.EqualTo(AddRangeResult.InvalidProof));
     }
 
-    [Test]
-    public void AddAccountRange_ProofOfAbsenceForTheLastPartition_FinishesTheAccountRanges()
+    [TestCase(2)]
+    [TestCase(8)]
+    public void AddAccountRange_ProofOfAbsenceForAnEmptyPartition_FinishesTheAccountRanges(int partitionCount)
     {
-        // Every account lies in the first of the two partitions, so the second one holds none.
+        // Every account lies below 0x80, so the partitions above them hold none: the last one, and with eight
+        // partitions also some before it.
         (Hash256, Account)[] entries =
         [
             (new Hash256("0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), Build.An.Account.WithBalance(1).TestObject),
@@ -124,7 +126,7 @@ public partial class SnapProviderTests
 
         using IContainer container = CreateContainerBuilder(new TestSyncConfig()
         {
-            SnapSyncAccountRangePartitionCount = 2
+            SnapSyncAccountRangePartitionCount = partitionCount
         })
             .WithSuggestedHeaderOfStateRoot(root)
             .Build();
@@ -132,7 +134,7 @@ public partial class SnapProviderTests
         SnapProvider snapProvider = container.Resolve<SnapProvider>();
         ProgressTracker progressTracker = container.Resolve<ProgressTracker>();
 
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < partitionCount; i++)
         {
             Assert.That(progressTracker.IsFinished(out SnapSyncBatch? batch), Is.False);
             AccountRange request = batch!.AccountRangeRequest!;
@@ -148,6 +150,41 @@ public partial class SnapProviderTests
         }
 
         Assert.That(progressTracker.IsSnapGetRangesFinished(), Is.True);
+    }
+
+    [Test]
+    public void AddAccountRange_AccountWithCodeMissingFromTheCodeDb_QueuesItsCodeHash()
+    {
+        byte[] code = [0x60, 0x00];
+        (ISnapStateServer ss, Hash256 root) = BuildSnapServerFromEntries(
+        [
+            (TestItem.KeccakA, Build.An.Account.WithBalance(1).WithCode(code).TestObject),
+        ]);
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(root)
+            .Build();
+
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+        ProgressTracker progressTracker = container.Resolve<ProgressTracker>();
+
+        Assert.That(progressTracker.IsFinished(out SnapSyncBatch? batch), Is.False);
+        AccountRange request = batch!.AccountRangeRequest!;
+        (IOwnedReadOnlyList<PathWithAccount> accounts, IByteArrayList proofs) = ss.GetAccountRanges(
+            root, request.StartingHash, request.LimitHash, 1.MB, default);
+
+        using AccountsAndProofs accountsAndProofs = new();
+        accountsAndProofs.PathAndAccounts = accounts;
+        accountsAndProofs.Proofs = proofs;
+
+        Assert.That(snapProvider.AddAccountRange(request, accountsAndProofs), Is.EqualTo(AddRangeResult.OK));
+        snapProvider.ReleaseRequest(batch, responseHandled: true);
+
+        Assert.That(progressTracker.IsFinished(out SnapSyncBatch? codes), Is.False);
+        using (codes)
+        {
+            Assert.That(codes!.CodesRequest?.ToArray(), Is.EqualTo(new[] { Keccak.Compute(code).ValueHash256 }));
+        }
     }
 
     [Test]
