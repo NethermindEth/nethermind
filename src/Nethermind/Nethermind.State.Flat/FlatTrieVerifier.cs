@@ -610,23 +610,38 @@ public class FlatTrieVerifier
             return;
         }
 
-        byte[]? code = _codeDb.Get(codeHash.Bytes);
-        cancellationToken.ThrowIfCancellationRequested();
+        bool codeMissing;
+        int codeLength = 0;
+        ValueHash256 actualCodeHash = default;
+        Span<byte> code = _codeDb.GetSpan(codeHash.Bytes);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            codeMissing = code.IsNull();
+            if (!codeMissing)
+            {
+                codeLength = code.Length;
+                actualCodeHash = ValueKeccak.Compute(code);
+            }
+        }
+        finally
+        {
+            _codeDb.DangerousReleaseMemory(code);
+        }
 
-        ValueHash256 actualCodeHash = code is null ? default : ValueKeccak.Compute(code);
         cancellationToken.ThrowIfCancellationRequested();
-        if (code is null || actualCodeHash != codeHash)
+        if (codeMissing || actualCodeHash != codeHash)
         {
             Interlocked.Increment(ref _missingCode);
             if (_logger.IsWarn)
             {
-                string actual = code is null ? "missing" : actualCodeHash.ToString();
+                string actual = codeMissing ? "missing" : actualCodeHash.ToString();
                 _logger.Warn($"Code verification failed. Expected: {codeHash}, Actual: {actual}");
             }
             return;
         }
 
-        _verifiedCodeHashes!.Set(codeHash, code.Length);
+        _verifiedCodeHashes!.Set(codeHash, codeLength);
     }
 
     private async Task ProcessStorageQueue(

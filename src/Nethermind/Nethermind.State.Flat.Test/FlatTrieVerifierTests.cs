@@ -186,6 +186,21 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         return storageTree;
     }
 
+    private (Hash256 StateRoot, Hash256 CodeHash, byte[] Code) SeedContractState()
+    {
+        byte[] code = [1, 2, 3];
+        Hash256 codeHash = Keccak.Compute(code);
+        Account account = new(1, 100, Keccak.EmptyTreeHash, codeHash);
+
+        using IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
+        stateTree.Set(TestItem.AddressA, account);
+        stateTree.Commit();
+        batch.SetAccount(TestItem.AddressA, account);
+        return (stateTree.RootHash, codeHash, code);
+    }
+
     [Test]
     public void Verify_EmptyState_Succeeds()
     {
@@ -866,20 +881,7 @@ public class FlatTrieVerifierTests(FlatLayout layout)
     [TestCase(CodeVerificationCase.Valid, ExpectedResult = true)]
     public bool VerifySyncedState_VerifiesContractCode(CodeVerificationCase verificationCase)
     {
-        byte[] code = [1, 2, 3];
-        Hash256 codeHash = Keccak.Compute(code);
-        Account account = new(1, 100, Keccak.EmptyTreeHash, codeHash);
-        Hash256 stateRoot;
-
-        using (IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync))
-        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
-        {
-            StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
-            stateTree.Set(TestItem.AddressA, account);
-            stateTree.Commit();
-            batch.SetAccount(TestItem.AddressA, account);
-            stateRoot = stateTree.RootHash;
-        }
+        (Hash256 stateRoot, Hash256 codeHash, byte[] code) = SeedContractState();
 
         using MemDb codeDb = new();
         if (verificationCase is CodeVerificationCase.Valid)
@@ -898,6 +900,30 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch, codeDb);
             BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
             return verifier.VerifySyncedState(pivot, CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Test]
+    public void VerifySyncedState_ReleasesCodeSpanWhenCancelled()
+    {
+        (Hash256 stateRoot, Hash256 codeHash, byte[] code) = SeedContractState();
+        using CancellationTokenSource cancellation = new();
+        using ReleaseTrackingDb codeDb = new(cancellation);
+        codeDb.Set(codeHash.Bytes, code);
+
+        string scratch = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch, codeDb);
+            BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
+
+            Assert.That(() => verifier.VerifySyncedState(pivot, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(codeDb.ReleaseCount, Is.EqualTo(1));
         }
         finally
         {
@@ -982,6 +1008,20 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         Missing,
         Mismatched,
         Valid
+    }
+
+    private sealed class ReleaseTrackingDb(CancellationTokenSource cancellation) : MemDb, IDb, IReadOnlyKeyValueStore
+    {
+        public int ReleaseCount { get; private set; }
+
+        unsafe Span<byte> IReadOnlyKeyValueStore.GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags)
+        {
+            Span<byte> value = base.GetSpan(key, flags);
+            cancellation.Cancel();
+            return value;
+        }
+
+        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> value) => ReleaseCount++;
     }
 
     /// <summary>
