@@ -51,15 +51,14 @@ public class OverridableCodeInfoRepository(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A protocol verifier always resolves to empty code. Other code overrides, including those at precompile
-    /// addresses, run as code. A precompile otherwise resolves to its code in the world state, as in geth, so code
-    /// an earlier block's override left there still runs.
-    /// A move destination resolves to its own code, not to the precompile moved there.
+    /// A protocol verifier always resolves to empty code. A code override that turns off a precompile runs as code
+    /// through delegation. When the native precompile is active again (no override in this block), EIP-7702 treats a
+    /// delegation target as empty code even if an earlier override left bytecode in the state. A move destination
+    /// resolves to its own code, not to the precompile moved there.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
         vmSpec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(target) ? codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec)
         : TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
-        : vmSpec.IsPrecompile(target) ? new CodeInfo(worldState.GetCode(target))
         : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
