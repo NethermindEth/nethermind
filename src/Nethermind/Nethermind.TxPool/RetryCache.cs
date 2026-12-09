@@ -285,8 +285,14 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     currentEntry.Generation,
                     ref handlerPreference,
                     out retryHandler,
-                    out _))
+                    out _,
+                    keepEmptyBagActive: expectedRequestHandler is not null))
                 {
+                    if (expectedRequestHandler is not null)
+                    {
+                        return false;
+                    }
+
                     removeEntry = true;
                     if (currentEntry.SourceHandler is null)
                     {
@@ -1821,7 +1827,8 @@ internal sealed class HandlerBag<TMessage>
         long generation,
         ref TPreference preference,
         out IMessageHandler<TMessage>? handler,
-        out bool hasMoreHandlers)
+        out bool hasMoreHandlers,
+        bool keepEmptyBagActive = false)
         where TPreference : struct, IHandlerBagPreference<TMessage>
     {
         lock (_lock)
@@ -1836,7 +1843,10 @@ internal sealed class HandlerBag<TMessage>
 
             if (_pendingCount == 0)
             {
-                _active = false;
+                if (!keepEmptyBagActive)
+                {
+                    _active = false;
+                }
                 return false;
             }
 

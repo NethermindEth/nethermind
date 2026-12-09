@@ -115,7 +115,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                                 return true;
                             ReportIn(pooledTxMsg, size);
                             if (hasSnapshot && snapshot.ShouldReportUndelivered)
-                                ReportUndeliveredTransactions(snapshot.Hashes, pooledTxMsg.EthMessage.Transactions.AsSpan(), this);
+                                ReportUndeliveredTransactions(snapshot.HashesMemory, pooledTxMsg.EthMessage.Transactions.AsSpan(), this);
                             HandlePooledTransactions(pooledTxMsg.EthMessage);
                         }
                         finally

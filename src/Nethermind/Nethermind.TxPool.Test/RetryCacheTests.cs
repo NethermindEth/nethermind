@@ -754,32 +754,51 @@ public class RetryCacheTests
     }
 
     [Test]
-    public void Undelivered_WithoutAnotherAnnouncer_ReleasesTracking()
+    public void Undelivered_WithoutAnotherAnnouncer_PreservesTrackingForLateAnnouncement()
     {
         TestHandler source = new();
-        TestHandler fresh = new();
+        TestHandler lateAlternate = new();
         _cache.Announced(1, source);
 
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2));
         _cache.Undelivered(1, source);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_cache.TrackedRequestsInUse, Is.Zero);
-            Assert.That(_cache.PendingHandlersInUse, Is.Zero);
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(1));
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
         }
 
-        AnnounceResult freshAnnouncement = _cache.Announced(1, fresh);
-        Assert.That(freshAnnouncement, Is.EqualTo(AnnounceResult.RequestRequired));
+        Assert.That(_cache.Announced(1, lateAlternate), Is.EqualTo(AnnounceResult.Delayed));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(2));
+            Assert.That(lateAlternate.WasCalled, Is.False);
+        }
 
-        // The retired timeout leaves the queue on the next tick.
-        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs / 2 + 1));
         _cache.ProcessRetryTick();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(source.WasCalled, Is.False);
-            Assert.That(fresh.WasCalled, Is.False);
+            Assert.That(lateAlternate.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(1));
+            Assert.That(_cache.PendingHandlersInUse, Is.EqualTo(1));
+        }
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        _cache.ProcessRetryTick();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lateAlternate.HandleMessageCallCount, Is.EqualTo(1));
+            Assert.That(_cache.TrackedRequestsInUse, Is.Zero);
             Assert.That(_cache.ResourcesInRetryQueue, Is.Zero);
+            Assert.That(_cache.PendingHandlersInUse, Is.Zero);
         }
     }
 

@@ -358,19 +358,29 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         /// <summary>Reports the requested transactions that a pooled transactions response left out, so the pool can
         /// request them from another peer that announced them instead of waiting for the retry timeout.</summary>
-        /// <remarks>A response lists what it delivers in request order, so only omissions before its last returned
-        /// transaction are reportable. The unexamined suffix remains on the ordinary announcement path. A response
-        /// out of that order reports nothing rather than reporting transactions it did deliver.</remarks>
+        /// <remarks>An empty response confirms every requested hash is unavailable, so all requested hashes are
+        /// reportable. Otherwise, a response lists what it delivers in request order, so only omissions before its
+        /// last returned transaction are reportable. The unexamined suffix remains on the ordinary announcement path.
+        /// A response out of that order reports nothing rather than reporting transactions it did deliver.</remarks>
         private protected void ReportUndeliveredTransactions(
-            ReadOnlySpan<ValueHash256> requested,
+            ReadOnlyMemory<ValueHash256> requested,
             ReadOnlySpan<MempoolTransaction> delivered,
             IMessageHandler<PooledTransactionRequestMessage> requester)
         {
-            if (delivered.Length == 0 || delivered.Length >= requested.Length) return;
+            if (delivered.Length == 0)
+            {
+                if (requested.Length != 0)
+                    _txPool.NotifyUndelivered(requested, requester);
 
-            using ArrayPoolListRef<ValueHash256> undelivered = new(requested.Length - delivered.Length);
+                return;
+            }
+
+            if (delivered.Length >= requested.Length) return;
+
+            int maximumUndelivered = requested.Length - delivered.Length;
+            using ArrayPoolListRef<ValueHash256> undelivered = new(0);
             int next = 0;
-            foreach (ValueHash256 hash in requested)
+            foreach (ValueHash256 hash in requested.Span)
             {
                 if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
                 {
@@ -379,6 +389,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 }
                 else
                 {
+                    if (undelivered.Count >= maximumUndelivered) return;
                     undelivered.Add(hash);
                 }
             }

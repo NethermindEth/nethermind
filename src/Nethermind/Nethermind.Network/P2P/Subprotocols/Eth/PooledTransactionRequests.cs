@@ -113,6 +113,7 @@ internal sealed class PooledTransactionRequests : IDisposable
     {
         internal readonly bool ShouldReportUndelivered = shouldReportUndelivered;
         internal ReadOnlySpan<ValueHash256> Hashes => hashes.AsSpan(0, count);
+        internal ReadOnlyMemory<ValueHash256> HashesMemory => new(hashes, 0, count);
         public void Dispose() => pool.Return(hashes);
     }
 }

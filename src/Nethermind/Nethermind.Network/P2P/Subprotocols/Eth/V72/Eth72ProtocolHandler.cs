@@ -211,7 +211,7 @@ public class Eth72ProtocolHandler(
                     }
 
                     if (snapshot.ShouldReportUndelivered)
-                        ReportUndeliveredTransactions(snapshot.Hashes, pooledTransactions.EthMessage.Transactions.AsSpan(), this);
+                        ReportUndeliveredTransactions(snapshot.HashesMemory, pooledTransactions.EthMessage.Transactions.AsSpan(), this);
                     HandlePooledTransactions(pooledTransactions.EthMessage);
                 }
                 else

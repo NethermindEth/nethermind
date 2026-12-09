@@ -330,10 +330,17 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         }
 
         [Test]
-        public void Empty_pooled_response_reports_nothing_undelivered()
+        public void Empty_pooled_response_reports_all_requested_transactions_as_undelivered()
         {
             Transaction first = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
             Transaction second = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            List<ValueHash256> notified = [];
+            int notificationCount = 0;
+            _transactionPool.When(pool => pool.NotifyUndelivered(Arg.Any<ReadOnlyMemory<ValueHash256>>(), _handler)).Do(callInfo =>
+            {
+                notificationCount++;
+                notified.AddRange(callInfo.Arg<ReadOnlyMemory<ValueHash256>>().ToArray());
+            });
             HandleIncomingStatusMessage();
             _handler.HandleMessages([first.Hash!.ValueHash256, second.Hash!.ValueHash256]);
             long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
@@ -343,8 +350,12 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
             HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
 
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.EqualTo(1));
+                Assert.That(notified, Is.EqualTo(new[] { first.Hash!.ValueHash256, second.Hash!.ValueHash256 }));
+            }
             _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler);
-            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ReadOnlyMemory<ValueHash256>>(), _handler);
         }
 
         [Test]
