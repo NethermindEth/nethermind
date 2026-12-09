@@ -23,10 +23,11 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            answer after the RPC client's attempts) is retried with the slot, never taken for a held block; if no slot
            gets past it, the chain-head calls count as failed. A pairing read or reread at X that gives an error or a
            malformed hash (or a reference head without a block number) is retried with the slot too, and if no slot
-           gets past it the section fails. A malformed answer to another call (an error that is not a JSON object, or
-           a result of another type than the call's), and any call but the node's head lookup that gets no answer
+           gets past it the section fails. A malformed result to another call (a result of another type than the
+           call's), and any call but the node's head lookup that gets no answer
            after the RPC client's attempts (the reference's head read included), can still stop the tool without a
-           report. --no-live skips the section.
+           report. An error that is not a JSON object with an integer code and string message is instead normalized to
+           a message-bearing diagnostic error and remains a failed response. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -93,9 +94,10 @@ class Rpc:
 
 
 def lone_answer(rid, by_id, answers, res):
-    """The response to request `rid` when the reply `res` holds exactly one for its id and that one has exactly one of
-    result and error (JSON-RPC 2.0). Otherwise an error saying what was wrong (no response, more than one, or one with
-    both or neither), so no caller takes one of two answers, or a result that came with an error."""
+    """The response to request `rid` when `res` holds one response for its id with exactly one of result and error.
+    An error without an integer code (bool excluded) and string message is normalized to a message-bearing diagnostic
+    error. Otherwise, an error saying what was wrong (no response, more than one, or both or neither) ensures no caller
+    takes one of two answers, a result that came with an error, or an error whose shape can break error handling."""
     r = by_id.get(rid)
     if r is None:
         return {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}
@@ -103,6 +105,10 @@ def lone_answer(rid, by_id, answers, res):
         return {"error": {"message": f"{answers[rid]} responses for one request: {json.dumps(res)[:200]}"}}
     if ("result" in r) == ("error" in r):
         return {"error": {"message": f"not exactly one of result and error: {json.dumps(r)[:200]}"}}
+    if "error" in r:
+        error = r["error"]
+        if not (isinstance(error, dict) and type(error.get("code")) is int and isinstance(error.get("message"), str)):
+            return {"error": {"message": f"invalid error: {json.dumps(error)[:200]}"}}
     return r
 
 
