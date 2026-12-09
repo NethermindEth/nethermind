@@ -941,7 +941,7 @@ namespace Nethermind.Trie
             public ReadOnlySpan<TraverseStackFrame> Frames => _entries[..(int)_count];
         }
 
-        private CappedArray<byte> GetNew(Span<byte> remainingKey, ref TreePath path, TrieNode? node, bool isNodeRead)
+        internal CappedArray<byte> GetNew(Span<byte> remainingKey, ref TreePath path, TrieNode? node, bool isNodeRead)
         {
             int originalPathLength = path.Length;
 
@@ -995,7 +995,7 @@ namespace Nethermind.Trie
                     }
 
                     int nib = remainingKey[0];
-                    if ((uint)nib >= 16 || (TracksPath && path.Length >= 64))
+                    if (isNodeRead && ((uint)nib >= 16 || (TracksPath && path.Length >= 64)))
                     {
                         return default;
                     }

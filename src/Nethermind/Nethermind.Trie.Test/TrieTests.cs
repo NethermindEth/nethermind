@@ -284,6 +284,39 @@ namespace Nethermind.Trie.Test
             Assert.That(checkTree.GetNodeByPath(invalidNibbles, patriciaTree.RootHash), Is.Null);
         }
 
+        [TestCase(new byte[] { 16 })]
+        [TestCase(new byte[] { 17 })]
+        [TestCase(new byte[] { 0xAA })]
+        public void GetNew_InvalidNibbleOnBranch_ThrowsOnValueRead(byte[] invalidNibbles)
+        {
+            MemDb memDb = new();
+            using IPruningTrieStore trieStore = CreateTrieStore(memDb);
+            PatriciaTree patriciaTree = new(trieStore, _logManager);
+            patriciaTree.Set(Bytes.FromHexString("00000000000000aa"), _longLeaf1);
+            patriciaTree.Set(Bytes.FromHexString("10000000000000bb"), _longLeaf1);
+            trieStore.CommitPatriciaTrie(0, patriciaTree);
+
+            PatriciaTree checkTree = CreateCheckTree(trieStore, patriciaTree);
+            TrieNode root = checkTree.TrieStore.FindCachedOrUnknown(TreePath.Empty, patriciaTree.RootHash);
+            TreePath path = TreePath.Empty;
+
+            Assert.Throws<IndexOutOfRangeException>(() => checkTree.GetNew(invalidNibbles, ref path, root, isNodeRead: false));
+            Assert.That(path.Length, Is.Zero);
+        }
+
+        [Test]
+        public void Get_PathExceedingMaxDepthOnBranch_ThrowsOnValueReadAndReturnsNullOnNodeRead()
+        {
+            MemDb memDb = new();
+            using IPruningTrieStore trieStore = CreateTrieStore(memDb);
+            PatriciaTree patriciaTree = new(trieStore, _logManager);
+            TrieNode branch = TrieNodeFactory.CreateBranch();
+            patriciaTree.RootRef = TrieNodeFactory.CreateExtension(new byte[64], branch);
+
+            Assert.That(patriciaTree.GetNodeByPath(new byte[65]), Is.Null);
+            Assert.Throws<IndexOutOfRangeException>(() => patriciaTree.Get(new byte[33]));
+        }
+
         // [Test]
         // public void When_an_inlined_leaf_is_cloned_and_the_extended_version_is_no_longer_inlined()
         // {
