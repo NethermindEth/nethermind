@@ -50,10 +50,10 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
     internal CancellationToken SenderRecoveryToken => (_pendingSenderRecovery ??= new()).Token;
 
     internal ValidationResult ValidateParams(IExecutionPayloadParams parameters, IReleaseSpec spec, int version,
-        PayloadTransactionCountGuard? guard, Action startRecovery, out string? error, out Hash256? latestValidHash)
+        PayloadTransactionCountGuard? guard, Action startRecovery, out string? error)
     {
         using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
-        ValidationResult result = parameters.ValidateParams(spec, version, guard, out error, out latestValidHash, () =>
+        ValidationResult result = parameters.ValidateParams(spec, version, guard, out error, () =>
         {
             StartRoot();
             startRecovery();

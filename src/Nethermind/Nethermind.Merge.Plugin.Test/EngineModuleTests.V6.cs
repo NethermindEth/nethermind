@@ -468,14 +468,14 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding()
+    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding([Values] bool matchingHash)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.GasLimit = 1UL << 50;
         byte[] encodedBlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
         payload.BlockAccessList = encodedBlockAccessList;
-        payload.BlockHash = payload.TryGetBlock().Data!.CalculateHash();
+        payload.BlockHash = matchingHash ? payload.TryGetBlock().Data!.CalculateHash() : TestItem.KeccakF;
         payload.BlockAccessList = [.. encodedBlockAccessList];
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
@@ -483,7 +483,7 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(response.Data.LatestValidHash, Is.EqualTo(Keccak.Zero));
+            Assert.That(response.Data.LatestValidHash, Is.Null);
             Assert.That(response.Data.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
         }
     }

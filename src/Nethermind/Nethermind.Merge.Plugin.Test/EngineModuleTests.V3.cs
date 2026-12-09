@@ -321,8 +321,8 @@ public partial class EngineModuleTests
             using (Assert.EnterMultipleScope())
             {
                 AssertInvalidNewPayload(result, expectedValidationErrorPrefix: "Transaction count");
-                // The parent is the terminal PoW block.
-                Assert.That(result.Data.LatestValidHash, Is.EqualTo(Keccak.Zero));
+                // The block hash no longer matches the changed body.
+                Assert.That(result.Data.LatestValidHash, Is.Null);
             }
         }
         else
