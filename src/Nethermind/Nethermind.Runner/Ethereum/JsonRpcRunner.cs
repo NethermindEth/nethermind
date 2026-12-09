@@ -72,6 +72,8 @@ namespace Nethermind.Runner.Ethereum
         private readonly DataFeedFactory _dataFeedFactory = new(txPool, specProvider, receiptFinder, blockTree, syncPeerPool, mainProcessingContext, logManager);
         private int _disposed;
 
+        internal TimeProvider DisposalTimeProvider { get; init; } = TimeProvider.System;
+
         public async Task Start(CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
@@ -189,8 +191,30 @@ namespace Nethermind.Runner.Ethereum
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
             _dataFeedFactory.Stop();
-            await Task.WhenAll(DisposeHostAsync(_webApp), DisposeHostAsync(_engineWebApp));
-            if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
+            Task cleanupTask = Task.WhenAll(DisposeHostAsync(_webApp), DisposeHostAsync(_engineWebApp));
+            Task cleanupObservation = ObserveCleanupAsync(cleanupTask);
+            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1), DisposalTimeProvider);
+            try
+            {
+                await cleanupObservation.WaitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                if (_logger.IsWarn) _logger.Warn("JSON RPC service shutdown is still in progress; cleanup continues in the background.");
+            }
+        }
+
+        private async Task ObserveCleanupAsync(Task cleanupTask)
+        {
+            try
+            {
+                await cleanupTask.ConfigureAwait(false);
+                if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
+            }
+            catch (Exception exception)
+            {
+                if (_logger.IsError) _logger.Error("Error when stopping JSON RPC service", exception);
+            }
         }
 
         private async Task DisposeHostAsync(WebHost? webApp)

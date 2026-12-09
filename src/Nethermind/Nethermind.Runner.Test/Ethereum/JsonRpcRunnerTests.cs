@@ -25,6 +25,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Threading;
 using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
@@ -376,6 +377,75 @@ public class JsonRpcRunnerTests
         }
     }
 
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_returns_after_deadline_while_host_scope_cleanup_continues()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        ManualTimeProvider timeProvider = new();
+        int port = FreePort();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = IPAddress.Loopback.ToString(), Port = port };
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        GatedHostedServiceConfigurer configurer = new();
+        await using JsonRpcRunner runner = new(
+            Substitute.For<IJsonRpcProcessor>(),
+            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
+            StartupTests.JsonRpcWebSocketsManager(),
+            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
+            Substitute.For<IRpcAuthentication>(),
+            LimboLogs.Instance,
+            [configurer],
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<IMainProcessingContext>())
+        {
+            DisposalTimeProvider = timeProvider
+        };
+        Task disposeTask = null;
+        GatedHostedService hostedService = null;
+        try
+        {
+            await runner.Start(deadline.Token);
+            hostedService = await configurer.Created.Task.WaitAsync(deadline.Token);
+            await hostedService.Started.Task.WaitAsync(deadline.Token);
+            disposeTask = runner.DisposeAsync().AsTask();
+            ScopeProbe scope = await hostedService.ScopeStarted.Task.WaitAsync(deadline.Token);
+            await timeProvider.TimerCreated.WaitAsync(deadline.Token);
+
+            timeProvider.AdvanceAndFireTimer(TimeSpan.FromMinutes(1));
+            await disposeTask.WaitAsync(deadline.Token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scope.Disposed.Task.IsCompleted, Is.False);
+                Assert.That(hostedService.Disposed.Task.IsCompleted, Is.False);
+            }
+
+            hostedService.Release.TrySetResult();
+            await scope.Disposed.Task.WaitAsync(deadline.Token);
+            await hostedService.Disposed.Task.WaitAsync(deadline.Token);
+        }
+        finally
+        {
+            hostedService?.Release.TrySetResult();
+            disposeTask ??= runner.DisposeAsync().AsTask();
+            if (!disposeTask.IsCompleted)
+            {
+                await timeProvider.TimerCreated.WaitAsync(TimeSpan.FromSeconds(5));
+                timeProvider.AdvanceAndFireTimer(TimeSpan.FromMinutes(1));
+            }
+
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static int FreePort()
     {
         using TcpListener listener = new(IPAddress.Loopback, 0);
@@ -393,6 +463,53 @@ public class JsonRpcRunnerTests
         public void Configure(IServiceCollection services) { }
 
         public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection) => UrlCollections.Add(urlCollection);
+    }
+
+    private sealed class GatedHostedServiceConfigurer : IJsonRpcServiceConfigurer
+    {
+        public TaskCompletionSource<GatedHostedService> Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Configure(IServiceCollection services)
+        {
+            services.AddScoped<ScopeProbe>();
+            services.AddKeyedSingleton<IHostedService>(JsonRpcHosting.HostedServiceKey, (provider, _) =>
+            {
+                GatedHostedService hostedService = new(provider);
+                Created.TrySetResult(hostedService);
+                return hostedService;
+            });
+        }
+    }
+
+    private sealed class GatedHostedService(IServiceProvider serviceProvider) : IHostedService, IDisposable
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ScopeProbe> ScopeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public async Task StopAsync(CancellationToken cancellationToken)
+        {
+            using IServiceScope scope = serviceProvider.GetRequiredService<IServiceScopeFactory>().CreateScope();
+            ScopeProbe probe = scope.ServiceProvider.GetRequiredService<ScopeProbe>();
+            ScopeStarted.TrySetResult(probe);
+            await Release.Task;
+        }
+
+        public void Dispose() => Disposed.TrySetResult();
+    }
+
+    private sealed class ScopeProbe : IDisposable
+    {
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Dispose() => Disposed.TrySetResult();
     }
 
     private sealed class ConcurrentShutdownConfigurer(
