@@ -166,10 +166,12 @@ public partial class GossipRouterTests
         {
             HeldPeer peer = new(pubsub);
             TaskCompletionSource dial = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            typeof(PubsubRouter).GetMethod("OutboundConnection", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pubsub,
-                [Multiaddress.Decode($"/ip4/127.0.0.1/tcp/9000/p2p/{peer.Id}"), PubsubRouter.GossipsubProtocolVersionV12, dial.Task,
-                    (Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<IOResult>>)peer.WriteAsync,
-                    (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask)]);
+            MethodInfo outboundConnection = typeof(PubsubRouter).GetMethod("OutboundConnection", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            object[] arguments = [Multiaddress.Decode($"/ip4/127.0.0.1/tcp/9000/p2p/{peer.Id}"), PubsubRouter.GossipsubProtocolVersionV12, dial.Task,
+                (Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<IOResult>>)peer.WriteAsync,
+                (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask)];
+            // libp2p 1.2.1 appends an optional connection direction; Type.Missing passes its default.
+            outboundConnection.Invoke(pubsub, [.. arguments, .. Enumerable.Repeat(Type.Missing, outboundConnection.GetParameters().Length - arguments.Length)]);
             await peer.Receive(new Rpc { Subscriptions = { new Rpc.Types.SubOpts { Topicid = topicId, Subscribe = true } } });
             await FlushOutboundAsync(pubsub);
             return peer;
