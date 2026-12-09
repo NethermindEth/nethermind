@@ -2,7 +2,8 @@
 
 Machine-checked proofs, with [LeanCIL](https://github.com/NethermindEth/LeanCIL), about compiled
 Nethermind methods. LeanCIL extracts a method's CIL from the Release assembly into Lean and checks a
-proof against its semantics, so a proof is about the code that ships, not a model of it.
+proof against its semantics, so a proof is about the code that ships, not a model of it. We prove
+IL, not machine code: the JIT and the .NET runtime are trusted.
 
 ## Layout
 
@@ -14,6 +15,8 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
   what is proved, its cost and its limits.
 - Gate proofs sit in a target's `Gates/` folder. They import the extracted program, so
   `leancil gates` checks them and `lake build` does not.
+- A gate proof split into modules keeps them in a folder named after the gate, listed in the
+  `GateSupport` library of `lakefile.toml` (not a default target, for the same reason).
 - External specifications are vendored verbatim under `Specs/<Source>/`, with their licences beside
   them.
 - `artifacts/gates/<gate>` is LeanCIL's output, keyed by gate name.
