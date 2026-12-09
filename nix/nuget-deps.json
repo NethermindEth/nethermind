@@ -611,8 +611,13 @@
   },
   {
     "pname": "NLog",
-    "version": "5.5.1",
-    "hash": "sha256-cLAAj2QWWhbfh4vgnE/fLq5Rpr3uTe4ufnVWTig0nEo="
+    "version": "6.2.2",
+    "hash": "sha256-vYdy+wLPnBZFHUWphM0ysBYhwCNLAhkZI9+Ag9Y0Mm8="
+  },
+  {
+    "pname": "NLog.RegEx",
+    "version": "6.2.2",
+    "hash": "sha256-aaKxOm5cPbTqXQ+2vujylir24eG6Elg9qMwmzwk+JJM="
   },
   {
     "pname": "NLog.Targets.Seq",

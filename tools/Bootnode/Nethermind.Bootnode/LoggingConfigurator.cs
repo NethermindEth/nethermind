@@ -34,9 +34,9 @@ internal static class LoggingConfigurator
                 FileName = logFile,
                 Layout = "${longdate}|${level:uppercase=true}|${logger}|${message} ${exception:format=tostring}",
                 CreateDirs = true,
-                ArchiveFileName = Path.Combine(directory ?? ".", "archive", "bootnode.{#}.log"),
+                ArchiveFileName = Path.Combine(directory ?? ".", "archive", "bootnode.log"),
                 ArchiveEvery = FileArchivePeriod.Day,
-                ArchiveNumbering = ArchiveNumberingMode.Date,
+                ArchiveSuffixFormat = ".{1:yyyyMMdd}",
                 MaxArchiveFiles = 7
             };
             configuration.AddTarget(fileTarget);

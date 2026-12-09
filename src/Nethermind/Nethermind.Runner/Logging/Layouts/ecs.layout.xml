@@ -8,7 +8,7 @@
       <layout xsi:type="JsonLayout" suppressSpaces="true">
         <attribute name="@timestamp" layout="${date:universalTime=true:format=yyyy-MM-ddTHH\:mm\:ss.fffffffZ}" />
         <attribute name="log.level" layout="${level:lowercase=true}" />
-        <attribute name="message" layout="${replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:regex=true:inner=${message}}" />
+        <attribute name="message" layout="${regex-replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:inner=${message}}" />
         <attribute name="ecs.version" layout="8.11.0" />
         <attribute name="log.logger" layout="${logger}" />
         <attribute name="process.thread.id" layout="${threadid}" encode="false" />
