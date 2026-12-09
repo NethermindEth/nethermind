@@ -26,7 +26,8 @@ while [ "$n" -le "$to" ]; do
   last=$(( n + size - 1 < to ? n + size - 1 : to ))
   python3 -I -c "import json,sys; a,b=int(sys.argv[1]),int(sys.argv[2]); print(json.dumps([{'jsonrpc':'2.0','id':i,'method':'debug_getRawBlock','params':[hex(i)]} for i in range(a,b+1)]))" "$n" "$last" \
     | curl -sf -m 120 -X POST -H 'content-type: application/json' --data-binary @- "$rpc" > "$chunk"
-  # -s reads every JSON document in the response into one list: exactly one is allowed.
+  # -s reads every JSON document in the response into one list: exactly one is allowed. The converter takes one raw
+  # block, a string, per line: jq -r would print a string holding a line feed, or an object or array, as several lines.
   if jq -e -s --argjson first "$n" --argjson last "$last" '
     length == 1 and (.[0] |
       type == "array" and
