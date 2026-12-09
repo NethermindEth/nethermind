@@ -2115,17 +2115,32 @@ public class ArkivStateSyncTests
     /// A copy of block 20 was installed and published, and not finished: installed by the runner from a peer's copy, or
     /// with a trie of its own (one account of balance 7, a root no copy builds). An import's root for block 20 that is not
     /// in the node's trie storage was then accepted, which hides the install, and the node has no state of its own: the
-    /// round decides on no install and has a copy fetched. As the peer is asked for its manifest, an acceptance of block
-    /// 20 with the install's own root lets the install read again. The copy the peer offers is not fetched: the install
-    /// is decided again and finished on the open store, its root kept. When the install reads again earlier, as the round
-    /// lists its peers, the round's check before the request sees it, and no manifest is asked for.
+    /// round decides that there is no install and looks for a peer copy. As the peer is asked for its manifest, an
+    /// acceptance of block 20 with the install's own root lets the install read again. The copy the peer offers is not
+    /// fetched: the install is decided again and finished on the open store, its root kept.
     /// </summary>
-    [TestCase(true, false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy)")]
-    [TestCase(false, false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own)")]
-    [TestCase(true, true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy, reading again as the peers are listed)")]
-    [TestCase(false, true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own, reading again as the peers are listed)")]
+    [TestCase(true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy)")]
+    [TestCase(false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(bool fromCopy, bool asPeersAreListed)
+    public Task An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(bool fromCopy) =>
+        AnInstallReadingAgainIsNotReplaced(fromCopy, asPeersAreListed: false);
+
+    /// <summary>
+    /// As above: the round decides that there is no install and looks for a peer copy. If the record reappears during
+    /// peer listing, no manifest is requested: the round's check before the request sees the install, which is decided
+    /// again and finished on the open store, its root kept.
+    /// </summary>
+    [TestCase(true, TestName = "An_install_that_reads_again_as_peers_are_listed_prevents_the_manifest_request(installed from a copy)")]
+    [TestCase(false, TestName = "An_install_that_reads_again_as_peers_are_listed_prevents_the_manifest_request(with a trie of its own)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public Task An_install_that_reads_again_as_peers_are_listed_prevents_the_manifest_request(bool fromCopy) =>
+        AnInstallReadingAgainIsNotReplaced(fromCopy, asPeersAreListed: true);
+
+    /// <summary>
+    /// The two tests above: the hidden install reads again as the round lists its peers (<paramref name="asPeersAreListed"/>)
+    /// or as the peer is asked for its manifest.
+    /// </summary>
+    private async Task AnInstallReadingAgainIsNotReplaced(bool fromCopy, bool asPeersAreListed)
     {
         using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
         Hash256 hash = B(20).Hash!;
