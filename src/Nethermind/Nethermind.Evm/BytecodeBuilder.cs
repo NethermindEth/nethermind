@@ -116,9 +116,10 @@ namespace Nethermind.Evm
         public static Prepare EXTCODEHASH(this Prepare @this, Address? address = null)
             => @this.PushSingle(address)
                     .Op(Instruction.EXTCODEHASH);
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
         public static Prepare SETCODEFROM(this Prepare @this, Address? source = null)
             => @this.PushSingle(source)
-                    .Op(Instruction.SETCODEFROM);
+                    .Op(Instruction.SETSELFDELEGATE);
         public static Prepare SETSELFDELEGATE(this Prepare @this, Address? delegateAddress = null)
             => @this.PushSingle(delegateAddress)
                     .Op(Instruction.SETSELFDELEGATE);

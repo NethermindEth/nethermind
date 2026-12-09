@@ -38,7 +38,7 @@ public sealed class FrameTxValidationTracer(
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
     /// <remarks>Must cover every opcode the <c>switch</c> in <see cref="StartOperation"/> handles, otherwise the rule for a missing opcode is silently skipped.
     /// <see cref="Instruction.SLOAD"/> is included only so <c>_inRecentRootCode</c> is current before <c>LoadOperationStorage</c> reads it.</remarks>
-    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0180_0000_0000, 0xD477_0000_0000_0000);
+    public UInt256 InstructionMask => new(0x9C02_0000_0000_0000, 0x0000_0000_0430_0DBF, 0x0000_0080_0000_0000, 0xD477_0000_0000_0000);
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -209,11 +209,10 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SELFBALANCE:
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
-            case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
-                // EIP-8298 writes code outside both deploy-frame carve-outs, and copies whatever the source
-                // holds at inclusion, which its owner can change with SETCODEFROM.
-                Violate($"banned opcode {opcode} in validation prefix");
-                break;
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
+            //     Violate($"banned opcode {opcode} in validation prefix");
+            //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
                 // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
                 Violate($"banned opcode {opcode} in validation prefix");
@@ -442,8 +441,9 @@ public sealed class FrameTxValidationTracer(
             Instruction opcode = (Instruction)code[i];
             switch (opcode)
             {
-                case Instruction.SETCODEFROM:
-                    return CodeMutability.Direct;
+                // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+                // case Instruction.SETCODEFROM:
+                //     return CodeMutability.Direct;
                 case Instruction.DELEGATECALL or Instruction.CALLCODE:
                     mutability = CodeMutability.ViaDelegation;
                     break;
