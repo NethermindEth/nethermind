@@ -597,6 +597,35 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [TestCase(false, TestName = "Test_eth_simulateV1_default_time_after_max_time_is_rejected")]
+    [TestCase(true, TestName = "Test_eth_simulateV1_gap_fill_time_after_max_time_is_rejected")]
+    public async Task Test_eth_simulateV1_default_time_overflow_is_rejected(bool fillGap)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
+                new()
+                {
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
+                    Calls = []
+                }
+            ]
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool)result.Result, Is.False);
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.BlockTimestampNotIncreased));
+        }
+    }
+
     [Test]
     public async Task Test_eth_simulateV1_block_time_override_crossing_a_fork_uses_the_post_fork_spec()
     {
