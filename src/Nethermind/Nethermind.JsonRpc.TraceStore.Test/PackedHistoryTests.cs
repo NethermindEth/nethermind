@@ -733,6 +733,115 @@ public class PackedHistoryTests
     }
 
     [Test]
+    public async Task Dispose_drains_only_the_already_proven_finalized_suffix()
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        f.Next(1); f.Next(1);
+        Block finalized = f.Next(1);
+        f.Next(1);
+        Block unfinalized = f.Next(1);
+        f.Finalize(finalized);
+        _ = f.Find(false, 25);
+        PackedHistory stopped = f.History;
+        long proofReads = stopped.AncestryHeadersRead;
+        await stopped.DisposeAsync();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stopped.PublishedBlocks, Is.EqualTo(3));
+            Assert.That(stopped.AncestryHeadersRead, Is.EqualTo(proofReads), "shutdown must not perform new ancestry walks");
+            Assert.That(f.Factory.Pending.Get([(byte)'p', .. unfinalized.Hash!.Bytes]), Is.Not.Null);
+        }
+        await f.Reopen();
+        _ = f.Find(false, 25);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(finalized.Hash));
+            Assert.That(f.History.BufferStatus.UnfinalizedCanonicalBlocks, Is.EqualTo(2));
+            Assert.That(f.History.BufferStatus.UncheckpointedRamRecords, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_does_not_prove_or_publish_a_future_signal_with_missing_ancestry()
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        f.Next(1);
+        Block head = f.Next(1);
+        await f.History.DisposeAsync();
+        Block hidden = Child(head, 1, 0), future = Child(hidden, 1, 0);
+        f.Chain.BlockTree.SuggestBlock(hidden); f.Chain.BlockTree.SuggestBlock(future);
+        f.Finalize(future);
+        f.History = new(f.Factory, AncestryFaultTree(f.Chain.BlockTree, hash => hash == hidden.Hash),
+            new TraceStoreConfig(), LimboLogs.Instance, true, recovery: f.Recovery);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        long proofReads = f.History.AncestryHeadersRead;
+        await f.History.StopAsync();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.PublishedBlocks, Is.Zero);
+            Assert.That(f.History.AncestryHeadersRead, Is.EqualTo(proofReads));
+            Assert.That(f.History.TailStatus.Records, Is.EqualTo(2));
+            Assert.That(f.History.BufferStatus.DurableRecords, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_skips_a_changed_or_unavailable_canonical_selection([Values] bool unavailable)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        await f.History.DisposeAsync();
+        bool changed = false;
+        IBlockTree actual = f.Chain.BlockTree;
+        IBlockTree view = AncestryFaultTree(actual, _ => false);
+        view.FindBlockHash(Arg.Any<ulong>()).Returns(call => changed
+            ? unavailable ? null : TestItem.KeccakF
+            : actual.FindBlockHash(call.Arg<ulong>()));
+        f.History = new(f.Factory, view, new TraceStoreConfig(), LimboLogs.Instance, true, recovery: f.Recovery);
+        f.Next(1);
+        Block second = f.Next(1);
+        f.Finalize(second);
+        _ = f.Find(false, 25);
+        changed = true;
+        await f.History.StopAsync();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.PublishedBlocks, Is.Zero);
+            Assert.That(f.History.BufferStatus.FinalizedNotPackedCanonicalBlocks, Is.EqualTo(2));
+            Assert.That(f.History.BufferStatus.DurableRecords, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_fault_propagates_without_discarding_the_recovery_journal(
+        [Values("checkpoint", "packed-sync", "prune")] string fault)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        f.Next(1); f.Next(1);
+        Block third = f.Next(1);
+        f.Finalize(third);
+        _ = f.Find(false, 25);
+        if (fault == "checkpoint") f.Factory.Pending.FailSync = true;
+        else if (fault == "packed-sync") f.Factory.Finalized.FailSync = true;
+        else f.Factory.Finalized.BeforeSync = () => f.Factory.Pending.FailBatch = true;
+        await Assert.ThrowsAsync<IOException>(f.History.StopAsync);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.Factory.Pending.Get([(byte)'p', .. third.Hash!.Bytes]), Is.Not.Null);
+            Assert.Throws<ObjectDisposedException>(() => f.History.StageProcessedBlock(third, Groups(1), CancellationToken.None));
+        }
+        f.Factory.Pending.FailSync = f.Factory.Pending.FailBatch = f.Factory.Finalized.FailSync = false;
+        f.Factory.Finalized.BeforeSync = null;
+        await Assert.ThrowsAsync<IOException>(() => f.History.DisposeAsync().AsTask());
+        PackedHistoryRecovery owner = f.Recovery ?? throw new AssertionException("Missing recovery owner");
+        if (fault == "packed-sync") owner.Dispose();
+        else Assert.Throws<InvalidDataException>(owner.Dispose);
+        f.Recovery = null;
+        f.History = new(f.Factory, f.Chain.BlockTree, new TraceStoreConfig(), LimboLogs.Instance, true);
+        f.Drain();
+        Assert.That(f.Find(false, 25).Blocks, Is.EqualTo(new[] { 1, 2, 3 }));
+    }
+
+    [Test]
     public async Task Unknown_finality_pauses_publication_but_preserves_recent_tail()
     {
         await using Fixture f = await Fixture.Create();
@@ -833,7 +942,7 @@ public class PackedHistoryTests
         int start, PackedHistoryRecovery? recovery) : IAsyncDisposable
     {
         internal BasicTestBlockchain Chain => chain;
-        internal HistoryFactory Factory => factory;
+        internal HistoryFactory Factory = factory;
         internal PackedHistory History = history;
         internal PackedHistoryRecovery? Recovery = recovery;
         internal static async Task<Fixture> Create(bool immutable = false, int start = 1, long? buffer = null,
@@ -881,19 +990,19 @@ public class PackedHistoryTests
         internal async Task Reopen()
         {
             await History.DisposeAsync();
-            History = new(factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start }, LimboLogs.Instance, true, snapshot?.Path, Recovery);
+            History = new(Factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start }, LimboLogs.Instance, true, snapshot?.Path, Recovery);
         }
         internal async Task CrashTo(Block saved)
         {
-            await History.DisposeAsync();
+            // Preserve the pre-shutdown durable image; successful graceful draining must not alter this crash witness.
+            HistoryFactory durable = Factory.CopyForCrash();
             PackedHistoryRecovery crashed = Recovery ?? throw new AssertionException("RAM owner required");
-            TraceAddressIndex.Checkpoint anchor = new(start - 1, start - 1, chain.BlockTree.GenesisHash,
-                chain.BlockTree.FindBlockHash((ulong)start - 1) ?? throw new AssertionException("Missing anchor"));
-            // Close the MemDb-backed pending owner without its graceful checkpoint, as process loss would.
-            crashed.Open(anchor).Dispose();
-            Recovery = new(factory, LimboLogs.Instance, true, crashed.FinalizedBufferBytes);
+            await History.DisposeAsync();
+            crashed.Dispose();
+            Factory = durable;
+            Recovery = new(Factory, LimboLogs.Instance, true, crashed.FinalizedBufferBytes);
             Adopt(chain.BlockTree, saved);
-            History = new(factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start },
+            History = new(Factory, chain.BlockTree, new TraceStoreConfig { AddressIndexFromBlock = start },
                 LimboLogs.Instance, true, recovery: Recovery);
         }
         public async ValueTask DisposeAsync()
@@ -906,6 +1015,14 @@ public class PackedHistoryTests
     {
         internal readonly PackedHistoryPendingBlocksTests.FaultDb Pending = new();
         internal readonly FinalizedDb Finalized = new();
+        internal HistoryFactory CopyForCrash()
+        {
+            HistoryFactory copy = new(new MemDbFactory());
+            foreach (KeyValuePair<byte[], byte[]> entry in Pending.GetAll()) copy.Pending.Set(entry.Key, entry.Value);
+            foreach (PackedHistoryFinalizedColumns column in Finalized.ColumnKeys)
+                foreach (KeyValuePair<byte[], byte[]> entry in Finalized.GetColumnDb(column).GetAll()) copy.Finalized.GetColumnDb(column).Set(entry.Key, entry.Value);
+            return copy;
+        }
         public IDb CreateDb(DbSettings settings) => settings.DbName switch
         {
             TraceStorePlugin.DbName => throw new AssertionException("Trace database forbidden in packed mode"),

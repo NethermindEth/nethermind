@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -64,7 +65,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
     private Hash256? _chainHead;
     private TraceAddressIndex.Checkpoint? _coverage;
     private Task _worker = Task.CompletedTask;
-    private Task? _disposal;
+    private Task? _stopping, _disposal;
     private bool _started, _stopped, _invalid, _capacityPaused;
 
     internal static bool WriterEnabled => PackedHistoryRecovery.Enabled || AppContext.TryGetSwitch(WriterSwitch, out bool enabled) && enabled;
@@ -176,17 +177,28 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
 
     internal bool FlushBuffered(CancellationToken ct) => BuildNextCore(ct, force: true);
 
-    private bool BuildNextCore(CancellationToken ct, bool force)
+    private bool BuildNextCore(CancellationToken ct, bool force, bool shutdown = false)
     {
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
-            CheckUsable();
+            if (!shutdown) CheckUsable();
             try
             {
-                if (!Open()) return false;
-                if (!Refresh(ct)) return false;
-                BlockHeader? target = Finality(ct);
+                BlockHeader? target;
+                if (shutdown)
+                {
+                    if (!_writer || _invalid || _finalized is null || _pending is null || _coverage is not { } coverage
+                        || _blocks.Head?.Hash != _chainHead) return false;
+                    // Shutdown consumes only the already certified canonical suffix: no new finality proof or replay.
+                    _tail.TryGetValue(Math.Min(_certifiedTo, coverage.To), out target);
+                }
+                else
+                {
+                    if (!Open()) return false;
+                    if (!Refresh(ct)) return false;
+                    target = Finality(ct);
+                }
                 TraceAddressIndex.Checkpoint current = Finalized.Current;
                 // This is safe even after a crash between packed sync and pruning.
                 Pending.Prune(current.To, ct);
@@ -194,6 +206,8 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 int next = checked(current.To + 1);
                 if (!_tail.TryGetValue(next, out BlockHeader? staged)) return false;
                 Block block = _blocks.FindBlock(RequiredHash(staged), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
+                Require(block.Hash == staged.Hash && block.ParentHash == staged.ParentHash && block.Number == staged.Number,
+                    "Certified tail block identity changed");
                 Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
                     ?? throw new InvalidDataException("Certified tail record disappeared");
                 if (RamCoordinated)
@@ -226,11 +240,16 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                         if (inputBytes + bytes > 16 * 1024 * 1024) break;
                         Block retainedBlock = _blocks.FindBlock(RequiredHash(retained), BlockTreeLookupOptions.None)
                             ?? throw new InvalidDataException("Certified tail block disappeared");
+                        Require(retainedBlock.Hash == retained.Hash && retainedBlock.ParentHash == retained.ParentHash && retainedBlock.Number == retained.Number,
+                            "Certified tail block identity changed");
                         batch.Add((retainedBlock, Pending.Read(retainedBlock, ct) ?? throw new InvalidDataException("Certified tail record disappeared")));
                         inputBytes += bytes;
                     }
                 }
                 if (_blocks.Head?.Hash != _chainHead) return false;
+                if (shutdown)
+                    foreach ((Block selected, _) in batch)
+                        if (_blocks.FindBlockHash(selected.Number) != selected.Hash) return false;
                 Finalized.AppendBatch(batch, ct);
                 PublishedBatches++;
                 PublishedBlocks += batch.Count;
@@ -595,32 +614,84 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
     {
         lock (_gate)
         {
-            if (!_stopped) { _stopped = true; _stop.Cancel(); }
-            return _worker;
+            if (_stopping is not null) return _stopping;
+            _stopped = true;
+            _stop.Cancel();
+            return _stopping = StopCoreAsync();
         }
     }
+    private async Task StopCoreAsync()
+    {
+        long stopStarted = Stopwatch.GetTimestamp();
+        await Task.Yield();
+        await _worker;
+        // Checked between atomic batches; a native WAL synchronization already in progress cannot be interrupted safely.
+        using CancellationTokenSource budget = new(TimeSpan.FromSeconds(30));
+        string outcome = "complete-proven-suffix";
+        long before;
+        lock (_gate) before = PublishedBlocks;
+        try
+        {
+            lock (_gate)
+            {
+                if (_writer && !_invalid) _pending?.Checkpoint(budget.Token);
+            }
+            while (BuildNextCore(budget.Token, force: true, shutdown: true)) await Task.Yield();
+            lock (_gate)
+            {
+                if (_invalid) outcome = "unavailable";
+                else if (_finalized is not null && _certifiedTo > Finalized.Current.To) outcome = "paused";
+            }
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && _pending?.IsPoisoned != true && _finalized?.IsPoisoned != true)
+        {
+            outcome = "timeout";
+        }
+        catch (Exception error)
+        {
+            lock (_gate) _invalid = true;
+            outcome = "failed";
+            if (_logger.IsError) _logger.Error("PK64 shutdown drain failed closed; retained recovery records were not discarded.", error);
+            throw;
+        }
+        finally
+        {
+            using Process process = Process.GetCurrentProcess();
+            long processPeakWorkingSetBytes = process.PeakWorkingSet64;
+            long sampledManagedBytes = GC.GetTotalMemory(false);
+            lock (_gate)
+            {
+                BufferSnapshot buffers = SnapshotBuffers();
+                string remaining = _finalized?.IsPoisoned == true ? "unavailable(poisoned)"
+                    : $"{Math.Max(0, _certifiedTo - (_finalized?.Current.To ?? _certifiedTo))}";
+                if (outcome != "complete-proven-suffix" && _logger.IsWarn)
+                    _logger.Warn($"PK64 shutdown drain {outcome}: remainingCertifiedBlocks={remaining}, remainingEncodedPayloadBuffers={buffers}. Unfinished packing remains owed work.");
+                if (_logger.IsInfo)
+                    _logger.Info($"PK64 coordinator stopped: outcome={outcome}, stopElapsedMs={Stopwatch.GetElapsedTime(stopStarted).TotalMilliseconds:F3}, budgetSeconds=30, remainingCertifiedBlocks={remaining}, drainedBlocks={PublishedBlocks - before}, publishedBatches={PublishedBatches}, publishedBlocks={PublishedBlocks}, finalityCommits={_finalized?.FinalityCommits ?? 0}, checkpoints={_pending?.Checkpoints ?? 0}, ancestryHeaders={AncestryHeadersRead}, processPeakRssBytes={processPeakWorkingSetBytes}, sampledManagedBytes={sampledManagedBytes}, encodedPayloadBuffers={buffers}.");
+            }
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
         lock (_gate) return new(_disposal ??= DisposeCoreAsync());
     }
     private async Task DisposeCoreAsync()
     {
-        await StopAsync();
-        lock (_gate)
+        try { await StopAsync(); }
+        finally
         {
-            if (_logger.IsInfo)
+            lock (_gate)
             {
-                BufferSnapshot buffers = SnapshotBuffers();
-                _logger.Info($"PK64 coordinator stopped: publishedBatches={PublishedBatches}, publishedBlocks={PublishedBlocks}, finalityCommits={_finalized?.FinalityCommits ?? 0}, checkpoints={_pending?.Checkpoints ?? 0}, ancestryHeaders={AncestryHeadersRead}, encodedPayloadBuffers={buffers}.");
-            }
-            try { if (_recovery is null) _pending?.Dispose(); }
-            finally
-            {
-                try { _finalized?.Dispose(); }
+                try { if (_recovery is null) _pending?.Dispose(); }
                 finally
                 {
-                    try { _base?.Dispose(); }
-                    finally { _stop.Dispose(); _tail.Clear(); _chain.Clear(); _recent.Clear(); _tailAddresses.Clear(); }
+                    try { _finalized?.Dispose(); }
+                    finally
+                    {
+                        try { _base?.Dispose(); }
+                        finally { _stop.Dispose(); _tail.Clear(); _chain.Clear(); _recent.Clear(); _tailAddresses.Clear(); }
+                    }
                 }
             }
         }
