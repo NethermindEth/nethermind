@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.Core.Crypto;
@@ -243,6 +244,45 @@ namespace Nethermind.Core.Test
                     KeccakHash.KeccakF1600ArmSha3(ref actual[0]);
                 else
                     KeccakHash.KeccakF1600Avx512VL(ref actual[0]);
+
+                Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
+            }
+        }
+
+        public enum InterleavedPath { Dispatch, EachState, Avx512, ArmSha3 }
+
+        [Test]
+        public void Interleaved_permutation_matches_scalar([Values] InterleavedPath path, [Range(1, KeccakHash.InterleavedStates)] int count)
+        {
+            if (path == InterleavedPath.Avx512 && !Avx512F.IsSupported || path == InterleavedPath.ArmSha3 && !Sha3.IsSupported)
+            {
+                Assert.Ignore("The required intrinsics are not supported on this machine.");
+            }
+
+            const int stateLength = 25;
+            ulong[] actual = new ulong[stateLength * KeccakHash.InterleavedStates];
+            ulong[] expected = new ulong[actual.Length];
+            ulong[] state = new ulong[stateLength];
+            Random random = new(count);
+
+            for (int testCase = 0; testCase < 16; testCase++)
+            {
+                random.NextBytes(MemoryMarshal.AsBytes(actual.AsSpan()));
+                actual.CopyTo(expected, 0);
+                for (int k = 0; k < count; k++)
+                {
+                    for (int lane = 0; lane < stateLength; lane++) state[lane] = expected[KeccakHash.InterleavedStates * lane + k];
+                    KeccakHash.KeccakF1600Scalar(ref state[0]);
+                    for (int lane = 0; lane < stateLength; lane++) expected[KeccakHash.InterleavedStates * lane + k] = state[lane];
+                }
+
+                switch (path)
+                {
+                    case InterleavedPath.Dispatch: KeccakHash.PermuteInterleaved(ref actual[0], count); break;
+                    case InterleavedPath.EachState: KeccakHash.PermuteInterleavedEach(ref actual[0], count); break;
+                    case InterleavedPath.Avx512: KeccakHash.PermuteInterleaved8Avx512(ref actual[0], count); break;
+                    case InterleavedPath.ArmSha3: KeccakHash.PermuteInterleavedPairsArmSha3(ref actual[0], count); break;
+                }
 
                 Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
             }
