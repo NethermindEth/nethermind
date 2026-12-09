@@ -108,14 +108,16 @@ internal class E2StoreReaderTests
             Throws.TypeOf<EraFormatException>());
     }
 
-    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty }, 2, 3)]
-    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.Proof }, 2, -1)]
-    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty, EntryTypes.Proof }, 2, 3)]
-    [TestCase(new[] { EntryTypes.TotalDifficulty }, -1, 2)]
-    public void ComponentOffsets_FollowEntryTypes(ushort[] optionalTypes, int receiptsComponent, int tdComponent)
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty }, 2, 3, false)]
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty }, 2, 3, true)]
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.Proof }, 2, -1, false)]
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty, EntryTypes.Proof }, 2, 3, false)]
+    [TestCase(new[] { EntryTypes.TotalDifficulty }, -1, 2, false)]
+    [TestCase(new[] { EntryTypes.TotalDifficulty }, -1, 2, true)]
+    public void ComponentOffsets_FollowEntryTypes(ushort[] optionalTypes, int receiptsComponent, int tdComponent, bool withAccumulator)
     {
         ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, .. optionalTypes];
-        using TempPath tmpFile = WriteSingleBlockFile(types, out long[] positions);
+        using TempPath tmpFile = WriteSingleBlockFile(types, withAccumulator, out long[] positions, out long accumulatorPosition);
 
         using E2StoreReader sut = new(tmpFile.Path);
         using (Assert.EnterMultipleScope())
@@ -129,12 +131,12 @@ internal class E2StoreReaderTests
                 Assert.That(() => sut.SlimReceiptsOffset(0), Throws.TypeOf<EraException>());
             if (tdComponent >= 0)
                 Assert.That(sut.TotalDifficultyOffset(0), Is.EqualTo(positions[tdComponent]));
-            else
-                Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(-1));
+            // Total difficulty alone does not imply an accumulator.
+            Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(tdComponent >= 0 && withAccumulator ? accumulatorPosition : -1));
         }
     }
 
-    private static TempPath WriteSingleBlockFile(ushort[] types, out long[] positions)
+    private static TempPath WriteSingleBlockFile(ushort[] types, bool withAccumulator, out long[] positions, out long accumulatorPosition)
     {
         using MemoryStream stream = new();
         WriteRawEntry(stream, EntryTypes.Version, []);
@@ -143,6 +145,13 @@ internal class E2StoreReaderTests
         {
             positions[i] = stream.Position;
             WriteRawEntry(stream, types[i], [0x00]);
+        }
+
+        accumulatorPosition = -1;
+        if (withAccumulator)
+        {
+            accumulatorPosition = stream.Position;
+            WriteRawEntry(stream, EntryTypes.AccumulatorRoot, new byte[32]);
         }
 
         long indexStart = stream.Position;

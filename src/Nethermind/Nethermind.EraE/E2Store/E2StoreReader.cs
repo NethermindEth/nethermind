@@ -35,6 +35,7 @@ public sealed class E2StoreReader : IDisposable
     private int _componentCount;
     private int _slimReceiptsComponent = -1;
     private int _totalDifficultyComponent = -1;
+    private long _accumulatorRootOffset = -1;
     private bool _indexLoaded;
     private long _componentIndexTlvStart; // absolute position of ComponentIndex entry header
 
@@ -98,13 +99,7 @@ public sealed class E2StoreReader : IDisposable
         get
         {
             EnsureIndexLoaded();
-            if (_totalDifficultyComponent < 0)
-                return -1;
-
-            // AccumulatorRoot is the entry immediately before ComponentIndex.
-            // ComponentIndex entry header is at _componentIndexTlvStart.
-            // Before it: AccumulatorRoot entry = [EntryHeaderSize][AccumulatorRootSize]
-            return _componentIndexTlvStart - EntryHeaderSize - AccumulatorRootSize;
+            return _accumulatorRootOffset;
         }
     }
 
@@ -209,7 +204,28 @@ public sealed class E2StoreReader : IDisposable
                 _totalDifficultyComponent = componentIdx;
         }
 
+        // The AccumulatorRoot entry is optional, even in a file with total difficulty.
+        if (_totalDifficultyComponent >= 0)
+            _accumulatorRootOffset = FindAccumulatorRoot();
+
         _indexLoaded = true;
+    }
+
+    /// <summary>The position of the AccumulatorRoot entry, or -1 when the file has none.</summary>
+    private long FindAccumulatorRoot()
+    {
+        // When present, it is the entry immediately before ComponentIndex: [EntryHeaderSize][AccumulatorRootSize].
+        long position = _componentIndexTlvStart - EntryHeaderSize - AccumulatorRootSize;
+        if (position < 0)
+            return -1;
+
+        // Without one, this position falls on another entry, so read the header without ReadEntry's checks.
+        Span<byte> header = stackalloc byte[EntryHeaderSize];
+        ReadExactly(position, header);
+        bool isAccumulatorRoot = BinaryPrimitives.ReadUInt16LittleEndian(header) == EntryTypes.AccumulatorRoot
+            && BinaryPrimitives.ReadUInt32LittleEndian(header[2..]) == AccumulatorRootSize
+            && BinaryPrimitives.ReadUInt16LittleEndian(header[6..]) == 0;
+        return isAccumulatorRoot ? position : -1;
     }
 
     private long ComponentOffset(ulong blockNumber, int componentIdx)
