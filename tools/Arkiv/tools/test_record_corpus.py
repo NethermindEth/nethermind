@@ -19,7 +19,7 @@ def write_executable(path: Path, content: str) -> None:
 
 
 class RecordCorpusTests(unittest.TestCase):
-    def run_recorder(self, response: list[dict[str, object]]) -> tuple[subprocess.CompletedProcess[str], str | None]:
+    def run_recorder(self, response: list[dict[str, object]] | str) -> tuple[subprocess.CompletedProcess[str], str | None]:
         if os.name == "nt":
             self.skipTest("record_corpus.sh requires a POSIX shell")
 
@@ -31,7 +31,8 @@ class RecordCorpusTests(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             response_path = root / "response.json"
-            response_path.write_text(json.dumps(response), encoding="utf-8")
+            # A string is the response body as sent, for bodies that are not one JSON document.
+            response_path.write_text(response if isinstance(response, str) else json.dumps(response), encoding="utf-8")
 
             write_executable(
                 bin_dir / "curl",
@@ -90,6 +91,41 @@ class RecordCorpusTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, "payload-1\npayload-2\npayload-3\n")
+
+    def test_rejects_a_member_carrying_an_error(self) -> None:
+        for name, error in {"error_object": {"code": -32603, "message": "failed"}, "error_null": None}.items():
+            with self.subTest(name=name):
+                response = [{"id": block, "result": f"payload-{block}"} for block in (1, 2, 3)]
+                response[1]["error"] = error
+                result, output = self.run_recorder(response)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(output)
+
+    def test_rejects_a_response_that_is_not_one_json_array(self) -> None:
+        valid = json.dumps([{"id": block, "result": f"payload-{block}"} for block in (3, 1, 2)])
+        cases = {
+            "two_arrays": valid + "\n" + valid,
+            "short_then_valid": json.dumps([{"id": 3, "result": "payload-3"}]) + "\n" + valid,
+            "valid_then_number": valid + "\n1",
+            "object": json.dumps({"id": 1, "result": "payload-1"}),
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                result, output = self.run_recorder(body)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(output)
+
+    def test_rejects_a_result_that_is_not_one_line_of_text(self) -> None:
+        for name, value in {"object": {"block": 2}, "number": 2, "two_lines": "payload-2\npayload-9"}.items():
+            with self.subTest(name=name):
+                response = [{"id": block, "result": f"payload-{block}"} for block in (1, 2, 3)]
+                response[1]["result"] = value
+                result, output = self.run_recorder(response)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(output)
 
 
 if __name__ == "__main__":
