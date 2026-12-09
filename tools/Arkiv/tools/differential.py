@@ -17,17 +17,20 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            skipped. Block hashes (the pairing reads, the node's head before and after the chain-head calls, and the
            rereads at X) are used only when they are block hashes (0x and 64 hex digits), compared in lowercase, so
            two spellings of one hash are one block. Every call needs exactly one response for its id, with exactly one
-           of result and error (JSON-RPC 2.0): a reply member that is not a JSON object or whose id is not an integer
-           answers nothing, and a call left without such a response (none, two, or one with both or neither) gets an
-           error. A lookup of the node's head that gives no block hash (an error, no block, a malformed hash, or no
-           answer after the RPC client's attempts) is retried with the slot, never taken for a held block; if no slot
-           gets past it, the chain-head calls count as failed. A pairing read or reread at X that gives an error or a
-           malformed hash (or a reference head without a block number) is retried with the slot too, and if no slot
-           gets past it the section fails. A malformed result to another call (a result of another type than the
-           call's), and any call but the node's head lookup that gets no answer
-           after the RPC client's attempts (the reference's head read included), can still stop the tool without a
-           report. An error that is not a JSON object with an integer code and string message is instead normalized to
-           a message-bearing diagnostic error and remains a failed response. --no-live skips the section.
+           of result and error, the error an error object with an integer code (not a boolean) and a string message
+           (JSON-RPC 2.0): a reply member that is not a JSON object or whose id is not an integer answers nothing, and a
+           call left without such a response (none, two, both or neither) gets the client's own error saying why; so
+           does an error of another shape, normalized to a diagnostic with a message ("invalid error: ..."). Such an
+           error is a failure, never one of the call's answers, and never says that a side moved on: only an endpoint's
+           error object (-32006 or "chain head only") does. A lookup of the node's head that gives no block hash (an
+           error, no block, a malformed hash, or no answer after the RPC client's attempts) is retried with the slot,
+           never taken for a held block; if no slot gets past it, the chain-head calls count as failed. A pairing read
+           or reread at X that gives an error or a malformed hash (or a reference head without a block number), and a
+           compared call at X, chain-head calls included, that gets no valid response on either side, leave the slot
+           unresolved: it is retried, and if no slot gets past it the section fails. A result of another type than the
+           call's, and any call but the starting heights and the node's head lookup that gets no answer after the RPC
+           client's attempts (the reference's head read included), can still stop the tool without a report. --no-live
+           skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -40,8 +43,10 @@ separately, not counted as mismatches. A call that fails on either side, or a bl
 counted as failed, never as compared, and so is a failed fetch of the blocks and receipts the live and proof checks
 take their addresses and entities from. A recorded error is the reference's answer and is compared whole with the
 node's answer (a node error against a recorded result fails); a query vector the node answers -32006 at a block below
-its head, as neither client keeps past query state, is counted as skipped. The exit code is 1 when anything
-mismatched or failed, or when a section that ran (history, vectors when given, live unless --no-live) compared nothing.
+its head, as neither client keeps past query state, is counted as skipped. A starting head (eth_blockNumber on
+either side) that is not one valid hex quantity, or gets no answer, is a startup failure: no section runs, and the
+report is still written. The exit code is 1 when anything mismatched or failed, or when a section that ran (history,
+vectors when given, live unless --no-live) compared nothing.
 """
 import argparse, collections, concurrent.futures, json, random, re, subprocess, sys, time
 
@@ -93,23 +98,40 @@ class Rpc:
         return self.batch([(method, params)])[0]
 
 
+class Unanswered(dict):
+    """What a call gets when the reply holds no valid response for it: an error, as every caller expects, but the
+    client's own diagnosis rather than the endpoint's answer, so its text (which quotes the reply) never counts as
+    anything the endpoint said (see `moved`)."""
+
+
+def endpoint_error(e):
+    """Whether `e` is a JSON-RPC 2.0 error object: an object with an integer code (not a bool) and a string message."""
+    return isinstance(e, dict) and type(e.get("code")) is int and isinstance(e.get("message"), str)
+
+
 def lone_answer(rid, by_id, answers, res):
-    """The response to request `rid` when `res` holds one response for its id with exactly one of result and error.
-    An error without an integer code (bool excluded) and string message is normalized to a message-bearing diagnostic
-    error. Otherwise, an error saying what was wrong (no response, more than one, or both or neither) ensures no caller
-    takes one of two answers, a result that came with an error, or an error whose shape can break error handling."""
+    """The response to request `rid` when `res` holds one response for its id with exactly one of result and error, an
+    error being an error object: an integer code (bool excluded) and a string message (JSON-RPC 2.0). Otherwise an
+    Unanswered error saying what was wrong: no response, more than one, both or neither, or, for an error of another
+    shape, a diagnostic normalized from it ("invalid error: ..."). So no caller takes one of two answers, a result that
+    came with an error, or an error whose shape can break error handling."""
     r = by_id.get(rid)
     if r is None:
-        return {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}
+        return Unanswered(error={"message": f"no response: {json.dumps(res)[:200]}"})
     if answers[rid] > 1:
-        return {"error": {"message": f"{answers[rid]} responses for one request: {json.dumps(res)[:200]}"}}
+        return Unanswered(error={"message": f"{answers[rid]} responses for one request: {json.dumps(res)[:200]}"})
     if ("result" in r) == ("error" in r):
-        return {"error": {"message": f"not exactly one of result and error: {json.dumps(r)[:200]}"}}
-    if "error" in r:
-        error = r["error"]
-        if not (isinstance(error, dict) and type(error.get("code")) is int and isinstance(error.get("message"), str)):
-            return {"error": {"message": f"invalid error: {json.dumps(error)[:200]}"}}
+        return Unanswered(error={"message": f"not exactly one of result and error: {json.dumps(r)[:200]}"})
+    if "error" in r and not endpoint_error(r["error"]):
+        return Unanswered(error={"message": f"invalid error: {json.dumps(r['error'])[:200]}"})
     return r
+
+
+def moved(rs):
+    """Whether a side said it no longer serves state at the block asked: an endpoint's error object with code -32006
+    or the plugin's "chain head only" text. The live section asks only of replies with no Unanswered member (see
+    `ambiguous` there), so the text searched is the endpoint's, never a reply quoted in the client's own error."""
+    return any("error" in r and (r["error"]["code"] == -32006 or "chain head only" in json.dumps(r["error"])) for r in rs)
 
 
 def block_hash(block):
@@ -169,7 +191,7 @@ def diff(a, b, path=""):
 
 def section(kind):
     head = kind.split(":")[0]
-    return ("vectors" if head in ("vector", "vectors") else "live" if head == "live"
+    return ("vectors" if head in ("vector", "vectors") else "live" if head == "live" else "startup" if head == "startup"
             else "proofs" if kind.startswith("eth_getProof") else "history")
 
 
@@ -319,18 +341,27 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     executing it over block X; while the node holds the next block it is counted as skipped. Every block hash the
     section reads (the reference's head and the node's block at its number, the node's head before and after the
     chain-head calls, both sides' block at X after the calls) is used only when it is a block hash (0x and 64 hex
-    digits), in lowercase, so a different spelling of X's hash is X, and only from a reply that is the one response for
-    its call's id with exactly one of result and error (Rpc.batch makes anything else an error). Only such a hash other
-    than X's in the node's head reply is evidence of a head other than X; a lookup that gives anything else (an error,
-    no block, a hash that is not a block hash, or no answer after the RPC client's own attempts) is a failed lookup:
-    the slot is retried, and if no slot gets past it the chain-head calls are counted as failed and the report is
-    still written. An error or a malformed hash in the other reads retries the slot as well, and is recorded as a
-    failure of the section if no slot gets past it. Adds the balances and nonces the reference gave at X to
-    `accounts`, for the proof check."""
+    digits), in lowercase, so a different spelling of X's hash is X, and only from a reply that is the one valid
+    response for its call's id (Rpc.batch makes anything else an Unanswered error). Only such a hash other than X's in
+    the node's head reply is evidence of a head other than X; a lookup that gives anything else (an error, no block, a
+    hash that is not a block hash, or no answer after the RPC client's own attempts) is a failed lookup: the slot is
+    retried, and if no slot gets past it the chain-head calls are counted as failed and the report is still written.
+    An error or a malformed hash in the other block reads retries the slot as well, and so does a compared call, a
+    chain-head call included, that got an Unanswered error on either side: it is neither compared nor skipped, as only
+    an endpoint's error object can say that a side moved on. Each is recorded as a failure of the section if no slot
+    gets past it. Adds the balances and nonces the reference gave at X to `accounts`, for the proof check."""
     unpaced = Rpc(ref.url)
-    moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
     lookup_failures = []  # the node's head lookups that gave no block hash
     unusable = []  # pairing and reread observations that gave an error or a malformed block hash
+    unanswered = []  # slots in which a compared call got no valid response on either side
+
+    def ambiguous(what, *replies):
+        """Whether a compared call in `replies` got no valid response (Unanswered): the slot is then unresolved,
+        recorded in `unanswered` and retried, never compared, skipped or taken for a side that moved on."""
+        bad = [r for rs in replies for r in rs if isinstance(r, Unanswered)]
+        if bad:
+            unanswered.append(f"{what}: {bad[-1]['error']['message'][:160]}")
+        return bool(bad)
 
     def observed(block, what):
         """`block`'s hash in lowercase (block_hash); None when there is no block, or when its hash is not a block hash
@@ -342,9 +373,9 @@ def live(node, ref, report, addresses, entity_keys, accounts):
         return h
 
     def block_at(rpc, at, what):
-        """`rpc`'s block `at`, or None. A reply with an error (a JSON-RPC error, or the one Rpc.batch gives a call
-        without exactly one response holding exactly one of result and error) is no observation: it is recorded in
-        `unusable`, and the caller retries the slot, as for a malformed hash."""
+        """`rpc`'s block `at`, or None. A reply with an error (an endpoint's error, or the Unanswered one Rpc.batch
+        gives a call without one valid response) is no observation: it is recorded in `unusable`, and the caller
+        retries the slot, as for a malformed hash."""
         r = rpc.call("eth_getBlockByNumber", [at, False])
         if "error" in r:
             unusable.append(f"{what}: an error: {json.dumps(r['error'])[:120]}")
@@ -397,7 +428,7 @@ def live(node, ref, report, addresses, entity_keys, accounts):
                   ("arkiv_query", ["*", {"atBlock": hx, "limit": "0x14", "select": {"key": True, "owner": True, "expiresAt": True, "attributes": True}}])]
         tip = [("eth_call", [{"to": ARKIV, "data": entity_nonce_calldata(a)}, hx]) for a in addresses[:6]]
         na, ra = both(calls)
-        if moved(na) or moved(ra):
+        if ambiguous("the calls at X", na, ra) or moved(na) or moved(ra):
             time.sleep(0.2)
             continue
         nt = rt = None
@@ -410,6 +441,9 @@ def live(node, ref, report, addresses, entity_keys, accounts):
         else:
             nt, rt = both(tip)
             tip_skipped = "chain-head call: a side moved on during it"
+            if ambiguous("the chain-head calls", nt, rt):
+                time.sleep(0.2)
+                continue
             after = node_tip()
             if after is None:
                 time.sleep(0.2)
@@ -436,6 +470,9 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     if unusable:
         report.fail("live", None, f"{len(unusable)} block reads at the paired height gave no usable block hash (last: "
                                   f"{unusable[-1]}); no slot was compared")
+    if unanswered:
+        report.fail("live", None, f"{len(unanswered)} slots had a compared call without one valid response (last: "
+                                  f"{unanswered[-1]}); no slot was compared")
     return None
 
 
@@ -490,11 +527,50 @@ def main():
     rng = random.Random(args.seed)
     report = Report()
 
-    node_head = int(node.call("eth_blockNumber", [])["result"], 16)
-    ref_head = int(ref.call("eth_blockNumber", [])["result"], 16)
+    started = time.time()
+    node_head, ref_head = start_height(node, "node", report), start_height(ref, "reference", report)
+    heights, used_vectors, live_block, proof_points = [], 0, None, 0
+    if node_head is not None and ref_head is not None:
+        heights, used_vectors, live_block, proof_points = sections_run(node, ref, report, args, rng, node_head, ref_head)
+    result = {
+        "node": args.node, "reference": args.reference, "node_head": node_head, "reference_head": ref_head,
+        "random_heights": len(heights), "seed": args.seed, "vectors_replayed": used_vectors, "live_block": live_block,
+        "proof_accounts": proof_points, "sections": report.sections(),
+        "checks": report.checks, "mismatch_count": len(report.mismatches), "mismatches": report.mismatches[:200],
+        "failed": report.failed, "failed_count": len(report.failures), "failures": report.failures[:200], "skipped": report.skipped,
+        "reference_errors": report.reference_findings,
+        "historical_queries_unavailable_on_both": report.unavailable,
+        "presentation_fields": {k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in report.extras.items()},
+        "seconds": round(time.time() - started, 1),
+    }
+    text = json.dumps(result, indent=2, default=str)
+    if args.out:
+        open(args.out, "w").write(text)
+    print(json.dumps({k: result[k] for k in ("node_head", "reference_head", "random_heights", "vectors_replayed", "live_block",
+                                             "proof_accounts", "sections", "mismatch_count", "failed_count")}, indent=1))
+    sys.exit(1 if report.mismatches or report.failures else 0)
+
+
+def start_height(rpc, side, report):
+    """`rpc`'s head number from eth_blockNumber, or None after recording a startup failure: an error (the client's
+    own included, such as two responses), a result that is not a hex quantity, or no answer after the RPC client's
+    attempts. The sections then do not run, and the report is still written."""
+    try:
+        r = rpc.call("eth_blockNumber", [])
+    except RuntimeError as e:  # the transport gave up after its attempts
+        r = {"error": {"message": f"no answer: {e}"}}
+    h = r.get("result")
+    if "error" not in r and isinstance(h, str) and re.fullmatch(r"0x[0-9a-fA-F]+", h):
+        return int(h, 16)
+    report.fail("startup", None, {side: r.get("error") or f"not a block number: {json.dumps(h)[:40]}"})
+    return None
+
+
+def sections_run(node, ref, report, args, rng, node_head, ref_head):
+    """The history, vectors, live and proof sections from the two starting heads; returns the sampled heights, the
+    vectors replayed, the live block and the proof points."""
     top = min(node_head, ref_head)
     heights = sorted(rng.sample(range(1, top + 1), min(args.samples, top)))
-    started = time.time()
     history(node, ref, report, heights, top)
 
     accounts = {}
@@ -525,23 +601,7 @@ def main():
             report.fail(name, None, "the section compared nothing")
     if proof_points and not sections.get("proofs", {}).get("compared"):
         report.fail("eth_getProof", None, "no proof could be compared")
-    result = {
-        "node": args.node, "reference": args.reference, "node_head": node_head, "reference_head": ref_head,
-        "random_heights": len(heights), "seed": args.seed, "vectors_replayed": used_vectors, "live_block": live_block,
-        "proof_accounts": proof_points, "sections": report.sections(),
-        "checks": report.checks, "mismatch_count": len(report.mismatches), "mismatches": report.mismatches[:200],
-        "failed": report.failed, "failed_count": len(report.failures), "failures": report.failures[:200], "skipped": report.skipped,
-        "reference_errors": report.reference_findings,
-        "historical_queries_unavailable_on_both": report.unavailable,
-        "presentation_fields": {k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in report.extras.items()},
-        "seconds": round(time.time() - started, 1),
-    }
-    text = json.dumps(result, indent=2, default=str)
-    if args.out:
-        open(args.out, "w").write(text)
-    print(json.dumps({k: result[k] for k in ("node_head", "reference_head", "random_heights", "vectors_replayed", "live_block",
-                                             "proof_accounts", "sections", "mismatch_count", "failed_count")}, indent=1))
-    sys.exit(1 if report.mismatches or report.failures else 0)
+    return heights, used_vectors, live_block, proof_points
 
 
 if __name__ == "__main__":
