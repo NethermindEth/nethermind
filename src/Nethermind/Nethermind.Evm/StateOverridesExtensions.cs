@@ -142,7 +142,8 @@ public static class StateOverridesExtensions
                 address,
                 codeInfo);
         }
-        else if (accountOverride.MovePrecompileToAddress is null && overridableCodeInfoRepository.DisablePrecompileOnAccountOverride && overridableCodeInfoRepository.GetPrecompile(address, currentSpec) is not null)
+        else if (accountOverride.MovePrecompileToAddress is null && overridableCodeInfoRepository.DisablePrecompileOnAccountOverride
+            && !Eip8141Constants.IsProtocolVerifier(address) && overridableCodeInfoRepository.GetPrecompile(address, currentSpec) is not null)
         {
             // The repository's override policy decides whether account code replaces native dispatch.
             overridableCodeInfoRepository.SetCodeOverride(currentSpec, address, new CodeInfo(stateProvider.GetCode(address)));

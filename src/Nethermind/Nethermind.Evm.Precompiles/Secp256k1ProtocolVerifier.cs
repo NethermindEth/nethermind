@@ -6,7 +6,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
-using Nethermind.Int256;
 
 namespace Nethermind.Evm.Precompiles;
 
@@ -28,6 +27,11 @@ public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVer
 
     public string Name => "SECP256K1_VERIFIER";
 
+    /// <inheritdoc/>
+    /// <remarks>No spec lists it, so no precompile cache reaches it. Not metered either: pool admission and recovered
+    /// signers settle its claims around the meter, so a count would miss them.</remarks>
+    public bool SupportsCaching => false;
+
     public ulong BaseGasCost(IReleaseSpec releaseSpec) => Eip8141Constants.Secp256k1VerifierGasCost;
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
@@ -42,12 +46,7 @@ public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVer
 
     private static bool Verify(ReadOnlySpan<byte> input, IReleaseSpec releaseSpec)
     {
-        if (input.Length != InputLength) return false;
-
-        ReadOnlySpan<byte> proof = input[64..];
-        UInt256 r = new(proof[1..33], isBigEndian: true);
-        UInt256 s = new(proof[33..65], isBigEndian: true);
-        if (proof[0] > 1 || r.IsZero || r >= SecP256k1Curve.N || s.IsZero || s > SecP256k1Curve.HalfN) return false;
+        if (input.Length != InputLength || !FrameTxSecp256k1Proofs.IsCanonical(input[64..])) return false;
 
         // The guest has no pool to warm the sender cache, so it links none of it.
         return ZkEvmFlag.IsActive ? RecoversKey(input, releaseSpec) : RecoversKeyCached(input);

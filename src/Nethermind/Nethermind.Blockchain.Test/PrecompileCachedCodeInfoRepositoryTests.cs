@@ -158,6 +158,36 @@ public class PrecompileCachedCodeInfoRepositoryTests
         }
     }
 
+    /// <summary>The EIP-8141 protocol verifiers are never dispatched through the cache, so they take no share of it.</summary>
+    [Test]
+    public void Caches_EthereumProtocolVerifiers_TakeNoPartition()
+    {
+        FrozenDictionary<AddressAsKey, CodeInfo> all = new EthereumPrecompileProvider().GetPrecompiles();
+        FrozenDictionary<AddressAsKey, CodeInfo> withoutVerifiers = all
+            .Where(static precompile => !Eip8141Constants.IsProtocolVerifier(precompile.Key))
+            .ToFrozenDictionary();
+        IPrecompileProvider withoutProvider = Substitute.For<IPrecompileProvider>();
+        withoutProvider.GetPrecompiles().Returns(withoutVerifiers);
+
+        PrecompileCaches with = CreateCaches(new EthereumPrecompileProvider());
+        PrecompileCaches without = CreateCaches(withoutProvider);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(all.Count - withoutVerifiers.Count, Is.EqualTo(3), "the provider registers all three verifiers");
+            foreach (AddressAsKey precompile in all.Keys)
+            {
+                if (Eip8141Constants.IsProtocolVerifier(precompile))
+                    Assert.That(with.TryGetPartition(precompile, out _), Is.False, precompile.Value.ToString());
+            }
+            foreach (AddressAsKey precompile in withoutVerifiers.Keys)
+            {
+                Assert.That(with.TryGetPartition(precompile, out PrecompileCaches.Partition? partition), Is.EqualTo(without.TryGetPartition(precompile, out PrecompileCaches.Partition? expected)));
+                Assert.That(partition?.MaxBytes, Is.EqualTo(expected?.MaxBytes), precompile.Value.ToString());
+            }
+        }
+    }
+
     [Test]
     public void GetCachedCodeInfo_WithMixedRealPrecompiles_WrapsOnlyCachingOnes()
     {
