@@ -439,6 +439,57 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCall_with_time_override_past_cancun_executes_blobbasefee()
+    {
+        const ulong cancunTime = 4_000_000_000;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(
+                new CustomSpecProvider(((ForkActivation)0, Shanghai.Instance), (new ForkActivation(0, cancunTime), Cancun.Instance))));
+        object call = new { from = TestItem.AddressA.ToString(), to = TestItem.AddressD.ToString(), gas = "0x30d40" };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+            new
+            {
+                stateOverrides = new Dictionary<string, object> { [TestItem.AddressD.ToString()] = new { code = "0x4a5f5260205ff3" } },
+                blockOverrides = new { time = $"0x{cancunTime:x}" }
+            });
+
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+        string output = (string)json["result"]!["returnValue"]!;
+        Assert.That(output.StartsWith("0x") ? output[2..] : output, Is.EqualTo(new string('0', 63) + "1"), response);
+    }
+
+    [Test]
+    public async Task Debug_traceCall_with_time_override_past_cancun_executes_blob_call()
+    {
+        const ulong cancunTime = 4_000_000_000;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(
+                new CustomSpecProvider(((ForkActivation)0, Shanghai.Instance), (new ForkActivation(0, cancunTime), Cancun.Instance))));
+        object call = new
+        {
+            from = TestItem.AddressA.ToString(),
+            to = TestItem.AddressD.ToString(),
+            gas = "0x30d40",
+            blobVersionedHashes = new[] { "0x0100000000000000000000000000000000000000000000000000000000000000" },
+            maxFeePerBlobGas = "0x1"
+        };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+            new
+            {
+                stateOverrides = new Dictionary<string, object>
+                {
+                    [TestItem.AddressA.ToString()] = new { balance = "0x10000000000000000" },
+                    [TestItem.AddressD.ToString()] = new { code = "0x5f5fa000" }
+                },
+                blockOverrides = new { time = $"0x{cancunTime:x}" }
+            });
+
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+    }
+
+    [Test]
     public async Task Debug_traceCall_txIndex_keeps_block_overrides_out_of_prefix([Values] bool blockAccessLists)
     {
         OverridableReleaseSpec spec = new(blockAccessLists ? Amsterdam.Instance : Prague.Instance) { Eip1559TransitionBlock = 1 };
