@@ -58,7 +58,7 @@ public class XdcKademliaAdapterTests
         _timestamper.UnixTime.Returns(new UnixTime(now));
 
         _msgSender = Substitute.For<IMsgSender>();
-        _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(Task.CompletedTask);
+        _msgSender.SendMsg(Arg.Any<DiscoveryMsg>()).Returns(true);
 
         _receiver = new(TestItem.PublicKeyB, "192.168.1.2", 30303);
         SerializationBuilder builder = new();
@@ -104,6 +104,12 @@ public class XdcKademliaAdapterTests
     [TearDown]
     public async Task TearDown() => await _adapter.DisposeAsync();
 
+    private static async Task<bool> SentAfter(Task delivery)
+    {
+        await delivery;
+        return true;
+    }
+
     private void ConfigureBondCallback(ulong? pongEnrSequence) =>
         _msgSender
             .SendMsg(Arg.Any<PingMsg>())
@@ -114,7 +120,7 @@ public class XdcKademliaAdapterTests
                 PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
                 PongMsg pong = new(msg.FarPublicKey!, _timestamper.UnixTime.SecondsLong + 1, sent.Mdc!.Value, pongEnrSequence);
                 pong.FarAddress = sent.FarAddress;
-                return _adapter.OnIncomingMsg(pong);
+                return SentAfter(_adapter.OnIncomingMsg(pong));
             });
 
     [Test]

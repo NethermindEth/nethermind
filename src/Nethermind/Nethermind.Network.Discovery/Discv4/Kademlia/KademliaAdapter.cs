@@ -74,24 +74,26 @@ public class KademliaAdapter(
         (node, nodeStatsManager, timestamper),
         static (_, state) => new NodeSession(state.nodeStatsManager.GetOrAdd(state.node), state.timestamper));
 
-    private async Task<bool> EnsureOutgoingMessageBondedPeer(Node node, NodeSession nodeSession, CancellationToken token)
+    private enum BondResult { Bonded, Failed, NotSent }
+
+    private async Task<BondResult> EnsureOutgoingMessageBondedPeer(Node node, NodeSession nodeSession, CancellationToken token)
     {
-        if (token.IsCancellationRequested) return false;
+        if (token.IsCancellationRequested) return BondResult.Failed;
         IPEndPoint endpoint = node.DiscoveryAddress;
-        if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return true;
+        if (nodeSession.NotTooManyFailure && nodeSession.HasReceivedPingFrom(endpoint)) return BondResult.Bonded;
 
         if (Logger.IsTrace) TraceEnsureSession(node);
         DiscoveryResponse<PongMsg> bond = await TryBond(node, nodeSession, token);
-        if (!bond.HasResponse) return false;
+        if (!bond.HasResponse) return bond.NotSent ? BondResult.NotSent : BondResult.Failed;
         // Allow the remote peer's reciprocal ping/pong before sending an authenticated request.
-        if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return false;
+        if (!await TaskExtensions.DelaySafe(_waitAfterPongDelay, token)) return BondResult.Failed;
 
         await RefreshRemoteRecordIfNewer(node, bond.Value.EnrSequence, token);
-        if (token.IsCancellationRequested) return false;
+        if (token.IsCancellationRequested) return BondResult.Failed;
         PublishNode(node, nodeSession, signedPing: null, bond.Value.EnrSequence);
 
         if (Logger.IsTrace) TracePongSent(node);
-        return true;
+        return BondResult.Bonded;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -102,10 +104,14 @@ public class KademliaAdapter(
 
     private async Task<DiscoveryResponse<T>> RunAuthenticatedRequest<T, TState>(Node node, NodeSession session, TState state, Func<TState, CancellationToken, Task<DiscoveryResponse<T>>> callRequest, CancellationToken token)
     {
-        if (!await EnsureOutgoingMessageBondedPeer(node, session, token))
+        // A request that was not sent says nothing about the peer, so it does not count as a failure.
+        switch (await EnsureOutgoingMessageBondedPeer(node, session, token))
         {
-            if (!token.IsCancellationRequested) session.OnAuthenticatedRequestFailure();
-            return DiscoveryResponse<T>.None;
+            case BondResult.NotSent:
+                return DiscoveryResponse<T>.Unsent;
+            case BondResult.Failed:
+                if (!token.IsCancellationRequested) session.OnAuthenticatedRequestFailure();
+                return DiscoveryResponse<T>.None;
         }
 
         DiscoveryResponse<T> resp = await callRequest(state, token);
@@ -113,7 +119,7 @@ public class KademliaAdapter(
         {
             session.ResetAuthenticatedRequestFailure();
         }
-        else if (!token.IsCancellationRequested)
+        else if (!resp.NotSent && !token.IsCancellationRequested)
         {
             session.OnAuthenticatedRequestFailure();
         }
@@ -239,8 +245,7 @@ public class KademliaAdapter(
             await ready;
 
             session.RecordStatsForOutgoingMsg(msg);
-            await sender.SendMsg(msg);
-            return true;
+            return await sender.SendMsg(msg);
         }
 
         return false;
@@ -280,7 +285,7 @@ public class KademliaAdapter(
         IIPResolver.NethermindIp resolvedIp = await _ipResolver.Resolve(token);
         if (!TryGetSourceAddress(family, resolvedIp, out IPEndPoint? sourceAddress))
         {
-            return DiscoveryResponse<PongMsg>.None;
+            return DiscoveryResponse<PongMsg>.Unsent;
         }
 
         PingMsg msg = new(endpoint, CalculateExpirationTime(), sourceAddress, GetSourceTcpPort(family), 0)
