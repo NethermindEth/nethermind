@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats.Model;
 
@@ -17,11 +15,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public byte ProtocolVersion => 0;
         public string ProtocolCode => "nul";
         public int MessageIdSpaceSize => 0;
-        public void Init() { }
+        public void Init(IProtocolRegistrar registrar) { }
         public void HandleMessage(Packet message) { }
         public void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public void RegisterWith(ISession session, IProtocolRegistrar registrar) { }
-        public event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized { add { } remove { } }
-        public event EventHandler<ProtocolEventArgs> SubprotocolRequested { add { } remove { } }
     }
 }

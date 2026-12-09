@@ -11,7 +11,8 @@ using NUnit.Framework;
 /// initializer, which is what keeps a class-initialisation check off every mixer call; a test process
 /// reaches the mixers without decoding a payload, and has no payload root to seed from. Deliberately
 /// outside any namespace, so it wraps every fixture here and a new one cannot forget it. Unseeded
-/// release hashing is not guaranteed to fail: the scalar word and variable-width paths can use a zero seed.
+/// release hashing is not guaranteed to fail: the scalar word and variable-width paths can use a zero seed,
+/// and address, storage-cell and slot-index hashes come out as 0.
 /// </remarks>
 [SetUpFixture]
 public class SeedGuestHashes
