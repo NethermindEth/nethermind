@@ -169,7 +169,7 @@ public class Eip8151Tests : VirtualMachineTestsBase
         byte[] vouchedInput = CreatePaddedInput(input);
         Address recovered = RecoveredAddress(vouchedInput);
         if (!sameInput) vouchedInput[^1] ^= 1;
-        Prepare vouchCode = Prepare.EvmCode.PushData(1).PushData(VouchSlot(vouchedInput)).Op(Instruction.TSTORE).Op(Instruction.STOP);
+        Prepare vouchCode = Prepare.EvmCode.PushData(UInt256.One << 255).PushData(VouchSlot(vouchedInput)).Op(Instruction.TSTORE).Op(Instruction.STOP);
         TestState.CreateAccountIfNotExists(recovered, 1.Ether);
         TestState.InsertCode(recovered, vouches && !vouchedByOtherAccount ? vouchCode.Done : ContractCode, _spec);
         TestState.CreateAccount(Helper, UInt256.Zero);
@@ -178,14 +178,14 @@ public class Eip8151Tests : VirtualMachineTestsBase
         if (vouchedByOtherAccount) code = code.Call(Helper, 100_000).Op(Instruction.POP);
 
         AccessTxTracer tracer = new();
-        Run(MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, input).Done, tracer);
+        Run(MeasureEcRecover(code, 0, Instruction.CALL, PrecompileGasLimit, input).Done, tracer);
 
         Measurement call = Read(0);
         AccountChangesAtIndex account = _tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(recovered)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(call.Output, Is.EqualTo(vouches && sameInput && !vouchedByOtherAccount ? AsWord(recovered) : SentinelWord), "output");
-            Assert.That(PrecompileCost(call, Instruction.STATICCALL), Is.EqualTo(EcRecoverBaseCost + GasCostOf.WarmStateRead + CodeRead), "gas");
+            Assert.That(PrecompileCost(call, Instruction.CALL), Is.EqualTo(EcRecoverBaseCost + GasCostOf.WarmStateRead + CodeRead), "gas");
             Assert.That(tracer.AccessList!.Where(entry => entry.Address == recovered).Sum(static entry => entry.StorageKeys.Count), Is.Zero, "access list storage keys");
             Assert.That(account.StorageReads, Is.Empty, "EIP-7928 storage reads");
             Assert.That(account.StorageChangeCount, Is.Zero, "EIP-7928 storage changes");
