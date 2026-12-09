@@ -457,6 +457,78 @@ class VectorReplayTests(unittest.TestCase):
                 self.assertIn('"reference"', failures)
                 self.assertNotIn('"node"', failures)
 
+    def test_a_recorded_response_that_is_not_an_object_fails_the_call(self) -> None:
+        for recorded in ([], ["0x0"], "0x0", None):
+            with self.subTest(recorded=recorded):
+                code, report = self.replay(recorded, {"jsonrpc": "2.0", "result": "0x0"})
+                compared, mismatches, failures = self.outcome(report)
+                self.assertEqual((code, compared, mismatches, report["failed"]), (1, 0, 0, {"vector:arkiv_getEntity": 1}))
+                self.assertIn('"reference"', failures)
+
+    def test_a_recorded_id_that_is_not_an_integer_fails_the_call(self) -> None:
+        # The wire takes only an integer id (bool excluded); a recorded one is checked the same way, before any use. The
+        # cases above cover the other shapes; these add false and a list holding an integer, with results, and the
+        # diagnosis; an integer id compares.
+        for rid in (False, [0]):
+            with self.subTest(id=rid):
+                code, report = self.replay({"jsonrpc": "2.0", "id": rid, "result": "0x0"}, {"jsonrpc": "2.0", "result": "0x0"})
+                compared, mismatches, failures = self.outcome(report)
+                self.assertEqual((code, compared, mismatches, report["failed"]), (1, 0, 0, {"vector:arkiv_getEntity": 1}))
+                self.assertIn("invalid response id", failures)
+        code, report = self.replay({"jsonrpc": "2.0", "id": 4, "result": "0x0"}, {"jsonrpc": "2.0", "result": "0x0"})
+        self.assertEqual((code, self.outcome(report)), (0, (1, 0, "[]")))
+
+    def replay_calls(self, block: int, calls: list[dict], node_error: dict | None = None) -> tuple[object, dict]:
+        """The sample {block, calls} replayed with --no-live (heads 1); `node_error` answers the node's arkiv_query."""
+        def answer(side: str, q: dict) -> list[dict]:
+            if side == "node" and q["method"] == "arkiv_query" and node_error is not None:
+                return [{"jsonrpc": "2.0", "id": q["id"], "error": node_error}]
+            return [chain(q)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            samples = Path(directory) / "samples.jsonl"
+            samples.write_text(json.dumps({"block": block, "calls": calls}) + "\n", encoding="utf-8")
+            code, report = run_main(["--samples", "1", "--no-live", "--vectors", str(samples)], answer)
+        self.assertIsNotNone(report)
+        return code, report
+
+    def test_a_recorded_call_without_a_response_fails_the_call(self) -> None:
+        entity = {"method": "arkiv_getEntity", "params": ["key", 1], "response": {"jsonrpc": "2.0", "id": 0, "result": "0x0"}}
+        code, report = self.replay_calls(1, [entity, {"method": "arkiv_getEntityCount", "params": [{"block": 1}]}])
+        self.assertEqual((code, report["checks"].get("vector:arkiv_getEntity"), report["failed"]),
+                         (1, 1, {"vector:arkiv_getEntityCount": 1}))
+        self.assertEqual([list(f["reason"]) for f in report["failures"]], [["reference"]])
+
+    def test_a_request_recorded_twice_fails_both_entries(self) -> None:
+        # The sampler writes one entry per reply member: a request the reference answered twice is two entries.
+        count = {"method": "arkiv_getEntityCount", "params": [{"block": 1}], "response": {"jsonrpc": "2.0", "id": 4, "result": "0x0"}}
+        balance = {"method": "eth_getBalance", "params": ["0x" + "11" * 20, "0x1"],
+                   "response": {"jsonrpc": "2.0", "id": 0, "result": "0x0"}}
+        code, report = self.replay_calls(1, [balance, count, count])
+        self.assertEqual((code, report["checks"].get("vector:arkiv_getEntityCount", 0), report["mismatch_count"]), (1, 0, 0))
+        self.assertEqual(report["checks"].get("vector:eth_getBalance"), 1)
+        failures = [f for f in report["failures"] if f["kind"] == "vector:arkiv_getEntityCount"]
+        self.assertEqual([list(f["reason"]) for f in failures], [["reference"], ["reference"]])
+        self.assertIn("2 responses for one request", json.dumps(failures))
+        code, report = self.replay_calls(1, [balance, count])
+        self.assertEqual((code, report["checks"].get("vector:arkiv_getEntityCount"), report["failed"]), (0, 1, {}))
+
+    def test_a_past_block_skip_never_hides_an_unusable_recorded_response(self) -> None:
+        # A valid -32006 from the node at a past block skips a query vector only when the recorded response is one.
+        query = {"method": "arkiv_query", "params": ["*", {"atBlock": "0x0"}]}
+        entity = {"method": "arkiv_getEntity", "params": ["key", 0], "response": {"jsonrpc": "2.0", "id": 0, "result": "0x0"}}
+        moved = {"code": -32006, "message": "past block"}
+        code, report = self.replay_calls(0, [entity, dict(query, response={"jsonrpc": "2.0", "id": 1, "result": "0x0"})], moved)
+        self.assertEqual((code, report["skipped"], report["failed"]),
+                         (0, {"vector:arkiv_query": {"-32006 at a past block, as on the reference": 1}}, {}))
+        for recorded in ({"jsonrpc": "1.0", "id": 1, "result": "0x0"}, {"jsonrpc": "2.0", "id": False, "result": "0x0"},
+                         {"jsonrpc": "2.0", "id": 0, "result": "0x0"}):
+            with self.subTest(recorded=recorded):
+                code, report = self.replay_calls(0, [entity, dict(query, response=recorded)], moved)
+                self.assertEqual((code, report["skipped"]), (1, {}))
+                self.assertEqual([list(f["reason"]) for f in report["failures"] if f["kind"] == "vector:arkiv_query"],
+                                 [["reference"]])
+
 
 class WrittenFailuresTests(unittest.TestCase):
     """The report holds at most 200 failure details; past that the live section's own failures are kept."""
