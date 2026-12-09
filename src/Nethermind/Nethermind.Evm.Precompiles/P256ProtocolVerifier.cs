@@ -28,6 +28,11 @@ public sealed class P256ProtocolVerifier : IPrecompile<P256ProtocolVerifier>
 
     public string Name => "P256_VERIFIER";
 
+    /// <inheritdoc/>
+    /// <remarks>No spec lists it, so no precompile cache reaches it. Not metered either: pool admission settles its
+    /// claims around the meter, so a count would miss them.</remarks>
+    public bool SupportsCaching => false;
+
     public ulong BaseGasCost(IReleaseSpec releaseSpec) => Eip8141Constants.P256VerifierGasCost;
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
