@@ -137,7 +137,11 @@ public class OpenRpcGeneratorTests
             {
                 JsonObject node = documented[method.Name];
 
-                Assert.That((bool?)node["x-nethermind-requires-authentication"] ?? false, Is.EqualTo(method.Attribute.RequiresAuthentication), method.Name);
+                bool isEngine = method.Module == "engine";
+
+                // The Engine API port authenticates every request with a JWT
+                Assert.That((bool?)node["x-nethermind-requires-authentication"] ?? false, Is.EqualTo(isEngine || method.Attribute.RequiresAuthentication), method.Name);
+                Assert.That((string?)node["servers"]?[0]?["url"], isEngine ? Is.EqualTo("http://localhost:8551") : Is.Null, method.Name);
                 Assert.That((bool?)node["x-nethermind-implemented"] ?? true, Is.EqualTo(method.Attribute.IsImplemented), method.Name);
                 Assert.That(node.ContainsKey("x-nethermind-transports"), Is.EqualTo(method.Attribute.Availability != RpcEndpoint.All), method.Name);
             }
@@ -259,6 +263,44 @@ public class OpenRpcGeneratorTests
         JsonNode schema = DocumentMethods.Single(m => (string)m!["name"]! == "eth_getTransactionByHash")!["result"]!["schema"]!;
 
         Assert.That(Validate(schema, json), Is.Empty, json);
+    }
+
+    [Test]
+    public void Transaction_result_schema_rejects_a_type_without_its_fields(
+        [Values(TxType.AccessList, TxType.EIP1559, TxType.Blob, TxType.SetCode)] TxType type)
+    {
+        Transaction transaction = new()
+        {
+            Type = TxType.Legacy,
+            Nonce = 1,
+            GasLimit = 21_000,
+            GasPrice = 1,
+            To = Address.Zero,
+            Value = 1,
+            Data = Array.Empty<byte>(),
+            SenderAddress = Address.Zero,
+            Signature = new Signature(1, 1, 27),
+            Hash = Keccak.Zero,
+        };
+        JsonObject json = JsonNode.Parse(new EthereumJsonSerializer().Serialize(TransactionForRpc.FromTransaction(transaction, new TransactionForRpcContext(1))))!.AsObject();
+        json["type"] = $"0x{(byte)type:x}";
+
+        Assert.That(Validate(ResultSchema("eth_getTransactionByHash"), json.ToJsonString()), Is.Not.Empty, json.ToJsonString());
+    }
+
+    [TestCase("engine_getPayloadV2")]
+    [TestCase("engine_getPayloadV3")]
+    [TestCase("engine_getPayloadV4")]
+    [TestCase("engine_getPayloadV5")]
+    [TestCase("engine_getPayloadV6")]
+    public void GetPayload_result_schema_requires_the_execution_payload(string method)
+    {
+        JsonNode schema = ResultSchema(method);
+
+        while (schema["$ref"] is JsonNode reference)
+            schema = _document["components"]!["schemas"]![((string)reference!)["#/components/schemas/".Length..]]!;
+
+        Assert.That(schema["required"]?.AsArray().Select(n => (string?)n), Does.Contain("executionPayload"), schema.ToJsonString());
     }
 
     private static IEnumerable<TestCaseData> SerializedResults()

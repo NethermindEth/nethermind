@@ -79,7 +79,12 @@ internal static partial class JsonRpcGenerator
             if (!primary.Attribute.IsImplemented)
                 node["x-nethermind-implemented"] = false;
 
-            if (primary.Attribute.RequiresAuthentication)
+            // The Engine API port of the preset configurations, which authenticates every request with a JWT
+            bool isEngine = primary.Module.Equals("engine", StringComparison.Ordinal);
+            if (isEngine)
+                node["servers"] = new JsonArray(new JsonObject { ["name"] = "Engine API", ["url"] = "http://localhost:8551" });
+
+            if (isEngine || primary.Attribute.RequiresAuthentication)
                 node["x-nethermind-requires-authentication"] = true;
 
             if (primary.Attribute.Availability != RpcEndpoint.All)
@@ -433,6 +438,11 @@ internal static partial class JsonRpcGenerator
                 // Read, such as the `data` alias of `input`, but never written
                 if (isWriteOnly)
                     memberSchema["writeOnly"] = true;
+
+                // A response states its own type, so a type without its fields matches no variant; input keeps the inference.
+                // A one-value enum rather than const, which draft-04 validators ignore
+                if (!isInput && variant is not null && memberName == "type")
+                    memberSchema["enum"] = new JsonArray($"0x{(byte)variant.TxType:x}");
 
                 properties[memberName] = memberSchema;
 
