@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Immutable;
+using System;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
@@ -43,12 +43,21 @@ public static class Eip8141Constants
     /// <summary>The addresses of the EIP-8141 protocol verifiers.</summary>
     /// <remarks>Layers below <c>Nethermind.Evm.Precompiles</c> cannot see its verifier registry, so they recognise a
     /// verifier by this list; a test pins it to the registry's keys.</remarks>
-    public static readonly ImmutableArray<Address> ProtocolVerifierAddresses = [Secp256k1VerifierAddress, P256VerifierAddress, LeanSphincsVerifierAddress];
+    public static ReadOnlySpan<Address> ProtocolVerifierAddresses => _protocolVerifierAddresses;
+
+    private static readonly Address[] _protocolVerifierAddresses = [Secp256k1VerifierAddress, P256VerifierAddress, LeanSphincsVerifierAddress];
 
     /// <summary>Whether <paramref name="address"/> is one of the EIP-8141 protocol verifiers.</summary>
     /// <remarks>A protocol verifier is claim-only, not a precompile: only a proof frame evaluates it, and any other
     /// message call to it halts.</remarks>
-    public static bool IsProtocolVerifier(Address address) => ProtocolVerifierAddresses.Contains(address);
+    public static bool IsProtocolVerifier(Address address)
+    {
+        foreach (Address verifier in _protocolVerifierAddresses)
+        {
+            if (verifier == address) return true;
+        }
+        return false;
+    }
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 
