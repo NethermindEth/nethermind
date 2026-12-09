@@ -91,7 +91,9 @@ namespace Nethermind.TxPool
         void NotifyUndelivered(
             in ValueHash256 txhash,
             IMessageHandler<PooledTransactionRequestMessage> requestHandler,
-            long requestGeneration) { }
+            long requestGeneration)
+        {
+        }
 
         /// <summary>Reports omitted transactions together with the request-attempt identity for each transaction.</summary>
         /// <param name="txhashes">A borrowed view used only during this synchronous call; implementations must not retain it.</param>
@@ -100,7 +102,9 @@ namespace Nethermind.TxPool
         void NotifyUndelivered(
             ReadOnlyMemory<ValueHash256> txhashes,
             ReadOnlyMemory<long> requestGenerations,
-            IMessageHandler<PooledTransactionRequestMessage> requestHandler) { }
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
+        {
+        }
 
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
