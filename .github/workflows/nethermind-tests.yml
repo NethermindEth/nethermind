@@ -593,7 +593,9 @@ jobs:
           exit $missing
 
   tests-summary:
-    name: Tests summary
+    # The draft name keeps a draft run's partial result off the required `Tests summary` check,
+    # which then waits for the ready_for_review run instead of reading green from the draft.
+    name: ${{ github.event.pull_request.draft == true && 'Tests summary (draft)' || 'Tests summary' }}
     needs: [tests, tests-native, tests-spec, tests-chunked, tests-chunked-native, tests-consensus-spec, nethtest, matrix-guard]
     if: always()
     runs-on: ubuntu-latest

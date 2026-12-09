@@ -14,8 +14,8 @@
 #      does NOT post a commit status, and does NOT force structured output.
 #
 # PRs marked as WIP (via the `wip` label or a WIP marker in the title) are skipped by the
-# auto-trigger; removing the `wip` label is itself a trigger so authors can "release" a WIP
-# for review. Manual `@claude review` comments always work, regardless of WIP state.
+# auto-trigger; removing the `wip` label from a non-draft PR is itself a trigger so authors can
+# "release" a WIP for review. Manual `@claude review` comments always work, regardless of WIP state.
 
 name: Claude Code Review
 

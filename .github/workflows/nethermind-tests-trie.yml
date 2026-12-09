@@ -280,7 +280,8 @@ jobs:
           retention-days: 3
 
   tests-summary:
-    name: Tests summary
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Tests summary` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Tests summary (draft)' || 'Tests summary' }}
     needs: [tests, tests-spec, tests-chunked]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest

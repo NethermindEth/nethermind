@@ -290,7 +290,8 @@ jobs:
           done < "$RUNNER_TEMP/hint-cases.txt"
 
   status:
-    name: Status
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Status` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Status (draft)' || 'Status' }}
     needs: [blocks, unit, build, test]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
