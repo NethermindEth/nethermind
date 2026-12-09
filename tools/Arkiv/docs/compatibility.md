@@ -162,12 +162,16 @@ Notes:
   again, unlike the build these runs used. When its state sync runs again (`Sync.FastSync` and
   `Arkiv.AllowUnverifiedStateSync` still on), before it looks for synced state or waits for state-sync mode, it waits
   for the block's header, finishes that install once the header is known, if the open store is that install's (the
-  installed-store record, the store's head and the recorded head name the block). The install is decided on what
-  reads once the open store has been checked; a store closed after a failed swap is reopened by that check, which can
-  rewind it to a genesis store or let an import's acceptance hide the install. A record gone or changed during the
-  check is decided again, so a registered read and the state sync runner reach the same outcome whichever reopens the
-  store first. After identification as the installed store, its record, its header at the recorded height and its
-  followed block are checked before it is finished. It logs
+  installed-store record, the store's head and the recorded head name the block). Each decision on a published
+  install checks the open store first and reads the install's record again after that check; a store closed after a
+  failed swap is reopened by that check, which can rewind it to a genesis store or let an import's acceptance hide the
+  install. A reopen that succeeds in that decision gives the same result whichever use of the store reopened it. When
+  the reopen fails, the store stays closed and the install is to be replaced; if a later decision, the runner's own
+  check of the store before it asks for a copy, the install as it starts or another use of the store then reopens it
+  and the install no longer reads (rewound, or hidden by an import's root accepted for its block), the runner looks for
+  the node's own state before asking peers, and a copy already fetched is not installed. After identification as the
+  installed store, its record, its header at the recorded height and its followed block are checked before it is
+  finished. It logs
   `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
   longer on the chain it follows, or the open store is another store or cannot be told to be the install's, the store
   stays until a copy of a block on that chain replaces it (one below the installed block, while that block is
@@ -185,10 +189,14 @@ Notes:
   through the node's state reader, so the trie store's cache counts) and is in the node's database, and the installed
   store is still the open one at that block on the followed chain. The node persists the trie store's cache for a
   served root missing from its database, and records the block only after confirming the root there and rechecking the
-  installed store, the followed block and the empty floor. A trie still missing after that (one in the trie store's
-  commit buffer, during memory pruning) is looked for again after state sync has ended, persisting the cache again, for
-  up to six attempts over about a minute and a half. The persistence holds the trie store's pruning lock: a block
-  processing scope that starts meanwhile waits for it. An oldest block already on record is kept (it is read before the trie and identity
+  installed store, the followed block and the empty floor. The flush holds the pruning lock. A new processing scope
+  can use an active commit buffer; with no available buffer it can wait for persistence. A trie in an active commit
+  buffer (during memory pruning) reaches the cache as a scope ends, as memory pruning finishes or as a later scope
+  starts. The runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30
+  seconds; each attempt checks the followed block before it persists anything and stops at the first check that fails.
+  If the root remains outside storage through all six, the runner stops looking; a later eligible start can try again.
+  Shutdown cancels the pauses and is checked before each persistence; it can wait for a persistence step already under
+  way. An oldest block already on record is kept (it is read before the trie and identity
   checks and again just before the block is recorded; a writer that records a lower oldest block after that second
   read is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused
   on an Arkiv node), and a later start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after an
@@ -213,6 +221,8 @@ Notes:
   `State_at_a_hidden_install_is_not_recorded_once_another_root_is_written_for_its_block_during_the_lookup`,
   `A_published_install_is_finished_only_as_it_reads_once_its_store_is_reopened`,
   `A_published_install_is_settled_alike_whichever_use_reopens_its_store`,
+  `A_published_install_is_settled_alike_after_reopens_that_fail`,
+  `A_copy_is_not_installed_once_the_install_it_replaces_no_longer_reads_as_its_store_reopens`,
   `State_served_from_the_trie_cache_at_a_hidden_install_is_persisted_and_recorded`,
   `State_served_from_the_trie_stores_commit_buffer_at_a_hidden_install_is_recorded_once_persisted`,
   `State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage`,

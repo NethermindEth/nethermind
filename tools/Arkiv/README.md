@@ -166,8 +166,10 @@ every later restore and install until it is removed. A reopen after a failed swa
 checks, in the same order. A start or reopen that finds a genesis store checks the last install's record before it
 takes the head back to genesis, so one that fails there leaves the head and the entity history as they were. The
 rewind then writes the head, the removal of the entity history above genesis and the history-tracking stamp in one
-batch, after every read it needs, so a rewind that fails writes none of them. Recovery that completed before the check
-(of a restore's journal, of an unrecorded adoption) keeps its effects.
+batch, after every read it needs. A read that fails writes none of them, and on RocksDB, whose batch is applied only
+when it completes, neither does a write that fails; a database whose batch writes each change at once can keep part of
+the rewind. A later step of the open that fails leaves the whole rewind written, with its stamp. Recovery that
+completed before the check (of a restore's journal, of an unrecorded adoption) keeps its effects.
 
 Before a checkpoint or served copy copies any store data, the node checks that the drive has free space for the store
 (its size without lock files), where the drive reports it, and refuses the copy otherwise; preparing the copy, which
@@ -273,8 +275,9 @@ needs the execution lock meanwhile (block processing included), waits for the wh
 answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
 store's reopen: a reopen that fails again is returned as the read's error, and the rebuild does not run; before a
 later step of it fails, the reopen may still have written the recovery of a restore's journal (moving that restore's
-directories or clearing its journal, as at a start) or of an unrecorded adoption, or the whole rewind to a genesis
-store with its history-tracking stamp. Reads of a past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check
+directories or clearing its journal, as at a start) or of an unrecorded adoption, or the rewind to a genesis store,
+whole with its history-tracking stamp when a later step fails (on RocksDB a failure within the rewind writes none of
+it). Reads of a past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check
 refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
 build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
 usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
@@ -390,21 +393,24 @@ A node that stops after an install was published but before it finished syncing 
 state sync runs again, which needs `Sync.FastSync` and `Arkiv.AllowUnverifiedStateSync` still on. Before it looks for
 synced state or waits for state-sync mode, it waits for the block's header, and then finishes the install, without
 downloading again, if that block is on the chain it follows and the open store is that install's (the record of the
-installed store, the store's own head and the recorded head name the block). The install is decided on what reads
-once the open store has been checked; a store closed after a failed swap is reopened by that check, which can rewind
-it to a genesis store or let an import's acceptance hide the install. A record gone or changed during the check is
-decided again, so a registered read and the state sync runner reach the same outcome whichever reopens the store
-first. After identification as the installed store, its record, its header at the recorded height and its followed
-block are checked before it is finished. If the block is not on that chain, or the
-open store is another store or cannot be told to be the install's, the store stays and a copy of a block on that chain
-replaces it (one below the installed block, while that block is followed, only when another store is open), as in a
-first sync: the copy is fetched and installed only while the node is in state-sync mode, and a transfer is abandoned when
-the node leaves that mode. If the installed block returns to the chain the node follows while the node waits for
-state-sync mode, during a transfer or as the replacement publishes (its swap is then rolled back), and that install's
-store is the open one, the node decides again, and finishes that install if it still reads as it did. An acceptance of
-the install's block with another root before the record is dropped hides and keeps it; one with the install's own root
-leaves it to be dropped. Finishing does
-not look for the block's local account
+installed store, the store's own head and the recorded head name the block). Each decision on a published install
+checks the open store first and reads the install's record again after that check; a store closed after a failed swap
+is reopened by that check, which can rewind it to a genesis store or let an import's acceptance hide the install. A
+reopen that succeeds in that decision gives the same result whichever use of the store reopened it. When the reopen
+fails, the store stays closed and the install is to be replaced; if a later decision, the runner's own check of the
+store before it asks for a copy, the install as it starts or another use of the store then reopens it and the install
+no longer reads (rewound, or hidden by an import's root accepted for its block), the runner looks for the node's own
+state before asking peers, and a copy already fetched is not installed. After identification as the installed store,
+its record, its header at the recorded height and its followed block are checked before it is finished. If the block
+is not on that chain, or the open store is another store or cannot be told to be the install's, the store stays and a
+copy of a block on that chain replaces it (one below the installed block, while that block is followed, only when
+another store is open), as in a first sync: the copy is fetched and installed only while the node is in state-sync
+mode, and a transfer is abandoned when the node leaves that mode. If the installed block returns to the chain the
+node follows while the node waits for state-sync mode, during a transfer or as the replacement publishes (its swap
+is then rolled back), and that install's store is the open one, the node decides again, and finishes that install if
+it still reads as it did. An acceptance of the install's block with another root before the record is dropped hides
+and keeps it; one with the install's own root leaves it to be dropped. Finishing does not look for the block's local
+account
 trie; only the report of synced state below does. At a start the install is taken as waiting only while the root
 written for its block equals the install's: an import of that block accepted after the install with another root hides
 the record. The node then does not finish that install; when Nethermind's search for synced state finds the block it
@@ -414,10 +420,14 @@ block is on record yet, the trie of the root written for the block last is serve
 through the node's state reader, so the trie store's cache counts) and is in the node's database, and the installed
 store is still the open one at that block on the followed chain. The node persists the trie store's cache for a served
 root missing from its database, and records the block only after confirming the root there and rechecking the
-installed store, the followed block and the empty floor. A trie still missing after that (one in the trie store's
-commit buffer, during memory pruning) is looked for again after state sync has ended, persisting the cache again, for
-up to six attempts over about a minute and a half. The persistence holds the trie store's pruning lock: a block
-processing scope that starts meanwhile waits for it. An oldest block already on record is kept (it is read before the trie and identity
+installed store, the followed block and the empty floor. The flush holds the pruning lock. A new processing scope can
+use an active commit buffer; with no available buffer it can wait for persistence. A trie in an active commit buffer
+(during memory pruning) reaches the cache as a scope ends, as memory pruning finishes or as a later scope starts. The
+runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30 seconds; each
+attempt checks the followed block before it persists anything and stops at the first check that fails. If the root
+remains outside storage through all six, the runner stops looking; a later eligible start can try again. Shutdown
+cancels the pauses and is checked before each persistence; it can wait for a persistence step already under way. An
+oldest block already on record is kept (it is read before the trie and identity
 checks and again just before the block is recorded; a writer that records a lower oldest block after that second read
 is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused on an
 Arkiv node), and a later start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after
@@ -518,8 +528,11 @@ it takes addresses from, a node error against a recorded result), or when a sect
 its head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
 parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
 used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
-paired block's hash is that block; only a different block hash in the node's head reply counts as another head. A head
-lookup that gives none (an error, no block, a malformed hash or reply, or no answer after the tool's retries) is
-retried, never taken for a held block, and so is an attempt whose pairing reads or rereads give a malformed hash; if
-no attempt gets past them, the run fails and still writes its report. Malformed replies to the other calls can still stop
-the tool.
+paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
+call needs exactly one response for its id with exactly one of result and error; anything else (no response, two, or
+one with both or neither) is an error for that call, never one of its answers. A head lookup that gives no block hash
+(an error, no block, a malformed hash, or no answer after the tool's retries) is retried, never taken for a held
+block, and so is an attempt whose pairing reads or rereads give an error or a malformed hash; if no attempt gets past
+them, the run fails and still writes its report. Only the node's head lookup is retried when its transport gives up: a
+reference that stops answering, and a malformed answer to another call (an error that is not a JSON object, a result
+of the wrong type), can still stop the tool without a report.
