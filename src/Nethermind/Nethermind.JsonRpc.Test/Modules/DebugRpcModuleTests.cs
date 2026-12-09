@@ -1280,8 +1280,7 @@ public partial class DebugRpcModuleTests
     }
 
     /// <remarks>
-    /// <c>debug_traceCallMany</c> keeps the byte budget that <c>debug_traceCall</c> used before <c>limit</c> counted
-    /// opcode steps there.
+    /// <c>debug_traceCallMany</c> counts <c>limit</c> in bytes.
     /// </remarks>
     [TestCaseSource(nameof(OpcodeLoggerLimitCases))]
     public async Task Debug_traceCallMany_opcode_logger_limit(
@@ -1408,6 +1407,21 @@ public partial class DebugRpcModuleTests
             Assert.That((int?)result["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
         else
             Assert.That((JArray?)result["result"]?["structLogs"], Has.Count.EqualTo(expected ?? 6), response);
+    }
+
+    [Test]
+    public async Task Negative_opcode_logger_limit_is_rejected_by_the_step_limit_methods(
+        [Values("debug_traceTransaction", "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object target = method switch
+        {
+            "debug_traceBlock" => "0xc0",
+            "debug_traceBlockByNumber" => "latest",
+            _ => TestItem.KeccakA
+        };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, method, target, new { limit = -1 });
+        Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
     [TestCase("6000600060006000600073000000000000000000000000000000000000beef6000f1", 23000UL, "out of gas: out of gas")]

@@ -96,6 +96,9 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceTransaction(Hash256 transactionHash, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectNegativeOpcodeStepLimit<GethLikeTxTrace>(options) is { } limitError)
+            return limitError;
+
         Hash256? blockHash = debugBridge.GetTransactionBlockHash(transactionHash);
         if (blockHash is null)
         {
@@ -179,8 +182,8 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceCall(TransactionForRpc call, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (options is { Limit: < 0, Tracer: null or "" })
-            return ResultWrapper<GethLikeTxTrace>.Fail("limit must be non-negative", ErrorCodes.InvalidParams);
+        if (RejectNegativeOpcodeStepLimit<GethLikeTxTrace>(options) is { } limitError)
+            return limitError;
 
         // Geth's traceCall resolves hashes without enforcing requireCanonical.
         if (blockParameter is { BlockHash: { } hash, RequireCanonical: true })
@@ -422,6 +425,12 @@ public class DebugRpcModule(
 
     private static GethTraceOptions? WithOpcodeStepLimit(GethTraceOptions? options) =>
         options is { Limit: > 0 } ? options with { OpcodeStepLimit = options.Limit, Limit = 0 } : options;
+
+    /// <summary>
+    /// Fails a request whose opcode logger <c>limit</c> is negative, which the methods that count it in opcode steps reject.
+    /// </summary>
+    private static ResultWrapper<T>? RejectNegativeOpcodeStepLimit<T>(GethTraceOptions? options) =>
+        options is { Limit: < 0, Tracer: null or "" } ? ResultWrapper<T>.Fail("limit must be non-negative", ErrorCodes.InvalidParams) : null;
 
     /// <summary>
     /// Lowers the opcode log byte budget of a trace held in memory to <see cref="IJsonRpcConfig.MaxBufferedTraceLogSize"/>.
@@ -690,6 +699,9 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
+            return limitError;
+
         Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>? blockError, requireCompleteInput: true);
         if (blockError is not null)
         {
@@ -748,6 +760,9 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
+            return limitError;
+
         // The block tree's pending hash aliases the head, not a next-block candidate.
         if (blockNumber.Type == BlockParameterType.Pending)
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail("pending block is not available", ErrorCodes.InvalidInput);
@@ -830,6 +845,9 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByHash(Hash256 blockHash, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
+        if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
+            return limitError;
+
         BlockHeader? header = blockFinder.FindHeader(blockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (header is null)
         {
