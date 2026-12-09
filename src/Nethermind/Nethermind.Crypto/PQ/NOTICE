@@ -1,6 +1,6 @@
 The files in this directory are taken from nethermind-pq
 (https://github.com/NethermindEth/nethermind-pq), commit
-0431941aebdb687dbaeb019f9b69d52a51b45a6c from nethermind-pq#3 (branch perf/arm64-neon-keccak of
+87ac29a2d7c7d4b7adf5e3db84752f93a9cab6b1 from nethermind-pq#3 (branch perf/arm64-neon-keccak of
 https://github.com/Marchhill/nethermind-pq, not yet merged upstream), under the MIT License in LICENSE.
 
 Hashing/KeccakF1600.cs          src/Nethermind.PQ/Hashing/KeccakF1600.cs
