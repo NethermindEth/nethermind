@@ -23,8 +23,12 @@ EXTRACTED = "Extracted.KeccakHash_AbsorbBlocksScalar_c4f4a9f2"
 
 HOME_INDICES = list(range(2, 62)) + [63]
 H = " ".join(f"h{i}" for i in HOME_INDICES)
-P = f"(memory : Memory) (state output {H} : Reference)"
-A = f"memory state output {H}"
+P = f"(memory : Memory) (ptr : ManagedReference) (b : W32) (state output {H} : Reference)"
+A = f"memory ptr b state output {H}"
+# `cutFrame` does not depend on the block count.
+PF = f"(memory : Memory) (ptr : ManagedReference) (state output {H} : Reference)"
+AF = f"memory ptr state output {H}"
+CUT = f"(cutFrame {AF})"
 
 
 def numbered(base: str, k: int) -> str:
@@ -37,7 +41,7 @@ def kinds() -> str:
 
 def known_list() -> str:
     lanes = ", ".join(f"some (.i64 v.2[{i}])" for i in range(25))
-    return f"[none, none, {lanes}, " + ", ".join(["none"] * 34) + ", some (.i32 v.1), none, some (.i32 0)]"
+    return f"[none, none, {lanes}, " + ", ".join(["none"] * 34) + ", some (.i32 v.1), none, some (.i32 b)]"
 
 
 # Between the two rounds of an iteration, the first round's lanes 0 and 2..24 sit in locals 37..60;
@@ -53,7 +57,7 @@ def half_list() -> str:
         elif index == 61:
             cells.append("some (.i32 x.1)")
         elif index == 63:
-            cells.append("some (.i32 0)")
+            cells.append("some (.i32 b)")
         else:
             cells.append("none")
     return "[" + ", ".join(cells) + "]"
@@ -74,10 +78,10 @@ def forget_lemma(name: str, table: str, lanes: dict[int, int], prefix: str) -> s
         else:
             arms.append(f"  | {index} => simp [{table}] at found")
     arms.append(f"  | _ + 64 => simp [{table}] at found")
-    return f"""theorem {name} (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
+    return f"""theorem {name} (b : W32) (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
     {hyps}
-    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 0)) :
-    ∀ index value, knownLocals ({table} x) index = some value → chain index = some value := by
+    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 b)) :
+    ∀ index value, knownLocals ({table} b x) index = some value → chain index = some value := by
   intro index value found
   simp only [knownLocals] at found
   match index with
@@ -88,7 +92,7 @@ def cut_slots() -> str:
     lines = []
     for k in HOME_INDICES:
         kind = ".word32" if k in (61, 63) else ".word64"
-        lines.append(f"  have slot{k} : (cutFrame {A}).locals[{k}]? = some (.bytes {kind} h{k}) := rfl")
+        lines.append(f"  have slot{k} : {CUT}.locals[{k}]? = some (.bytes {kind} h{k}) := rfl")
     return "\n".join(lines)
 
 
@@ -226,14 +230,16 @@ theorem state_element {{m : Memory}} {{state : Reference}}
 
 abbrev Kinds : List CIL.LocalKind := {kinds()}
 
-/-- The entry frame with the state span in local 0 and the round-constant span in local 1. -/
-abbrev cutFrame {P} : Frame :=
+/-- The entry frame with the state span in local 0, the round-constant span in local 1 and the
+    input reference `ptr` in local 62. -/
+abbrev cutFrame {PF} : Frame :=
   {{ entry.frame memory {H} with
-    locals := ((entry.frame memory {H}).locals.set 0
-      (.span 8 true (some ⟨.address state, 25, 8, true⟩))).set 1 (.root (some (.address output))) }}
+    locals := (((entry.frame memory {H}).locals.set 0
+      (.span 8 true (some ⟨.address state, 25, 8, true⟩))).set 1 (.root (some (.address output)))).set 62
+      (.root (some ptr)) }}
 
-/-- The locals known at the loop header: the lanes, the round counter and the zero block count. -/
-def known (v : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
+/-- The locals known at the loop header: the lanes, the round counter and the block count `b`. -/
+def known (b : W32) (v : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
   {known_list()}
 
 theorem LocalSnapshots.forget {{m : Memory}} {{slots : List LocalSlot}}
@@ -244,7 +250,7 @@ theorem LocalSnapshots.forget {{m : Memory}} {{slots : List LocalSlot}}
 
 {forget_lemma("known_forget", "known", {2 + i: i for i in range(25)}, "l")}
 /-- The locals known between the two rounds of one iteration. -/
-def knownHalf (x : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
+def knownHalf (b : W32) (x : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
   {half_list()}
 
 {forget_lemma("half_forget", "knownHalf", HALF, "e")}
@@ -273,11 +279,11 @@ theorem grows_of_home {{m : Memory}} {{lower : Nat}} {{kinds : List CIL.LocalKin
 
 abbrev State {P} :=
   FrameState [(state, 200)] memory Kinds (CIL.W32 × KeccakProof.Round.Lanes)
-    (fun _ => (cutFrame {A}).locals) known
+    (fun _ => {CUT}.locals) (known b)
 
 bind_cutpoint header {P} (s : State {A}) :=
   Extracted.method0 matching (· matches .blt _)
-  with cutFrame {A}, [.scalar (.i32 24), .scalar (.i32 s.values.1)], s.memory
+  with cutFrame {AF}, [.scalar (.i32 24), .scalar (.i32 s.values.1)], s.memory
 
 def rcWords : List (BitVec (8 * 8)) := LeanVM.Parameters.keccakRC.map UInt64.toBitVec
 
@@ -391,29 +397,30 @@ def finish_module() -> str:
 /-! Generated by `../KeccakF1600Scalar.py`; do not edit. -/
 
 set_option maxHeartbeats 0 in
-/-- At round 24 the loop exits, stores the 25 lanes back into the state and returns. -/
+/-- At round 24 of the last block the loop exits, stores the 25 lanes back into the state and
+    returns. -/
 theorem finish {P} (args : List Value) (v : KeccakProof.Round.Lanes) (m : Memory)
-    (frame : LoopFrame [(state, 200)] memory m Kinds (cutFrame {A}).locals
-      (knownLocals (known (24, v))))
+    (frame : LoopFrame [(state, 200)] memory m Kinds {CUT}.locals
+      (knownLocals (known b (24, v))))
+    (last : ¬ (0 : Int) < (b - 1#32 : BitVec 32).toInt)
     (validM : ValidCall m [⟨state, 200⟩] [⟨state, 200⟩])
     (stateOld : state.allocation < memory.nextIdentity)
-    (owned : ∀ id ∈ (cutFrame {A}).owned, memory.nextIdentity ≤ id) :
+    (owned : ∀ id ∈ {CUT}.owned, memory.nextIdentity ≤ id) :
     LoopTerminates Extracted.program 0 args
       (fun final results => results = [] ∧ Contents final state 8 v.toList ∧
         Confined [(state, 200)] memory final)
       (header {A} ⟨(24, v), m, frame⟩) := by
-  have frameLength : (cutFrame {A}).locals.length = 64 := rfl
+  have frameLength : {CUT}.locals.length = 64 := rfl
 {cut_slots()}
-  have slot1 : (cutFrame {A}).locals[1]? = some (.root (some (.address output))) := rfl
-  have slot0 : (cutFrame {A}).locals[0]? =
+  have slot1 : {CUT}.locals[1]? = some (.root (some (.address output))) := rfl
+  have slot0 : {CUT}.locals[0]? =
       some (.span 8 true (some ⟨.address state, 25, 8, true⟩)) := rfl
   have homes := frame.homes
   have snaps := frame.snapshots
   have stays : ¬ (24 : Int) < 24 := by decide
-  have notAbove : ¬ (0 : Int) < (0#32 - 1#32 : BitVec 32).toInt := by decide
   dsimp only [LoopTerminates, header, LoopState.run]
   cil_contract_steps (snapshots := snaps) 8 [homes, known, knownLocals, {CUT_SLOT_NAMES},
-    frameLength, slot1, slot0, stays, notAbove, spanView_home]
+    frameLength, slot1, slot0, stays, last, spanView_home]
 {write_step * 25}  cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) 1 [homes, known, knownLocals, {CUT_SLOT_NAMES},
     frameLength, slot1, slot0]
   have lanesFinal : ∀ i (bound : i < 25),
@@ -422,7 +429,7 @@ theorem finish {P} (args : List Value) (v : KeccakProof.Round.Lanes) (m : Memory
     match i, bound with
 {lanes}
     | _ + 25, h => exact absurd h (by omega)
-  have leaving := leaveFrame_preserves_memory_below (cutFrame {A}) stored_24 _ owned
+  have leaving := leaveFrame_preserves_memory_below {CUT} stored_24 _ owned
   refine ⟨rfl, fun index x found => ?_,
     {confined_chain()}⟩
   have bound : index < 25 := by
@@ -443,27 +450,33 @@ def loop_module() -> str:
 """ + PRELUDE + f"""
 /-! Generated by `../KeccakF1600Scalar.py`; do not edit. -/
 
+/-- What follows the round loop once one block's 24 rounds are done: from the loop header at
+    round 24 with lanes `rounds 24 a0`, the method terminates satisfying `post`. -/
+def LoopExit (a0 : KeccakProof.Round.Lanes) {P} (args : List Value)
+    (post : Memory → List Value → Prop) : Prop :=
+  ∀ m (frame : LoopFrame [(state, 200)] memory m Kinds {CUT}.locals
+      (knownLocals (known b (24, KeccakProof.Round.rounds 24 a0)))),
+    ValidCall m [⟨state, 200⟩] [⟨state, 200⟩] → Contents m output 8 rcWords →
+    form m output = .ok output →
+    LoopTerminates Extracted.program 0 args post
+      (header {A} ⟨(24, KeccakProof.Round.rounds 24 a0), m, frame⟩)
+
 set_option maxHeartbeats 0 in
-/-- From the loop header with the invariant, `AbsorbBlocksScalar` returns having stored
-    `rounds 24 a0` into the state. Each iteration runs the unrolled double round. -/
+/-- From the loop header with the invariant, the round loop reaches round 24 with lanes
+    `rounds 24 a0`, after which `exit` takes over. Each iteration runs the unrolled double round. -/
 theorem loop (a0 : KeccakProof.Round.Lanes) {P} (args : List Value)
-    (s : State {A}) (valid : invariant a0 {A} s)
-    (stateOld : state.allocation < memory.nextIdentity)
-    (owned : ∀ id ∈ (cutFrame {A}).owned, memory.nextIdentity ≤ id) :
-    LoopTerminates Extracted.program 0 args
-      (fun final results => results = [] ∧
-        Contents final state 8 (KeccakProof.Round.rounds 24 a0).toList ∧
-        Confined [(state, 200)] memory final)
-      (header {A} s) := by
+    (post : Memory → List Value → Prop) (exit : LoopExit a0 {A} args post)
+    (s : State {A}) (valid : invariant a0 {A} s) :
+    LoopTerminates Extracted.program 0 args post (header {A} s) := by
   apply loop_terminates_induction Extracted.program 0 args (header {A})
     (invariant a0 {A}) (fun s => 24 - s.values.1.toNat) _ ?_ s valid
   rintro ⟨⟨r, v⟩, m, frame⟩ ⟨lanes, even, atMost, validM, rcM, rcForm, rcOld⟩ recurse
   dsimp only at lanes even atMost validM rcM rcForm
-  by_cases exit : r.toNat = 24
-  · obtain rfl : r = 24 := BitVec.eq_of_toNat_eq (by simpa using exit)
-    rw [exit] at lanes
+  by_cases done : r.toNat = 24
+  · obtain rfl : r = 24 := BitVec.eq_of_toNat_eq (by simpa using done)
+    rw [done] at lanes
     subst lanes
-    exact finish {A} args _ m frame validM stateOld owned
+    exact exit m frame validM rcM rcForm
   have small : r.toNat + 2 ≤ 24 := by omega
   have below : r.toInt < (24#32 : BitVec 32).toInt := by
     rw [BitVec.toInt_eq_toNat_of_lt (by omega), BitVec.toInt_eq_toNat_of_lt (by decide)]
@@ -471,9 +484,9 @@ theorem loop (a0 : KeccakProof.Round.Lanes) {P} (args : List Value)
     omega
   have rOne : (r + 1).toNat = r.toNat + 1 := by rw [BitVec.toNat_add]; simp; omega
   have rTwo : (r + 2).toNat = r.toNat + 2 := by rw [BitVec.toNat_add]; simp; omega
-  have frameLength : (cutFrame {A}).locals.length = 64 := rfl
+  have frameLength : {CUT}.locals.length = 64 := rfl
 {cut_slots()}
-  have slot1 : (cutFrame {A}).locals[1]? = some (.root (some (.address output))) := rfl
+  have slot1 : {CUT}.locals[1]? = some (.root (some (.address output))) := rfl
   have homes := frame.homes
   have snaps := frame.snapshots
   dsimp only [LoopTerminates, header, LoopState.run]
@@ -488,7 +501,7 @@ theorem loop (a0 : KeccakProof.Round.Lanes) {P} (args : List Value)
   have below2 := walkBelow
   let c0 := (LeanVM.Parameters.keccakRC[r.toNat]?.getD 0).toBitVec
   have halfSnaps := LocalSnapshots.forget ‹LocalSnapshots _ _ _›
-    (half_forget (r, KeccakProof.Round.round v c0) _ {rfls26})
+    (half_forget b (r, KeccakProof.Round.round v c0) _ {rfls26})
   cil_contract_steps (snapshots := halfSnaps) [homes, below, knownHalf, knownLocals, {CUT_SLOT_NAMES},
     frameLength, slot1, rcForm, rcOld]
   have below3 := walkBelow
@@ -500,10 +513,10 @@ theorem loop (a0 : KeccakProof.Round.Lanes) {P} (args : List Value)
   have below4 := walkBelow
   let c1 := (LeanVM.Parameters.keccakRC[(r + 1).toNat]?.getD 0).toBitVec
   have formedEnd : lastLocalMemory.WellFormed := ‹_›
-  have homesEnd : WritableHomes lastLocalMemory memory.nextIdentity Kinds (cutFrame {A}).locals :=
+  have homesEnd : WritableHomes lastLocalMemory memory.nextIdentity Kinds {CUT}.locals :=
     ‹_›
   have snapsEnd := LocalSnapshots.forget ‹LocalSnapshots lastLocalMemory _ _›
-    (known_forget (r + 2, KeccakProof.Round.round (KeccakProof.Round.round v c0) c1) _ {rfls27})
+    (known_forget b (r + 2, KeccakProof.Round.round (KeccakProof.Round.round v c0) c1) _ {rfls27})
   have confinedEnd : Confined [(state, 200)] memory lastLocalMemory :=
     Confined.below_after frame.confined below1 (grows_of_home homesEnd formedEnd slot2)
   have lanesEnd : KeccakProof.Round.round (KeccakProof.Round.round v c0) c1 =
@@ -553,7 +566,8 @@ def entry_module() -> str:
     lanes = "".join(lane.format(snaps="snapshotsSet" if i == 0 else "‹LocalSnapshots _ _ _›", slots=slot_names)
                     for i in range(25))
     homes_list = ", ".join(H.split())
-    cut = f"(cutFrame {A})"
+    cut = f"(cutFrame memory .null state output {H})"
+    instance = f"memory .null 0 state output {H}"
     return f"""import {MODULE}.Loop
 """ + PRELUDE + f"""
 /-! Generated by `../KeccakF1600Scalar.py`; do not edit. -/
@@ -609,16 +623,16 @@ theorem holds : contract.Holds Extracted.program 0 := by
   have grows : memory.nextIdentity ≤ storedLocal_25.nextIdentity :=
     grows_of_home homesH formedH (index := 2) (kind := .word64) (home := h2) rfl
   have snaps := LocalSnapshots.forget localSnapshots_25
-    (known_forget (0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)) _
+    (known_forget 0 (0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)) _
 {entry_snapshot_facts()})
   have owned : ∀ id ∈ {cut}.owned, memory.nextIdentity ≤ id :=
     fun id member => ((enterFrame_setup _ _ _ _ _ enter.setup).fresh.2 id member).1
   obtain ⟨cost, ⟨final, results⟩, ran, posted⟩ := loop (lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory))
-    {A} _
+    {instance} _ _
+    (fun m frame validM _ _ => finish {instance} _ _ m frame (by decide) validM stateOld owned)
     ⟨(0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)), storedLocal_25,
       ⟨Confined.ofMemoryBelow walkBelow (Nat.le_refl _) grows, formedH, homesH, snaps⟩⟩
     ⟨rfl, by dsimp only; decide, by dsimp only; decide, ‹ValidCall storedLocal_25 _ _›, rcContents formedH rcRead, rcForm, rcOld⟩
-    stateOld owned
   refine ⟨cost, final, results, ran, posted.2.2, (), posted.1, ?_⟩
   show Contents final state 8 ((LeanVM.Semantics.keccakF1600 a).map UInt64.toBitVec).toList
   rw [KeccakProof.Round.keccakF1600_toBitVec, ← lanes_of_contents valid lanes]
