@@ -33,7 +33,24 @@ static partial class StartupProvision
             Console.WriteLine($"=== stage: {stage} ===");
             await execute("curl", ["-sf", "-X", "PUT", "--data", stage, "-H", "Metadata-Flavor: Google", $"{metadata}/guest-attributes/gh-runner/stage"], null, token);
         }
-        Task<CommandResult> Apt(params string[] arguments) => Run("apt-get", ["-o", "DPkg::Lock::Timeout=900", "-y", .. arguments]);
+        async Task Apt(params string[] arguments)
+        {
+            string[] options = ["-o", "DPkg::Lock::Timeout=900", "-o", "Acquire::Retries=3", "-y"];
+            const int attempts = 4;
+            for (var attempt = 1; ; attempt++)
+                try
+                {
+                    // Refresh the lists so a retry does not fetch package files a mirror has since replaced.
+                    if (attempt > 1 && arguments[0] != "update") await Run("apt-get", [.. options, "update"]);
+                    await Run("apt-get", [.. options, .. arguments]);
+                    return;
+                }
+                catch (InvalidOperationException exception) when (attempt < attempts)
+                {
+                    Console.Error.WriteLine($"{exception.Message}; retrying apt-get {arguments[0]} ({attempt + 1}/{attempts})");
+                    await Task.Delay(TimeSpan.FromSeconds(10 * attempt), token);
+                }
+        }
         try
         {
             if (args.FirstOrDefault() == "--run-runner")
