@@ -1,0 +1,46 @@
+name: PK64 read-only OOM evidence
+on:
+  push:
+    branches: [feature/ots-pk64-memory-readonly]
+permissions:
+  contents: read
+concurrency:
+  group: pk64-memory-readonly-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  observe:
+    runs-on: reproducible-benchmarks
+    timeout-minutes: 5
+    steps:
+      - name: Read bounded historical OOM evidence only
+        shell: bash
+        run: |
+          set -u
+          if (( $(date -u +%s) + 120 >= $(date -u -d '2026-12-10T01:07:36Z' +%s) )); then
+            echo 'Authority expired; no diagnostic reads started.'
+            exit 0
+          fi
+          out="${RUNNER_TEMP}/pk64-memory-readonly-${GITHUB_RUN_ID}"
+          mkdir -p "$out"
+          {
+            date -u '+%Y-%m-%dT%H:%M:%SZ'
+            printf 'boot_id='; cat /proc/sys/kernel/random/boot_id
+            grep -m1 'model name' /proc/cpuinfo
+            grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+            echo 'Read-only observation after measurements; not a new benchmark or allocation profile.'
+          } | tee "$out/host.txt"
+          timeout 15s journalctl -k --since '2026-12-09 20:30:00 UTC' --until '2026-12-09 21:00:00 UTC' --no-pager 2>"$out/journal.stderr" | grep -Ei 'out of memory|killed process|oom-kill|memory cgroup|oom_reaper' | head -100 >"$out/oom.txt"
+          printf 'journal_pipeline_status=%s\n' "${PIPESTATUS[*]}" | tee "$out/status.txt"
+          if [[ ! -s "$out/oom.txt" ]]; then
+            timeout 15s dmesg --time-format iso --since '2026-12-09 20:30:00 UTC' --until '2026-12-09 21:00:00 UTC' 2>"$out/dmesg.stderr" | grep -Ei 'out of memory|killed process|oom-kill|memory cgroup|oom_reaper' | head -100 >"$out/oom.txt"
+            printf 'dmesg_pipeline_status=%s\n' "${PIPESTATUS[*]}" | tee -a "$out/status.txt"
+          fi
+          cat "$out/oom.txt"
+          echo 'No container/node/database/configuration changes were performed.'
+      - name: Upload read-only diagnostic receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pk64-memory-readonly-${{ github.run_id }}
+          path: ${{ runner.temp }}/pk64-memory-readonly-${{ github.run_id }}/
+          if-no-files-found: warn
