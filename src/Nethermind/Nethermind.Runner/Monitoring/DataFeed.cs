@@ -101,8 +101,11 @@ public class DataFeed : IDisposable
 
     public async Task ProcessingFeedAsync(HttpContext ctx, CancellationToken ct)
     {
-        EntryType[] requested = ParseRequestedEvents(ctx.Request.Query["events"]);
         using CancellationTokenSource feedCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
+        // Linking can miss a cancellation/disposal race on the cached factory token, so check the lifetime directly before stream setup.
+        if (_lifetime.IsCancellationRequested) return;
+
+        EntryType[] requested = ParseRequestedEvents(ctx.Request.Query["events"]);
         CancellationToken feedToken = feedCancellation.Token;
         foreach (EntryType type in requested) Interlocked.Increment(ref _subscribersByType[(int)type]);
         try

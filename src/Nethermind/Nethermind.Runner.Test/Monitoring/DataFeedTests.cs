@@ -69,6 +69,41 @@ public class DataFeedTests
     }
 
     [Test]
+    public async Task Processing_feed_does_not_start_after_lifetime_cancellation()
+    {
+        CancellationToken lifetimeToken;
+        using (CancellationTokenSource lifetime = new())
+        {
+            lifetime.Cancel();
+            lifetimeToken = lifetime.Token;
+        }
+
+        IMainProcessingContext mainProcessingContext = Substitute.For<IMainProcessingContext>();
+        using DataFeed dataFeed = new(
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            mainProcessingContext,
+            LimboLogs.Instance,
+            lifetimeToken);
+        using RecordingResponseBody responseBody = new();
+        DefaultHttpContext context = new();
+        context.Request.QueryString = new QueryString("?events=processed");
+        context.Response.Body = responseBody;
+
+        await dataFeed.ProcessingFeedAsync(context, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lifetimeToken.IsCancellationRequested, Is.True);
+            Assert.That(context.Response.ContentType, Is.Null);
+            Assert.That(responseBody.EventCount("event:"), Is.Zero);
+        }
+    }
+
+    [Test]
     [CancelAfter(30_000)]
     public async Task Processing_feed_stops_when_shared_lifetime_is_cancelled(CancellationToken cancellationToken)
     {

@@ -419,7 +419,8 @@ public class JsonRpcRunnerTests
             ScopeProbe scope = await hostedService.ScopeStarted.Task.WaitAsync(deadline.Token);
             await timeProvider.TimerCreated.WaitAsync(deadline.Token);
 
-            timeProvider.AdvanceAndFireTimer(TimeSpan.FromMinutes(1));
+            Assert.That(timeProvider.DueTime, Is.EqualTo(TimeSpan.FromSeconds(75)));
+            timeProvider.AdvanceAndFireTimer(TimeSpan.FromSeconds(75));
             await disposeTask.WaitAsync(deadline.Token);
 
             using (Assert.EnterMultipleScope())
@@ -439,10 +440,73 @@ public class JsonRpcRunnerTests
             if (!disposeTask.IsCompleted)
             {
                 await timeProvider.TimerCreated.WaitAsync(TimeSpan.FromSeconds(5));
-                timeProvider.AdvanceAndFireTimer(TimeSpan.FromMinutes(1));
+                timeProvider.AdvanceAndFireTimer(TimeSpan.FromSeconds(75));
             }
 
             await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_during_second_host_build_does_not_leave_unpublished_host_listening()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int publicPort = FreePort();
+        int enginePort;
+        do
+        {
+            enginePort = FreePort();
+        }
+        while (enginePort == publicPort);
+        string host = IPAddress.Loopback.ToString();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        TaskCompletionSource publicHostBuilt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource engineHostBuildStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseEngineHostBuild = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GatedBuildConfigurer configurer = new(publicHostBuilt, engineHostBuildStarted, releaseEngineHostBuild);
+        await using JsonRpcRunner runner = new(
+            Substitute.For<IJsonRpcProcessor>(),
+            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
+            StartupTests.JsonRpcWebSocketsManager(),
+            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
+            Substitute.For<IRpcAuthentication>(),
+            LimboLogs.Instance,
+            [configurer],
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<IMainProcessingContext>());
+
+        Task startTask = Task.Run(() => runner.Start(deadline.Token));
+        try
+        {
+            await publicHostBuilt.Task.WaitAsync(deadline.Token);
+            await engineHostBuildStarted.Task.WaitAsync(deadline.Token);
+            await runner.DisposeAsync().AsTask().WaitAsync(deadline.Token);
+
+            releaseEngineHostBuild.TrySetResult();
+            await startTask.WaitAsync(deadline.Token);
+
+            using TcpClient publicClient = new();
+            using TcpClient engineClient = new();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(async () => await publicClient.ConnectAsync(IPAddress.Loopback, publicPort, deadline.Token), Throws.InstanceOf<SocketException>());
+                Assert.That(async () => await engineClient.ConnectAsync(IPAddress.Loopback, enginePort, deadline.Token), Throws.InstanceOf<SocketException>());
+            }
+        }
+        finally
+        {
+            releaseEngineHostBuild.TrySetResult();
+            await startTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 
@@ -503,6 +567,26 @@ public class JsonRpcRunnerTests
         }
 
         public void Dispose() => Disposed.TrySetResult();
+    }
+
+    private sealed class GatedBuildConfigurer(
+        TaskCompletionSource publicHostBuilt,
+        TaskCompletionSource engineHostBuildStarted,
+        TaskCompletionSource releaseEngineHostBuild) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
+    {
+        public void Configure(IServiceCollection services) { }
+
+        public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+        {
+            if (urlCollection.Values.All(static url => !url.IsAuthenticated))
+            {
+                publicHostBuilt.TrySetResult();
+                return;
+            }
+
+            engineHostBuildStarted.TrySetResult();
+            releaseEngineHostBuild.Task.GetAwaiter().GetResult();
+        }
     }
 
     private sealed class ScopeProbe : IDisposable

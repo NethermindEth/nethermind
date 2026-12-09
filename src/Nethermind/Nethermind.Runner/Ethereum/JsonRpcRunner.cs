@@ -70,13 +70,21 @@ namespace Nethermind.Runner.Ethereum
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;
         private readonly IMainProcessingContext _mainProcessingContext = mainProcessingContext;
         private readonly DataFeedFactory _dataFeedFactory = new(txPool, specProvider, receiptFinder, blockTree, syncPeerPool, mainProcessingContext, logManager);
+        private readonly Lock _lifecycleLock = new();
         private int _disposed;
+        private bool _startAttempted;
 
         internal TimeProvider DisposalTimeProvider { get; init; } = TimeProvider.System;
 
         public async Task Start(CancellationToken cancellationToken)
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+            lock (_lifecycleLock)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+                if (_startAttempted) throw new InvalidOperationException("JSON RPC has already been started.");
+
+                _startAttempted = true;
+            }
 
             if (_logger.IsDebug) _logger.Debug("Initializing JSON RPC");
             string[] urls = _jsonRpcUrlCollection.Urls;
@@ -95,13 +103,31 @@ namespace Nethermind.Runner.Ethereum
                 return;
             }
 
+            WebHost? webApp = null;
+            WebHost? engineWebApp = null;
+            bool published = false;
             try
             {
                 IJsonRpcUrlCollection publicUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => !url.IsAuthenticated));
                 IJsonRpcUrlCollection engineUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => url.IsAuthenticated));
+                webApp = listenUrls.Length > 0 ? BuildHost(listenUrls, publicUrls, isEngine: false) : null;
+                engineWebApp = engineListenUrls.Length > 0 ? BuildHost(engineListenUrls, engineUrls, isEngine: true) : null;
 
-                if (listenUrls.Length > 0) _webApp = BuildHost(listenUrls, publicUrls, isEngine: false);
-                if (engineListenUrls.Length > 0) _engineWebApp = BuildHost(engineListenUrls, engineUrls, isEngine: true);
+                lock (_lifecycleLock)
+                {
+                    published = Volatile.Read(ref _disposed) == 0;
+                    if (published)
+                    {
+                        _webApp = webApp;
+                        _engineWebApp = engineWebApp;
+                    }
+                }
+
+                if (!published)
+                {
+                    await DisposeUnpublishedHostsAsync(webApp, engineWebApp);
+                    return;
+                }
 
                 string urlsString = string.Join(" ; ", urls);
                 // TODO: replace http with ws where relevant
@@ -111,8 +137,8 @@ namespace Nethermind.Runner.Ethereum
                     await NetworkHelper.HandlePortTakenError(
                         async () =>
                         {
-                            if (_engineWebApp is not null) await _engineWebApp.StartAsync(cancellationToken);
-                            if (_webApp is not null) await _webApp.StartAsync(cancellationToken);
+                            if (engineWebApp is not null) await engineWebApp.StartAsync(cancellationToken);
+                            if (webApp is not null) await webApp.StartAsync(cancellationToken);
                         }, urls
                     );
                     // #13203: the first point at which the ports actually accept a request. At Debug there was nothing to
@@ -122,7 +148,15 @@ namespace Nethermind.Runner.Ethereum
             }
             catch
             {
-                await DisposeAsync();
+                if (published)
+                {
+                    await DisposeAsync();
+                }
+                else
+                {
+                    await DisposeUnpublishedHostsAsync(webApp, engineWebApp);
+                }
+
                 throw;
             }
         }
@@ -188,12 +222,45 @@ namespace Nethermind.Runner.Ethereum
 
         public async ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            WebHost? webApp;
+            WebHost? engineWebApp;
+            lock (_lifecycleLock)
+            {
+                if (Volatile.Read(ref _disposed) == 1) return;
+
+                _disposed = 1;
+                webApp = _webApp;
+                engineWebApp = _engineWebApp;
+                _webApp = null;
+                _engineWebApp = null;
+            }
 
             _dataFeedFactory.Stop();
-            Task cleanupTask = Task.WhenAll(DisposeHostAsync(_webApp), DisposeHostAsync(_engineWebApp));
+            await DisposeHostsAsync(webApp, engineWebApp);
+        }
+
+        private async Task DisposeUnpublishedHostsAsync(WebHost? webApp, WebHost? engineWebApp)
+        {
+            bool stopDataFeed = false;
+            lock (_lifecycleLock)
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    _disposed = 1;
+                    stopDataFeed = true;
+                }
+            }
+
+            if (stopDataFeed) _dataFeedFactory.Stop();
+            await DisposeHostsAsync(webApp, engineWebApp);
+        }
+
+        private async Task DisposeHostsAsync(WebHost? webApp, WebHost? engineWebApp)
+        {
+            Task cleanupTask = Task.WhenAll(DisposeHostAsync(webApp), DisposeHostAsync(engineWebApp));
             Task cleanupObservation = ObserveCleanupAsync(cleanupTask);
-            using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(1), DisposalTimeProvider);
+            // WebHost gives Kestrel and workers a 60-second drain; allow that to finish before the runner caller returns.
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(75), DisposalTimeProvider);
             try
             {
                 await cleanupObservation.WaitAsync(timeout.Token);
