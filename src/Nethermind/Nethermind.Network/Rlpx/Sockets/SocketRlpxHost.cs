@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
@@ -91,7 +92,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         SessionMonitor = sessionMonitor;
         LocalPort = networkConfig.P2PPort;
         // The peer filter needs the resolved external address before it can accept connections.
-        IIPResolver.NethermindIp ips = ipResolver.Resolve().AsTask().GetAwaiter().GetResult();
+        IIPResolver.NethermindIp ips = ipResolver.Resolve().SafeGetResult();
         _sendLatency = TimeSpan.FromMilliseconds(networkConfig.SimulateSendLatencyMs);
         _connectTimeout = networkConfig.ConnectTimeoutMs > 0 ? TimeSpan.FromMilliseconds(networkConfig.ConnectTimeoutMs) : ZeroConnectTimeoutDeadline;
         _shutdownCloseTimeout = TimeSpan.FromMilliseconds(networkConfig.RlpxHostShutdownCloseTimeoutMs);

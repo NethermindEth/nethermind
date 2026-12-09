@@ -11,6 +11,7 @@ using Nethermind.Consensus.AuRa.Transactions;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Int256;
@@ -146,7 +147,7 @@ namespace Nethermind.Consensus.AuRa.Validators
                 _ => TxHandlingOptions.ManagedNonce
             };
 
-            _ = txSender.SendTransaction(transaction, handlingOptions).AsTask();
+            txSender.SendTransaction(transaction, handlingOptions).Forget();
         }
 
         private ITxSender SetSender(ulong blockNumber)

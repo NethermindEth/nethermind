@@ -32,4 +32,30 @@ public static class ValueTaskWaitExtensions
     public static TResult SafeGetResult<TResult>(this ValueTask<TResult> valueTask) => valueTask.IsCompleted
         ? valueTask.GetAwaiter().GetResult()
         : valueTask.AsTask().GetAwaiter().GetResult();
+
+    /// <summary>Consumes <paramref name="valueTask"/> without waiting for it.</summary>
+    /// <remarks>Allocates only when it has not completed successfully and is not backed by a <see cref="Task"/>. A failure stays unobserved.</remarks>
+    /// <param name="valueTask">The value task to let run. Must not have been consumed yet.</param>
+    public static void Forget(this ValueTask valueTask)
+    {
+        if (valueTask.IsCompletedSuccessfully)
+        {
+            valueTask.GetAwaiter().GetResult();
+            return;
+        }
+
+        _ = valueTask.AsTask();
+    }
+
+    /// <inheritdoc cref="Forget(ValueTask)"/>
+    public static void Forget<TResult>(this ValueTask<TResult> valueTask)
+    {
+        if (valueTask.IsCompletedSuccessfully)
+        {
+            _ = valueTask.Result;
+            return;
+        }
+
+        _ = valueTask.AsTask();
+    }
 }

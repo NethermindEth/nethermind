@@ -101,7 +101,7 @@ namespace Nethermind.Network.Rlpx
             _listenerState = listenerState;
             LocalPort = networkConfig.P2PPort;
             // The peer filter needs the resolved external address before it can accept connections.
-            IIPResolver.NethermindIp ips = ipResolver.Resolve().AsTask().GetAwaiter().GetResult();
+            IIPResolver.NethermindIp ips = ipResolver.Resolve().SafeGetResult();
             _sendLatency = TimeSpan.FromMilliseconds(networkConfig.SimulateSendLatencyMs);
             _connectTimeout = TimeSpan.FromMilliseconds(networkConfig.ConnectTimeoutMs);
             _channelFactory = channelFactory;

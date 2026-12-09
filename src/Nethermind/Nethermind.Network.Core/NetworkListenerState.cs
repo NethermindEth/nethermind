@@ -5,6 +5,7 @@ using System;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 
@@ -30,7 +31,7 @@ public sealed class NetworkListenerState
     public NetworkListenerState(INetworkConfig networkConfig, IIPResolver ipResolver, ILogManager logManager)
     {
         _logger = logManager.GetClassLogger<NetworkListenerState>();
-        FallbackAddress = ipResolver.Resolve().AsTask().GetAwaiter().GetResult().LocalIp;
+        FallbackAddress = ipResolver.Resolve().SafeGetResult().LocalIp;
         PreferredAddress = NetworkHelper.GetInboundBindAddress(FallbackAddress, networkConfig.LocalIp);
     }
 
