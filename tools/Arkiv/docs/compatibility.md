@@ -171,10 +171,17 @@ Notes:
   on, and checks both again (which can reopen the store) before it asks each peer for a manifest: an install that no
   longer reads as decided (rewound, or hidden by an import's root accepted for its block), or a store now known to be
   the install's, is decided again, and with no install left the runner looks for the node's own state. A reopen by
-  another use of the store after that check can still let one manifest be asked; for a store the runner could not
-  tell, the copy is then refused before the download, as each chunk arrives and before publication. Tested with one,
-  two and three failing reopens in both caller orders, and a registered read during the decision's header lookup and
-  while a peer is asked, with and without an offer. After identification as the
+  another use of the store after that check can still let one manifest be asked. For a store the runner could not
+  tell, the copy is then refused before the download, as each chunk arrives and before publication, if the store is
+  now identified as the install's or the install's record changed; a reopen that leaves the store unidentified and the
+  record unchanged can still lead to installation. When the decision found no install, the copy is refused at the same
+  points once a published install reads again (one hidden by an import's root reads again once its block is accepted
+  with the install's own root). Either way the install is then decided again. Tested with one and two failing reopens
+  in both caller orders, with and without an offer; with three, a fetched copy refused as the store reopens, and a
+  registered read while the first of two peers is asked, that peer offering nothing or a copy (the second, which has
+  one, is never asked); with two, a registered read during the decision's header lookup, with and without an offer;
+  and an install hidden at the decision that reads again as a manifest is asked for, installed from a copy or with a
+  trie of its own. After identification as the
   installed store, its record, its header at the recorded height and its followed block are checked before it is
   finished. It logs
   `Arkiv state sync finished at block <n>, whose store was installed before the node stopped`. If the block is no
@@ -199,8 +206,9 @@ Notes:
   buffer (during memory pruning) reaches the cache as a scope ends, as memory pruning finishes or as a later scope
   starts. The runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30
   seconds. Each attempt checks the followed block before the trie lookup, again just before persisting the cache, and
-  with the store and the oldest block after it, and stops at the first check that fails. A fork after the last check
-  can let a persistence already started finish; the block is then not recorded. If the root remains outside storage
+  with the store and the oldest block after it, and stops at the first check that fails; if the check after the flush
+  sees the block off the chain, the sync store is not finalized. A fork after that check can still race the
+  finalization's own storage flush and its write of the oldest block with state. If the root remains outside storage
   through all six, the runner stops looking; a later eligible start can try again. Cancellation stops the pauses and is
   checked before the cache flush and before the sync store is finalized. A flush already entered may wait for the
   pruning lock and persist queued sealed commit sets before the trie store sees the cancellation. An oldest block
@@ -234,6 +242,7 @@ Notes:
   `A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced`,
   `A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided`,
   `A_peer_is_not_asked_for_a_copy_once_the_store_is_told_to_be_the_install`,
+  `An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced`,
   `State_served_from_the_trie_cache_at_a_hidden_install_is_persisted_and_recorded`,
   `State_served_from_the_trie_stores_commit_buffer_at_a_hidden_install_is_recorded_once_persisted`,
   `State_at_a_hidden_install_is_recorded_only_once_its_trie_is_in_the_node_storage`,

@@ -402,8 +402,12 @@ to be replaced. The runner keeps the install record and the store's identity its
 both again (which can reopen the store) before it asks each peer for a manifest: an install that no longer reads as
 decided (rewound, or hidden by an import's root accepted for its block), or a store now known to be the install's, is
 decided again, and with no install left the runner looks for the node's own state. A reopen by another use of the
-store after that check can still let one manifest be asked; for a store the runner could not tell, the copy is then
-refused before the download, as each chunk arrives and before publication. After identification as the installed store,
+store after that check can still let one manifest be asked. For a store the runner could not tell, the copy is then
+refused before the download, as each chunk arrives and before publication, if the store is now identified as the
+install's or the install's record changed; a reopen that leaves the store unidentified and the record unchanged can
+still lead to installation. When the decision found no install, the copy is refused at the same points once a
+published install reads again (one hidden by an import's root reads again once its block is accepted with the
+install's own root). Either way the install is then decided again. After identification as the installed store,
 its record, its header at the recorded height and its followed block are checked before it is finished. If the block
 is not on that chain, or the open store is another store or cannot be told to be the install's, the store stays and a
 copy of a block on that chain replaces it (one below the installed block, while that block is followed, only when
@@ -428,8 +432,9 @@ use an active commit buffer; with no available buffer it can wait for persistenc
 (during memory pruning) reaches the cache as a scope ends, as memory pruning finishes or as a later scope starts. The
 runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30 seconds. Each
 attempt checks the followed block before the trie lookup, again just before persisting the cache, and with the store
-and the oldest block after it, and stops at the first check that fails. A fork after the last check can let a
-persistence already started finish; the block is then not recorded. If the root remains outside storage through all
+and the oldest block after it, and stops at the first check that fails; if the check after the flush sees the block
+off the chain, the sync store is not finalized. A fork after that check can still race the finalization's own
+storage flush and its write of the oldest block with state. If the root remains outside storage through all
 six, the runner stops looking; a later eligible start can try again. Cancellation stops the pauses and is checked
 before the cache flush and before the sync store is finalized. A flush already entered may wait for the pruning lock
 and persist queued sealed commit sets before the trie store sees the cancellation. An oldest block already on record
@@ -534,16 +539,21 @@ its head is skipped, as neither client keeps past query state. A node holding it
 parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
 used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
 paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
-call needs exactly one response for its id with exactly one of result and error, an error being an object with an
-integer code and a string message; anything else (no response, two, both or neither, an error of another shape) is the
-tool's own error for that call, never one of its answers, and never a sign that a side moved on: only an endpoint's
-error object (-32006, or the plugin's "chain head only" text) is. A head lookup that gives no block hash (an error, no
-block, a malformed hash, or no answer after the tool's retries) is retried, never taken for a held block, and so is an
-attempt whose pairing reads or rereads give an error or a malformed hash, or whose compared calls, the chain-head calls
-included, got no valid response on either side; if no attempt gets past them, the run fails and still writes its
-report. A starting head (`eth_blockNumber` on either side) that is not one valid hex quantity, or gets no answer, is a
-startup failure: no section runs, and the report is written. Besides the starting heads, only the node's head lookup
-is retried when its transport gives up: a reference that stops answering later, and a result of the wrong type, can
-still stop the tool without a report. `tools/Arkiv/tools/test_differential.py` checks the batch validator directly and
-runs the whole script through a stub `curl`, and `test_record_corpus.py` runs the corpus recorder through one
-(`python3 <file>` from the checkout; the stub runs need a POSIX shell, the recorder's also jq).
+call needs exactly one response for its id: a JSON-RPC 2.0 response (`"jsonrpc": "2.0"`) with exactly one of result
+and error, an error being an object with an integer code and a string message; anything else (no response, two,
+another version, both or neither, an error of another shape) is the tool's own error for that call, never one of its
+answers, and never a sign that a side moved on: only an endpoint's error object (-32006, or the plugin's "chain head
+only" text) is. A head lookup that gives no block hash (an error, no block, a malformed hash, or no answer after the
+tool's retries) is retried, never taken for a held block, and so is an attempt whose pairing reads or rereads give an
+error or a malformed hash, or whose compared calls, the chain-head calls included, got no valid response on either
+side; if no attempt gets past them, the run fails and still writes its report, which for compared calls names the
+last one left without a valid response (its side, method and request id). A starting head (`eth_blockNumber` on
+either side) is decided by the first reply that parses: an error, the tool's own included, or a result that is not a
+minimal hex quantity (`0x0`, or `0x` and a nonzero first digit; `0x01` is not one) fails startup at once; a transport
+failure or a reply that is not JSON is retried within the tool's retries and fails startup once they run out. No
+section then runs, and the report is written. Besides the starting heads, only the node's head lookup is retried when
+its transport gives up: a reference that stops answering later, and a result of the wrong type, can still stop the
+tool without a report. `tools/Arkiv/tools/test_differential.py` checks the batch validator directly and runs the
+whole script through a stub `curl`, and `test_record_corpus.py` runs the corpus recorder through one
+(`python3 <file>` from the checkout; the stub runs need a POSIX shell, the recorder's also jq); the Arkiv workflow
+runs both on both of its runners.
