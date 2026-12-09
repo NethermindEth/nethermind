@@ -258,7 +258,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                     Instruction.STOP, Instruction.ADD, Instruction.MUL, Instruction.SUB, Instruction.POP,
                     Instruction.PUSH1, Instruction.PUSH2, Instruction.DUP1, Instruction.SWAP1,
                     Instruction.JUMPDEST, Instruction.JUMPI, Instruction.CALLDATALOAD, Instruction.GAS,
-                    Instruction.INVALID, Instruction.SELFDESTRUCT, Instruction.PAY, Instruction.SETCODEFROM,
+                    Instruction.INVALID, Instruction.SELFDESTRUCT, Instruction.PAY, Instruction.SETSELFDELEGATE,
                     Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL
                 ])
                 {

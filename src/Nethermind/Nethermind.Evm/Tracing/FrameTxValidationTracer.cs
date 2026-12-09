@@ -217,11 +217,10 @@ public sealed class FrameTxValidationTracer(
             case Instruction.SELFBALANCE:
                 Violate($"banned opcode {opcode} in validation prefix");
                 break;
-            case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
-                // EIP-8298 writes code outside both deploy-frame carve-outs, and copies whatever the source
-                // holds at inclusion, which its owner can change with SETCODEFROM.
-                Violate($"banned opcode {opcode} in validation prefix");
-                break;
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when spec.IsEip8298Enabled:
+            //     Violate($"banned opcode {opcode} in validation prefix");
+            //     break;
             case Instruction.SETSELFDELEGATE when spec.IsEip7851Enabled:
                 // EIP-7851 Public Mempool: banned as SELFDESTRUCT is.
                 Violate($"banned opcode {opcode} in validation prefix");
@@ -450,8 +449,9 @@ public sealed class FrameTxValidationTracer(
             Instruction opcode = (Instruction)code[i];
             switch (opcode)
             {
-                case Instruction.SETCODEFROM:
-                    return CodeMutability.Direct;
+                // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+                // case Instruction.SETCODEFROM:
+                //     return CodeMutability.Direct;
                 case Instruction.DELEGATECALL or Instruction.CALLCODE:
                     mutability = CodeMutability.ViaDelegation;
                     break;

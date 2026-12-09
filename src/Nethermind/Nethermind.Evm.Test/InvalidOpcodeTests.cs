@@ -203,7 +203,6 @@ namespace Nethermind.Evm.Test
             Dictionary<Instruction, string> claimed = [];
             foreach (string name in Enum.GetNames<Instruction>())
             {
-                if (name == nameof(Instruction.SETSELFDELEGATE)) continue;
                 Instruction opcode = Enum.Parse<Instruction>(name);
                 Assert.That(claimed.TryAdd(opcode, name), Is.True,
                     $"0x{(byte)opcode:x2} is claimed by both {claimed.GetValueOrDefault(opcode)} and {name}");

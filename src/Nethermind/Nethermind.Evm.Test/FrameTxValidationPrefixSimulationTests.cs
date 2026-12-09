@@ -523,6 +523,7 @@ public class FrameTxValidationPrefixSimulationTests
         Assert.That(tracer.ViolationReason, enabled ? Is.EqualTo("banned opcode PAY in validation prefix") : Is.Null);
     }
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // Banned in every prefix frame, deploy-frame initcode at tx.sender included. With EIP-8298 off, SETCODEFROM is
     // undefined, so the prefix must fare exactly as with another undefined opcode (0xF6).
     [Test]
@@ -553,6 +554,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+#endif
     // With its EIP off, the opcode is undefined, so the prefix must fare exactly as with another undefined opcode (0x0C).
     [TestCase(Instruction.TCREATE, true)]
     [TestCase(Instruction.TCREATE, false)]
@@ -616,6 +618,7 @@ public class FrameTxValidationPrefixSimulationTests
     private void UseBogotaWithFrames(bool eip8298) =>
         UseSpec(new OverridableReleaseSpec(Eip7805Prototype.Instance) { IsEip8141Enabled = true, IsEip8298Enabled = eip8298 });
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     // Under EIP-8298 a helper holding SETCODEFROM as an instruction is refused, and one that can only reach it by
     // delegating (DELEGATECALL, CALLCODE) is admitted but recorded as a code dependency. The same bytes as PUSH
     // data or EIP-8024 immediates cannot run. With it off, as on master.
@@ -651,6 +654,7 @@ public class FrameTxValidationPrefixSimulationTests
             : Is.Empty);
     }
 
+#endif
     // A proxy account delegating into an implementation that holds DELEGATECALL is admitted, with the
     // implementation recorded so the pool revalidates and caps on its code.
     [Test]
@@ -672,6 +676,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+#if EIP8298_SETCODEFROM // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
     [Test]
     public void Simulate_DeployFrameTargetWithMutableCode_IsClassifiedByItsCode(
         [Values] bool eip8298,
@@ -691,6 +696,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
+#endif
     [Test]
     public void Simulate_MutableCodeVerdict_IsCachedPerCodeHashOnlyUnderEip8298([Values] bool eip8298)
     {

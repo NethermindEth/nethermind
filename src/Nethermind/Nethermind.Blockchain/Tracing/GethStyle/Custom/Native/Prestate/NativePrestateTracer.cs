@@ -96,7 +96,8 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         _isEip8246Enabled = releaseSpec?.IsEip8246Enabled == true;
         UInt256 instructionMask = CaptureMask;
         if (_isEip5920Enabled) instructionMask |= UInt256.One << (int)Instruction.PAY;
-        if (_isEip8298Enabled) instructionMask |= UInt256.One << (int)Instruction.SETCODEFROM;
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+        // if (_isEip8298Enabled) instructionMask |= UInt256.One << (int)Instruction.SETCODEFROM;
         NativePrestateTracerConfig config = NativePrestateTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
         _diffMode = config.DiffMode;
         _includeEmpty = config.IncludeEmpty;
@@ -244,8 +245,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
 
         IsTracingMemory = _op is Instruction.CREATE2 or Instruction.TCREATE;
         IsTracingStack = RequiresStack(_op)
-            || (_op == Instruction.PAY && _isEip5920Enabled)
-            || (_op == Instruction.SETCODEFROM && _isEip8298Enabled);
+            || (_op == Instruction.PAY && _isEip5920Enabled);
+        // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+        // || (_op == Instruction.SETCODEFROM && _isEip8298Enabled);
     }
 
     /// <remarks>EIP-8151: ecRecover reads the recovered account's code to decide its output. The VM reports it, so the
@@ -299,13 +301,10 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                         _deletedAccounts.Add(_executingAccount!);
                 }
                 break;
-            // EIP-8298: SETCODEFROM reads the source account's code.
-            case Instruction.SETCODEFROM when _isEip8298Enabled:
-                if (stackLen >= 1)
-                {
-                    LookupAccount(stack.PeekAddress(0));
-                }
-                break;
+            // EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE
+            // case Instruction.SETCODEFROM when _isEip8298Enabled:
+            //     if (stackLen >= 1) LookupAccount(stack.PeekAddress(0));
+            //     break;
             case Instruction.DELEGATECALL:
             case Instruction.CALL:
             case Instruction.STATICCALL:
