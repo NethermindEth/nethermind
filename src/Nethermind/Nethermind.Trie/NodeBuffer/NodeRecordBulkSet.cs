@@ -26,8 +26,8 @@ namespace Nethermind.Trie.NodeBuffer;
 /// A node referenced by hash is read in place from the store's buffer when its pointer resolves, and otherwise loaded by the store, without being
 /// added to the buffer. Entries are bucketed by nibble one level at a time; a leaf or extension the entries split is walked in place, less
 /// the key nibbles the split dropped, and copied out only when it changes. New nodes stay pending in a <see cref="BulkSetWorkingState"/> until
-/// the commit encodes them straight into the buffer one path depth at a time, deepest first, hashing each level together.
-/// A full branch level with enough entries may update its children in parallel, each task committing its subtree in its own working state.
+/// the commit encodes them straight into the buffer one tree level at a time, children before parents, hashing each level together.
+/// A branch level with at least two children and enough entries may update its children in parallel, each task committing its subtree in its own working state.
 /// Nodes that become unreachable are not removed from the buffer.
 /// </remarks>
 internal static class NodeRecordBulkSet
@@ -36,22 +36,22 @@ internal static class NodeRecordBulkSet
     private const int TinySortMaxCount = 3;
     private const int MaxKeyNibbles = BulkSetWorkingState.MaxKeyNibbles;
     private const int BranchChildCount = BulkSetWorkingState.BranchChildCount;
-    private const int FullMask = (1 << BranchChildCount) - 1;
     private const int MaxWorkers = 16;
 
     /// <summary>Sets every entry's key to its value, deleting it when the value is null or empty, and returns the new root.</summary>
     /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
     /// <param name="entries">Reordered in place; keys must be unique.</param>
-    /// <param name="canParallelize">Whether the children of a full branch level with enough entries may be updated in parallel.</param>
+    /// <param name="canParallelize">Whether the children of a branch level with at least two children and enough entries may be updated in parallel.</param>
+    /// <param name="firstParallelThreshold">Minimum entries for the first parallel split. Nested splits use the regular bulk-set threshold.</param>
     /// <exception cref="MissingTrieNodeException">The store has no node on a changed path.</exception>
     /// <exception cref="InvalidOperationException">Two entries have the same key.</exception>
     public static (ValueHash256 Hash, ulong Pointer) BulkSet(INodeRecordStore store, Hash256? address, (ValueHash256 Hash, ulong Pointer) root,
-        in ArrayPoolListRef<BulkSetEntry> entries, bool canParallelize)
+        in ArrayPoolListRef<BulkSetEntry> entries, bool canParallelize, int firstParallelThreshold = PatriciaTree.MinEntriesToParallelizeThreshold)
     {
         if (entries.Count == 0) return (root.Hash, NodeRecordCodec.PersistentPointer(root.Pointer));
 
         using ParallelUnbalancedWork.WorkerScope? workers = canParallelize && !RuntimeInformation.IsSingleProcessor
-            && entries.Count >= PatriciaTree.MinEntriesToParallelizeThreshold
+            && entries.Count >= firstParallelThreshold
             ? ParallelUnbalancedWork.BeginWorkerScope(Math.Min(MaxWorkers, RuntimeInformation.ProcessorCount))
             : null;
         using SpareWorkingStates? spares = workers is null ? null : new();
@@ -66,14 +66,14 @@ internal static class NodeRecordBulkSet
             {
                 // The in-place sorts below the threshold need no separate buffer.
                 BulkSetEntry[] entriesArray = entries.UnsafeGetInternalArray();
-                context = new(store, address, workingState, spares, entriesArray, entriesArray, canParallelize);
+                context = new(store, address, workingState, spares, entriesArray, entriesArray, firstParallelThreshold);
                 rootNode = context.LoadRoot(root);
                 updated = context.Update(entries.AsSpan(), entries.AsSpan(), flipped: false, ref path, rootNode);
             }
             else
             {
                 using ArrayPoolListRef<BulkSetEntry> sortBuffer = new(entries.Count, entries.Count);
-                context = new(store, address, workingState, spares, entries.UnsafeGetInternalArray(), sortBuffer.UnsafeGetInternalArray(), canParallelize);
+                context = new(store, address, workingState, spares, entries.UnsafeGetInternalArray(), sortBuffer.UnsafeGetInternalArray(), firstParallelThreshold);
                 rootNode = context.LoadRoot(root);
                 updated = context.Update(entries.AsSpan(), sortBuffer.AsSpan(), flipped: false, ref path, rootNode);
             }
@@ -192,7 +192,7 @@ internal static class NodeRecordBulkSet
         public ChildRef Reference => PendingIndex < 0 ? default : ChildRef.ForPending(PendingIndex);
     }
 
-    /// <summary>A branch level whose sixteen children are updated in parallel, each by a task that commits the child's subtree in a working state of its own, so only committed references cross threads.</summary>
+    /// <summary>A branch level whose children are updated in parallel, each by a task that commits the child's subtree in a working state of its own, so only committed references cross threads.</summary>
     private sealed class ParallelChildren
     {
         public bool Flipped;
@@ -202,6 +202,9 @@ internal static class NodeRecordBulkSet
 
         /// <summary>Each child's entries in the entries' array, or in the sort buffer's array when <see cref="Flipped"/>.</summary>
         public FixedArray16<(int Start, int Count)> Ranges;
+
+        /// <summary>The nibbles of the children with entries, in ascending order.</summary>
+        public FixedArray16<byte> Nibbles;
 
         /// <summary>The references to the children before the join, and the committed references of those in <see cref="ChangedMask"/> after it.</summary>
         public FixedArray16<ChildRef> Children;
@@ -234,7 +237,7 @@ internal static class NodeRecordBulkSet
     /// <param name="entries">The array of the entries passed in.</param>
     /// <param name="sortBuffer">The array of the sort buffer, the same as <paramref name="entries"/> when there is none.</param>
     private readonly struct Context(INodeRecordStore store, Hash256? address, BulkSetWorkingState workingState, SpareWorkingStates? spares,
-        BulkSetEntry[] entries, BulkSetEntry[] sortBuffer, bool canParallelize)
+        BulkSetEntry[] entries, BulkSetEntry[] sortBuffer, int parallelThreshold)
     {
         private readonly INodeRecordStore _store = store;
         private readonly Hash256? _address = address;
@@ -242,7 +245,7 @@ internal static class NodeRecordBulkSet
         private readonly SpareWorkingStates? _spares = spares;
         private readonly BulkSetEntry[] _entries = entries;
         private readonly BulkSetEntry[] _sortBuffer = sortBuffer;
-        private readonly bool _canParallelize = canParallelize;
+        private readonly int _parallelThreshold = parallelThreshold;
 
         /// <summary>Applies <paramref name="entries"/>, whose keys all start with <paramref name="path"/>, to <paramref name="node"/> at it.</summary>
         /// <param name="sortBuffer">Scratch of the same length, which may swap roles with <paramref name="entries"/> below this level.</param>
@@ -293,7 +296,7 @@ internal static class NodeRecordBulkSet
             bool hasRemove = false;
             int nonEmptyCount = 0;
             ParallelChildren? parallelChildren = IsParallel(entries.Length, mask) ? new ParallelChildren() : null;
-            if (parallelChildren is not null) UpdateInParallel(parallelChildren, entries, flipped, path, indexes, node, childrenStart, remainderNibble, remainder);
+            if (parallelChildren is not null) UpdateInParallel(parallelChildren, entries, flipped, path, indexes, mask, node, childrenStart, remainderNibble, remainder);
             path.AppendMut(0);
             for (int remaining = mask; remaining != 0;)
             {
@@ -347,11 +350,11 @@ internal static class NodeRecordBulkSet
         }
 
         private bool IsParallel(int count, int mask) =>
-            _canParallelize && mask == FullMask && count >= PatriciaTree.MinEntriesToParallelizeThreshold && !RuntimeInformation.IsSingleProcessor;
+            _spares is not null && count >= _parallelThreshold && BitOperations.PopCount((uint)mask) >= 2;
 
-        /// <summary>Updates the sixteen children of <paramref name="node"/> at <paramref name="path"/> in parallel into <paramref name="level"/>, as the serial loop of <see cref="Update"/> would.</summary>
+        /// <summary>Updates the children in <paramref name="mask"/> of <paramref name="node"/> at <paramref name="path"/> in parallel into <paramref name="level"/>, as the serial loop of <see cref="Update"/> would.</summary>
         /// <remarks>An unchanged remainder is left to the caller, which keeps it pending below the new branch.</remarks>
-        private void UpdateInParallel(ParallelChildren level, Span<BulkSetEntry> entries, bool flipped, in TreePath path, ReadOnlySpan<int> indexes,
+        private void UpdateInParallel(ParallelChildren level, Span<BulkSetEntry> entries, bool flipped, in TreePath path, ReadOnlySpan<int> indexes, int mask,
             in Source node, int childrenStart, int remainderNibble, in Source remainder)
         {
             int offset = entries.OffsetIn(flipped ? _sortBuffer : _entries);
@@ -359,17 +362,21 @@ internal static class NodeRecordBulkSet
             level.Path = path;
             level.RemainderNibble = remainderNibble;
             level.Remainder = remainder;
-            for (int nibble = 0; nibble < BranchChildCount; nibble++)
+            int count = 0;
+            for (int remaining = mask; remaining != 0;)
             {
-                int end = nibble == BranchChildCount - 1 ? entries.Length : indexes[nibble + 1];
+                int nibble = BitOperations.TrailingZeroCount(remaining);
+                remaining &= remaining - 1;
+                int end = remaining == 0 ? entries.Length : indexes[BitOperations.TrailingZeroCount(remaining)];
+                level.Nibbles[count++] = (byte)nibble;
                 level.Ranges[nibble] = (offset + indexes[nibble], end - indexes[nibble]);
                 if (nibble != remainderNibble) level.Children[nibble] = childrenStart >= 0 ? _workingState.Children[childrenStart + nibble] : node.Record.View.Child(nibble);
             }
 
-            ParallelUnbalancedWork.For(0, BranchChildCount, ParallelUnbalancedWork.DefaultOptions, (Context: this, Level: level),
-                static (nibble, state) =>
+            ParallelUnbalancedWork.For(0, count, ParallelUnbalancedWork.DefaultOptions, (Context: this, Level: level),
+                static (i, state) =>
                 {
-                    state.Context.UpdateChild(state.Level, nibble);
+                    state.Context.UpdateChild(state.Level, state.Level.Nibbles[i]);
                     return state;
                 });
         }
@@ -381,7 +388,7 @@ internal static class NodeRecordBulkSet
             BulkSetWorkingState workingState = spares.Rent();
             try
             {
-                Context context = new(_store, _address, workingState, spares, _entries, _sortBuffer, _canParallelize);
+                Context context = new(_store, _address, workingState, spares, _entries, _sortBuffer, PatriciaTree.MinEntriesToParallelizeThreshold);
                 (int start, int count) = level.Ranges[nibble];
                 Span<BulkSetEntry> entries = (level.Flipped ? _sortBuffer : _entries).AsSpan(start, count);
                 Span<BulkSetEntry> sortBuffer = (level.Flipped ? _entries : _sortBuffer).AsSpan(start, count);
@@ -630,72 +637,59 @@ internal static class NodeRecordBulkSet
 
         /// <summary>Encodes and hashes the pending node at <paramref name="top"/> and every pending node below it, writing a record of each one referenced by hash, that is, whose RLP is at least 32 bytes or which is the root.</summary>
         /// <remarks>
-        /// Nodes are committed one path depth at a time, deepest first, like <see cref="DirtyNodeHasher"/>: two nodes of one depth are never
-        /// each other's ancestor, and by then all their children are resolved, so a level is reserved in the buffer at once, encoded in place
-        /// with its children's pointers and hashed together.
+        /// A breadth-first level groups independent nodes even when extensions span different numbers of nibbles.
+        /// Committing levels in reverse order resolves every child before its parent is encoded.
         /// </remarks>
         /// <returns>The reference to the top node.</returns>
         public ChildRef Commit(int top, in TreePath path, bool isRoot)
         {
-            int count = CollectPending(top, path);
             Span<int> levelEnds = stackalloc int[MaxKeyNibbles + 2];
-            Span<int> positions = stackalloc int[MaxKeyNibbles + 2];
+            int levels = CollectPendingLevels(top, path, levelEnds);
             Span<int> collected = _workingState.Collected;
-            Span<int> order = _workingState.Order;
-            for (int i = 0; i < count; i++)
-            {
-                levelEnds[_workingState.Nodes[collected[i]].Path.Length]++;
-            }
-
-            // Suffix sums, so depth d takes [levelEnds[d + 1], levelEnds[d]) of the order.
-            for (int depth = MaxKeyNibbles; depth >= 0; depth--)
-            {
-                levelEnds[depth] += levelEnds[depth + 1];
-            }
-
-            levelEnds.CopyTo(positions);
-            for (int i = 0; i < count; i++)
-            {
-                order[--positions[_workingState.Nodes[collected[i]].Path.Length]] = collected[i];
-            }
-
             ChildRef topReference = default;
-            for (int depth = MaxKeyNibbles; depth >= 0; depth--)
+            for (int level = levels; level > 0; level--)
             {
-                CommitLevel(order[levelEnds[depth + 1]..levelEnds[depth]], top, isRoot, ref topReference);
+                CommitLevel(collected[levelEnds[level - 1]..levelEnds[level]], top, isRoot, ref topReference);
             }
 
             return topReference;
         }
 
-        /// <summary>Lists the pending node at <paramref name="top"/> and its pending descendants in <see cref="BulkSetWorkingState.Collected"/>, setting their path, parent and slot.</summary>
-        /// <returns>The number listed.</returns>
-        private int CollectPending(int top, in TreePath path)
+        /// <summary>Lists pending nodes breadth first and records the end of each level so children can be hashed before their parents.</summary>
+        private int CollectPendingLevels(int top, in TreePath path, Span<int> levelEnds)
         {
             _workingState.EnsureCommitCapacity(_workingState.NodeCount);
             Span<int> collected = _workingState.Collected;
             _workingState.Nodes[top].Path = path;
             collected[0] = top;
+            levelEnds[0] = 0;
+            int levels = 0;
             int count = 1;
-            for (int head = 0; head < count; head++)
+            int head = 0;
+            while (head < count)
             {
-                int parent = collected[head];
-                ref PendingNode node = ref _workingState.Nodes[parent];
-                if (node.Kind == PendingKind.Extension)
+                int end = count;
+                levelEnds[++levels] = end;
+                for (; head < end; head++)
                 {
-                    if (node.ExtensionChild.Kind == ChildRefKind.Pending) collected[count++] = SetPosition(node.ExtensionChild.PendingIndex, node.Path.Append(node.KeyNibbles), parent, 0);
-                }
-                else if (node.Kind == PendingKind.Branch)
-                {
-                    for (int slot = 0; slot < BranchChildCount; slot++)
+                    int parent = collected[head];
+                    ref PendingNode node = ref _workingState.Nodes[parent];
+                    if (node.Kind == PendingKind.Extension)
                     {
-                        ref ChildRef child = ref _workingState.Children[node.ChildrenStart + slot];
-                        if (child.Kind == ChildRefKind.Pending) collected[count++] = SetPosition(child.PendingIndex, node.Path.Append(slot), parent, slot);
+                        if (node.ExtensionChild.Kind == ChildRefKind.Pending) collected[count++] = SetPosition(node.ExtensionChild.PendingIndex, node.Path.Append(node.KeyNibbles), parent, 0);
+                    }
+                    else if (node.Kind == PendingKind.Branch)
+                    {
+                        for (int slot = 0; slot < BranchChildCount; slot++)
+                        {
+                            ref ChildRef child = ref _workingState.Children[node.ChildrenStart + slot];
+                            if (child.Kind == ChildRefKind.Pending) collected[count++] = SetPosition(child.PendingIndex, node.Path.Append(slot), parent, slot);
+                        }
                     }
                 }
             }
 
-            return count;
+            return levels;
         }
 
         private int SetPosition(int index, in TreePath path, int parent, int slot)

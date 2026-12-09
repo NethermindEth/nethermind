@@ -54,8 +54,9 @@ namespace Nethermind.Network.P2P
         {
             Direction = ConnectionDirection.In;
             State = SessionState.New;
+            ArgumentNullException.ThrowIfNull(connection);
             ArgumentNullException.ThrowIfNull(logManager);
-            _connection = connection ?? throw new ArgumentNullException(nameof(connection));
+            _connection = connection;
             _disconnectsAnalyzer = disconnectsAnalyzer;
             _logger = logManager.GetClassLogger<Session>();
             RemoteNodeId = null;
@@ -71,10 +72,12 @@ namespace Nethermind.Network.P2P
             ILogManager logManager)
         {
             State = SessionState.New;
-            _node = remoteNode ?? throw new ArgumentNullException(nameof(remoteNode));
-            _connection = connection ?? throw new ArgumentNullException(nameof(connection));
-            _disconnectsAnalyzer = disconnectsAnalyzer;
+            ArgumentNullException.ThrowIfNull(remoteNode);
+            ArgumentNullException.ThrowIfNull(connection);
             ArgumentNullException.ThrowIfNull(logManager);
+            _node = remoteNode;
+            _connection = connection;
+            _disconnectsAnalyzer = disconnectsAnalyzer;
             _logger = logManager.GetClassLogger<Session>();
             RemoteNodeId = remoteNode.Id;
             RemoteHost = remoteNode.Host;
@@ -146,27 +149,6 @@ namespace Nethermind.Network.P2P
             void TraceEnablingSnappy() => _logger.Trace($"Enabling Snappy compression and disabling framing in {this:hide}");
         }
 
-        public void AddSupportedCapability(Capability capability)
-        {
-            if (!_protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol))
-            {
-                return;
-            }
-            if (protocol is IP2PProtocolHandler p2PProtocol)
-            {
-                p2PProtocol.AddSupportedCapability(capability);
-            }
-        }
-
-        public bool HasAvailableCapability(Capability capability)
-            => _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
-               && protocol is IP2PProtocolHandler p2PProtocol
-               && p2PProtocol.HasAvailableCapability(capability);
-
-        public bool HasAgreedCapability(Capability capability)
-            => _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
-               && protocol is IP2PProtocolHandler p2PProtocol
-               && p2PProtocol.HasAgreedCapability(capability);
 
         public IPingSender PingSender { get; set; }
 
@@ -177,8 +159,7 @@ namespace Nethermind.Network.P2P
 
         public void ReceiveMessage(ZeroPacket zeroPacket)
         {
-            Interlocked.Add(ref Metrics.P2PBytesReceived, zeroPacket.Content.Length);
-            Interlocked.Add(ref _bytesReceived, zeroPacket.Content.Length);
+            CountReceivedBytes(zeroPacket.Content.Length);
 
             lock (_sessionStateLock)
             {
@@ -232,6 +213,43 @@ namespace Nethermind.Network.P2P
                 => _logger.Warn($"Received a message from node: {RemoteNodeId:hide}, " +
                         $"({dynamicCode} => {msgId}), known protocols ({_protocols.Count}): " +
                         $"{string.Join(", ", _protocols.Select(static x => $"{x.Value.Name} {x.Value.MessageIdSpaceSize}"))}");
+        }
+
+        public bool TryRejectMessage(int packetType, int size)
+        {
+            // A rejected message never reaches ReceiveMessage, so its bytes are counted here.
+            if (IsClosing)
+            {
+                CountReceivedBytes(size);
+                return true;
+            }
+
+            MessageRoute? route = GetIncomingRoute(_routes, packetType);
+            if (route is null)
+            {
+                CountReceivedBytes(size);
+                if (_logger.IsTrace) TraceUnroutedMessage(packetType, size);
+                return true;
+            }
+
+            if (route.Handler is IP2PProtocolHandler p2PProtocolHandler && p2PProtocolHandler.TryRejectMessage(route.MessageId, size))
+            {
+                CountReceivedBytes(size);
+                route.Record(size);
+                return true;
+            }
+
+            return false;
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TraceUnroutedMessage(int dynamicCode, int length)
+                => _logger.Trace($"{this:hide} dropped a message of length {length} with unknown ID {dynamicCode}");
+        }
+
+        private void CountReceivedBytes(int size)
+        {
+            Interlocked.Add(ref Metrics.P2PBytesReceived, size);
+            Interlocked.Add(ref _bytesReceived, size);
         }
 
         public int DeliverMessage<T>(T message) where T : P2PMessage
@@ -486,7 +504,11 @@ namespace Nethermind.Network.P2P
             {
                 // TooManyPeers is a benign disconnect that we should not be worried about - many peers are running at their limit
                 // also any disconnects before the handshake and init do not have to be logged as they are most likely just rejecting any connections
-                if (_logger.IsTrace && HasAgreedCapability(new Capability(Protocol.Eth, 66)) && IsNetworkIdMatched)
+                if (_logger.IsTrace
+                    && _protocols.TryGetValue(Protocol.P2P, out IProtocolHandler protocol)
+                    && protocol is IP2PProtocolHandler p2PProtocol
+                    && p2PProtocol.AgreedCapabilities.Contains(new Capability(Protocol.Eth, 66))
+                    && IsNetworkIdMatched)
                 {
                     if (_logger.IsError) ErrorDisconnectingEvent(disconnectReason, disconnectType, details);
                 }
@@ -544,7 +566,7 @@ namespace Nethermind.Network.P2P
 
         private async Task DisconnectAsync(DisconnectType disconnectType)
         {
-            //in case pipeline did not get to p2p - no disconnect delay
+            // A local disconnect after init may have sent the peer a disconnect message, which the delay lets go out
             if (_packetSender is not null && disconnectType == DisconnectType.Local)
             {
                 await Task.Delay(Timeouts.Disconnection);
@@ -560,7 +582,7 @@ namespace Nethermind.Network.P2P
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
-            void TraceDisconnectError(Exception e) => _logger.Trace($"Error while disconnecting on context on {this:hide} : {e:hide}");
+            void TraceDisconnectError(Exception e) => _logger.Trace($"Error while disconnecting on {this:hide} : {e:hide}");
         }
 
         public event EventHandler<DisconnectEventArgs> Disconnecting;

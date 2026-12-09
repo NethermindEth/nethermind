@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,7 +52,7 @@ using AccountRange = Nethermind.State.Snap.AccountRange;
 namespace Nethermind.Synchronization.Test.SnapSync;
 
 [TestFixture]
-public class SnapProviderTests
+public partial class SnapProviderTests
 {
 
     private ContainerBuilder CreateContainerBuilder(
@@ -195,6 +196,74 @@ public class SnapProviderTests
             Assert.That(progressTracker.LargeStorageProgressCount, Is.Zero, "the account's large storage is complete");
             Assert.That(progressTracker.IsSnapGetRangesFinished(), Is.True, "nothing is queued again for the account");
         }
+    }
+
+    // A storage trie of one slot has a leaf as its root, so its proof is that leaf alone. As a proof of absence it holds
+    // only for a range the slot is not in.
+    // A bound given as an offset is that many paths from the slot; a null bound is the open end of the key space.
+    [TestCase(null, null, AddRangeResult.InvalidProof, TestName = "{m} (slot inside the range)")]
+    [TestCase(0, null, AddRangeResult.InvalidProof, TestName = "{m} (slot at the start)")]
+    [TestCase(null, 0, AddRangeResult.InvalidProof, TestName = "{m} (slot at the limit)")]
+    [TestCase(1, null, AddRangeResult.OK, TestName = "{m} (slot just before the range)")]
+    [TestCase(null, -1, AddRangeResult.OK, TestName = "{m} (slot just after the limit)")]
+    public void AddStorageRange_ProofOfAbsenceOfARootLeaf_HoldsOnlyOutsideTheRange(int? startFromSlot, int? limitFromSlot, AddRangeResult expected)
+    {
+        (PathWithAccount account, PathWithStorageSlot[] slots, StateTree stateTree) = BuildAccountWithStorage(1);
+        ValueHash256 slot = slots[0].Path;
+        byte[][] proof = ProveStorage(stateTree, account.Path, slot);
+        Assert.That(proof, Has.Length.EqualTo(1), "guards the premise: the proof is the root leaf alone");
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(Keccak.EmptyTreeHash)
+            .Build();
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+        using StorageRange request = new()
+        {
+            StartingHash = startFromSlot is { } startOffset ? FromSlot(startOffset) : ValueKeccak.Zero,
+            LimitHash = limitFromSlot is { } limitOffset ? FromSlot(limitOffset) : ValueKeccak.MaxValue,
+            Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
+        };
+
+        using ByteArrayListAdapter proofs = new(proof.ToPooledList());
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], proofs),
+            Is.EqualTo(expected));
+
+        ValueHash256 FromSlot(int offset) => offset switch
+        {
+            -1 => slot.DecrementPath(),
+            0 => slot,
+            1 => slot.IncrementPath(),
+            _ => throw new ArgumentOutOfRangeException(nameof(offset)),
+        };
+    }
+
+    // The leaf before the range sits under the root's child 0, where a proof of absence once checked it against a
+    // first slot at 0x00.. it does not have.
+    [Test]
+    public void AddStorageRange_ProofOfAbsenceAfterALeafUnderNibbleZero_IsAccepted()
+    {
+        ValueHash256 leftLeaf = new("0x0100000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 rightLeaf = new("0xf000000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 start = new("0x0500000000000000000000000000000000000000000000000000000000000000");
+        ValueHash256 limit = new("0x0fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        (PathWithAccount account, _, StateTree stateTree) = BuildAccountWithStorage([leftLeaf, rightLeaf]);
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(Keccak.EmptyTreeHash)
+            .Build();
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+        using StorageRange request = new()
+        {
+            StartingHash = start,
+            LimitHash = limit,
+            Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
+        };
+
+        using ByteArrayListAdapter proofs = new(ProveStorage(stateTree, account.Path, start, limit).ToPooledList());
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], proofs),
+            Is.EqualTo(AddRangeResult.OK));
     }
 
     // A proof that does not prove the rest of the range empty must fail the range, and the account must be re-proven
@@ -1284,6 +1353,7 @@ public class SnapProviderTests
         {
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, byte toggledValue)
@@ -1345,6 +1415,8 @@ public class SnapProviderTests
 
         using SnapshotableMemColumnsDb<FlatDbColumns> atLastRootDb = new();
         await RunSnapSync(CreateFlatSnapTrieFactory(atLastRootDb, syncConfig), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), server);
+        // Heal the fixed-pivot reference at its final root before comparing the state columns.
+        await HealWithTrieNodes(new RocksDbPersistence(atLastRootDb, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, new HealingPivot(withoutFirstSlots, withoutFirstSlots), sourceStore);
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader();
         TestErrorLogManager verifierErrors = new();
@@ -1357,6 +1429,8 @@ public class SnapProviderTests
             Assert.That(ReadColumn(db, FlatDbColumns.Account), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Account)), "account column");
             Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, 2 * pairCount, 0, 0, 0, 0)), "flat against trie");
             Assert.That(verifierErrors.Errors, Is.Empty, "trie node hashes");
+            // Metadata holds the snap checkpoint and wipe state of each run, so it is left out.
+            AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
         }
 
         BlockHeader CommitSource(ulong blockNumber)
@@ -1420,6 +1494,7 @@ public class SnapProviderTests
         {
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, byte value)
@@ -1481,6 +1556,7 @@ public class SnapProviderTests
         {
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, params (ValueHash256 Slot, byte Value)[] slots)
@@ -1539,6 +1615,7 @@ public class SnapProviderTests
         {
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, byte slotValue, bool withSibling)
@@ -1599,6 +1676,7 @@ public class SnapProviderTests
         using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
         SortedDictionary<string, string>? slotsAtEmptyStorage = null;
         SortedDictionary<string, string>? nodesAtEmptyStorage = null;
+        Dictionary<FlatDbColumns, SortedDictionary<string, string>>? columnsAtEmptyStorage = null;
         HealingPivot pivot = new(headers[0], headers)
         {
             CanFinalizeAt = header => header == headers[^1],
@@ -1608,6 +1686,7 @@ public class SnapProviderTests
                 if (round != 2) return;
                 slotsAtEmptyStorage = ReadColumn(db, FlatDbColumns.Storage);
                 nodesAtEmptyStorage = ReadColumn(db, FlatDbColumns.StorageNodes);
+                columnsAtEmptyStorage = ReadColumns(db);
             }
         };
         await HealWithTrieNodes(new RocksDbPersistence(db, LimboLogs.Instance, NullTrieNodeLog.Instance), syncConfig, pivot, sourceStore);
@@ -1616,8 +1695,10 @@ public class SnapProviderTests
         {
             Assert.That(slotsAtEmptyStorage, Is.EqualTo(ReadColumn(atEmptyStorageDb, FlatDbColumns.Storage)), "storage column at the second root");
             Assert.That(nodesAtEmptyStorage, Is.EqualTo(ReadColumn(atEmptyStorageDb, FlatDbColumns.StorageNodes)), "storage trie nodes at the second root");
+            AssertSameColumns(ReadColumns(atEmptyStorageDb), columnsAtEmptyStorage!, "at the second root");
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, params byte[] values)
@@ -1696,6 +1777,7 @@ public class SnapProviderTests
             Assert.That(movedOnWithTheLeafWaiting, Is.True, "the round at the second root moved on with the leaf at 1 waiting");
             Assert.That(ReadColumn(db, FlatDbColumns.StorageNodes), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.StorageNodes)), "storage trie nodes");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
+            AssertSameColumns(atLastRootDb, db, "at the last root");
         }
 
         BlockHeader CommitSource(ulong blockNumber, byte slotValue, bool withNeighbor)
@@ -1724,26 +1806,45 @@ public class SnapProviderTests
     /// each pivot until one can finalize.
     /// </summary>
     /// <param name="afterRequest">Called with the number of each request, and the request, once it is answered.</param>
-    private static async Task HealWithTrieNodes(IPersistence persistence, ISyncConfig syncConfig, IStateSyncPivot pivot, TestRawTrieStore source, Action<int, StateSyncBatch>? afterRequest = null)
+    /// <param name="answeredCount">
+    /// Called with the number of each request, and the request, before it is answered; returns how many of its first
+    /// items to answer, leaving the rest unanswered. It may reorder the requested items first. All are answered without it.
+    /// </param>
+    /// <param name="decorateStore">Wraps the store healing writes through.</param>
+    /// <param name="maxRequestsPerRound">Fails a round that has not finished after this many requests.</param>
+    /// <param name="beforeHandle">Called with the number of each request, and the request with its responses, just before healing handles them.</param>
+    private static async Task HealWithTrieNodes(IPersistence persistence, ISyncConfig syncConfig, IStateSyncPivot pivot, TestRawTrieStore source, Action<int, StateSyncBatch>? afterRequest = null,
+        Func<int, StateSyncBatch, int>? answeredCount = null, Func<ITreeSyncStore, ITreeSyncStore>? decorateStore = null, int maxRequestsPerRound = int.MaxValue,
+        Action<int, StateSyncBatch>? beforeHandle = null)
     {
-        TreeSync treeSync = new(new MemDb(), new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance),
-            Substitute.For<IBlockTree>(), pivot, syncConfig, LimboLogs.Instance);
+        ITreeSyncStore store = new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance);
+        TreeSync treeSync = new(new MemDb(), decorateStore?.Invoke(store) ?? store, Substitute.For<IBlockTree>(), pivot, syncConfig, LimboLogs.Instance);
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
         int request = 0;
         BlockHeader? roundPivot;
         do
         {
             roundPivot = treeSync.ResetStateRootToBestSuggested();
+            int roundRequests = 0;
             while (!treeSync.IsSyncRoundFinished())
             {
+                if (++roundRequests > maxRequestsPerRound) Assert.Fail($"healing did not finish the round at {roundPivot} within {maxRequestsPerRound} requests");
                 StateSyncBatch? batch = await treeSync.PrepareRequest();
                 Assert.That(batch?.RequestedNodes, Is.Not.Null.And.Not.Empty, "healing stalled before the root was saved");
 
-                ArrayPoolList<byte[]> responses = [with(batch!.RequestedNodes!.Count)];
-                foreach (StateSyncItem item in batch.RequestedNodes) responses.Add(source.GetTrieStore(item.Address).LoadRlp(item.Path, item.Hash)!);
-                batch.Responses = new ByteArrayListAdapter(responses);
+                int answered = answeredCount?.Invoke(request, batch!) ?? batch!.RequestedNodes!.Count;
+                ArrayPoolList<byte[]> responses = [with(answered)];
+                for (int i = 0; i < answered; i++)
+                {
+                    StateSyncItem item = batch!.RequestedNodes![i];
+                    responses.Add(source.GetTrieStore(item.Address).LoadRlp(item.Path, item.Hash)!);
+                }
+
+                batch!.Responses = new ByteArrayListAdapter(responses);
+                beforeHandle?.Invoke(request, batch);
                 Assert.That(treeSync.HandleResponse(batch, peer), Is.EqualTo(SyncResponseHandlingResult.OK));
-                afterRequest?.Invoke(request++, batch);
+                afterRequest?.Invoke(request, batch);
+                request++;
             }
         }
         while (!treeSync.CanFinalize(roundPivot!));
@@ -1912,6 +2013,7 @@ public class SnapProviderTests
             };
 
             ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.StateNodes);
             syncModeSelector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
             ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
             syncPeerPool.InitializedPeers.Returns([]);
@@ -1922,7 +2024,12 @@ public class SnapProviderTests
             void StopIf(HealingStop at)
             {
                 if (!stopping || at != stop) return;
-                if (crash) throw new InvalidOperationException("Crashed");
+                if (crash)
+                {
+                    // A crash ends the process, so the runner must not get to start the sync over.
+                    shutdown.Cancel();
+                    throw new InvalidOperationException("Crashed");
+                }
                 shutdown.Cancel();
             }
         }
@@ -1983,6 +2090,65 @@ public class SnapProviderTests
 
     private static SortedDictionary<string, string> ReadColumn(IColumnsDb<FlatDbColumns> db, FlatDbColumns column) =>
         [with(db.GetColumnDb(column).GetAll().ToDictionary(static kv => Convert.ToHexString(kv.Key), static kv => Convert.ToHexString(kv.Value)))];
+
+    /// <summary>The flat columns healing writes, with the metadata last.</summary>
+    private static readonly FlatDbColumns[] HealedColumns =
+    [
+        FlatDbColumns.Account, FlatDbColumns.Storage, FlatDbColumns.StateTopNodes, FlatDbColumns.StateNodes,
+        FlatDbColumns.StorageNodes, FlatDbColumns.FallbackNodes, FlatDbColumns.Metadata,
+    ];
+
+    /// <summary>Every column of <see cref="HealedColumns"/>, as <see cref="ReadColumn"/> reads it.</summary>
+    /// <param name="withMetadata">Whether to read the metadata, which a snap sync fills with its own progress.</param>
+    private static Dictionary<FlatDbColumns, SortedDictionary<string, string>> ReadColumns(IColumnsDb<FlatDbColumns> db, bool withMetadata = true) =>
+        HealedColumns.Where(column => withMetadata || column != FlatDbColumns.Metadata).ToDictionary(static column => column, column => ReadColumn(db, column));
+
+    /// <summary>
+    /// Asserts that <paramref name="actualMoving"/> holds exactly the rows of <paramref name="expectedClean"/>, a clean
+    /// heal of the same root, in every column healing writes.
+    /// </summary>
+    private static void AssertSameColumns(IColumnsDb<FlatDbColumns> expectedClean, IColumnsDb<FlatDbColumns> actualMoving, string context, bool withMetadata = true) =>
+        AssertSameColumns(ReadColumns(expectedClean, withMetadata), ReadColumns(actualMoving, withMetadata), context);
+
+    /// <inheritdoc cref="AssertSameColumns(IColumnsDb{FlatDbColumns}, IColumnsDb{FlatDbColumns}, string, bool)"/>
+    private static void AssertSameColumns(Dictionary<FlatDbColumns, SortedDictionary<string, string>> expectedClean, Dictionary<FlatDbColumns, SortedDictionary<string, string>> actualMoving, string context)
+    {
+        string? differences = DescribeColumnDifferences(expectedClean, actualMoving);
+        Assert.That(differences, Is.Null, $"{context}: the flat columns differ from a clean heal{Environment.NewLine}{differences}");
+    }
+
+    /// <summary>
+    /// Describes, column by column, the keys missing from <paramref name="actualMoving"/>, the keys only it has and the
+    /// keys whose values differ, with a few examples of each; <c>null</c> when the columns are equal.
+    /// </summary>
+    private static string? DescribeColumnDifferences(Dictionary<FlatDbColumns, SortedDictionary<string, string>> expectedClean, Dictionary<FlatDbColumns, SortedDictionary<string, string>> actualMoving)
+    {
+        const int examplesPerKind = 5;
+        StringBuilder text = new();
+        foreach ((FlatDbColumns column, SortedDictionary<string, string> expected) in expectedClean)
+        {
+            SortedDictionary<string, string> actual = actualMoving[column];
+            List<string> missing = [];
+            List<string> extra = [];
+            List<string> changed = [];
+            foreach (string key in expected.Keys.Union(actual.Keys).Order(StringComparer.Ordinal))
+            {
+                bool inExpected = expected.TryGetValue(key, out string? expectedValue);
+                bool inActual = actual.TryGetValue(key, out string? actualValue);
+                if (!inActual) missing.Add($"  missing {key}: clean {Describe(expectedValue)}, moving absent");
+                else if (!inExpected) extra.Add($"  extra {key}: clean absent, moving {Describe(actualValue)}");
+                else if (expectedValue != actualValue) changed.Add($"  changed {key}: clean {Describe(expectedValue)}, moving {Describe(actualValue)}");
+            }
+
+            if (missing.Count + extra.Count + changed.Count == 0) continue;
+            text.AppendLine($"{column}: missing {missing.Count}, extra {extra.Count}, changed {changed.Count}");
+            foreach (string example in missing.Take(examplesPerKind).Concat(extra.Take(examplesPerKind)).Concat(changed.Take(examplesPerKind))) text.AppendLine(example);
+        }
+
+        return text.Length == 0 ? null : text.ToString();
+
+        static string Describe(string? hex) => $"{hex!.Length / 2} bytes {(hex.Length > 64 ? $"{hex[..64]}..." : hex)}";
+    }
 
     /// <summary>A pivot at <see cref="Header"/>, which each healing round moves to the next of <paramref name="rounds"/>, staying at the last.</summary>
     private sealed class HealingPivot(BlockHeader header, params BlockHeader[] rounds) : IStateSyncPivot
@@ -2185,7 +2351,10 @@ public class SnapProviderTests
     /// Builds the storage trie of one account from <paramref name="slotCount"/> slots, and a state trie holding that
     /// account to take storage proofs from.
     /// </summary>
-    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(int slotCount)
+    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(int slotCount) =>
+        BuildAccountWithStorage([.. Enumerable.Range(0, slotCount).Select(static i => Keccak.Compute(i.ToBigEndianByteArray()).ValueHash256)]);
+
+    private static (PathWithAccount Account, PathWithStorageSlot[] Slots, StateTree StateTree) BuildAccountWithStorage(ValueHash256[] slotKeys)
     {
         TestMemDb stateDb = new();
         TestRawTrieStore store = new(stateDb);
@@ -2193,10 +2362,10 @@ public class SnapProviderTests
         // Build storage tree with RLP-encoded 32-byte values
         Hash256 accountHash = TestItem.Tree.AccountAddress0;
         StorageTree storageTree = new(store.GetTrieStore(accountHash), LimboLogs.Instance);
-        PathWithStorageSlot[] slots = new PathWithStorageSlot[slotCount];
-        for (int i = 0; i < slotCount; i++)
+        PathWithStorageSlot[] slots = new PathWithStorageSlot[slotKeys.Length];
+        for (int i = 0; i < slotKeys.Length; i++)
         {
-            ValueHash256 slotKey = Keccak.Compute(i.ToBigEndianByteArray());
+            ValueHash256 slotKey = slotKeys[i];
             byte[] value = (i + 1).ToBigEndianByteArray();
             byte[] rlpValue = Rlp.Encode(value);
             storageTree.Set(slotKey, rlpValue, false);

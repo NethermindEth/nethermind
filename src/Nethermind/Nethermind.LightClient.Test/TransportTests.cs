@@ -2069,14 +2069,9 @@ public class TransportTests
         };
         using (SlotsAndProofs incomplete = Response(false))
         {
-            HostedStorageDownload.Page page = HostedStorageDownload.VerifyPage(
+            Assert.That(() => HostedStorageDownload.VerifyPage(
                 new(ValueKeccak.Compute(ExecutionPeers.SnapAddress.Bytes), peers.SnapAccount.ToStruct()), ValueKeccak.Zero,
-                incomplete, Nethermind.Logging.NullLogManager.Instance);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(page.Slots, Is.Empty);
-                Assert.That(page.More, Is.False);
-            }
+                incomplete, Nethermind.Logging.NullLogManager.Instance), Throws.InstanceOf<InvalidDataException>());
         }
         for (int i = 0; i < peers.Ordered.Length; i++)
         {
@@ -3666,6 +3661,79 @@ public class TransportTests
 
     [Test]
     [CancelAfter(5000)]
+    public async Task Missing_block_payload_refreshes_supplier_selection_once(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool becomesAvailable, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        int attempts = 0;
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+            Interlocked.Increment(ref attempts) == 1 || !becomesAvailable
+                ? Task.FromException(new ExecutionDataUnavailableException("The block payload is unavailable."))
+                : Task.CompletedTask;
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(999));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request.IsCompleted, Is.False);
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 1 }));
+        }
+
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        if (becomesAvailable)
+            await request.WaitAsync(token);
+        else
+            Assert.That(async () => await request.WaitAsync(token), Throws.TypeOf<ExecutionDataUnavailableException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 2 }));
+            Assert.That(peers.Clock.ActiveTimerCount, Is.Zero);
+            Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Missing_block_payload_remains_unavailable_when_retry_deadline_expires(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool retryStarts, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        ExecutionPeer peer = peers.Ordered[0];
+        ExecutionDataUnavailableException missing = new("The block payload is unavailable.");
+        TaskCompletionSource retryScheduled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        peer.BeforeResponse = (_, stopping) =>
+        {
+            if (Interlocked.Increment(ref attempts) != 1) return Task.Delay(Timeout.InfiniteTimeSpan, stopping);
+            peers.Clock.AfterNextTimer = retryScheduled.SetResult;
+            return Task.FromException(missing);
+        };
+        peers.Pool.RemovePeer(peer.SyncPeer);
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromSeconds(retryStarts ? 27 : 28));
+        peers.Pool.AddPeer(peer.SyncPeer);
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        await peers.Started.Reader.ReadAsync(token);
+        await retryScheduled.Task.WaitAsync(token);
+
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        if (retryStarts)
+        {
+            await peers.Started.Reader.ReadAsync(token);
+            peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.That(async () => await request.WaitAsync(token),
+            Throws.TypeOf<ExecutionDataUnavailableException>().With.Message.EqualTo(missing.Message));
+        Assert.That(attempts, Is.EqualTo(retryStarts ? 2 : 1));
+    }
+
+    [Test]
+    [CancelAfter(5000)]
     public async Task Bulk_replacement_uses_the_remaining_round_grace(CancellationToken token)
     {
         await using ExecutionPeers peers = new(3);
@@ -4990,7 +5058,7 @@ public class TransportTests
                         break;
                 }
             });
-            _handler.Init();
+            _handler.Init(Substitute.For<IProtocolRegistrar>());
             if (version >= 69)
             {
                 using StatusMessage69 status = new()
@@ -5377,30 +5445,30 @@ public class TransportTests
             MaxFeePerBlobGas = 2,
             To = Address.Zero,
             BlobVersionedHashes = proofs.ComputeHashes(wrapper),
-            NetworkWrapper = wrapper,
         };
         using PrivateKey key = new("0x0000000000000000000000000000000000000000000000000000000000000001");
         new EthereumEcdsa(1).Sign(key, transaction);
         transaction.Hash = transaction.CalculateHash();
         using BoundedTransactionRelay relay = new();
-        Transaction source = recycleSource
-            ? Rlp.Decode<Transaction>(Rlp.Encode(transaction, RlpBehaviors.InMempoolForm), RlpBehaviors.InMempoolForm | RlpBehaviors.PoolBlobBuffers)!
-            : transaction;
-        ShardBlobNetworkWrapper sourceWrapper = (ShardBlobNetworkWrapper)source.NetworkWrapper!;
+        MempoolTransaction mempoolTransaction = new(transaction, wrapper);
+        MempoolTransaction source = recycleSource
+            ? MempoolTxDecoder.Instance.DecodeCompleteNotNull(MempoolTxDecoder.Instance.Encode(mempoolTransaction), RlpBehaviors.PoolBlobBuffers)
+            : mempoolTransaction;
+        ShardBlobNetworkWrapper sourceWrapper = source.NetworkWrapper!;
         relay.AddVerified(source);
-        if (recycleSource) new Transaction.PoolPolicy().Return(source);
+        if (recycleSource) new Transaction.PoolPolicy().Return(source.Transaction);
         ITxPool pool = relay;
-        bool foundTransaction = pool.TryGetPendingTransaction(transaction.Hash, out Transaction? served);
-        bool foundMetadata = pool.TryGetPendingTransactionWithoutBlobs(transaction.Hash, out Transaction? metadata);
+        bool foundTransaction = pool.TryGetPendingTransaction(transaction.Hash, out MempoolTransaction? served);
+        bool foundMetadata = pool.TryGetPendingTransactionWithoutBlobs(transaction.Hash, out MempoolTransaction? metadata);
         Assert.That((foundTransaction, foundMetadata), Is.EqualTo((true, true)));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(pool.SupportsBlobs, Is.True);
             Assert.That(pool.IsKnown(transaction.Hash), Is.True);
             Assert.That(served!.Hash, Is.EqualTo(transaction.Hash));
-            Assert.That(Rlp.Encode(served), Is.EqualTo(Rlp.Encode(transaction)));
+            Assert.That(Rlp.Encode(served.Transaction), Is.EqualTo(Rlp.Encode(transaction)));
             Assert.That(served.NetworkWrapper, Is.SameAs(sourceWrapper));
-            Assert.That(((ShardBlobNetworkWrapper)metadata!.NetworkWrapper!).Blobs, Is.Empty);
+            Assert.That(metadata!.NetworkWrapper!.Blobs, Is.Empty);
             Assert.That(pool.GetPendingBlobTransactionsCount(), Is.EqualTo(1));
             Assert.That(pool.GetPendingTransactionsCount(), Is.Zero);
         }
@@ -6793,6 +6861,7 @@ public class TransportTests
         private readonly List<ClockTimer> _timers = [];
         private long _ticks;
         internal Action? BeforeNextTimer;
+        internal Action? AfterNextTimer;
         internal int ActiveTimerCount { get { lock (_lock) return _timers.Count; } }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (_lock) return _ticks; }
@@ -6805,6 +6874,7 @@ public class TransportTests
                 _timers.Add(timer);
                 timer.Change(dueTime, period);
             }
+            Interlocked.Exchange(ref AfterNextTimer, null)?.Invoke();
             return timer;
         }
 

@@ -247,6 +247,39 @@ public class WaitAnyWhereTests
         Assert.That(result, Is.SameAs(accepted));
     }
 
+    [Test]
+    public async Task Completes_in_task_completion_order_and_disposes_rejected_and_abandoned_results()
+    {
+        Disposable firstRejected = new();
+        Disposable accepted = new();
+        Disposable stillPending = new();
+        TaskCompletionSource<Disposable> slow = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Disposable> medium = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Disposable> fast = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<Disposable> anyWhere = Wait.AnyWhere(
+            r => ReferenceEquals(r, accepted),
+            slow.Task,
+            medium.Task,
+            fast.Task);
+
+        fast.SetResult(firstRejected);
+        await firstRejected.WaitForDisposal();
+        medium.SetResult(accepted);
+
+        Disposable result = await anyWhere;
+        slow.SetResult(stillPending);
+        await stillPending.WaitForDisposal();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.SameAs(accepted));
+            Assert.That(firstRejected.DisposeCount, Is.EqualTo(1));
+            Assert.That(accepted.DisposeCount, Is.Zero);
+            Assert.That(stillPending.DisposeCount, Is.EqualTo(1));
+        }
+    }
+
     /// <summary>A result whose disposal can be awaited rather than polled for.</summary>
     private sealed class Disposable : IDisposable
     {
