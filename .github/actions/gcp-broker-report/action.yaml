@@ -1,0 +1,73 @@
+name: GCP broker report
+description: >-
+  Reads the record the runner broker writes when a `gcp-broker` job ends, and exposes how its VM ended.
+  Run after actions/checkout, from a GitHub-hosted job with `permissions: id-token: write`.
+
+inputs:
+  id:
+    description: The `id=` label of the broker job to report on.
+    required: true
+  run_attempt:
+    description: Attempt of the broker job. Defaults to the current attempt.
+    required: false
+    default: ""
+  timeout:
+    description: Seconds to wait for the record, which the broker writes a minute or two after the job ends.
+    required: false
+    default: "300"
+  bucket:
+    description: Bucket holding the broker's records.
+    required: true
+  workload_identity_provider:
+    description: Full resource name of the WIF provider.
+    required: true
+  service_account:
+    description: Service account that can read the broker's records.
+    required: true
+
+outputs:
+  terminated_by:
+    description: >-
+      One of job-completed, cancelled, preempted, max-run-duration, rejected, boot-failed or vanished.
+      Empty when no record arrived in time.
+    value: ${{ steps.report.outputs.terminated_by }}
+  preempted:
+    description: Whether GCE reclaimed the Spot VM.
+    value: ${{ steps.report.outputs.preempted }}
+  preempted_at:
+    description: Epoch seconds of the reclaim, or 0 when unknown.
+    value: ${{ steps.report.outputs.preempted_at }}
+  spot_exhausted:
+    description: Whether the job was rejected because no zone had Spot capacity, an infrastructure event rather than a job failure.
+    value: ${{ steps.report.outputs.spot_exhausted }}
+  spot_exhausted_at:
+    description: Epoch seconds at which Spot exhaustion was declared, or 0.
+    value: ${{ steps.report.outputs.spot_exhausted_at }}
+  model_used:
+    description: SPOT or STANDARD.
+    value: ${{ steps.report.outputs.model_used }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up .NET for CI scripts
+      uses: ./.github/actions/setup-dotnet
+
+    - name: Authenticate to GCP
+      uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+
+    - name: Set up gcloud
+      uses: google-github-actions/setup-gcloud@v3
+
+    - name: Read the broker record
+      id: report
+      shell: bash
+      env:
+        CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
+        RECORD_URI: gs://${{ inputs.bucket }}/records/${{ github.run_id }}/${{ inputs.run_attempt || github.run_attempt }}/${{ inputs.id }}.json
+        RECORD_ID: ${{ inputs.id }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: dotnet run --file "${GITHUB_ACTION_PATH}/report.cs"
