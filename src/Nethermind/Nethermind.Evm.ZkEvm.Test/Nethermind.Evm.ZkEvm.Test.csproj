@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Compile Include="..\Nethermind.Core.ZkEvm.Test\SeedGuestHashes.cs" Link="SeedGuestHashes.cs" />
+    <Compile Include="..\Nethermind.Core.ZkEvm.Test\NativeStub.cs" Link="NativeStub.cs" />
   </ItemGroup>
 
   <Target Name="RequireZkEvm" BeforeTargets="PrepareForBuild" Condition="'$(EnableZkEvm)' != 'true'">

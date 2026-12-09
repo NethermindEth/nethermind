@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Nethermind.Core.ZkEvm.Test;
 using Nethermind.Zkvm.Abstractions;
 using NUnit.Framework;
 
@@ -15,7 +14,7 @@ namespace Nethermind.Evm.ZkEvm.Test;
 /// <remarks>
 /// ZisK cannot prove a zero-length bitmap operation. The JIT resolves an inlined <c>SuppressGCTransition</c> import
 /// on entry to its caller, so the host needs a native stub to call even when the call is skipped: the tests build
-/// one that counts its calls with GCC, and are ignored where GCC is missing.
+/// one that counts its calls with <see cref="NativeStub"/>.
 /// </remarks>
 [NonParallelizable]
 public class JumpDestBitmapAcceleratorTests
@@ -38,23 +37,7 @@ public class JumpDestBitmapAcceleratorTests
     public void BuildStub()
     {
         _stubDirectory = Directory.CreateTempSubdirectory("jumpdest-bitmap-stub").FullName;
-        string source = Path.Combine(_stubDirectory, "stub.c");
-        string library = Path.Combine(_stubDirectory, "stub.so");
-        File.WriteAllText(source, StubSource);
-
-        try
-        {
-            using Process gcc = Process.Start(new ProcessStartInfo("gcc", ["-shared", "-fPIC", source, "-o", library]) { RedirectStandardError = true })!;
-            string errors = gcc.StandardError.ReadToEnd();
-            gcc.WaitForExit();
-            Assert.That(gcc.ExitCode, Is.Zero, errors);
-        }
-        catch (Win32Exception)
-        {
-            Assert.Ignore("GCC is required to build the native stub.");
-        }
-
-        _stub = NativeLibrary.Load(library);
+        _stub = NativeStub.Load(_stubDirectory, StubSource);
         NativeLibrary.SetDllImportResolver(typeof(Accelerators).Assembly, (name, _, _) => name == "__Internal" ? _stub : 0);
     }
 

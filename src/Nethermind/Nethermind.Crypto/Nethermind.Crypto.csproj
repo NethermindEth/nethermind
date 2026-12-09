@@ -21,10 +21,9 @@
     <PackageReference Include="Nethermind.Crypto.Bls" />
   </ItemGroup>
 
-  <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer; the zkVM guest does not build it yet. -->
+  <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer. -->
   <ItemGroup>
     <Compile Remove="PQ/LeanSphincs/LeanSphincsPrivateKey.cs" />
-    <Compile Remove="PQ/**" Condition="'$(EnableZkEvm)' == 'true'" />
     <Content Include="PQ/LICENSE" Link="licenses/nethermind-pq/LICENSE" Condition="'$(EnableZkEvm)' != 'true'"
              CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>

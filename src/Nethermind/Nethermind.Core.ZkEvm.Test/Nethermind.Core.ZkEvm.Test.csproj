@@ -8,6 +8,10 @@
   <Import Project="../tests.props" />
 
   <ItemGroup>
+    <PackageReference Include="Ethereum.LeanPq" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
     <ProjectReference Include="..\Nethermind.Evm\Nethermind.Evm.csproj" />
     <ProjectReference Include="..\Nethermind.Evm.Precompiles\Nethermind.Evm.Precompiles.csproj" />
