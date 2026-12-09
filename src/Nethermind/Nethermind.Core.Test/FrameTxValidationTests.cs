@@ -635,6 +635,29 @@ public class FrameTxValidationTests
         }
     }
 
+    /// <summary>EIP-8250 prices <c>nonce_calldata</c> for the empty key set too, which a decoded transaction carries as
+    /// <see langword="null"/>.</summary>
+    [Test]
+    public void TryCalculateGasBudget_AfterEip8250_PricesTheNonceCalldataOfAnAbsentKeySetAsEmpty()
+    {
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        spec.IsEip8250Enabled.Returns(true);
+        Transaction absent = CreateValidFrameTx(static t => t.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2));
+        Transaction empty = CreateValidFrameTx(static t => { t.NonceKeys = []; t.FrameCalldataStats = (ZeroBytes: 0, NonZeroBytes: 2); });
+        Transaction unmeasured = CreateValidFrameTx(static _ => { });
+
+#pragma warning disable NUnit2045 // Later checks require these output variables in the enclosing scope.
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(absent, spec, out ulong absentIntrinsic, out _, out _), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(empty, spec, out ulong emptyIntrinsic, out _, out _), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(unmeasured, spec, out ulong unmeasuredIntrinsic, out _, out _), Is.True);
+#pragma warning restore NUnit2045
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(absentIntrinsic, Is.EqualTo(emptyIntrinsic));
+            Assert.That(absentIntrinsic, Is.GreaterThan(unmeasuredIntrinsic));
+        }
+    }
+
     [TestCase(new ulong[] { }, 0ul)]
     [TestCase(new ulong[] { 0 }, 12_100ul)]
     [TestCase(new ulong[] { 1 }, 12_100ul)]

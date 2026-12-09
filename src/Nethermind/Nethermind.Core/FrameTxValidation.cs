@@ -49,7 +49,6 @@ public static class FrameTxValidation
     /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
     public const string ProofClaimDoesNotHold = "PROOF frame claim does not hold";
     public const string KeyedNoncesNotEnabled = "keyed nonces are not enabled";
-    public const string LegacyNonceNotAllowed = "legacy nonce is not allowed";
     public const string MalformedNonceKeySet = "malformed nonce key set";
 
     /// <summary>
@@ -710,12 +709,13 @@ public static class FrameTxValidation
         }
 
         ulong keyedNonceAccessCost = 0;
-        if (transaction.NonceKeys is { } nonceKeys && spec.IsEip8250Enabled)
+        // EIP-8250 prices nonce_calldata for every frame transaction, the empty key set included.
+        if (spec.IsEip8250Enabled)
         {
             (int zeroBytes, int nonZeroBytes) = transaction.FrameCalldataStats;
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
             dataLength += (ulong)(zeroBytes + nonZeroBytes);
-            keyedNonceAccessCost = (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost;
+            keyedNonceAccessCost = (ulong)(transaction.NonceKeys?.Length ?? 0) * Eip8250Constants.KeyedNonceAccessCost;
         }
 
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost

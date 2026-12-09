@@ -69,10 +69,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         // consumers reading it do not see ~0 gas. The processor derives the real tx_gas_limit.
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
 
-        if (transaction.NonceKeys is not null)
-        {
-            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
-        }
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
     }
 
     private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
