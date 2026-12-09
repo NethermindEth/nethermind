@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using Nethermind.PQ.Hashing;
 using Org.BouncyCastle.Crypto.Digests;
@@ -47,7 +48,10 @@ internal static class KeccakSingleTests
             Console.WriteLine("KeccakSingleTests: no AVX-512 here; its designs are not tested.");
         }
 #if NET11_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported) designs.Add(("LanesSha3", KeccakF1600Single.PermuteLanesSha3));
+        if (Sha3.IsSupported) designs.Add(("LanesSha3", KeccakF1600Single.PermuteLanesSha3));
+        else Console.WriteLine("KeccakSingleTests: no Arm64 SHA3 here; its designs are not tested.");
+#else
+        Console.WriteLine("KeccakSingleTests: .NET 10; the Arm64 SHA3 designs are not built and not tested.");
 #endif
         Check.Equal(Avx512F.IsSupported, KeccakF1600Single.IsAccelerated, "IsAccelerated");
 
@@ -69,7 +73,7 @@ internal static class KeccakSingleTests
             CheckAbsorb("Absorb17, AVX-512", KeccakF1600Single.Absorb17Avx512, random);
         }
 #if NET11_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
+        if (Sha3.IsSupported)
         {
             CheckFirst4("PermuteFirst4, Arm64 SHA3", KeccakF1600Single.PermuteFirst4LanesSha3, random);
             CheckAbsorb("Absorb17, Arm64 SHA3", KeccakF1600Single.Absorb17LanesSha3, random);

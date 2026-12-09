@@ -37,49 +37,53 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
 
     /// <summary>
     /// Keccak-256 of a lane-aligned input of <paramref name="wordCount"/> lanes per state, the inputs kept lane by
-    /// lane like the states (element 8 * word + k). The first output lanes are left in the states. With
-    /// <paramref name="firstOnly"/>, only state 0 is hashed and the other states are left in any state.
+    /// lane like the states (element 8 * word + k). The first output lanes are left in the states.
     /// </summary>
-    internal static void Sponge(ref ulong s, ref ulong words, int wordCount, int used, bool firstOnly = false)
+    internal static void Sponge(ref ulong s, ref ulong words, int wordCount, int used)
     {
         for (int lane = 0; lane < KeccakLanes; lane++) Broadcast(ref s, lane, 0);
         int w = 0;
         for (; wordCount - w >= RateLanes; w += RateLanes)
         {
             for (int j = 0; j < RateLanes; j++) XorLane(ref s, j, ref words, w + j);
-            Permute(ref s, used, firstOnly);
+            TP.Permute(ref s, used);
         }
         int rest = wordCount - w;
         for (int j = 0; j < rest; j++) XorLane(ref s, j, ref words, w + j);
         XorBroadcast(ref s, rest, 0x01);
         XorBroadcast(ref s, RateLanes - 1, Pad);
-        Permute(ref s, used, firstOnly);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Permute(ref ulong s, int used, bool firstOnly)
-    {
-        if (firstOnly) TP.PermuteFirst(ref s);
-        else TP.Permute(ref s, used);
+        TP.Permute(ref s, used);
     }
 
     /// <summary>
-    /// T_l of one input: PK.seed, the address (lanes 2 to 5) and the hash values, as one state of the eight.
+    /// T_l of one input: PK.seed, the address (lanes 2 to 5) and the hash values, a sponge on one state.
     /// </summary>
     internal static void Compress(ulong pk0, ulong pk1, ulong lane2, ulong lane3, ulong lane4, ReadOnlySpan<ulong> values, out ulong lo, out ulong hi)
     {
-        Span<ulong> state = stackalloc ulong[StateSize];
-        Span<ulong> words = stackalloc ulong[8 * TvWords];
+        Span<ulong> state = stackalloc ulong[KeccakLanes];
+        Span<ulong> words = stackalloc ulong[TvWords];
+        ref ulong s = ref MemoryMarshal.GetReference(state);
         words[0] = pk0;
-        words[8] = pk1;
-        words[16] = lane2;
-        words[24] = lane3;
-        words[32] = lane4;
-        words[40] = 0;
-        for (int i = 0; i < values.Length; i++) words[8 * (6 + i)] = values[i];
-        Sponge(ref MemoryMarshal.GetReference(state), ref MemoryMarshal.GetReference(words), 6 + values.Length, 1, firstOnly: true);
+        words[1] = pk1;
+        words[2] = lane2;
+        words[3] = lane3;
+        words[4] = lane4;
+        words[5] = 0;
+        values.CopyTo(words[6..]);
+        int wordCount = 6 + values.Length, w = 0;
+        state.Clear();
+        for (; wordCount - w >= RateLanes; w += RateLanes)
+        {
+            for (int j = 0; j < RateLanes; j++) state[j] ^= words[w + j];
+            TP.PermuteOne(ref s);
+        }
+        int rest = wordCount - w;
+        for (int j = 0; j < rest; j++) state[j] ^= words[w + j];
+        state[rest] ^= 0x01;
+        state[RateLanes - 1] ^= Pad;
+        TP.PermuteOne(ref s);
         lo = state[0];
-        hi = state[8];
+        hi = state[1];
     }
 
     /// <summary>
@@ -484,25 +488,29 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
     /// <summary>Tree.fold: the root of a hypertree tree from a leaf value and its path (bytes, from the leaf up).</summary>
     internal static void TreeFold(ulong pk0, ulong pk1, ulong lane2, ulong lane3, uint e, int height, ReadOnlySpan<byte> path, ref ulong q0, ref ulong q1)
     {
-        Span<ulong> state = stackalloc ulong[StateSize];
+        Span<ulong> state = stackalloc ulong[KeccakLanes];
         ref ulong s = ref MemoryMarshal.GetReference(state);
         ulong nodeType = Words(2, 0);
         for (int z = 0; z < height; z++)
         {
             Read(path[(N * z)..], out ulong p0, out ulong p1);
             bool right = ((e >> z) & 1) != 0;
-            Head(ref s, pk0, pk1, lane2, lane3);
-            Broadcast(ref s, 4, nodeType);
-            Broadcast(ref s, 5, Words((uint)(z + 1), e >> (z + 1)));
-            Broadcast(ref s, 6, right ? p0 : q0);
-            Broadcast(ref s, 7, right ? p1 : q1);
-            Broadcast(ref s, 8, right ? q0 : p0);
-            Broadcast(ref s, 9, right ? q1 : p1);
-            Broadcast(ref s, 10, 0x01);
-            Tail(ref s, 11);
-            TP.PermuteFirst(ref s);
+            state.Clear();
+            state[0] = pk0;
+            state[1] = pk1;
+            state[2] = lane2;
+            state[3] = lane3;
+            state[4] = nodeType;
+            state[5] = Words((uint)(z + 1), e >> (z + 1));
+            state[6] = right ? p0 : q0;
+            state[7] = right ? p1 : q1;
+            state[8] = right ? q0 : p0;
+            state[9] = right ? q1 : p1;
+            state[10] = 0x01;
+            state[RateLanes - 1] = Pad;
+            TP.PermuteOne(ref s);
             q0 = state[0];
-            q1 = state[8];
+            q1 = state[1];
         }
     }
 

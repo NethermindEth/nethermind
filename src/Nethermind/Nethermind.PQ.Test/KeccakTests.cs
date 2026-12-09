@@ -11,6 +11,12 @@ internal static class KeccakTests
 {
     internal static void Run()
     {
+        if (!AdvSimd.Arm64.IsSupported) Console.WriteLine("  Arm64 not supported: the Neon paths are not tested");
+#if NET11_0_OR_GREATER
+        else if (!Sha3.IsSupported) Console.WriteLine("  Arm64 SHA3 not supported: its paths are not tested");
+#else
+        else Console.WriteLine("  .NET 10: the Arm64 SHA3 paths are not built and not tested");
+#endif
         Check.Equal(Check.FromHex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"), Keccak256(""), "Keccak-256 of nothing");
         Check.Equal(Check.FromHex("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"), Keccak256("abc"), "Keccak-256 of abc");
 

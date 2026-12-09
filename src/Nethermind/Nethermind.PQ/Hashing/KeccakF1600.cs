@@ -127,8 +127,8 @@ public static class KeccakF1600
     }
 
     /// <summary>
-    /// <see cref="PermuteX8"/> without vector instructions: the path of a machine that has neither AVX-512 nor AVX2.
-    /// It runs on every machine; a caller picks it to test or to time its own code on that path.
+    /// <see cref="PermuteX8"/> without vector instructions: the path of a machine that has neither AVX-512, AVX2
+    /// nor Arm64 Neon. It runs on every machine; a caller picks it to test or to time its own code on that path.
     /// </summary>
     public static void PermuteX8Scalar(ref ulong state)
     {
