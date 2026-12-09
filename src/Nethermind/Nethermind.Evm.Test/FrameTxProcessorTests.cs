@@ -3396,6 +3396,26 @@ public partial class FrameTxProcessorTests
             "an overridden precompile address must dispatch as code");
     }
 
+    /// <summary>A state override on a protocol verifier's address, balance or code alike, leaves its claims evaluated
+    /// natively: the verifier is no precompile an override could disable.</summary>
+    [Test]
+    public void Execute_StateOverrideOnAProtocolVerifier_KeepsItsProofFrameValid([Values] bool withCode, [Values] bool retainNative)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        OverridableCodeInfoRepository repository = new(new EthereumCodeInfoRepository(_stateProvider), _stateProvider,
+            precompileOverridePolicy: new PrecompileOverridePolicy(disableOnAccountOverride: !retainNative));
+        AccountOverride verifierOverride = withCode
+            ? new AccountOverride { Code = Prepare.EvmCode.Op(Instruction.STOP).Done }
+            : new AccountOverride { Balance = 1 };
+        _stateProvider.ApplyStateOverridesNoCommit(repository,
+            new Dictionary<Address, AccountOverride> { [Eip8141Constants.Secp256k1VerifierAddress] = verifierOverride }, Spec);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame());
+
+        TransactionResult result = Process(BuildProcessor(_stateProvider, repository), tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+    }
+
     /// <summary>A repository whose precompile, unlike the spec's, has been moved to another address.</summary>
     private OverridableCodeInfoRepository MovedPrecompile(Address precompile, Address movedTo)
     {
