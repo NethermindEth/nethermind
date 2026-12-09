@@ -396,11 +396,14 @@ downloading again, if that block is on the chain it follows and the open store i
 installed store, the store's own head and the recorded head name the block). Each decision on a published install
 checks the open store first and reads the install's record again after that check; a store closed after a failed swap
 is reopened by that check, which can rewind it to a genesis store or let an import's acceptance hide the install. A
-reopen that succeeds in that decision gives the same result whichever use of the store reopened it. When the reopen
-fails, the store stays closed and the install is to be replaced; if a later decision, the runner's own check of the
-store before it asks for a copy, the install as it starts or another use of the store then reopens it and the install
-no longer reads (rewound, or hidden by an import's root accepted for its block), the runner looks for the node's own
-state before asking peers, and a copy already fetched is not installed. After identification as the installed store,
+reopen that succeeds in that decision gives the same result whichever use of the store reopened it. A failed reopen
+leaves the store's identity unknown: the install waits if its header is missing or at another height, and is otherwise
+to be replaced. The runner keeps the install record and the store's identity its decision was taken on, and checks
+both again (which can reopen the store) before it asks each peer for a manifest: an install that no longer reads as
+decided (rewound, or hidden by an import's root accepted for its block), or a store now known to be the install's, is
+decided again, and with no install left the runner looks for the node's own state. A reopen by another use of the
+store after that check can still let one manifest be asked; for a store the runner could not tell, the copy is then
+refused before the download, as each chunk arrives and before publication. After identification as the installed store,
 its record, its header at the recorded height and its followed block are checked before it is finished. If the block
 is not on that chain, or the open store is another store or cannot be told to be the install's, the store stays and a
 copy of a block on that chain replaces it (one below the installed block, while that block is followed, only when
@@ -423,13 +426,15 @@ root missing from its database, and records the block only after confirming the 
 installed store, the followed block and the empty floor. The flush holds the pruning lock. A new processing scope can
 use an active commit buffer; with no available buffer it can wait for persistence. A trie in an active commit buffer
 (during memory pruning) reaches the cache as a scope ends, as memory pruning finishes or as a later scope starts. The
-runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30 seconds; each
-attempt checks the followed block before it persists anything and stops at the first check that fails. If the root
-remains outside storage through all six, the runner stops looking; a later eligible start can try again. Shutdown
-cancels the pauses and is checked before each persistence; it can wait for a persistence step already under way. An
-oldest block already on record is kept (it is read before the trie and identity
-checks and again just before the block is recorded; a writer that records a lower oldest block after that second read
-is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused on an
+runner then looks again, after state sync has ended, up to six times, after 2, 4, 8, 16, 30 and 30 seconds. Each
+attempt checks the followed block before the trie lookup, again just before persisting the cache, and with the store
+and the oldest block after it, and stops at the first check that fails. A fork after the last check can let a
+persistence already started finish; the block is then not recorded. If the root remains outside storage through all
+six, the runner stops looking; a later eligible start can try again. Cancellation stops the pauses and is checked
+before the cache flush and before the sync store is finalized. A flush already entered may wait for the pruning lock
+and persist queued sealed commit sets before the trie store sees the cancellation. An oldest block already on record
+is kept (it is read before the trie and identity checks and again just before the block is recorded; a writer that
+records a lower oldest block after that second read is overwritten, as an oldest block is only ever refused a move back; full pruning, the other writer, is refused on an
 Arkiv node), and a later start records nothing again. Writing the install's root for the block again can make the record read again. The settlement right after
 an install publishes is apart from this: it checks only that the block is on the chain the node follows. A store
 installed by an earlier version has no install record: such a node starts as any other, so it downloads again unless
@@ -529,10 +534,16 @@ its head is skipped, as neither client keeps past query state. A node holding it
 parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
 used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
 paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
-call needs exactly one response for its id with exactly one of result and error; anything else (no response, two, or
-one with both or neither) is an error for that call, never one of its answers. A head lookup that gives no block hash
-(an error, no block, a malformed hash, or no answer after the tool's retries) is retried, never taken for a held
-block, and so is an attempt whose pairing reads or rereads give an error or a malformed hash; if no attempt gets past
-them, the run fails and still writes its report. Only the node's head lookup is retried when its transport gives up: a
-reference that stops answering, and a malformed answer to another call (an error that is not a JSON object, a result
-of the wrong type), can still stop the tool without a report.
+call needs exactly one response for its id with exactly one of result and error, an error being an object with an
+integer code and a string message; anything else (no response, two, both or neither, an error of another shape) is the
+tool's own error for that call, never one of its answers, and never a sign that a side moved on: only an endpoint's
+error object (-32006, or the plugin's "chain head only" text) is. A head lookup that gives no block hash (an error, no
+block, a malformed hash, or no answer after the tool's retries) is retried, never taken for a held block, and so is an
+attempt whose pairing reads or rereads give an error or a malformed hash, or whose compared calls, the chain-head calls
+included, got no valid response on either side; if no attempt gets past them, the run fails and still writes its
+report. A starting head (`eth_blockNumber` on either side) that is not one valid hex quantity, or gets no answer, is a
+startup failure: no section runs, and the report is written. Besides the starting heads, only the node's head lookup
+is retried when its transport gives up: a reference that stops answering later, and a result of the wrong type, can
+still stop the tool without a report. `tools/Arkiv/tools/test_differential.py` checks the batch validator directly and
+runs the whole script through a stub `curl`, and `test_record_corpus.py` runs the corpus recorder through one
+(`python3 <file>` from the checkout; the stub runs need a POSIX shell, the recorder's also jq).
