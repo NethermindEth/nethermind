@@ -89,7 +89,16 @@ try
         ("comment after active suffix", Project(element + "<VersionSuffix>preview</VersionSuffix><!-- <VersionSuffix>old</VersionSuffix> -->"), "2.3.0-preview"),
         ("empty suffix", Project(element + "<VersionSuffix />"), "2.3.0"),
         ("conflicting suffix", Project(element + "<VersionSuffix>preview</VersionSuffix><VersionSuffix>old</VersionSuffix>"), null),
-        ("only item metadata", "<Project><ItemGroup><Example Include=\"test\"><VersionPrefix>2.3.0</VersionPrefix></Example></ItemGroup></Project>", null)
+        ("only item metadata", "<Project><ItemGroup><Example Include=\"test\"><VersionPrefix>2.3.0</VersionPrefix></Example></ItemGroup></Project>", null),
+        ("suffix only in a conditional group", $"<Project><PropertyGroup>{element}</PropertyGroup>" +
+            "<PropertyGroup Condition=\"false\"><VersionSuffix>preview</VersionSuffix></PropertyGroup></Project>", null),
+        ("conditional suffix", Project(element + "<VersionSuffix Condition=\"false\">preview</VersionSuffix>"), null),
+        ("suffix only in a Choose branch", $"<Project><PropertyGroup>{element}</PropertyGroup><Choose><When Condition=\"false\">" +
+            "<PropertyGroup><VersionSuffix>preview</VersionSuffix></PropertyGroup></When></Choose></Project>", null),
+        ("conditional prefix matching an unconditional one",
+            Project(element + "<VersionPrefix Condition=\"false\">2.3.0</VersionPrefix><VersionSuffix>preview</VersionSuffix>"), "2.3.0-preview"),
+        ("target properties are not evaluated", $"<Project><PropertyGroup>{element}</PropertyGroup>" +
+            "<Target Name=\"Example\"><PropertyGroup><VersionSuffix>old</VersionSuffix></PropertyGroup></Target></Project>", "2.3.0")
     })
     {
         File.WriteAllText(props, project);

@@ -42,41 +42,53 @@ static partial class ScriptVersion
         return null;
     }
 
-    private static IEnumerable<XElement> Properties(XDocument document, string name)
+    private static IEnumerable<(XElement Element, bool Conditional)> Properties(XDocument document, string name)
     {
         if (document.Root is not { } project || project.Name.LocalName != "Project" ||
             project.Name.NamespaceName is not ("" or "http://schemas.microsoft.com/developer/msbuild/2003")) yield break;
-        var property = project.Name.Namespace + name;
-        foreach (var group in project.Elements(project.Name.Namespace + "PropertyGroup"))
+        var ns = project.Name.Namespace;
+        var property = ns + name;
+        foreach (var group in project.Descendants(ns + "PropertyGroup"))
+        {
+            // Evaluation-time groups sit under the project or a Choose branch; target groups run later.
+            var inChoose = group.Parent!.Name == ns + "When" || group.Parent.Name == ns + "Otherwise";
+            if (group.Parent != project && !inChoose) continue;
+            var conditional = inChoose || group.Attribute("Condition") is not null;
             foreach (var element in group.Elements(property))
-                yield return element;
+                yield return (element, conditional || element.Attribute("Condition") is not null);
+        }
     }
 
-    private static string? PropertyValue(XDocument document, string file, string name)
+    private static string? PropertyValue(XDocument document, string file, string name, bool requireUnconditional)
     {
         // The workflows need one literal value and cannot evaluate MSBuild conditions.
         string? value = null;
-        foreach (var element in Properties(document, name))
+        var unconditional = false;
+        foreach (var (element, conditional) in Properties(document, name))
         {
             if (element.HasElements) throw new InvalidOperationException($"error: '{file}' declares a non-text <{name}>");
             var candidate = element.Value;
             if (value is not null && value != candidate)
                 throw new InvalidOperationException($"error: '{file}' declares conflicting <{name}> values");
             value = candidate;
+            unconditional |= !conditional;
         }
+        // Matching conditional declarations cannot change an unconditional value, but alone they may not apply.
+        if (requireUnconditional && value is not null && !unconditional)
+            throw new InvalidOperationException($"error: '{file}' declares <{name}> only under MSBuild conditions");
         return value;
     }
 
     internal static string BumpPrefix(string file, string version)
     {
         var document = Load(file, out var encoding, out var hasBom);
-        var current = PropertyValue(document, file, Prefix) ??
+        var current = PropertyValue(document, file, Prefix, requireUnconditional: false) ??
             throw new InvalidOperationException($"error: '{file}' declares no <{Prefix}>");
         if (current == version) return current;
         if (current.AsSpan().ContainsAny('\r', '\n'))
             throw new InvalidOperationException($"error: '{file}' produced an unusable multiline <{Prefix}>");
 
-        foreach (var element in Properties(document, Prefix))
+        foreach (var (element, _) in Properties(document, Prefix))
         {
             // Replace text content without removing comments or processing instructions.
             XText? firstText = null;
@@ -122,9 +134,9 @@ static partial class ScriptVersion
     {
         if (!File.Exists(file)) throw new InvalidOperationException($"error: '{file}' does not exist");
         var document = Load(file, out _, out _);
-        var prefix = PropertyValue(document, file, Prefix);
+        var prefix = PropertyValue(document, file, Prefix, requireUnconditional: true);
         if (string.IsNullOrEmpty(prefix)) throw new InvalidOperationException($"error: '{file}' declares no <{Prefix}>");
-        var suffix = PropertyValue(document, file, Suffix);
+        var suffix = PropertyValue(document, file, Suffix, requireUnconditional: true);
         var version = string.IsNullOrEmpty(suffix) ? prefix : $"{prefix}-{suffix}";
         if (!ValidVersion().IsMatch(version))
             throw new InvalidOperationException($"error: '{file}' produced an unusable version: {version}");
