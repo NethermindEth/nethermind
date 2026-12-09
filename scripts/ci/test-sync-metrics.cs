@@ -39,6 +39,7 @@ foreach (var (end, expected) in new (string, double?)[]
     ("00.100000000", null),
     ("03.100000000", 0d),
     ("03.900000000", 0.1),
+    ("06", 0.1),
 })
     Cases.Test($"fractional snap phase ending at {end}", () =>
     {
