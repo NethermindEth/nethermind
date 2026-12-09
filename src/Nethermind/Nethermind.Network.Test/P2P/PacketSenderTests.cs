@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using DotNetty.Buffers;
@@ -194,14 +195,20 @@ namespace Nethermind.Network.Test.P2P
                 }
             })).Returns(Task.CompletedTask);
 
-            // Controllable delay: every enqueue starts a wait on the same gate, so timers are
-            // armed before any send runs. Releasing the gate then checks FIFO, not pacing.
+            // Controllable delay: every enqueue starts a wait on the same gate. Count factory
+            // calls before opening it so enqueue-time latency is pinned independently of FIFO
+            // (a pacing sender would only call the factory after each prior submission).
             TaskCompletionSource delayGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int delayStarts = 0;
             PacketSender packetSender = new(
                 serializer,
                 LimboLogs.Instance,
                 TimeSpan.FromMilliseconds(1),
-                (_, _) => delayGate.Task);
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref delayStarts);
+                    return delayGate.Task;
+                });
             packetSender.HandlerAdded(context);
 
             try
@@ -211,9 +218,13 @@ namespace Nethermind.Network.Test.P2P
                     packetSender.Enqueue(new TestMessage { AdaptivePacketType = i });
                 }
 
-                Assert.That(writes, Is.Empty, "no writes before the shared enqueue-time delay completes");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(writes, Is.Empty, "no writes before the shared enqueue-time delay completes");
+                    Assert.That(delayStarts, Is.EqualTo(packetCount),
+                        "each packet must start its delay at enqueue, before any write completes");
+                }
                 delayGate.SetResult();
-
                 Assert.That(await Task.WhenAny(allWritten.Task, Task.Delay(TimeSpan.FromSeconds(5))),
                     Is.EqualTo(allWritten.Task), "timed out waiting for the last write");
 
