@@ -2,7 +2,7 @@
 
 Efficient, pure C# hash-based signatures for .NET 10 and .NET 11, without native runtime dependencies: the schemes of Ethereum's post-quantum proposals (leanXMSS, leanSPHINCS, leanSig), the standards (SLH-DSA of FIPS 205, XMSS of RFC 8391, LMS and HSS of RFC 8554) and the one-time and few-time schemes they are built from.
 
-A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For every scheme here it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
+A hash-based signature spends nearly all of its time on very many short hashes that do not depend on one another. The code is built around that: Keccak-f[1600] on eight states at once, SHA-256 on sixteen, SHA-512 on eight and Poseidon1 on sixteen, in AVX-512 registers (AVX2 and plain code as fallbacks; on Arm64, Keccak-f[1600] in Neon registers, with the SHA3 extension on .NET 11), and every scheme written so that its hashes arrive in full batches. On one thread it generates SLH-DSA keys and signs two to four times faster than the SPHINCS+ reference implementation in C with AVX2 and about ten times faster than OpenSSL 3.5, with the same keys and signatures. For every scheme here it is faster than the fastest C or Rust implementation that could be built on the test machine; see [benchmarks](#benchmarks).
 
 Development status: implemented and checked against published test vectors, other implementations and second implementations written from the specifications; see [what is checked against what](docs/design.md#checking). leanXMSS and leanSPHINCS make the keys and signatures of their Rust reference implementation, byte for byte. Not audited. Timing depends only on public values, by construction and not by measurement; see [limits](#limits). leanXMSS, leanSPHINCS and leanSig follow drafts that are still changing.
 
@@ -103,7 +103,7 @@ dotnet run --project tests/Nethermind.PQ.Tests -c Release -p:NethermindPQTestTar
 dotnet pack Nethermind.PQ.slnx -c Release -o artifacts/packages
 ```
 
-`--filter` selects test groups by name; `--quick` shortens the long ones. To run the code paths of other machines on a machine with AVX-512, set `DOTNET_EnableAVX512=0` (the AVX2 paths) or `DOTNET_EnableAVX2=0` (no vectors) before the run; the tests also call each path directly where the module exposes it.
+`--filter` selects test groups by name; `--quick` shortens the long ones. To run the code paths of other machines on a machine with AVX-512, set `DOTNET_EnableAVX512=0` (the AVX2 paths) or `DOTNET_EnableAVX2=0` (no vectors) before the run, and on Arm64 `DOTNET_EnableArm64Sha3=0` (Neon without SHA3) or `DOTNET_EnableHWIntrinsic=0` (no vectors); the tests also call each path directly where the module exposes it.
 
 ## Benchmarks
 
