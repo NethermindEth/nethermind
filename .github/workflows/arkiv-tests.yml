@@ -2,7 +2,7 @@ name: Arkiv tests
 
 # Most of the Arkiv plugin's tests need its native library (src/native/arkiv-ffi, Rust), which the main test workflows
 # do not build; there the cases that need it are skipped. Here the library is built and both suites run, failing if the
-# library is missing.
+# library is missing. The tests of the scripts in tools/Arkiv/tools run here too.
 # Pull requests, and pushes to master, run it when they change the plugin, its native shim, its tools (not their
 # Markdown), the Runner files that ship and start it, the Runner smoke project or the build inputs; it also runs daily
 # and on dispatch. The plugin depends on most of src/Nethermind as well: the daily run catches drift from changes there.
@@ -62,6 +62,16 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      # Stub endpoints only, no network; the recorder's test skips itself without jq, so jq is installed if missing.
+      - name: Tool tests
+        run: |
+          if ! command -v jq > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends jq
+          fi
+          python3 tools/Arkiv/tools/test_differential.py
+          python3 tools/Arkiv/tools/test_record_corpus.py
 
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
