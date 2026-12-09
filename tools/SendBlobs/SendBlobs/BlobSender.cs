@@ -21,7 +21,7 @@ namespace SendBlobs;
 
 internal class BlobSender
 {
-    private static readonly TxDecoder txDecoder = TxDecoder.Instance;
+    private static readonly MempoolTxDecoder txDecoder = MempoolTxDecoder.Instance;
 
     private readonly ILogger _logger;
     private readonly ILogManager _logManager;
@@ -151,7 +151,7 @@ internal class BlobSender
                 switch (@break)
                 {
                     case "3": blobsContainer.Blobs[0] = blobsContainer.Blobs[0].Take(blobsContainer.Blobs[0].Length - 2).ToArray(); break;
-                    case "4": blobsContainer.Proofs[0][2] = (byte)~blobsContainer.Proofs[0][2]; break;
+                    case "4": blobsContainer.Proofs[2] = (byte)~blobsContainer.Proofs[2]; break;
                     case "5": blobsContainer.Commitments[0][2] = (byte)~blobsContainer.Commitments[0][2]; break;
                     case "6":
                         Array.Copy(KzgPolynomialCommitments.BlsModulus.ToBigEndian(), blobsContainer.Blobs[0], 32);
@@ -159,7 +159,7 @@ internal class BlobSender
                         break;
                     case "7": maxFeePerBlobGas = UInt256.MaxValue; break;
                     //case "8": maxFeePerBlobGas = 42_000_000_000; break;
-                    case "9": blobsContainer = blobsContainer with { Proofs = blobsContainer.Proofs.Skip(1).ToArray() }; break;
+                    case "9": blobsContainer = blobsContainer with { Proofs = blobsContainer.Proofs[ShardBlobNetworkWrapper.BytesPerProof..] }; break;
                     case "10": blobsContainer = blobsContainer with { Commitments = blobsContainer.Commitments.Skip(1).ToArray() }; break;
                     case "11": maxFeePerBlobGas = UInt256.MaxValue / Eip4844Constants.GasPerBlob + 1; break;
                 }
@@ -312,14 +312,13 @@ internal class BlobSender
             Value = 0,
             To = new Address(receiver),
             BlobVersionedHashes = blobhashes,
-            NetworkWrapper = blobsContainer,
         };
 
         if (!signer.TrySign(tx))
             throw new InvalidOperationException($"Signer {signer.Address} could not sign blob transaction.");
 
         string txRlp = Hex.ToHexString(txDecoder
-            .Encode(tx, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping));
+            .Encode(new MempoolTransaction(tx, blobsContainer), RlpBehaviors.SkipTypedWrapping));
 
         string? result = await _rpcClient.SendRawTransactionAsync($"0x{txRlp}");
 

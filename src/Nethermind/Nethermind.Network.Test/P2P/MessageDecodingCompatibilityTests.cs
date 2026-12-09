@@ -102,7 +102,7 @@ public class MessageDecodingCompatibilityTests
         yield return Sample.Of(static () => new Snap1.AccountRangeMessage
         {
             RequestId = 1,
-            PathsWithAccounts = new ArrayPoolList<PathWithAccount>(1) { new(TestItem.KeccakA.ValueHash256, Build.An.Account.WithBalance(1).TestObject) },
+            PathsWithAccounts = new ArrayPoolList<PathWithAccount>(1) { new(TestItem.KeccakA.ValueHash256, Build.An.Account.WithBalance(1).TestObject.ToStruct()) },
             Proofs = NodeData()
         });
         yield return Sample.Of(static () => new Snap1.GetStorageRangeMessage
@@ -177,7 +177,7 @@ public class MessageDecodingCompatibilityTests
 
     private static Block[] Bodies() => [Build.A.Block.WithTransactions(SignedTransaction()).TestObject];
 
-    private static ArrayPoolList<Transaction> Transactions() => new(1) { SignedTransaction() };
+    private static ArrayPoolList<MempoolTransaction> Transactions() => new(1) { SignedTransaction() };
 
     private static Transaction SignedTransaction() => Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
 

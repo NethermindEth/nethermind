@@ -97,8 +97,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
     private ReceiptsResponse FulfillReceiptsRequest(GetReceiptsMessage70 getReceiptsMessage, CancellationToken cancellationToken)
     {
         ReadOnlySpan<Hash256> hashes = getReceiptsMessage.Hashes.AsSpan();
-        ArrayPoolList<byte> buffer = new(0);
-        using ArrayPoolList<Range> blocks = new(Math.Min(hashes.Length, MaxReceiptsLookups));
+        int maxBlocks = Math.Min(hashes.Length, MaxReceiptsLookups);
+        ArrayPoolList<byte> buffer = [with(GetReceiptsBufferCapacity(maxBlocks))];
+        using ArrayPoolList<Range> blocks = new(maxBlocks);
         using ArrayPoolList<int> receiptStarts = new(0);
         bool lastBlockIncomplete = false;
         try
@@ -108,6 +109,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
             for (int blockIndex = 0; blockIndex < hashes.Length && blockIndex < MaxReceiptsLookups; blockIndex++)
             {
                 if (cancellationToken.IsCancellationRequested) break;
+
+                int remaining = Math.Min(hashes.Length, MaxReceiptsLookups) - blockIndex;
+                if (blockIndex % ServingPrefetchWindow == 0 && remaining > 1) SyncServer.PrefetchReceipts(getReceiptsMessage.Hashes, blockIndex, Math.Min(ServingPrefetchWindow, remaining));
 
                 int blockStart = buffer.Count;
                 if (!SyncServer.TryAppendReceipts(hashes[blockIndex], ReceiptMessageDecoder, withBloom: false, buffer)) break;
@@ -244,7 +248,7 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
     /// <param name="blockHashes">The blocks to get the receipts of.</param>
     /// <param name="expectedReceiptCounts">
-    /// Per block, from the caller, its transaction count or a negative value when unknown; blocks without a count
+    /// Per block, from the caller, an upper bound on its receipt count or a negative value when unknown; blocks without a bound
     /// are bounded by the transactions of the local block body when there is one.
     /// </param>
     /// <param name="token">Cancels the requests.</param>
@@ -290,9 +294,9 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
         for (int i = 0; i < blockHashes.Count; i++)
         {
             int expected = i < expectedCounts.Length ? expectedCounts[i] : -1;
-            maxReceiptsPerBlock[i] = expected >= 0 ? expected : validationContexts[i].TransactionGasLimits?.Length ?? -1;
+            int local = validationContexts[i].TransactionGasLimits?.Length ?? -1;
+            maxReceiptsPerBlock[i] = expected < 0 ? local : local < 0 ? expected : Math.Min(expected, local);
         }
-
         try
         {
             while (blockIndex < blockHashes.Count)
@@ -306,11 +310,13 @@ public class Eth70ProtocolHandler : Eth69ProtocolHandler, IStaticProtocolInfo
 
                     if (response.TxReceipts.Count == 0)
                     {
-                        if (response.LastBlockIncomplete || firstBlockReceiptIndex > 0)
+                        if (response.LastBlockIncomplete)
                         {
                             throw new SubprotocolException("Peer returned no progress for partial receipts");
                         }
 
+                        // A peer without the rest of a partially received block ends its response there,
+                        // so keep the complete blocks; callers treat the short tail as pending.
                         break;
                     }
 

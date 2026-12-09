@@ -26,6 +26,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
@@ -250,6 +251,16 @@ public class DebugModuleTests
         RpcTest.AssertSuccess<byte[]>(response);
     }
 
+    [TestCase("debug_dumpBlock", "latest")]
+    [TestCase("debug_gcStats")]
+    [TestCase("debug_memStats", "latest")]
+    [TestCase("debug_seedHash", "latest")]
+    public async Task Unimplemented_debug_methods_are_not_available(string method, params object[] parameters)
+    {
+        using JsonRpcResponse response = await Request(method, parameters);
+        Assert.That(RpcTest.AssertError(response).Code, Is.EqualTo(ErrorCodes.MethodNotFound));
+    }
+
     [TestCase("0x1")]
     public async Task DebugGetChainLevel_WhenLevelExists_ReturnsChainLevel(object parameter)
     {
@@ -286,10 +297,9 @@ public class DebugModuleTests
         Assert.That(RpcTest.AssertSuccess<ArrayPoolList<byte>>(response).AsSpan(), Is.SequenceEqualTo(new BlockDecoder().Encode(block)));
     }
 
-    [Test]
-    public async Task DebugGetRawTransaction_WhenTransactionExists_ReturnsTransactionRlp()
+    [TestCaseSource(nameof(MinedTransactionCases))]
+    public async Task DebugGetRawTransaction_WhenTransactionExists_ReturnsTransactionRlp(Transaction transaction)
     {
-        Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
         string expected = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).ToHexString(true);
         _debugBridge.GetTransactionFromHash(transaction.Hash!).Returns(transaction);
 
@@ -297,10 +307,24 @@ public class DebugModuleTests
         Assert.That(serialized, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{expected}\",\"id\":67}}"));
     }
 
+    /// <summary>Mined transactions, which hold no sidecar, so they are served in their canonical form.</summary>
+    internal static IEnumerable<TestCaseData> MinedTransactionCases()
+    {
+        yield return new TestCaseData(Build.A.Transaction.SignedAndResolved().TestObject).SetName("{m}(Legacy)");
+        yield return new TestCaseData(Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject).SetName("{m}(Blob)");
+
+        Transaction frameTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
+        frameTx.Type = TxType.FrameTx;
+        frameTx.Frames = [];
+        frameTx.FrameSignatures = [];
+        frameTx.Hash = frameTx.CalculateHash();
+        yield return new TestCaseData(frameTx).SetName("{m}(Blob-carrying frame)");
+    }
+
     [Test]
     public async Task DebugGetRawTransaction_WhenTransactionNotFound_ReturnsEmptyBytes()
     {
-        _debugBridge.GetTransactionFromHash(Keccak.Zero).ReturnsNull();
+        _debugBridge.GetTransactionFromHash(Keccak.Zero).Returns(default(MempoolTransaction));
 
         string serialized = await SerializedRequest("debug_getRawTransaction", Keccak.Zero);
         Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x\",\"id\":67}"));
@@ -872,7 +896,7 @@ public class DebugModuleTests
         {
             Assert.That(actual.Result.ResultType, Is.EqualTo(ResultType.Failure));
             Assert.That(actual.ErrorCode, Is.EqualTo(ErrorCodes.ResourceNotFound));
-            Assert.That(actual.Result.Error, Does.Contain("Cannot find header"));
+            Assert.That(actual.Result.Error, Is.EqualTo(isBadBlock ? $"bad block {blockHash} not found" : $"block {blockHash} not found"));
         }
     }
 
@@ -1094,6 +1118,29 @@ public class DebugModuleTests
         _debugBridge.Received(1).GetTransactionBlockHash(TestItem.KeccakA);
         _debugBridge.Received(1).GetTransactionTrace(header.Hash!, TestItem.KeccakA, Arg.Any<CancellationToken>(), Arg.Any<GethTraceOptions>(),
             Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>());
+    }
+
+    [Test]
+    public async Task DebugTraceTransaction_buffered_trace_runs_on_the_dispatcher_token()
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
+        _debugBridge.GetTransactionBlockHash(TestItem.KeccakA).Returns(header.Hash);
+        _blockFinder.FindHeader(header.Hash!).Returns(header);
+        _blockFinder.FindHeader(header.ParentHash!, BlockTreeLookupOptions.None, parent.Number).Returns(parent);
+        _blockchainBridge.HasStateForBlock(parent).Returns(true);
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+
+        try
+        {
+            await SerializedRequest("debug_traceTransaction", TestItem.KeccakA, new { tracer = "noopTracer" });
+            _debugBridge.Received(1).GetTransactionTrace(header.Hash!, TestItem.KeccakA, timeout.Token, Arg.Any<GethTraceOptions>(),
+                Arg.Any<Utf8JsonWriter?>(), Arg.Any<PipeWriter?>());
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
     }
 
     [Test]
@@ -1729,6 +1776,40 @@ public class DebugModuleTests
     }
 
     [Test]
+    [NonParallelizable]
+    public void DebugGetBadBlocks_WhenTimedOutDuringWrite_StopsAndLeavesNoFile()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        Directory.CreateDirectory(directory.Path);
+        string file = Path.Combine(directory.Path, "bad-blocks.json");
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        bool resumedAfterTimeout = false;
+        _debugBridge.GetBadBlocks().Returns(TimeOutAfter(Build.A.Block.WithNumber(1).TestObject, Build.A.Block.WithNumber(2).TestObject));
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => CreateModule().debug_getBadBlocks(file), Throws.InstanceOf<OperationCanceledException>());
+                Assert.That(resumedAfterTimeout, Is.False, "the write stops at the first block after the timeout");
+                Assert.That(Directory.GetFileSystemEntries(directory.Path), Is.Empty, "neither the target nor a temporary file is left behind");
+                Assert.That(timeout.DisposeCount, Is.EqualTo(1), "the cancelled timeout source is disposed, not pooled");
+            }
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
+
+        IEnumerable<Block> TimeOutAfter(Block first, Block second)
+        {
+            yield return first;
+            timeout.Cancel();
+            yield return second;
+            resumedAfterTimeout = true;
+        }
+    }
+
+    [Test]
     public async Task DebugGetBadBlocks_WhenExtraParamGiven_ReturnsInvalidParams()
     {
         _debugBridge.GetBadBlocks().Returns([]);
@@ -2025,7 +2106,7 @@ public class DebugModuleTests
             (Action<Hash256, IBlockFinder, IBlockchainBridge>)((blockHash, finder, _) =>
                 finder.FindHeader(blockHash).ReturnsNull()),
             ErrorCodes.ResourceNotFound,
-            "Cannot find header")
+            $"block {TestItem.KeccakA} not found")
         { TestName = "block_not_found" };
 
         yield return new TestCaseData(

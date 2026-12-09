@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Transactions;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -43,6 +44,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
             new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         byte[][] ilBytes = [TxDecoder.Instance.Encode(ilTx, RlpBehaviors.SkipTypedWrapping)];
         il.Set(ilBytes, Bogota.Instance);
@@ -53,7 +55,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(parent.Number + 1).TestObject;
-        List<Transaction> selectedTxs = [.. txSource.GetTransactions(parent, targetBlock, 30_000_000UL, payloadAttributes)];
+        List<Transaction> selectedTxs = [.. txSource.GetTransactions(parent, targetBlock, 30_000_000UL, payloadAttributes).Select(static tx => tx.Transaction)];
 
         using (Assert.EnterMultipleScope())
         {
@@ -81,6 +83,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
             new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         // IL is empty
 
@@ -88,7 +91,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(parent.Number + 1).TestObject;
-        List<Transaction> selectedTxs = [.. txSource.GetTransactions(parent, targetBlock, 30_000_000UL)];
+        List<Transaction> selectedTxs = [.. txSource.GetTransactions(parent, targetBlock, 30_000_000UL).Select(static tx => tx.Transaction)];
 
         using (Assert.EnterMultipleScope())
         {

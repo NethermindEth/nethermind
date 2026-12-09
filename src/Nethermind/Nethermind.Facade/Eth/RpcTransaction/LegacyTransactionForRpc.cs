@@ -159,7 +159,8 @@ public class LegacyTransactionForRpc : SignableTransactionForRpc, ITxTyped, IFro
         tx.SenderAddress = From ?? Address.Zero;
 
         // Omitted gas falls back to the lower of the RPC gas cap and the processor-enforced cap; an explicit gas
-        // is only lowered to the RPC gas cap, so a request above the processor-enforced cap still fails validation.
+        // is only lowered to the RPC gas cap, so a request above the processor-enforced cap still fails validation in
+        // eth_estimateGas and eth_createAccessList; eth_call and debug_traceCall skip the cap.
         // Explicit zero is a literal request that fails the intrinsic gas check, not a missing-gas default.
         ulong effectiveCap = gasCap.EffectiveGasCap();
         ulong processorCap = spec?.GetProcessorEnforcedTxGasLimitCap() ?? ulong.MaxValue;
@@ -171,6 +172,9 @@ public class LegacyTransactionForRpc : SignableTransactionForRpc, ITxTyped, IFro
         {
             if (!TryGetSignatureV(out ulong v))
                 return RpcTransactionErrors.NoEip155V(ChainId ?? 0);
+            // A signature carries a v of 27 or more: the request gave none, or one that is no y-parity either.
+            if (v < Signature.VOffset)
+                return RpcTransactionErrors.InvalidSignatureV;
 
             tx.Signature = new(R ?? UInt256.Zero, S ?? UInt256.Zero, v);
         }
@@ -187,7 +191,8 @@ public class LegacyTransactionForRpc : SignableTransactionForRpc, ITxTyped, IFro
         if (V is not { } value) return true;
         if (value > 1)
         {
-            v = value.ToUInt64(null); // non protected
+            // Non protected. No signature carries a v above a ulong; 0 has the caller report it as unusable.
+            v = value.IsUint64 ? value.ToUInt64(null) : 0;
             return true;
         }
 

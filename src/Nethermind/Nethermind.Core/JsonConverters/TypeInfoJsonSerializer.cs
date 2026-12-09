@@ -101,6 +101,10 @@ public static class TypeInfoJsonSerializer
     public static ValueTask<TValue?> DeserializeAsync<TValue>(Stream utf8Json, JsonSerializerOptions options, CancellationToken cancellationToken = default) =>
         JsonSerializer.DeserializeAsync(utf8Json, GetTypeInfo<TValue>(options), cancellationToken);
 
+    /// <inheritdoc cref="JsonSerializer.DeserializeAsync{TValue}(PipeReader, JsonSerializerOptions, CancellationToken)"/>
+    public static ValueTask<TValue?> DeserializeAsync<TValue>(PipeReader utf8Json, JsonSerializerOptions options, CancellationToken cancellationToken = default) =>
+        JsonSerializer.DeserializeAsync(utf8Json, GetTypeInfo<TValue>(options), cancellationToken);
+
     public static TValue? ReadNested<TValue>(ref Utf8JsonReader reader, JsonSerializerOptions options) where TValue : class =>
         reader.TokenType == JsonTokenType.Null
             ? null

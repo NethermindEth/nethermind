@@ -104,7 +104,7 @@ public class TaikoPayloadPreparationService(
 
     private Block ProcessBlock(Block block, CancellationToken token = default)
     {
-        if (_worldStateLock.Wait(_emptyBlockProcessingTimeout))
+        if (_worldStateLock.Wait(_emptyBlockProcessingTimeout, token))
         {
             try
             {
@@ -213,7 +213,7 @@ public class TaikoPayloadPreparationService(
         BlockHeader header = BuildHeader(parentHeader, payloadAttributes);
         Transaction[] transactions = BuildTransactions(payloadAttributes);
 
-        return new BlockToProduce(header, transactions, [], payloadAttributes.Withdrawals);
+        return new BlockToProduce(header, Array.ConvertAll(transactions, static tx => (MempoolTransaction)tx), [], payloadAttributes.Withdrawals);
     }
 
     public ValueTask<IBlockProductionContext?> GetPayload(string payloadId, bool skipCancel = false)

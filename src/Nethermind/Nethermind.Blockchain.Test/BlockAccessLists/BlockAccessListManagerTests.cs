@@ -17,6 +17,8 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Cpu;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
@@ -31,8 +33,11 @@ using Nethermind.Evm;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
+using Nethermind.Specs.Test;
+using Nethermind.Serialization.Rlp.Eip7928;
 
 namespace Nethermind.Blockchain.Test.BlockAccessLists;
 
@@ -247,6 +252,27 @@ public class BlockAccessListManagerTests
         Assert.That(drain.Wait(DrainTimeout), Is.True, "a stale hint from the previous block must not be awaited");
     }
 
+    // A host process cannot run the guest build (its keccak is a zkVM call), so this pins the guest branch through the flag.
+    [Test]
+    public void Guest_keeps_the_suggested_hash_only_for_bytes_equal_to_the_generated_encoding([Values] bool guest, [Values] bool equalBytes)
+    {
+        BlockAccessListAtIndex generatedAtIndex = new();
+        generatedAtIndex.AddAccountRead(TestItem.AddressA);
+        GeneratedBlockAccessList generatedList = new();
+        generatedList.Merge(generatedAtIndex);
+        byte[] generated = BlockAccessListDecoder.EncodeToBytes(generatedList);
+        // A well-formed list that execution did not generate, with a header hash of those bytes.
+        byte[] suggested = equalBytes ? generated : BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
+        Hash256 suggestedHash = equalBytes ? Keccak.Zero : Keccak.Compute(suggested);
+
+        Hash256 hash = guest
+            ? BlockAccessListManager.GetBlockAccessListHash<OnFlag>(suggested, suggestedHash, generated)
+            : BlockAccessListManager.GetBlockAccessListHash<OffFlag>(suggested, suggestedHash, generated);
+
+        // A hash other than the suggested header's makes ValidateProcessedBlock reject the block.
+        Assert.That(hash, Is.EqualTo(guest && equalBytes ? suggestedHash : Keccak.Compute(generated)));
+    }
+
     // Parallel BAL execution keeps one parent-state reader per tx processor for the whole block, so later transactions
     // on a processor read through a scope earlier ones already used. This block makes the transactions share accounts and
     // slots, and checks that parallel execution still matches sequential execution.
@@ -259,30 +285,10 @@ public class BlockAccessListManagerTests
     private static readonly byte[] ReadAndIncrement = Bytes.FromHexString("0x6001545060005460010160005500");
 
     [Test]
-    public async Task Parallel_execution_matches_sequential_execution_for_transactions_sharing_accounts_and_slots()
+    public async Task Parallel_execution_matches_sequential_execution_for_transactions_sharing_accounts_and_slots([Values] bool readOnly)
     {
-        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(Amsterdam.Instance))
-            .Intercept<IBlocksConfig>(blocksConfig => blocksConfig.ParallelExecution = true)
-            .WithGenesisPostProcessor((genesis, state, specProvider) =>
-            {
-                // The transaction count scales with the core count, so the default 4M gas limit can't fit them all on many-core machines.
-                genesis.Header.GasLimit = 1_000_000_000;
-                state.CreateAccount(Counter, UInt256.Zero);
-                state.InsertCode(Counter, ReadAndIncrement, specProvider.GenesisSpec);
-                state.Set(new StorageCell(Counter, UInt256.Zero), InitialCount);
-                state.Set(new StorageCell(Counter, UInt256.One), ReadOnlyValue);
-            }));
-
-        // More transactions than pooled processors, so processors take later transactions and reuse their readers.
-        int txCount = 2 * Environment.ProcessorCount + 2;
-        Transaction[] transactions = new Transaction[txCount];
-        for (int i = 0; i < txCount; i++)
-        {
-            PrivateKey sender = i % 2 == 0 ? TestItem.PrivateKeyB : TestItem.PrivateKeyC;
-            ulong nonce = (ulong)(i / 2);
-            transactions[i] = i % 3 == 2 ? Transfer(sender, nonce) : Call(sender, nonce);
-        }
+        using BasicTestBlockchain chain = await CreateCounterChain(readOnly);
+        Transaction[] transactions = SharedAccountTransactions();
         int calls = transactions.Count(static tx => tx.To == Counter);
 
         Block block = await chain.AddBlock(transactions);
@@ -297,17 +303,24 @@ public class BlockAccessListManagerTests
         (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
         // A second parallel run sets up the pool again, so it releases the readers kept for the first run.
         (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(ProcessingOptions.ReadOnlyChain);
+        // A list kept undecoded runs sequentially. Outside the guest, equal bytes with an unchecked header hash
+        // (a re-processed block that holds its own generated encoding) still get the hash of the generated encoding.
+        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, BlockAccessListDecoder.EncodeToBytes(bal), Keccak.Zero);
+        // Other bytes, with a header hash of those bytes, get the hash of the generated encoding instead.
+        byte[] otherEncoded = BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
+        (Block Block, TxReceipt[] Receipts, bool Parallel) otherBytes = Process(ProcessingOptions.ReadOnlyChain, otherEncoded, Keccak.Compute(otherEncoded));
 
         chain.StateReader.GetStorage(block.Header, Counter, UInt256.Zero, out UInt256 count);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(produced.Select(static r => r.StatusCode), Is.All.EqualTo(StatusCode.Success));
-            Assert.That(count, Is.EqualTo(InitialCount + (UInt256)calls), "every call incremented the shared slot");
+            Assert.That(count, Is.EqualTo(readOnly ? InitialCount : InitialCount + (UInt256)calls), "only writing calls increment the shared slot");
             Assert.That(parallel.Parallel, Is.True, "the first run took the parallel path");
             Assert.That(sequential.Parallel, Is.False, "the second run took the sequential path");
             Assert.That(parallelAgain.Parallel, Is.True, "the third run took the parallel path");
+            Assert.That(undecoded.Parallel, Is.False, "the undecoded run took the sequential path");
 
-            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain })
+            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded, otherBytes })
             {
                 Assert.That(run.Block.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
                 Assert.That(run.Block.Header.BlockAccessListHash, Is.EqualTo(block.Header.BlockAccessListHash));
@@ -316,15 +329,111 @@ public class BlockAccessListManagerTests
             }
         }
 
-        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options)
+        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options, byte[]? encoded = null, Hash256? blockAccessListHash = null)
         {
             Block suggested = block.WithReplacedHeader(block.Header.Clone());
-            suggested.BlockAccessList = bal;
+            if (encoded is null)
+                suggested.BlockAccessList = bal;
+            else
+                suggested.EncodedBlockAccessList = encoded;
+            if (blockAccessListHash is not null) suggested.Header.BlockAccessListHash = blockAccessListHash;
             using IDisposable scope = chain.MainWorldState.BeginScope(parent);
             (Block processed, TxReceipt[] receipts) = chain.BlockProcessor.ProcessOne(
                 suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);
+            if (readOnly)
+            {
+                balManager.SpendGas(ulong.MaxValue);
+                balManager.ValidateBlockAccessList(processed, (uint)processed.Transactions.Length + 1);
+            }
             return (processed, receipts, balManager.ParallelExecutionEnabled);
         }
+    }
+
+    [Test]
+    public async Task Parallel_validation_rejects_a_surplus_change_while_later_workers_mark_the_account()
+    {
+        using BasicTestBlockchain chain = await CreateCounterChain();
+        // Transfers from the third transaction on credit Recipient, so their workers mark it in the generated
+        // account bitmap while the validator is still checking earlier rows.
+        Block block = await chain.AddBlock(SharedAccountTransactions());
+        BlockHeader parent = chain.BlockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!;
+        ReadOnlyBlockAccessList bal = chain.Container.Resolve<IBlockAccessListStore>().Get(block.Number, block.Hash!)
+            ?? throw new AssertionException($"block {block.Number} has no stored block access list");
+        ReadOnlyBlockAccessList withSurplus = WithSurplusBalanceChange(bal, Recipient, index: 1);
+        IReleaseSpec spec = chain.SpecProvider.GetSpec(block.Header);
+
+        // Without concurrent writers, row 1 is rejected for the change Recipient declares there, and the reason must
+        // not depend on whether a later worker has already marked Recipient.
+        string expected = $"surplus changes for {Recipient} at index 1";
+        using (Assert.EnterMultipleScope())
+        {
+            // The sequential path rebuilds the list and rejects it on its hash rather than per row.
+            Assert.That(Rejection(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList), Does.Contain("InvalidBlockLevelAccessListHash"));
+            // The race needs a worker to mark Recipient between the validator's reads, so give it several chances.
+            for (int run = 0; run < 20; run++)
+            {
+                Assert.That(Rejection(ProcessingOptions.ReadOnlyChain), Does.Contain(expected), $"parallel run {run}");
+            }
+        }
+
+        string? Rejection(ProcessingOptions options)
+        {
+            BlockHeader header = block.Header.Clone();
+            header.BlockAccessListHash = Keccak.Compute(Rlp.Encode(withSurplus));
+            header.Hash = header.CalculateHash();
+            Block suggested = block.WithReplacedHeader(header);
+            suggested.BlockAccessList = withSurplus;
+            using IDisposable scope = chain.MainWorldState.BeginScope(parent);
+            try
+            {
+                chain.BlockProcessor.ProcessOne(suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);
+                return null;
+            }
+            catch (InvalidBlockException exception)
+            {
+                return exception.Message;
+            }
+        }
+    }
+
+    private static ReadOnlyBlockAccessList WithSurplusBalanceChange(ReadOnlyBlockAccessList bal, Address address, uint index)
+    {
+        ReadOnlyAccountChanges[] accounts = bal.AccountChanges.ToArray();
+        int i = Array.FindIndex(accounts, a => a.Address == address);
+        ReadOnlyAccountChanges account = accounts[i];
+        accounts[i] = new ReadOnlyAccountChanges(account.Address, account.StorageChanges, account.StorageReads,
+            [new BalanceChange(index, UInt256.One), .. account.BalanceChanges], account.NonceChanges, account.CodeChanges);
+        return new ReadOnlyBlockAccessList(accounts, bal.ItemCount);
+    }
+
+    private static Task<BasicTestBlockchain> CreateCounterChain(bool readOnly = false) => BasicTestBlockchain.Create(builder => builder
+        .AddSingleton<ISpecProvider>(new TestSpecProvider(readOnly
+            ? new OverridableReleaseSpec(Amsterdam.Instance) { IsEip7002Enabled = false, IsEip7251Enabled = false, IsEip8282Enabled = false }
+            : Amsterdam.Instance))
+        .Intercept<IBlocksConfig>(blocksConfig => blocksConfig.ParallelExecution = true)
+        .WithGenesisPostProcessor((genesis, state, specProvider) =>
+        {
+            // The transaction count scales with the core count, so the default 4M gas limit can't fit them all on many-core machines.
+            genesis.Header.GasLimit = 1_000_000_000;
+            state.CreateAccount(Counter, UInt256.Zero);
+            state.InsertCode(Counter, readOnly ? Bytes.FromHexString("0x600054506001545000") : ReadAndIncrement, specProvider.GenesisSpec);
+            state.Set(new StorageCell(Counter, UInt256.Zero), InitialCount);
+            state.Set(new StorageCell(Counter, UInt256.One), ReadOnlyValue);
+        }));
+
+    /// <summary>Calls to <see cref="Counter"/> and transfers to <see cref="Recipient"/> from two alternating senders.</summary>
+    /// <remarks>More transactions than pooled processors, so processors take later transactions and reuse their readers.</remarks>
+    private static Transaction[] SharedAccountTransactions()
+    {
+        int txCount = 2 * Environment.ProcessorCount + 2;
+        Transaction[] transactions = new Transaction[txCount];
+        for (int i = 0; i < txCount; i++)
+        {
+            PrivateKey sender = i % 2 == 0 ? TestItem.PrivateKeyB : TestItem.PrivateKeyC;
+            ulong nonce = (ulong)(i / 2);
+            transactions[i] = i % 3 == 2 ? Transfer(sender, nonce) : Call(sender, nonce);
+        }
+        return transactions;
     }
 
     private static (byte StatusCode, ulong GasUsed, ulong GasUsedTotal)[] Summarize(TxReceipt[] receipts) =>

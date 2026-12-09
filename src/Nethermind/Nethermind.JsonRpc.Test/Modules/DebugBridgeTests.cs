@@ -9,11 +9,9 @@ using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Evm.State;
-using Nethermind.Init;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
-using Nethermind.Trie.Pruning;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -41,6 +39,7 @@ using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,10 +61,10 @@ public class DebugBridgeTests
         receiptFinder.Get(Arg.Any<Block>()).Returns(_ => throw new InvalidOperationException("Receipt bodies must not be read"));
         Transaction pending = Build.A.Transaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<Transaction?>())
+        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
-                call[1] = pending;
+                call[1] = new MempoolTransaction(pending, null);
                 return true;
             });
         await using IContainer container = new ContainerBuilder()
@@ -93,7 +92,7 @@ public class DebugBridgeTests
 
         if (lookup == RawTransactionLookup.ReceiptsRemoved)
         {
-            storage.RemoveReceipts(block.Number, block.Hash!);
+            container.Resolve<IReceiptPruner>().RemoveReceipts(block.Number, block.Hash!);
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash), "removing receipt bodies must retain the transaction locator");
         }
         else if (lookup == RawTransactionLookup.Unindexed)
@@ -111,9 +110,25 @@ public class DebugBridgeTests
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(genesis.Hash), "the stale locator must point to a block without the requested transaction");
         }
 
-        Transaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
+        MempoolTransaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
         Assert.That(actual?.Hash, Is.EqualTo(lookup is RawTransactionLookup.Present or RawTransactionLookup.ReceiptsRemoved or RawTransactionLookup.Pending ? hash : null));
         receiptFinder.DidNotReceiveWithAnyArgs().Get(default(Block)!);
+    }
+
+    [Test]
+    public async Task GetFromDb_with_unknown_database_returns_invalid_params()
+    {
+        await using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
+        IDebugRpcModule module = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+
+        using JsonRpcResponse response = await RpcTest.TestRequest(module, "debug_getFromDb", "0x", "0x");
+
+        Error error = RpcTest.AssertError(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(error.Message, Does.StartWith("Unknown database, expected one of: "));
+        }
     }
 
     public enum ProcessingState { Running, PausedExecuting, PausedQueued, PausedIdle }
@@ -598,7 +613,7 @@ public class DebugBridgeTests
         tree.SuggestBlock(next);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         if (processingState != ProcessingState.Running) container.Resolve<IBlockProcessingPauseControl>().Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         const string refusalWarning = "Cannot mutate the chain: pause block processing and wait for it to drain.";
@@ -632,7 +647,7 @@ public class DebugBridgeTests
         finally
         {
             releaseRefusal.Set();
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
         }
         await DrainWorkers(request, assertionFailure);
         int result = await request;
@@ -658,7 +673,7 @@ public class DebugBridgeTests
         AddToMainChain(tree, head);
         IBlockProcessingPauseControl pause = container.Resolve<IBlockProcessingPauseControl>();
         if (processingState != ProcessingState.Running) pause.Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
@@ -675,7 +690,7 @@ public class DebugBridgeTests
         }
         if (!accepted && processingState != ProcessingState.PausedQueued)
         {
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
             pause.Pause();
             Assert.That(MutateChain(debug, genesis, mutation), Is.EqualTo(1), "retry must succeed after processing becomes paused and idle");
         }
@@ -1036,6 +1051,8 @@ public class DebugBridgeTests
             BeforeDrop?.Invoke();
             inner.DropStateNotReachableFrom(head);
         }
+        public bool TryWriteOnPersistedState(in StateId expected, Action<State.Flat.Persistence.IPersistence.IWriteBatch> write) =>
+            inner.TryWriteOnPersistedState(expected, write);
     }
 
     private static int MutateChain(IDebugRpcModule debug, Block target, ChainMutation mutation) => mutation switch
@@ -1189,7 +1206,7 @@ public class DebugBridgeTests
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IBlockStore>(),
             worldStateManager,
-            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue,
+            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue, new BlockProcessingTracker(),
             Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
 
         List<(Hash256 CleanupTarget, Hash256? LiveHead, byte[]? PersistedHead)> cleanupHeads = [];

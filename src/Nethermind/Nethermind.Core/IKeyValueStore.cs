@@ -275,6 +275,15 @@ namespace Nethermind.Core
         public bool SeekTo(ReadOnlySpan<byte> key);
     }
 
+    /// <summary>A sorted view that can seek to the last key at or before a target within its bounds.</summary>
+    public interface IBackwardSeekableSortedView : ISeekableSortedView
+    {
+        /// <summary>Positions the view at the last key at or before <paramref name="key"/>, at any point of the
+        /// iteration; a target at or above the view's upper bound lands on the last key below the upper bound.
+        /// Returns false when no key at or before <paramref name="key"/> exists within the view's bounds.</summary>
+        public bool SeekBefore(ReadOnlySpan<byte> key);
+    }
+
     /// <summary>A sorted view whose bounds can change without replacing its snapshot.</summary>
     public interface IRebindableSortedView : ISeekableSortedView
     {

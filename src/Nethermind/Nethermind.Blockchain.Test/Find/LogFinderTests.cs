@@ -998,8 +998,51 @@ public class LogFinderTests
         {
             Assert.That(logs, Is.Empty);
             index.Received().GetEnumerator(TestItem.AddressA, BoundaryFrom, BoundaryTo);
-            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeaderIfBloomMatches(default, default!, out _);
+            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeadersIfBloomMatches(default(ulong), default!, default, default);
+            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeadersIfBloomMatches(default(ReadOnlyMemory<ulong>), default!, default, default);
         }
+    }
+
+    [Test]
+    public void LogFinder_batches_canonical_headers_and_prefetches_receipts([Values] bool indexed)
+    {
+        LogFilter filter = FilterBuilder.New()
+            .FromBlock(1UL)
+            .ToBlock(4UL)
+            .WithAddresses(TestItem.AddressA, TestItem.AddressB)
+            .Build();
+
+        RecordingReceiptFinder recordingReceiptFinder = new(_receiptStorage);
+        LogFinder finder;
+        if (indexed)
+        {
+            ILogIndexStorage index = CreateLogIndexStorage(1, 4);
+            index.GetEnumerator(TestItem.AddressA, 1, 4).Returns(_ => new[] { 1, 2 }.Cast<int>().GetEnumerator());
+            index.GetEnumerator(TestItem.AddressB, 1, 4).Returns(_ => new[] { 4, 99 }.Cast<int>().GetEnumerator());
+            finder = new IndexedLogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
+                _receiptsRecovery, _specProvider!, index, minBlocksToUseIndex: 1);
+        }
+        else
+        {
+            finder = new LogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
+                _receiptsRecovery, _specProvider!);
+        }
+
+        FilterLog[] expected = CreateLogFinder().FindLogs(filter).ToArray();
+        FilterLog[] actual = finder.FindLogs(filter).ToArray();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(
+                actual.Select(static log => (log.BlockNumber, log.BlockHash, log.TransactionHash, log.LogIndex, log.Address)),
+                Is.EqualTo(expected.Select(static log => (log.BlockNumber, log.BlockHash, log.TransactionHash, log.LogIndex, log.Address))));
+            Assert.That(actual, Is.Not.Empty);
+            Assert.That(recordingReceiptFinder.PrefetchedBatches, Is.Not.Empty, "multi-block match batches must prefetch receipts");
+            Assert.That(recordingReceiptFinder.PrefetchedBatches.SelectMany(static b => b.Blocks).Select(static b => b.Number), Is.EqualTo(new ulong[] { 1, 4 }));
+            Assert.That(recordingReceiptFinder.PrefetchedBatches.All(static b => !b.PrefetchBodies), Is.True, "log scans must not force body prefetching");
+        }
+
+        AssertSerializedAsFilterLogs(finder.FindLogs(filter));
     }
 
     [Test]
@@ -1240,6 +1283,31 @@ public class LogFinderTests
         }
     }
 
+    private sealed class RecordingReceiptFinder(IReceiptFinder inner) : IReceiptFinder
+    {
+        private readonly Lock _lock = new();
+        public List<((ulong Number, ValueHash256 Hash)[] Blocks, bool PrefetchBodies)> PrefetchedBatches { get; } = [];
+
+        public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
+        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
+            inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            lock (_lock) PrefetchedBatches.Add((blocks.ToArray(), true));
+            inner.Prefetch(blocks);
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
+        {
+            lock (_lock) PrefetchedBatches.Add((blocks.ToArray(), prefetchBodies));
+            inner.Prefetch(blocks, prefetchBodies);
+        }
+    }
+
     /// <summary>Counts the calls to <see cref="IReceiptRefDecoder.DecodeTopics"/>.</summary>
     /// <remarks>Implements only <see cref="IReceiptRefDecoder"/>, as a plugin decoder built before <see cref="IReceiptRefTopicDecoder"/> does.</remarks>
     private class TopicCountingDecoder(IReceiptRefTopicDecoder decoder) : IReceiptRefDecoder
@@ -1319,7 +1387,7 @@ public class LogFinderTests
             }
 
             public readonly void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
-                Hash256? recoveredTransactionHash, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
+                ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
                 _cancellation!.Cancel();
 
             public readonly IEnumerable<FilterLog> Complete() => [];

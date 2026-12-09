@@ -7,7 +7,7 @@ using Nethermind.RocksDbBindings;
 
 namespace Nethermind.Db.Rocks;
 
-internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : ISeekableSortedView, IReverseSortedView
+internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : IBackwardSeekableSortedView, IReverseSortedView
 {
     private readonly Iterator _iterator = iterator;
     private readonly ReadOptions _readOptions = readOptions;
@@ -29,8 +29,13 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
         if (_started)
             throw new InvalidOperationException($"{nameof(StartBefore)} can only be called before starting iteration.");
 
-        _iterator.SeekForPrev(value);
-        return _started = _iterator.Valid();
+        return SeekBefore(value);
+    }
+
+    public bool SeekBefore(ReadOnlySpan<byte> key)
+    {
+        _iterator.SeekForPrev(key);
+        return _started = IsValidOrThrow();
     }
 
     public bool MoveNext()
@@ -49,9 +54,16 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
 
     public bool MovePrevious()
     {
-        if (!_started || !_iterator.Valid()) return false;
+        if (!_started || !IsValidOrThrow()) return false;
         _iterator.Prev();
-        return _iterator.Valid();
+        return IsValidOrThrow();
+    }
+
+    private bool IsValidOrThrow()
+    {
+        if (_iterator.Valid()) return true;
+        _iterator.ThrowIfError();
+        return false;
     }
 
     public bool SeekTo(ReadOnlySpan<byte> key)

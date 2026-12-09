@@ -68,6 +68,10 @@ on:
         type: string
         required: false
         default: ""
+      cl_args:
+        type: string
+        required: false
+        default: ""
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
@@ -142,10 +146,11 @@ jobs:
     needs: [create_runner]
     runs-on: ${{ inputs.runner_label }}
     timeout-minutes: ${{ inputs.timeout }}
-    # Deliberately no id-token here: teardown is a separate job, so the job running sedge
-    # and the client images cannot mint credentials for the spawner account.
+    # id-token is for Tailscale only: the GCP provider accepts only GitHub-hosted jobs, so this
+    # self-hosted job running sedge and the client images cannot impersonate the spawner account.
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Authenticate App
         id: gh-app
@@ -161,6 +166,16 @@ jobs:
           clean: true
           ref: ${{ inputs.checkout_ref }}
 
+      # Outside sync-chain because composite steps ignore continue-on-error, and telemetry must not fail the sync.
+      - name: Connect to Tailscale
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_SYNC_ONE_CHAIN_CLIENT_ID }}
+          audience: api.tailscale.com/${{ vars.TS_SYNC_ONE_CHAIN_CLIENT_ID }}
+          tags: tag:access-dev
+
       - name: Sync ${{ inputs.network }}
         uses: ./.github/actions/sync-chain
         with:
@@ -172,6 +187,7 @@ jobs:
           cl_image: ${{ inputs.cl_image }}
           checkpoint_sync_url: ${{ inputs.checkpoint_sync_url }}
           nethermind_args: ${{ inputs.nethermind_args }}
+          cl_args: ${{ inputs.cl_args }}
           tests_token: ${{ steps.gh-app.outputs.token }}
           mainnet_consensus_url: ${{ secrets.MAINNET_CONSENSUS_URL }}
           mainnet_execution_url: ${{ secrets.MAINNET_EXECUTION_URL }}

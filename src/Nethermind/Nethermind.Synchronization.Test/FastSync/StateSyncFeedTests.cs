@@ -442,6 +442,8 @@ namespace Nethermind.Synchronization.Test.FastSync
 #pragma warning restore NUnit2045
 
             Assert.That(ctx.Feed.HandleResponse(request, new PeerInfo(Substitute.For<ISyncPeer>())), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+            Assert.That((data.NotAssignedCount, data.NoResponseCount), Is.EqualTo((0L, 1L)));
         }
 
         [Test]
@@ -462,6 +464,8 @@ namespace Nethermind.Synchronization.Test.FastSync
 #pragma warning restore NUnit2045
 
             Assert.That(ctx.Feed.HandleResponse(request, peer: null), Is.EqualTo(SyncResponseHandlingResult.NotAssigned));
+            DetailedProgress data = ctx.TreeFeed.GetDetailedProgress();
+            Assert.That((data.NotAssignedCount, data.NoResponseCount), Is.EqualTo((1L, 0L)));
         }
 
         [Test]
@@ -585,6 +589,7 @@ namespace Nethermind.Synchronization.Test.FastSync
         private class TrackingTreeSyncStore(ITreeSyncStore inner, List<ValueHash256> clearedAddresses) : ITreeSyncStore
         {
             public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+            public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
             public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
             public void EnsureStorageEmpty(in ValueHash256 address) { clearedAddresses.Add(address); inner.EnsureStorageEmpty(address); }
             public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);

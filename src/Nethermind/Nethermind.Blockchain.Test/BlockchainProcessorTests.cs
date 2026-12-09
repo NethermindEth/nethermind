@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -59,9 +60,37 @@ public class BlockchainProcessorTests
     }
 
     [Test]
+    public async Task Failed_enqueue_reports_an_empty_queue()
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddDecorator<IBlockTree>((_, blockTree) => new FailingLookupBlockTree(blockTree, block.Hash!))
+            .Build();
+        BlockchainProcessor processor = (BlockchainProcessor)container.Resolve<IMainProcessingContext>().BlockchainProcessor;
+        processor.SoftMaxRecoveryQueueSizeInTx = 0;
+        int queueEmptyCount = 0;
+        processor.ProcessingQueueEmpty += (_, _) => queueEmptyCount++;
+
+        await Assert.ThrowsAsync<IOException>(async () => await processor.Enqueue(block, ProcessingOptions.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processor.IsEmpty, Is.True);
+            Assert.That(queueEmptyCount, Is.EqualTo(1));
+        }
+    }
+
+    private sealed class FailingLookupBlockTree(IBlockTree inner, Hash256 failingHash) : BlockTreeTestDouble(inner)
+    {
+        public override Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
+            blockHash == failingHash ? throw new IOException() : base.FindBlock(blockHash, options, blockNumber);
+    }
+
+    [Test]
     public async Task Refused_branch_is_deleted_and_the_best_suggested_block_reset_only_when_it_forks_below_the_head([Values] bool forkBelowHead)
     {
-        RefusedBranch branch = CreateRefusedBranch(forkBelowHead);
+        RefusedBranch branch = CreateRefusedBranch(mainChainLength: forkBelowHead ? 2 : 1);
         await using IContainer container = CreateRefusedBranchContainer();
         IBlockTree blockTree = SuggestRefusedBranch(container, branch);
 
@@ -78,8 +107,8 @@ public class BlockchainProcessorTests
     [Test]
     public async Task Refused_branch_from_a_different_fork_is_deleted()
     {
-        RefusedBranch branch = CreateRefusedBranch(forkBelowHead: false);
-        await using IContainer container = CreateRefusedBranchContainer(hiddenHeader: branch.BodylessParent.Hash);
+        RefusedBranch branch = CreateRefusedBranch(mainChainLength: 1);
+        await using IContainer container = CreateRefusedBranchContainer(hiddenHeader: branch.BodylessParent!.Hash);
         IBlockTree blockTree = SuggestRefusedBranch(container, branch);
 
         ProcessRefused(container, branch.Refused);
@@ -95,7 +124,7 @@ public class BlockchainProcessorTests
     [Test]
     public async Task Refused_branch_is_kept_when_the_block_is_post_merge_or_on_the_main_chain([Values] bool postMerge)
     {
-        RefusedBranch branch = CreateRefusedBranch(forkBelowHead: true, postMerge);
+        RefusedBranch branch = CreateRefusedBranch(mainChainLength: 2, postMerge: postMerge);
         await using IContainer container = CreateRefusedBranchContainer(mainChainBlock: postMerge ? null : branch.Refused.Hash);
         IBlockTree blockTree = SuggestRefusedBranch(container, branch);
 
@@ -108,24 +137,46 @@ public class BlockchainProcessorTests
         }
     }
 
-    private sealed record RefusedBranch(Block Genesis, Block[] MainChain, BlockHeader BodylessParent, Block Refused)
+    [Test]
+    public async Task Refused_branch_on_a_main_chain_block_without_state_keeps_the_main_chain()
+    {
+        RefusedBranch branch = CreateRefusedBranch(mainChainLength: 3, mainChainStateRoot: TestItem.KeccakA, refusedParentIndex: 1);
+        await using IContainer container = CreateRefusedBranchContainer(hiddenHeader: branch.MainChain[0].Hash);
+        IBlockTree blockTree = SuggestRefusedBranch(container, branch);
+
+        ProcessRefused(container, branch.Refused);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockTree.FindBlock(branch.Refused.Hash!, BlockTreeLookupOptions.None), Is.Null);
+            Assert.That(blockTree.FindBlock(branch.MainChain[1].Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(blockTree.FindBlock(branch.Head.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(blockTree.Head?.Hash, Is.EqualTo(branch.Head.Hash));
+            Assert.That(blockTree.IsMainChain(branch.Head.Header), Is.True);
+            Assert.That(container.Resolve<IBadBlockStore>().GetAll(), Is.Empty);
+        }
+    }
+
+    private sealed record RefusedBranch(Block Genesis, Block[] MainChain, BlockHeader? BodylessParent, Block Refused)
     {
         public Block Head => MainChain[^1];
     }
 
-    private static RefusedBranch CreateRefusedBranch(bool forkBelowHead, bool postMerge = false)
+    private static RefusedBranch CreateRefusedBranch(int mainChainLength, Hash256? mainChainStateRoot = null, int? refusedParentIndex = null, bool postMerge = false)
     {
         Block genesis = Build.A.Block.Genesis.TestObject;
         genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
-        Block[] mainChain = new Block[forkBelowHead ? 2 : 1];
+        Block[] mainChain = new Block[mainChainLength];
         Block parent = genesis;
         for (int i = 0; i < mainChain.Length; i++)
         {
-            parent = mainChain[i] = Build.A.Block.WithParent(parent).WithNonce((ulong)i + 1).WithDifficulty(2).TestObject;
+            parent = mainChain[i] = Build.A.Block.WithParent(parent).WithNonce((ulong)i + 1).WithDifficulty(2).WithStateRoot(mainChainStateRoot ?? Keccak.EmptyTreeHash).TestObject;
         }
 
-        BlockHeader bodylessParent = Build.A.BlockHeader.WithParent(genesis.Header).WithNonce(100).WithDifficulty(1).WithStateRoot(TestItem.KeccakA).TestObject;
-        Block refused = Build.A.Block.WithParent(bodylessParent).WithNonce(101).WithDifficulty(10).TestObject;
+        BlockHeader? bodylessParent = refusedParentIndex is null
+            ? Build.A.BlockHeader.WithParent(genesis.Header).WithNonce(100).WithDifficulty(1).WithStateRoot(TestItem.KeccakA).TestObject
+            : null;
+        Block refused = Build.A.Block.WithParent(bodylessParent ?? mainChain[refusedParentIndex!.Value].Header).WithNonce(101).WithDifficulty(10).TestObject;
         refused.Header.IsPostMerge = postMerge;
         return new RefusedBranch(genesis, mainChain, bodylessParent, refused);
     }
@@ -152,7 +203,11 @@ public class BlockchainProcessorTests
             blockTree.TryUpdateMainChain(block.Header, wereProcessed: true, preloadedBlocks: [block]);
         }
 
-        blockTree.SuggestHeader(branch.BodylessParent);
+        if (branch.BodylessParent is not null)
+        {
+            blockTree.SuggestHeader(branch.BodylessParent);
+        }
+
         blockTree.SuggestBlock(branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
         Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(branch.Refused.Hash));
         return blockTree;
@@ -420,7 +475,7 @@ public class BlockchainProcessorTests
             _branchProcessor = new BranchProcessorMock(_logManager, _stateReader);
             _recoveryStep = new RecoveryStepMock(_logManager);
             _processor = new BlockchainProcessor(_blockTree, _branchProcessor, [_recoveryStep], _stateReader, LimboLogs.Instance,
-                new BlockchainProcessor.Options { BlockProcessingTimeoutMs = blockProcessingTimeoutMs, TimeProvider = timeProvider ?? TimeProvider.System }, Substitute.For<IProcessingStats>(), new BlockTreeMutationLock());
+                new BlockchainProcessor.Options { BlockProcessingTimeoutMs = blockProcessingTimeoutMs, TimeProvider = timeProvider ?? TimeProvider.System }, Substitute.For<IProcessingStats>(), new BlockTreeMutationLock(), new BlockProcessingTracker());
             _resetEvent = new AutoResetEvent(false);
             _queueEmptyResetEvent = new AutoResetEvent(false);
             _processor.BlockRemoved += (_, args) => Removal(args.BlockHash).TrySetResult(args.ProcessingResult);
@@ -693,6 +748,12 @@ public class BlockchainProcessorTests
 
         public Task WaitUntilRemoved(Block block) => _processor.WaitUntilRemovedAsync(block.Hash!).AsTask();
 
+        public ProcessingTestContext OnBlockAdded(Action<Block> action)
+        {
+            _processor.BlockAdded += (_, args) => action(args.Block);
+            return this;
+        }
+
         public ProcessingTestContext OnBlockProcessing(Action<Block> action)
         {
             _branchProcessor.BlockProcessing += (_, args) => action(args.Block);
@@ -718,12 +779,12 @@ public class BlockchainProcessorTests
         public ProcessingTestContext HeldAfterVerdict(Block block)
         {
             using ManualResetEventSlim executed = new(false);
-            void OnExecuted(object? sender, BlockHashEventArgs args)
+            void OnExecuted(object? sender, BlockExecutedEventArgs args)
             {
-                if (args.BlockHash == block.Hash) executed.Set();
+                if (args.Block.Hash == block.Hash) executed.Set();
             }
 
-            _processor.BlockExecuted += OnExecuted;
+            _branchProcessor.BlockExecuted += OnExecuted;
             try
             {
                 _branchProcessor.ExecuteBeforeAllowed(block.Hash!);
@@ -731,7 +792,7 @@ public class BlockchainProcessorTests
             }
             finally
             {
-                _processor.BlockExecuted -= OnExecuted;
+                _branchProcessor.BlockExecuted -= OnExecuted;
             }
 
             return this;
@@ -746,6 +807,14 @@ public class BlockchainProcessorTests
         }
 
         public Task EnqueueDirectly(Block block) => Task.Run(async () => await _processor.Enqueue(block, ProcessingOptions.None));
+
+        public Task<BlockVerdict> EnqueueForVerdict(Block block) => _processor.EnqueueAndWaitForVerdictAsync(block, ProcessingOptions.None);
+
+        public ProcessingTestContext OnBlockExecuted(Action<BlockExecutedEventArgs> action)
+        {
+            _branchProcessor.BlockExecuted += (_, args) => action(args);
+            return this;
+        }
 
         public ProcessingTestContext RecoveryFails(Block block)
         {
@@ -1185,6 +1254,83 @@ public class BlockchainProcessorTests
     }
 
     /// <summary>
+    /// A copy queued for its verdict is answered by its own execution, before its commit, or by its own removal, and
+    /// never by another copy of the same block. A copy stranded by a stop, and one queued after it, are answered too.
+    /// </summary>
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Verdict_answers_each_copy_by_its_own_execution_removal_or_the_stop()
+    {
+        bool answered = false;
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .CountIs(0)
+            .Suggested(_block1D2, BlockTreeSuggestOptions.None)
+            .Suggested(_block2D4, BlockTreeSuggestOptions.None)
+            .Recovered(_block1D2)
+            .Recovered(_block2D4)
+            .OnBlockProcessing(block =>
+            {
+                if (block.Hash == _block1D2.Hash) processing.TrySetResult();
+            })
+            .OnBlockExecuted(args => answered |= args.Block.Hash == _block1D2.Hash && args.Answered);
+        // Taken once the block is suggested, so it carries the total difficulty the tree gave it.
+        Block secondCopy = UnrecoveredCopy(_block1D2);
+
+        Task<BlockVerdict> first = context.EnqueueForVerdict(_block1D2);
+        await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task<BlockVerdict> second = context.EnqueueForVerdict(secondCopy);
+        context.Recovered(secondCopy).HeldAfterVerdict(_block1D2);
+        BlockVerdict firstVerdict = await first.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstVerdict.Result, Is.EqualTo(ProcessingResult.Success));
+            Assert.That(firstVerdict.Removed.IsCompleted, Is.False, "the verdict comes before the commit");
+            Assert.That(answered, Is.True, "a verdict handed out makes a later failure the commit's");
+            Assert.That(second.IsCompleted, Is.False, "the first copy's verdict is not the second copy's");
+        }
+
+        context.Processed(_block1D2).BecomesNewHead();
+        ProcessingResult firstRemoval = await firstVerdict.Removed.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(firstRemoval, Is.EqualTo(ProcessingResult.Success));
+
+        BlockVerdict secondVerdict = await second.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Task<BlockVerdict> stranded = context.EnqueueForVerdict(_block2D4);
+        await context.DisposeAsync();
+        BlockVerdict strandedVerdict = await stranded.WaitAsync(TimeSpan.FromSeconds(10));
+        BlockVerdict lateVerdict = await context.EnqueueForVerdict(_block2D4).WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondVerdict.Result, Is.EqualTo(ProcessingResult.ProcessingError), "skipped as no better than the head the first copy became");
+            Assert.That(secondVerdict.Removed.IsCompleted, Is.True, "a removal verdict arrives with its removal done");
+            Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
+            Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Verdict_and_in_flight_copy_are_removed_when_a_block_added_subscriber_throws()
+    {
+        Exception exception = new("BlockAdded failed");
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .CountIs(0)
+            .Suggested(_block1D2, BlockTreeSuggestOptions.None)
+            .OnBlockAdded(_ => throw exception);
+
+        BlockVerdict verdict = await context.EnqueueForVerdict(_block1D2).WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verdict.Result, Is.EqualTo(ProcessingResult.QueueException));
+            Assert.That(verdict.Exception, Is.SameAs(exception));
+            Assert.That(verdict.Removed.IsCompleted, Is.True);
+            Assert.That(context.WaitUntilRemoved(_block1D2).IsCompleted, Is.True);
+        }
+        context.CountIs(0);
+    }
+
+    /// <summary>
     /// A block that throws while recovering is degraded like a processing failure and the recovery loop keeps going,
     /// so a block queued behind the failed one is still recovered and processed into the head.
     /// </summary>
@@ -1199,9 +1345,10 @@ public class BlockchainProcessorTests
             .Suggested(_block1D2)
             .Recovered(_block1D2)
             .HeldAfterVerdict(_block1D2)
-            .Suggested(_block2D4)
-            .Suggested(_blockC2D100);
+            .Suggested(_block2D4, BlockTreeSuggestOptions.None);
 
+        Task<BlockVerdict> failed = context.EnqueueForVerdict(_block2D4);
+        context.Suggested(_blockC2D100);
         Task failedRemoved = context.WaitUntilRemoved(_block2D4);
         Assert.That(failedRemoved.IsCompleted, Is.False, "the failing block is still queued for recovery");
 
@@ -1209,6 +1356,12 @@ public class BlockchainProcessorTests
 
         // The failed block is released rather than left for a caller to wait on forever.
         await failedRemoved.WaitAsync(TimeSpan.FromSeconds(10));
+        BlockVerdict failedVerdict = await failed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failedVerdict.Result, Is.EqualTo(ProcessingResult.Exception));
+            Assert.That(failedVerdict.Removed.IsCompleted, Is.True);
+        }
 
         // The loop survived the failure: the block queued behind it is recovered and processed into the head.
         context.Processed(_block1D2).BecomesNewHead()
@@ -1606,7 +1759,7 @@ public class BlockchainProcessorTests
                 return new ChainHeadInfoProvider(
                     new FixedForkActivationChainHeadSpecProvider(specProvider, fixedBlock: 10_000_000),
                     blockTree,
-                    new ChainHeadReadOnlyStateProvider(blockTree, stateReader)) // Need to use the non  ChainHeadSpecProvider constructor.
+                    new ChainHeadReadOnlyStateProvider(blockTree, stateReader), ctx.Resolve<BlockProcessingTracker>()) // Need to use the non  ChainHeadSpecProvider constructor.
                 {
                     HasSynced = true
                 };

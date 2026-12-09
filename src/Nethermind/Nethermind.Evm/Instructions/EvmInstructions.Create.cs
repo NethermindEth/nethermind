@@ -39,6 +39,25 @@ public static partial class EvmInstructions
 
         /// <summary>Whether the creation is an EIP-8360 <c>TCREATE</c>, whose account lasts for one transaction.</summary>
         abstract static bool IsTransient { get; }
+
+        /// <summary>Whether the handler consults the opcode hooks of the virtual machine it runs on.</summary>
+        /// <remarks>
+        /// Only <see cref="CreateWithOpcodeHooks{TOpCreate}"/> sets it, and only a machine whose
+        /// <see cref="VirtualMachine{TGasPolicy}.HasOpcodeHooks"/> is set dispatches to it, so the handlers of every other
+        /// machine are compiled without the hooks.
+        /// </remarks>
+        static virtual bool HasOpcodeHooks => false;
+    }
+
+    /// <summary>A creation opcode whose handler consults the opcode hooks of the virtual machine it runs on.</summary>
+    /// <typeparam name="TOpCreate">The creation opcode the handler runs.</typeparam>
+    internal struct CreateWithOpcodeHooks<TOpCreate> : IOpCreate
+        where TOpCreate : struct, IOpCreate
+    {
+        public static ExecutionType ExecutionType => TOpCreate.ExecutionType;
+        public static bool IsSalted => TOpCreate.IsSalted;
+        public static bool IsTransient => TOpCreate.IsTransient;
+        public static bool HasOpcodeHooks => true;
     }
 
     /// <summary>
@@ -107,7 +126,7 @@ public static partial class EvmInstructions
         bool isTransientCreate = TOpCreate.IsTransient;
 
         // EIP-8360: CREATE2 halts in the context of a TCREATE account, before any check that could push zero.
-        if (TSpec.IsEip8360Enabled && typeof(TOpCreate) == typeof(OpCreate2) && vm.VmState.IsTransientCreateContext)
+        if (TSpec.IsEip8360Enabled && TOpCreate.ExecutionType == ExecutionType.CREATE2 && vm.VmState.IsTransientCreateContext)
         {
             goto BadInstruction;
         }
@@ -163,6 +182,34 @@ public static partial class EvmInstructions
         if (!TGasPolicy.UpdateMemoryCost(ref gas, in memoryPositionOfInitCode, in initCodeLength, ref vm.VmState.Memory))
             goto OutOfGas;
 
+        CreatePrecheck precheck = default;
+
+        // A machine with opcode hooks sees a value-bearing creation, with the address it derives, before the depth,
+        // balance and nonce checks, so its init code is loaded and its address derived ahead of them. A zero-value
+        // creation raises no precheck and keeps those rejections ahead of the load and the address hashing.
+        if (TOpCreate.HasOpcodeHooks && !value.IsZero)
+        {
+            if (!TryPrepareCreatePrecheck<TGasPolicy, TOpCreate>(
+                vm,
+                state,
+                env.ExecutingAccount,
+                in value,
+                in memoryPositionOfInitCode,
+                in initCodeLength,
+                salt,
+                out precheck))
+                goto OutOfGas;
+
+            if (precheck.RevertData is { } precheckRevert)
+            {
+                if (!TEip8037.IsActive && vm.IsTracingActions)
+                    TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, precheck.Address!, precheck.InitCode, precheckRevert);
+
+                vm.ReturnDataBuffer = precheckRevert;
+                return stack.PushZero<TTracingInst, OnFlag>();
+            }
+        }
+
         // Verify call depth does not exceed the maximum allowed. If exceeded, return early with empty data.
         // This guard ensures we do not create nested contract calls beyond EVM limits.
         if (env.CallDepth >= MaxCallDepth)
@@ -173,10 +220,6 @@ public static partial class EvmInstructions
             vm.ReturnDataBuffer = default;
             return stack.PushZero<TTracingInst, OnFlag>();
         }
-
-        // Load the initialization code from memory based on the specified position and length.
-        if (!vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out ReadOnlyMemory<byte> initCode))
-            goto OutOfGas;
 
         // Check that the executing account has sufficient balance to transfer the specified value.
         UInt256 balance = state.GetBalance(env.ExecutingAccount);
@@ -194,20 +237,53 @@ public static partial class EvmInstructions
         ulong accountNonce = state.GetNonce(env.ExecutingAccount);
         if (accountNonce >= ulong.MaxValue)
         {
+            if (!TEip8037.IsActive && vm.IsTracingActions)
+                TraceRejectedCreate<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, in memoryPositionOfInitCode, in initCodeLength, salt, EvmExceptionType.NonceOverflow);
+
             vm.ReturnDataBuffer = default;
             return stack.PushZero<TTracingInst, OnFlag>();
+        }
+
+        // Load the initialization code from memory based on the specified position and length. A value-bearing hooked
+        // CREATE2/TCREATE already loaded and hashed the input for the precheck. Reuse that snapshot when the hook left
+        // memory unchanged. A nonce or input change recomputes the target below. A different target is rejected with
+        // zero and empty return data instead of following an address the hook did not approve.
+        ReadOnlyMemory<byte> initCode;
+        byte[]? executionBuffer = null;
+        bool reusedPrecheckInitCode = false;
+        if (TOpCreate.HasOpcodeHooks && precheck.Snapshot is not null
+            && TryReuseCreateInitCode(vm, in memoryPositionOfInitCode, in initCodeLength, precheck.Snapshot))
+        {
+            initCode = precheck.InitCode;
+            reusedPrecheckInitCode = true;
+        }
+        else
+        {
+            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out executionBuffer);
         }
 
         // Compute the contract address:
         // - For CREATE: based on the executing account and its current nonce.
         // - For CREATE2: based on the executing account, the provided salt, and the init code.
         // - For TCREATE: as CREATE2 with the EIP-8360 0xfe prefix.
-        Address contractAddress = GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode.Span);
+        Address contractAddress = TOpCreate.HasOpcodeHooks && reusedPrecheckInitCode && accountNonce == precheck.Nonce
+            ? precheck.Address!
+            : GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode);
+
+        // Do not let a hook-approved value transfer follow a target changed after the hook returned.
+        if (TOpCreate.HasOpcodeHooks && precheck.Address is { } approvedAddress && contractAddress != approvedAddress)
+        {
+            if (!TEip8037.IsActive && vm.IsTracingActions)
+                TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, approvedAddress, precheck.InitCode, []);
+
+            vm.ReturnDataBuffer = default;
+            return stack.PushZero<TTracingInst, OnFlag>();
+        }
 
         if (isTransientCreate)
         {
             // EIP-8360: no account-creation charge; the target access is priced as an EIP-8038 account access.
-            if (!TSpec.TryConsumeAccountAccessGas(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, contractAddress))
+            if (!TSpec.TryConsumeAccountAccessGas(ref gas, spec, in vm.VmState.AccessTracker, contractAddress))
                 goto OutOfGas;
             if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(contractAddress))
                 goto OutOfGas;
@@ -287,7 +363,7 @@ public static partial class EvmInstructions
         // This environment sets up the call frame for executing the contract's initialization code.
         ExecutionEnvironment callEnv = ExecutionEnvironment.Rent(
             vm.EnvironmentCache,
-            codeInfo: new CodeInfo(initCode),
+            codeInfo: CodeInfo.ForInitCode(initCode, env.CallDepth + 1, executionBuffer),
             executingAccount: contractAddress,
             caller: env.ExecutingAccount,
             codeSource: null,
@@ -321,6 +397,66 @@ public static partial class EvmInstructions
     BadInstruction:
         return EvmExceptionType.BadInstruction;
     }
+
+    private readonly struct CreatePrecheck(
+        Address? address,
+        ulong nonce,
+        ReadOnlyMemory<byte> initCode,
+        byte[]? snapshot,
+        byte[]? revertData)
+    {
+        public readonly Address? Address = address;
+        public readonly ulong Nonce = nonce;
+        public readonly ReadOnlyMemory<byte> InitCode = initCode;
+        public readonly byte[]? Snapshot = snapshot;
+        public readonly byte[]? RevertData = revertData;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryPrepareCreatePrecheck<TGasPolicy, TOpCreate>(
+        VirtualMachine<TGasPolicy> vm,
+        IWorldState state,
+        Address creator,
+        in UInt256 value,
+        in UInt256 memoryPositionOfInitCode,
+        in UInt256 initCodeLength,
+        ReadOnlySpan<byte> salt,
+        out CreatePrecheck precheck)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TOpCreate : struct, IOpCreate
+    {
+        bool loaded = TOpCreate.IsSalted
+            ? vm.VmState.Memory.TryLoad(in memoryPositionOfInitCode, in initCodeLength, out ReadOnlyMemory<byte> initCode)
+            : vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out initCode);
+        if (!loaded)
+        {
+            precheck = default;
+            return false;
+        }
+
+        ulong nonce = state.GetNonce(creator);
+        Address address = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode);
+        byte[]? snapshot = null;
+        if (TOpCreate.IsSalted)
+        {
+            snapshot = initCode.ToArray();
+            initCode = snapshot;
+        }
+
+        byte[]? revertData = vm.OnValueTransferCreatePrecheck(creator, address, in value);
+        precheck = new CreatePrecheck(address, nonce, initCode, snapshot, revertData);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryReuseCreateInitCode<TGasPolicy>(
+        VirtualMachine<TGasPolicy> vm,
+        in UInt256 memoryPositionOfInitCode,
+        in UInt256 initCodeLength,
+        byte[] precheckInitCodeSnapshot)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        => vm.VmState.Memory.TryLoadSpan(in memoryPositionOfInitCode, in initCodeLength, out Span<byte> currentInitCode)
+            && currentInitCode.SequenceEqual(precheckInitCodeSnapshot);
 
     /// <summary>Reports the gas the creation is about to charge, before init-code memory is expanded.</summary>
     /// <remarks>As in Geth, a creation that cannot pay the base charge reports that charge alone.</remarks>
@@ -387,7 +523,7 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
-    /// Reports a creation that failed its depth or balance precheck as an action that entered no frame, with the
+    /// Reports a creation that failed its depth, balance or nonce precheck as an action that entered no frame, with the
     /// gas it would have forwarded, which returns at once. Only used before EIP-8037, which moves the precheck into
     /// the creating operation, so the creation has no frame of its own.
     /// </summary>
@@ -415,15 +551,37 @@ public static partial class EvmInstructions
         Address creator = vm.VmState.Env.ExecutingAccount;
         // Like Geth, report the address the creation would have used; a failed precheck leaves the nonce unchanged.
         ulong nonce = TOpCreate.IsSalted ? 0 : vm.WorldState.GetNonce(creator);
-        Address contractAddress = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode.Span);
+        Address contractAddress = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode);
         vm.TxTracer.ReportRejectedAction(callGas, callGas, value, creator, contractAddress, initCode, TOpCreate.ExecutionType, error);
     }
 
-    private static Address GetContractAddress<TOpCreate>(Address creator, ulong nonce, ReadOnlySpan<byte> salt, ReadOnlySpan<byte> initCode)
+    /// <summary>
+    /// Reports a creation that <see cref="VirtualMachine{TGasPolicy}.OnValueTransferCreatePrecheck"/> rejected as an
+    /// action that reverted at once with the precheck's revert data and all of the gas it would have forwarded left.
+    /// </summary>
+    /// <param name="gas">A copy of the caller's gas, before any is reserved for the creation.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(
+        VirtualMachine<TGasPolicy> vm,
+        TGasPolicy gas,
+        in UInt256 value,
+        Address contractAddress,
+        ReadOnlyMemory<byte> initCode,
+        byte[] revertData)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TOpCreate : struct, IOpCreate
+        where TSpec : struct, ICreateSpec
+    {
+        TSpec.TryReserveChildGas<TGasPolicy>(ref gas, vm.Spec, out ulong callGas);
+        vm.TxTracer.ReportAction(callGas, value, vm.VmState.Env.ExecutingAccount, contractAddress, initCode, TOpCreate.ExecutionType);
+        vm.TxTracer.ReportActionRevert(callGas, revertData);
+    }
+
+    private static Address GetContractAddress<TOpCreate>(Address creator, ulong nonce, ReadOnlySpan<byte> salt, ReadOnlyMemory<byte> initCode)
         where TOpCreate : struct, IOpCreate =>
         !TOpCreate.IsSalted
             ? ContractAddress.From(creator, nonce)
             : TOpCreate.IsTransient
-                ? ContractAddress.FromTransientCreate(creator, salt, initCode)
-                : ContractAddress.From(creator, salt, initCode);
+                ? ContractAddress.FromTransientCreate(creator, salt, initCode.Span)
+                : ContractAddress.From(creator, salt, initCode.Span);
 }

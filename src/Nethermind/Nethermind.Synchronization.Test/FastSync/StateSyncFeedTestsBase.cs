@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -32,6 +33,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using Nethermind.Synchronization.Test.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -294,13 +296,13 @@ public abstract class StateSyncFeedTestsBase(
 
             PruningConfig pruningConfig = new();
             TestFinalizedStateProvider testFinalizedStateProvider = new(pruningConfig.PruningBoundary);
-            TrieStore trieStore = new(new NodeStorage(stateDb), Nethermind.Trie.Pruning.No.Pruning,
+            TrieStore trieStore = new(new NodeStorage(stateDb), Nethermind.Trie.PruningTrieStore.No.Pruning,
                 Persist.EveryBlock, testFinalizedStateProvider, pruningConfig, LimboLogs.Instance);
             _stateDb = trieStore.TrieNodeRlpStore;
             _snapServer = new SnapServer(
                 new SnapStateServer(trieStore.AsReadOnly(), LimboLogs.Instance),
                 codeDb,
-                Substitute.For<IBlockTree>(),
+                Substitute.For<IHeaderStore>(),
                 Substitute.For<IBlockAccessListStore>());
         }
 
@@ -313,7 +315,7 @@ public abstract class StateSyncFeedTestsBase(
         {
             if (_maxRandomizedLatencyMs != 0)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(TestContext.CurrentContext.Random.NextLong() % _maxRandomizedLatencyMs));
+                await Task.Delay(TimeSpan.FromMilliseconds(TestContext.CurrentContext.Random.NextLong() % _maxRandomizedLatencyMs), token);
             }
 
             if (_executorResultFunction is not null) return await _executorResultFunction(hashes);

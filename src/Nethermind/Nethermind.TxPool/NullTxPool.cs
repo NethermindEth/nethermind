@@ -14,7 +14,7 @@ namespace Nethermind.TxPool
     public class NullTxPool : ITxPool
     {
         public bool SupportsBlobs => false;
-        private NullTxPool() { }
+        protected NullTxPool() { }
 
         public static NullTxPool Instance { get; } = new();
 
@@ -27,32 +27,34 @@ namespace Nethermind.TxPool
         public int GetPendingTransactionsCount() => 0;
         public int GetPendingBlobTransactionsCount() => 0;
         public long PendingTransactionsAdded => 0;
-        public Transaction[] GetPendingTransactions() => [];
+        public MempoolTransaction[] GetPendingTransactions() => [];
 
-        public Transaction[] GetPendingTransactionsBySender(Address address) => [];
+        public MempoolTransaction[] GetPendingTransactionsBySender(Address address) => [];
 
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default)
-            => new Dictionary<AddressAsKey, Transaction[]>();
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default)
+            => new Dictionary<AddressAsKey, MempoolTransaction[]>();
 
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender()
-            => new Dictionary<AddressAsKey, Transaction[]>();
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender()
+            => new Dictionary<AddressAsKey, MempoolTransaction[]>();
 
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender(bool filterToReadyTx, UInt256 baseFee = default)
-            => new Dictionary<AddressAsKey, Transaction[]>();
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender(bool filterToReadyTx, UInt256 baseFee = default)
+            => new Dictionary<AddressAsKey, MempoolTransaction[]>();
 
-        public Transaction[] GetPendingLightBlobTransactionsBySender(Address address) => [];
+        public MempoolTransaction[] GetPendingLightBlobTransactionsBySender(Address address) => [];
 
         public void AddPeer(ITxPoolPeer peer) { }
 
         public void RemovePeer(PublicKey nodeId) { }
 
+        public void RemovePeer(ITxPoolPeer peer) { }
+
         public bool ContainsTx(Hash256 hash, TxType txType) => false;
 
         public long GetRemovalGeneration(Address sender) => 0;
 
-        public AcceptTxResult SubmitTx(Transaction tx, TxHandlingOptions txHandlingOptions) => AcceptTxResult.Accepted;
+        public AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions txHandlingOptions) => AcceptTxResult.Accepted;
 
-        public AcceptTxResult ValidateTxForBlobSampling(Transaction tx) => AcceptTxResult.Invalid;
+        public AcceptTxResult ValidateTxForBlobSampling(MempoolTransaction tx) => AcceptTxResult.Invalid;
 
         public void ForgetRejectedBlobTransaction(Hash256 hash) { }
 
@@ -60,25 +62,25 @@ namespace Nethermind.TxPool
 
         public bool RemoveTransaction(Hash256? hash) => false;
 
-        public bool EvictTransaction(Transaction tx) => false;
+        public bool EvictTransaction(MempoolTransaction tx) => false;
 
-        public Transaction? GetBestTx() => null;
+        public MempoolTransaction? GetBestTx() => null;
 
-        public IEnumerable<Transaction> GetBestTxOfEachSender() => Array.Empty<Transaction>();
+        public IEnumerable<MempoolTransaction> GetBestTxOfEachSender() => Array.Empty<MempoolTransaction>();
 
         public bool IsKnown(Hash256 hash) => false;
 
         public bool IsKnown(in ValueHash256 hash) => false;
 
-        public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction)
+        public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
-            transaction = null;
+            transaction = default;
             return false;
         }
 
-        public bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out Transaction? blobTransaction)
+        public bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTransaction)
         {
-            blobTransaction = null;
+            blobTransaction = default;
             return false;
         }
 
@@ -91,17 +93,8 @@ namespace Nethermind.TxPool
             return false;
         }
 
-        public bool TryGetBlobAndProofV1(byte[] blobVersionedHash,
-            [NotNullWhen(true)] out byte[]? blob,
-            [NotNullWhen(true)] out byte[][]? cellProofs)
-        {
-            blob = null;
-            cellProofs = null;
-            return false;
-        }
-
         public int TryGetBlobsAndProofsV1(byte[][] requestedBlobVersionedHashes,
-            Span<byte[]?> blobs, Span<ReadOnlyMemory<byte[]>> proofs) => 0;
+            Span<byte[]?> blobs, Span<ReadOnlyMemory<byte>> proofs) => 0;
 
         public bool TryGetPendingBlobCellMask(in ValueHash256 hash, out BlobCellMask availableMask)
         {
@@ -132,19 +125,11 @@ namespace Nethermind.TxPool
             return false;
         }
 
-        public bool TryMergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells) => false;
-
         public BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells) => BlobCellMergeResult.TransactionUnavailable;
 
         public ulong GetLatestPendingNonce(Address address) => 0;
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler) => AnnounceResult.RequestRequired;
-
-        public event EventHandler<TxEventArgs> NewDiscovered
-        {
-            add { }
-            remove { }
-        }
 
         public event EventHandler<TxEventArgs> NewPending
         {
@@ -163,7 +148,6 @@ namespace Nethermind.TxPool
             add { }
             remove { }
         }
-        public bool AcceptTxWhenNotSynced { get; set; }
         public void ResetTxPoolState() { }
     }
 }

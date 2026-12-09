@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -13,11 +12,14 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Db;
+using static Nethermind.Core.Test.Db.SpyFlatColumnsDb;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Init;
 using Nethermind.Logging;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using NSubstitute;
@@ -41,7 +43,9 @@ public class FlatStateActivationPolicyTests
         Repaired = 32,
         FlatDataKeys = 64,
         FastSync = 128,
-        SnapSync = 256
+        SnapSync = 256,
+        MigrateFromPruningTrieState = 512,
+        Migrating = 1024
     }
 
     public enum RepairOutcome
@@ -83,12 +87,13 @@ public class FlatStateActivationPolicyTests
         Assert.That(policy.ShouldTurnOnFlatDb(), Is.EqualTo(expected));
     }
 
-    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, and available memory < 16 GB.
-    [TestCase(true, FlatLayout.Flat, 8, true, Description = "Flat active, Flat layout, low RAM → warn")]
-    [TestCase(true, FlatLayout.FlatInTrie, 8, false, Description = "Already FlatInTrie → no warn")]
-    [TestCase(true, FlatLayout.Flat, 32, false, Description = "Ample RAM → no warn")]
-    [TestCase(false, FlatLayout.Flat, 8, false, Description = "Flat disabled (patricia) → no warn")]
-    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool expectWarn)
+    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, history is off, and available memory < 16 GB.
+    [TestCase(true, FlatLayout.Flat, 8, false, true, Description = "Flat active, Flat layout, low RAM → warn")]
+    [TestCase(true, FlatLayout.FlatInTrie, 8, false, false, Description = "Already FlatInTrie → no warn")]
+    [TestCase(true, FlatLayout.Flat, 32, false, false, Description = "Ample RAM → no warn")]
+    [TestCase(false, FlatLayout.Flat, 8, false, false, Description = "Flat disabled (patricia) → no warn")]
+    [TestCase(true, FlatLayout.Flat, 8, true, false, Description = "Flat history on → no warn (resolver requires Flat)")]
+    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool historyEnabled, bool expectWarn)
     {
         TestLogger testLogger = new();
         FlatStateActivationPolicy policy = CreatePolicy(
@@ -98,7 +103,8 @@ public class FlatStateActivationPolicyTests
             patriciaHasData: false,
             layout: layout,
             availableMemoryBytes: availableMemoryGiB.GiB,
-            logManager: new OneLoggerLogManager(new ILogger(testLogger)));
+            logManager: new OneLoggerLogManager(new ILogger(testLogger)),
+            historyEnabled: historyEnabled);
 
         bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
         Assert.That(warned, Is.EqualTo(expectWarn));
@@ -192,6 +198,10 @@ public class FlatStateActivationPolicyTests
     [TestCase(Flags.Repaired, "holds no state", Description = "Repaired flat, state pointer dropped")]
     [TestCase(Flags.FlatHasData | Flags.WipedForSync, "holds no state", Description = "Interrupted wipe")]
     [TestCase(Flags.WipedForSync, "holds no state", Description = "Resync in progress")]
+    // The wipe ends the migration, so the state sync refills flat rather than a migration from the patricia state kept beside it.
+    [TestCase(Flags.Repaired | Flags.FlatHasData | Flags.Migrating | Flags.MigrateFromPruningTrieState | Flags.PatriciaHasData, "FlatDb.OnRepair=Ignore", Description = "Repaired flat while migrating")]
+    [TestCase(Flags.FlatHasData | Flags.WipedForSync | Flags.Migrating | Flags.MigrateFromPruningTrieState | Flags.PatriciaHasData, "holds no state", Description = "Interrupted wipe while migrating")]
+    [TestCase(Flags.WipedForSync | Flags.MigrateFromPruningTrieState | Flags.PatriciaHasData, "holds no state", Description = "Resync in progress after a migration's wipe")]
     public void Resync_with_fast_sync_and_no_snap_is_refused_before_the_wipe(Flags flags, string remedy)
     {
         SpyFlatColumnsDb flatDb = new() { WasRepairedOnOpen = flags.HasFlag(Flags.Repaired) };
@@ -262,10 +272,45 @@ public class FlatStateActivationPolicyTests
         }
     }
 
+    [TestCase(Flags.MigrateFromPruningTrieState | Flags.PatriciaHasData, false, true, Description = "Starts migrating")]
+    [TestCase(Flags.MigrateFromPruningTrieState | Flags.PatriciaHasData | Flags.FastSync, false, true, Description = "Starts migrating, fast without snap")]
+    [TestCase(Flags.MigrateFromPruningTrieState, false, false, Description = "Nothing to migrate on a fresh node")]
+    [TestCase(Flags.Migrating | Flags.FlatHasData | Flags.PatriciaHasData, false, true, Description = "A restart keeps migrating without the flag")]
+    [TestCase(Flags.Migrating | Flags.FlatHasData | Flags.PatriciaHasData, true, true, Description = "A restart keeps migrating with the trie node log")]
+    public void Migrating_from_patricia_runs_on_flat_and_records_the_start(Flags flags, bool trieNodeLogEnabled, bool expectMigrating)
+    {
+        PolicySetup setup = CreateSetup(flags | Flags.Enabled, FlatLayout.Flat, 32.GiB, LimboLogs.Instance, trieNodeLogEnabled: trieNodeLogEnabled);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(setup.Policy.ShouldTurnOnFlatDb(), Is.True);
+            Assert.That(BasePersistence.ReadMigrationCursor(setup.FlatDb.GetColumnDb(FlatDbColumns.Metadata)), expectMigrating ? Is.EqualTo(MigrationCursor.Start) : Is.Null);
+        }
+    }
+
+    [TestCase(Flags.MigrateFromPruningTrieState | Flags.FlatDataKeys, FlatLayout.Flat, false, "leftover data", Description = "Leftover flat data")]
+    [TestCase(Flags.MigrateFromPruningTrieState, FlatLayout.PreimageFlat, false, "Layout=PreimageFlat", Description = "Preimage layout")]
+    [TestCase(Flags.MigrateFromPruningTrieState, FlatLayout.Flat, true, "HistoryEnabled", Description = "Flat history")]
+    [TestCase(Flags.Migrating | Flags.FlatHasData, FlatLayout.Flat, true, "HistoryEnabled", Description = "Flat history on a restart")]
+    public void Migrating_from_patricia_refuses_what_it_cannot_serve(Flags flags, FlatLayout layout, bool historyEnabled, string expected)
+    {
+        SpyFlatColumnsDb flatDb = new();
+
+        InvalidConfigurationException ex = Assert.Throws<InvalidConfigurationException>(() => CreateSetup(flags | Flags.Enabled | Flags.PatriciaHasData, layout, 32.GiB,
+            LimboLogs.Instance, historyEnabled: historyEnabled, flatDb: flatDb))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ex.Message, Does.Contain(expected));
+            Assert.That(BasePersistence.ReadMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata)), flags.HasFlag(Flags.Migrating) ? Is.Not.Null : Is.Null,
+                "a refused start records nothing");
+        }
+    }
+
     private static FlatStateActivationPolicy CreatePolicy(
         bool enabled, bool importFromPruning, bool flatHasData, bool patriciaHasData,
         FlatLayout layout, long availableMemoryBytes, ILogManager logManager, bool wipedForSync = false,
-        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data")
+        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
     {
         Flags flags = (enabled ? Flags.Enabled : Flags.None)
             | (importFromPruning ? Flags.ImportFromPruningTrieState : Flags.None)
@@ -274,16 +319,18 @@ public class FlatStateActivationPolicyTests
             | (wipedForSync ? Flags.WipedForSync : Flags.None)
             | (fastSync ? Flags.FastSync : Flags.None)
             | (snapSync ? Flags.SnapSync : Flags.None);
-        return CreateSetup(flags, layout, availableMemoryBytes, logManager, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
+        return CreateSetup(flags, layout, availableMemoryBytes, logManager, historyEnabled: historyEnabled, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
     }
 
     private readonly record struct PolicySetup(FlatStateActivationPolicy Policy, SpyFlatColumnsDb FlatDb);
 
     private static PolicySetup CreateSetup(Flags flags, FlatLayout layout, long availableMemoryBytes, ILogManager logManager,
         FlatDbOnRepair onRepair = FlatDbOnRepair.Resync, bool historyEnabled = false, HistoryRetentionMode historyRetention = HistoryRetentionMode.None,
-        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null)
+        string[] sstFiles = null, string baseDbPath = "/data", SpyFlatColumnsDb flatDb = null, bool trieNodeLogEnabled = false)
     {
         IFlatDbConfig flatDbConfig = Substitute.For<IFlatDbConfig>();
+        flatDbConfig.MigrateFromPruningTrieState.Returns(flags.HasFlag(Flags.MigrateFromPruningTrieState));
+        flatDbConfig.TrieNodeLogEnabled.Returns(trieNodeLogEnabled);
         flatDbConfig.Enabled.Returns(flags.HasFlag(Flags.Enabled));
         flatDbConfig.HistoryEnabled.Returns(historyEnabled);
         flatDbConfig.HistoryRetention.Returns(historyRetention);
@@ -298,6 +345,8 @@ public class FlatStateActivationPolicyTests
             MarkWipedForSync(flatDb);
         if (flags.HasFlag(Flags.FlatDataKeys))
             flatDb.GetColumnDb(FlatDbColumns.Storage).Set([1], [1]);
+        if (flags.HasFlag(Flags.Migrating))
+            BasePersistence.WriteMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata), MigrationCursor.Start);
         flatDb.Events.Clear();
 
         MemDb patriciaDb = new();
@@ -332,39 +381,5 @@ public class FlatStateActivationPolicyTests
         return new PolicySetup(policy, flatDb);
     }
 
-    /// <summary>Copies the wipe marker from a wiped scratch DB, so it lands without the wipe dropping the state pointer.</summary>
-    internal static void MarkWipedForSync(IColumnsDb<FlatDbColumns> flatDb)
-    {
-        MemColumnsDb<FlatDbColumns> scratch = new();
-        BasePersistence.ClearAllColumns(scratch);
-        IDb metadata = flatDb.GetColumnDb(FlatDbColumns.Metadata);
-        foreach (KeyValuePair<byte[], byte[]> entry in scratch.GetColumnDb(FlatDbColumns.Metadata).GetAll())
-            metadata.Set(entry.Key, entry.Value);
-    }
 
-    /// <summary>A flat columns DB that reports a configurable repair flag and records the write batch, flush and acknowledge calls in order.</summary>
-    public sealed class SpyFlatColumnsDb : SnapshotableMemColumnsDb<FlatDbColumns>, IColumnsDb<FlatDbColumns>, IDbMeta
-    {
-        public const string WriteEvent = "write";
-        public const string FlushEvent = "flush";
-        public const string AcknowledgeEvent = "acknowledge";
-
-        public List<string> Events { get; } = [];
-
-        public bool WasRepairedOnOpen { get; init; }
-
-        IColumnsWriteBatch<FlatDbColumns> IColumnsDb<FlatDbColumns>.StartWriteBatch()
-        {
-            Events.Add(WriteEvent);
-            return StartWriteBatch();
-        }
-
-        void IDbMeta.Flush(bool onlyWal)
-        {
-            Events.Add(FlushEvent);
-            Flush(onlyWal);
-        }
-
-        void IDbMeta.AcknowledgeRepair() => Events.Add(AcknowledgeEvent);
-    }
 }

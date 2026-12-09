@@ -11,14 +11,22 @@ public interface ITraceStoreConfig : IConfig
     [ConfigItem(Description = "Whether to enable the TraceStore plugin. If enabled, traces come from the database whenever possible.", DefaultValue = "false")]
     public bool Enabled { get; set; }
 
+    /// <summary>RocksDB options appended to global defaults for stored traces. Empty by default.</summary>
+    [ConfigItem(Description = "Semicolon-terminated RocksDB options for stored traces, appended to the global RocksDB defaults.", DefaultValue = "")]
+    string RocksDbOptions { get; set; }
+
+    /// <summary>RocksDB options appended after global additional options for stored traces. Empty by default.</summary>
+    [ConfigItem(Description = "Semicolon-terminated RocksDB options for stored traces, appended after the global additional RocksDB options.", DefaultValue = "")]
+    string AdditionalRocksDbOptions { get; set; }
+
     [ConfigItem(Description = "The number of blocks to store, counting from the head. If `0`, all traces of the processed blocks are stored.", DefaultValue = "10000")]
     public ulong BlocksToKeep { get; set; }
 
     [ConfigItem(Description = "The types of traces to store. Requests for unrecorded types fall back to live tracing and require available historical state. `trace_block` and `trace_filter` require both `Trace` and `Rewards` to use the store. Transaction replays requesting `Rewards` always trace live because stored transaction traces omit block rewards.", DefaultValue = "Trace, Rewards")]
     public ParityTraceTypes TraceTypes { get; set; }
 
-    /// <summary>Whether to enable persistent OTS address indexing. Defaults to false.</summary>
-    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history. Requires BlocksToKeep=0 and TraceTypes including Trace. Uncovered history is scanned.", DefaultValue = "false")]
+    /// <summary>Whether to enable persistent trace-address indexing for OTS and <c>trace_filter</c>. Defaults to false.</summary>
+    [ConfigItem(Description = "Whether to build a separate trace-address index for OTS history and `trace_filter` address queries. Requires BlocksToKeep=0 and TraceTypes including Trace. Uncovered history is scanned.", DefaultValue = "false")]
     bool AddressIndexEnabled { get; set; }
 
     /// <summary>The first indexed block number, inclusive. Defaults to 1.</summary>

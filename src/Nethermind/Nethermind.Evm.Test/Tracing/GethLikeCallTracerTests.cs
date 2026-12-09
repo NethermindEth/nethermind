@@ -323,6 +323,10 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         new("600060006000600073000000000000000000000000000000000000beef6000f4", 23000UL, "out of gas: out of gas", 100UL)
     ];
 
+    /// <remarks>
+    /// As in Geth, the struct loggers report a failing step's cost as zero; the EIP-3155 file tracer keeps the cost
+    /// the step could not pay.
+    /// </remarks>
     [TestCaseSource(nameof(OpcodeFaultCases))]
     public void Opcode_fault_preserves_error_and_calculated_cost(string bytecode, ulong gasLimit, string expectedError, ulong expectedCost)
     {
@@ -333,7 +337,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Entries[^1].Error, Is.EqualTo(expectedError));
-            Assert.That(result.Entries[^1].GasCost, Is.EqualTo(expectedCost));
+            Assert.That(result.Entries[^1].GasCost, Is.Zero);
             Assert.That(result.Gas, Is.EqualTo(gasLimit));
         }
 
@@ -357,12 +361,12 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(last.GetProperty("error").GetString(), Is.EqualTo(expectedError), "streaming error");
-            Assert.That(last.GetProperty("gasCost").GetUInt64(), Is.EqualTo(expectedCost), "streaming gas cost");
+            Assert.That(last.GetProperty("gasCost").GetUInt64(), Is.Zero, "streaming gas cost");
         }
     }
 
     [TestCaseSource(nameof(OpcodeFaultCases))]
-    public void Child_opcode_fault_keeps_diagnostics_and_parent_resumes(string bytecode, ulong gasLimit, string expectedError, ulong expectedCost)
+    public void Child_opcode_fault_keeps_diagnostics_and_parent_resumes(string bytecode, ulong gasLimit, string expectedError, ulong _)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString(bytecode), CancunSpec);
@@ -380,7 +384,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(entry.Error, Is.EqualTo(expectedError));
-                Assert.That(entry.GasCost, Is.EqualTo(expectedCost));
+                Assert.That(entry.GasCost, Is.Zero);
                 Assert.That(entry.Depth, Is.EqualTo(2));
             }
         }
@@ -393,11 +397,17 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         }
     }
 
-    [Test]
-    public void Static_storage_fault_keeps_dynamic_gas_error()
+    [TestCase("600160005500", "SSTORE", "out of gas: write protection")]
+    [TestCase("ff", "SELFDESTRUCT", "stack underflow (0 <=> 1)")]
+    // The MSTORE8 at 0x25ec0 leaves 4922 gas, short of the constant charge Geth takes before write protection.
+    [TestCase("5f62025ec05361beefff", "SELFDESTRUCT", "out of gas")]
+    // Geth rejects LOG while executing it, so its write protection carries no out-of-gas prefix.
+    [TestCase("5f5f5f5fa2", "LOG2", "write protection")]
+    [TestCase("5f5f60205fa2", "LOG2", "write protection")]
+    public void Static_storage_fault_keeps_dynamic_gas_error(string childCode, string opcode, string error)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
-        TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString("600160005500"), CancunSpec);
+        TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString(childCode), CancunSpec);
         TestState.Commit(CancunSpec);
         byte[] code = Prepare.EvmCode.StaticCall(TestItem.AddressC, 65535).Op(Instruction.STOP).Done;
         (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100000, code);
@@ -407,8 +417,8 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         GethTxTraceEntry storage = result.Entries[^2];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(storage.Opcode, Is.EqualTo("SSTORE"));
-            Assert.That(storage.Error, Is.EqualTo("out of gas: write protection"));
+            Assert.That(storage.Opcode, Is.EqualTo(opcode));
+            Assert.That(storage.Error, Is.EqualTo(error));
             Assert.That(storage.GasCost, Is.Zero);
             Assert.That(result.Failed, Is.False);
             Assert.That(result.Entries[^1].Opcode, Is.EqualTo("STOP"));
@@ -428,17 +438,18 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> NonGasOpcodeFaultCases()
     {
-        yield return new("fe", 0UL, null, 100000UL);
-        yield return new("0c", 0UL, null, 100000UL);
-        yield return new("01", 3UL, "stack underflow (0 <=> 2)", 100000UL);
-        yield return new("600156", 8UL, null, 100000UL);
-        yield return new("6001600060003e", 9UL, null, 100000UL);
-        yield return new("60006000fd", 0UL, null, 100000UL);
-        yield return new("fe", 0UL, null, 21000UL);
-        yield return new("fe", 0UL, null, 21009UL);
-        yield return new("600101", 3UL, "stack underflow (1 <=> 2)", 100000UL);
-        yield return new("600160006110003e", 425UL, "out of gas", 21100UL);
-        yield return new("600160006110003e", 425UL, null, 22000UL);
+        yield return new("fe", 0UL, "invalid opcode: INVALID", 100000UL);
+        yield return new("0c", 0UL, "invalid opcode: opcode 0xc not defined", 100000UL);
+        yield return new("01", 0UL, "stack underflow (0 <=> 2)", 100000UL);
+        yield return new("600156", 0UL, "invalid jump destination", 100000UL);
+        yield return new("6001600060003e", 0UL, "return data out of bounds", 100000UL);
+        // REVERT is not an exceptional halt, so it keeps its cost and has no error.
+        yield return new("60206000fd", 3UL, null, 100000UL);
+        yield return new("fe", 0UL, "invalid opcode: INVALID", 21000UL);
+        yield return new("fe", 0UL, "invalid opcode: INVALID", 21009UL);
+        yield return new("600101", 0UL, "stack underflow (1 <=> 2)", 100000UL);
+        yield return new("600160006110003e", 0UL, "out of gas", 21100UL);
+        yield return new("600160006110003e", 0UL, "return data out of bounds", 22000UL);
     }
 
     [TestCaseSource(nameof(NonGasOpcodeFaultCases))]
@@ -476,15 +487,15 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     {
         foreach (ForkActivation activation in new[] { MainnetSpecProvider.CancunActivation, MainnetSpecProvider.PragueActivation })
         {
-            yield return new TestCaseData(activation, "6000600055", 24000UL, 1UL, 5000UL, "out of gas");
-            yield return new TestCaseData(activation, "6002600055", 24000UL, 1UL, 5000UL, "out of gas");
+            yield return new TestCaseData(activation, "6000600055", 24000UL, 1UL, 0UL, "out of gas");
+            yield return new TestCaseData(activation, "6002600055", 24000UL, 1UL, 0UL, "out of gas");
             yield return new TestCaseData(activation, "6001600055", 23307UL, 1UL, 2200UL, null);
             yield return new TestCaseData(activation, "60016000556002600055", 45412UL, 0UL, 0UL, "out of gas: not enough gas for reentrancy sentry");
         }
         foreach (ForkActivation activation in new ForkActivation[] { new(MainnetSpecProvider.IstanbulBlockNumber), new(MainnetSpecProvider.BerlinBlockNumber - 1), new(MainnetSpecProvider.BerlinBlockNumber) })
         {
-            yield return new TestCaseData(activation, "6000600055", 24000UL, 1UL, 5000UL, "out of gas");
-            yield return new TestCaseData(activation, "6002600055", 24000UL, 1UL, 5000UL, "out of gas");
+            yield return new TestCaseData(activation, "6000600055", 24000UL, 1UL, 0UL, "out of gas");
+            yield return new TestCaseData(activation, "6002600055", 24000UL, 1UL, 0UL, "out of gas");
         }
     }
 
@@ -519,7 +530,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(hasStorage, Is.EqualTo(expectedError is null));
             if (hasStorage)
                 Assert.That(storage.GetProperty("0x" + new string('0', 64)).GetString(), Is.EqualTo("0x" + expectedValue.ToString("x64")));
-            Assert.That(lastStorage.Refund, Is.EqualTo(expectedValue == 0 ? (long?)spec.GasCosts.SClearRefund : null));
+            Assert.That(lastStorage.Refund, Is.Null, "the counter before the SSTORE");
         }
 
         using JsonDocument streamed = ExecuteStreamingTrace(block, tx, GethTraceOptions.Default with { DisableStack = disableStack });
@@ -638,10 +649,18 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Call_trace_decodes_non_ascii_and_padded_offset_revert_reasons(
-        [Values("réverted ✓", "a\nb\tc")] string reason, [Values(32, 64)] int offset, [Values] bool nested)
+    public void Call_trace_decodes_revert_reasons_from_revert_data(
+        [Values("réverted ✓", "a\nb\tc", "0xdead", TransactionSubstate.Revert)] string reason,
+        [Values(32, 64)] int offset, [Values] bool nested) =>
+        Assert.That(TraceRevertReason(TransactionSubstateTests.ErrorStringPayload(reason, offset), nested), Is.EqualTo(reason));
+
+    // Undecodable data also leaves the error text "revert", but sets no reason.
+    [Test]
+    public void Call_trace_sets_no_revert_reason_for_undecodable_revert_data([Values] bool nested) =>
+        Assert.That(TraceRevertReason(Bytes.FromHexString("deadbeef" + new string('0', 64)), nested), Is.Null);
+
+    private string? TraceRevertReason(byte[] payload, bool nested)
     {
-        byte[] payload = TransactionSubstateTests.ErrorStringPayload(reason, offset);
         byte[] revertCode = Prepare.EvmCode.StoreDataInMemory(0, payload).Revert(payload.Length, 0).Done;
         byte[] code = revertCode;
         if (nested)
@@ -653,7 +672,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
         JsonElement frame = nested ? trace.RootElement.GetProperty("calls")[0] : trace.RootElement;
-        Assert.That(frame.GetProperty("revertReason").GetString(), Is.EqualTo(reason));
+        return frame.TryGetProperty("revertReason", out JsonElement decoded) ? decoded.GetString() : null;
     }
 
     private static TestCaseData[] ActionDiagnosticCompositionCases =>
@@ -681,12 +700,16 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     private static System.Collections.Generic.IEnumerable<TestCaseData> PartialPopUnderflowCases()
     {
-        foreach (Instruction opcode in new[] { Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL, Instruction.EXTCODECOPY, Instruction.CREATE2 })
+        foreach (Instruction opcode in new[] { Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL, Instruction.EXTCODECOPY, Instruction.CREATE2,
+                     Instruction.KECCAK256, Instruction.EXP, Instruction.BLOCKHASH, Instruction.BLOBHASH, Instruction.MCOPY, Instruction.LOG4, Instruction.SELFDESTRUCT })
         {
             int required = opcode switch
             {
                 Instruction.CALL or Instruction.CALLCODE => 7,
-                Instruction.DELEGATECALL or Instruction.STATICCALL => 6,
+                Instruction.DELEGATECALL or Instruction.STATICCALL or Instruction.LOG4 => 6,
+                Instruction.KECCAK256 or Instruction.EXP => 2,
+                Instruction.BLOCKHASH or Instruction.BLOBHASH or Instruction.SELFDESTRUCT => 1,
+                Instruction.MCOPY => 3,
                 _ => 4
             };
             for (int depth = 0; depth < required; depth++)
@@ -737,7 +760,18 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         public override bool IsTracingActions => true;
         public bool HaltsLeftNoGas { get; private set; } = true;
         public int Errors { get; private set; }
-        public override void ReportActionRemainingGas(ulong gas) => _actionGas = gas;
+        public int CodeDepositDetails { get; private set; }
+        public List<ulong> RemainingGasReports { get; } = [];
+        public override void ReportActionRemainingGas(ulong gas)
+        {
+            RemainingGasReports.Add(gas);
+            _actionGas = gas;
+        }
+
+        public override void ReportActionErrorDetails(string error)
+        {
+            if (error == "contract creation code storage out of gas" || error.StartsWith("max code size exceeded", StringComparison.Ordinal)) CodeDepositDetails++;
+        }
 
         public override void ReportActionError(EvmExceptionType evmExceptionType)
         {
@@ -749,9 +783,125 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     public enum ChildOutcome { StackUnderflow, InvalidInstruction, InvalidJumpDestination, StackOverflow, StaticCallViolation, PrecompileFailure, OutOfGas, Revert }
 
-    public enum FailedCreate { StackUnderflow, InvalidInstruction, DepositOutOfGas, InvalidDeposit, Revert }
+    public enum FailedCreate { StackUnderflow, InvalidInstruction, DepositOutOfGas, InvalidDeposit, Revert, ExecutionOutOfGas, Oversize, InvalidDepositOutOfGas }
 
     public enum TraceDispatch { Untraced, Cancelable, Traced }
+
+    [Test]
+    public void Invalid_opcode_action_detail_does_not_change_struct_step(
+        [Values(Instruction.INVALID, (Instruction)0x0c, (Instruction)0xe0)] Instruction opcode,
+        [Values] bool child, [Values] TraceDispatch dispatch) =>
+        AssertOpcodeActionDetail(opcode, MainnetSpecProvider.ShanghaiActivation, opcode switch
+        {
+            Instruction.INVALID => "invalid opcode: INVALID",
+            (Instruction)0x0c => "invalid opcode: opcode 0xc not defined",
+            _ => "invalid opcode: RJUMP"
+        }, child, dispatch);
+
+    [Test]
+    public void Push0_action_detail_respects_active_fork([Values] bool shanghai, [Values] bool child, [Values] TraceDispatch dispatch)
+    {
+        ForkActivation activation = shanghai
+            ? MainnetSpecProvider.ShanghaiActivation
+            : new ForkActivation(MainnetSpecProvider.ParisBlockNumber + 1, MainnetSpecProvider.ShanghaiBlockTimestamp - 1);
+        AssertOpcodeActionDetail(Instruction.PUSH0, activation, shanghai ? null : "invalid opcode: PUSH0", child, dispatch);
+    }
+
+    [Test]
+    public void Invalid_opcode_without_execution_gas_preserves_out_of_gas([Values] TraceDispatch dispatch) =>
+        AssertOpcodeActionDetail(Instruction.INVALID, MainnetSpecProvider.ShanghaiActivation, "out of gas", false, dispatch, 21000);
+
+    private void AssertOpcodeActionDetail(Instruction opcode, ForkActivation activation, string? expectedError,
+        bool child, TraceDispatch dispatch, ulong gasLimit = 100000)
+    {
+        byte[] code = [(byte)opcode];
+        if (child)
+        {
+            TestState.CreateAccount(TestItem.AddressC, 0);
+            TestState.InsertCode(TestItem.AddressC, code, Spec);
+            code = Prepare.EvmCode.Call(TestItem.AddressC, (long)ChildGas).Op(Instruction.POP).STOP().Done;
+        }
+
+        (Block block, Transaction tx) = PrepareTx(activation, gasLimit, code);
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(activation);
+        NativeCallTracer native = new(tx, spec, GetGethTraceOptions(null));
+        GethLikeTxMemoryTracer? memory = dispatch == TraceDispatch.Traced ? new(tx, GethTraceOptions.Default) : null;
+        OpcodeDetailTracer instructionObserver = new(true, false);
+        OpcodeDetailTracer memoryObserver = new(false, true);
+        using ITxTracer tracer = dispatch switch
+        {
+            TraceDispatch.Untraced => native,
+            TraceDispatch.Cancelable => native.WithCancellation(CancellationToken.None),
+            _ => new CompositeTxTracer(native.WithCancellation(CancellationToken.None), memory!, instructionObserver, memoryObserver)
+                .WithCancellation(CancellationToken.None)
+        };
+        _processor.CallAndRestore(tx, block.Header, tracer);
+        using GethLikeTxTrace callResult = native.BuildResult();
+        using GethLikeTxTrace? opcodeResult = memory?.BuildResult();
+        NativeCallTracerCallFrame root = (NativeCallTracerCallFrame)callResult.CustomTracerResult!.Value!;
+        NativeCallTracerCallFrame frame = child ? root.Calls.AssertSingle() : root;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.Error, Is.EqualTo(expectedError), "native frame error");
+            Assert.That(instructionObserver.Details, Is.Zero, "instruction tracers do not receive action-only opcode details");
+            Assert.That(memoryObserver.Details, Is.Zero, "memory tracers do not receive action-only opcode details");
+            Assert.That(frame.To, Is.EqualTo(child ? TestItem.AddressC : tx.To), "failing frame target");
+            if (child)
+            {
+                Assert.That(root.Error, Is.Null, "the caller survives the child's failure");
+                Assert.That(frame.Gas, Is.EqualTo(ChildGas), "forwarded gas");
+                Assert.That(frame.GasUsed, expectedError is null ? Is.LessThan(ChildGas) : Is.EqualTo(ChildGas), "child gas used");
+            }
+        }
+
+        if (opcodeResult is not null)
+        {
+            // The struct step names a byte by the active fork's opcode set and, as in Geth, gives INVALID no constant
+            // cost, so it reports the invalid opcode even where the native frame keeps running out of gas.
+            string expectedName = expectedError is null || opcode == Instruction.INVALID
+                ? OpcodeJsonNames.GetName(opcode)
+                : $"opcode 0x{(byte)opcode:x} not defined";
+            string? expectedStepError = expectedError is null ? null : $"invalid opcode: {expectedName}";
+            int matchingSteps = 0;
+            foreach (GethTxTraceEntry entry in opcodeResult.Entries)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    if (entry.ProgramCounter == 0 && entry.Depth == (child ? 2 : 1))
+                    {
+                        matchingSteps++;
+                        Assert.That(entry.Opcode, Is.EqualTo(expectedName), "struct step name");
+                        Assert.That(entry.Error, Is.EqualTo(expectedStepError), "struct step error");
+                        if (expectedError is not null)
+                            Assert.That(entry.GasCost, Is.Zero, "invalid opcode step gas cost");
+                    }
+                    else
+                    {
+                        Assert.That(entry.Error, Is.Null, $"struct step {entry.ProgramCounter} at depth {entry.Depth}");
+                    }
+                }
+            }
+            Assert.That(matchingSteps, Is.EqualTo(1), "the opcode's struct step is present exactly once");
+        }
+    }
+
+    private sealed class OpcodeDetailTracer : TxTracer
+    {
+        public int Details { get; private set; }
+
+        public OpcodeDetailTracer(bool instructions, bool memory)
+        {
+            IsTracingActions = true;
+            IsTracingInstructions = instructions;
+            IsTracingMemory = memory;
+        }
+
+        public override void ReportActionErrorDetails(string error)
+        {
+            if (error.StartsWith("invalid opcode:", StringComparison.Ordinal)) Details++;
+        }
+    }
 
     private const ulong ChildGas = 10000;
     private const ulong RevertGas = 6; // PUSH1 0, PUSH1 0, REVERT
@@ -806,6 +956,11 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
                 Assert.That(frame.Error, Is.EqualTo("execution reverted"), "revert error");
             }
 
+            if (outcome == ChildOutcome.StackOverflow)
+            {
+                Assert.That(frame.Error, Is.EqualTo("stack limit reached 1024 (1023)"), "stack overflow error");
+            }
+
             if (depth == 2)
             {
                 Assert.That(root.Calls[0].Error, Is.Null, "the middle frame survives its child's failure");
@@ -815,8 +970,83 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         }
     }
 
+    [Test(Description = "Like geth, a precompile that rejects its input after charging gas fails with its own error")]
+    public void Precompile_failure_reports_precompile_error([Values] bool child, [Values] bool enoughGas, [Values] TraceDispatch dispatch)
+    {
+        ulong gasLimit = child || enoughGas ? 100000UL : 50000UL;
+        (Block block, Transaction tx) = PreparePairingFailure(child, enoughGas, gasLimit);
+        GasSpentTracer receipt = new();
+        _processor.CallAndRestore(tx, block.Header, receipt);
+
+        NativeCallTracer native = new(tx, CancunSpec, GetGethTraceOptions(null));
+        GethLikeTxMemoryTracer memory = new(tx, GethTraceOptions.Default);
+        using ITxTracer tracer = dispatch switch
+        {
+            TraceDispatch.Untraced => native,
+            TraceDispatch.Cancelable => native.WithCancellation(CancellationToken.None),
+            _ => new CompositeTxTracer(native.WithCancellation(CancellationToken.None), memory).WithCancellation(CancellationToken.None)
+        };
+        _processor.CallAndRestore(tx, block.Header, tracer);
+        using GethLikeTxTrace callResult = native.BuildResult();
+        using GethLikeTxTrace structResult = memory.BuildResult();
+        NativeCallTracerCallFrame root = (NativeCallTracerCallFrame)callResult.CustomTracerResult!.Value!;
+        NativeCallTracerCallFrame frame = child ? root.Calls.AssertSingle() : root;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.To, Is.EqualTo(Pairing), "failing frame target");
+            Assert.That(frame.Error, Is.EqualTo(enoughGas ? "bad elliptic curve pairing size" : "out of gas"), "precompile error");
+            Assert.That(root.GasUsed, Is.EqualTo(receipt.SpentGas), "the root reports the transaction's gasUsed");
+            if (child)
+            {
+                Assert.That(root.Error, Is.Null, "the caller survives the precompile's failure");
+                Assert.That(frame.GasUsed, Is.EqualTo(frame.Gas), "a failed precompile consumes all its gas");
+            }
+            else
+            {
+                Assert.That(receipt.SpentGas, Is.EqualTo(gasLimit), "a failed root precompile consumes all its gas");
+            }
+            Assert.That(structResult.Entries.Select(static entry => entry.Error), Is.All.Null, "struct log steps");
+        }
+    }
+
+    [Test(Description = "A tracer's own exception while it takes a precompile's error is not taken for a precompile fault")]
+    public void Precompile_error_tracer_exception_propagates([Values] bool child)
+    {
+        (Block block, Transaction tx) = PreparePairingFailure(child, enoughGas: true, 100000);
+
+        Assert.Throws<OperationCanceledException>(() => _processor.CallAndRestore(tx, block.Header, new ThrowingActionErrorDetailsTracer()));
+    }
+
+    private static readonly Address Pairing = new("0x0000000000000000000000000000000000000008");
+
+    /// <summary>Calls the pairing precompile with one byte, which is not a multiple of its 192-byte input size.</summary>
+    /// <remarks>The 45000 base cost is charged before the size check, so 50000 gas reaches the check and 10000 does not.</remarks>
+    private (Block block, Transaction tx) PreparePairingFailure(bool child, bool enoughGas, ulong gasLimit)
+    {
+        byte[] input = [1];
+        byte[] code = Prepare.EvmCode.CallWithInput(Pairing, enoughGas ? 50000 : (long)ChildGas, input).Op(Instruction.POP).STOP().Done;
+        Transaction? rootCall = child ? null : Build.A.Transaction
+            .WithGasLimit(gasLimit)
+            .WithGasPrice(1)
+            .WithNonce(TestState.GetNonce(Sender))
+            .WithData(input)
+            .To(Pairing)
+            .SignedAndResolved(SenderKey)
+            .TestObject;
+        return PrepareTx(MainnetSpecProvider.CancunActivation, gasLimit, code, transaction: rootCall);
+    }
+
+    private sealed class ThrowingActionErrorDetailsTracer : TxTracer
+    {
+        public ThrowingActionErrorDetailsTracer() => IsTracingActions = true;
+
+        public override void ReportActionErrorDetails(string error) => throw new OperationCanceledException();
+    }
+
     [Test(Description = "Like geth, a CREATE frame that halts or fails its code deposit reports all its gas as used")]
-    public void Failed_create_frame_reports_gas_used([Values] FailedCreate outcome, [Values] TraceDispatch dispatch)
+    public void Failed_create_frame_reports_gas_used([Values] FailedCreate outcome, [Values] TraceDispatch dispatch,
+        [Values(Instruction.CREATE, Instruction.CREATE2)] Instruction opcode)
     {
         byte[] initCode = outcome switch
         {
@@ -824,9 +1054,15 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             FailedCreate.InvalidInstruction => [(byte)Instruction.INVALID],
             FailedCreate.DepositOutOfGas => Prepare.EvmCode.ForInitOf(new byte[1024]).Done,
             FailedCreate.InvalidDeposit => Prepare.EvmCode.ForInitOf([0xEF]).Done,
+            FailedCreate.InvalidDepositOutOfGas => DepositInitCode(1024, 0xEF),
+            FailedCreate.Oversize => DepositInitCode(checked((int)CancunSpec.MaxCodeSize + 1)),
+            FailedCreate.ExecutionOutOfGas => Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(0).Op(Instruction.JUMP).Done,
             _ => Prepare.EvmCode.Revert(0, 0).Done
         };
-        byte[] code = Prepare.EvmCode.Create(initCode, 0).Op(Instruction.POP).STOP().Done;
+        Prepare create = opcode == Instruction.CREATE
+            ? Prepare.EvmCode.Create(initCode, 0)
+            : Prepare.EvmCode.Create2(initCode, new byte[32], 0);
+        byte[] code = create.Op(Instruction.POP).STOP().Done;
 
         using GethLikeTxTrace trace = TraceFailedFrame(code, dispatch, outcome == FailedCreate.Revert ? 0 : 1, out ulong spentGas);
         NativeCallTracerCallFrame root = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value!;
@@ -834,8 +1070,22 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(frame.Type, Is.EqualTo(Instruction.CREATE), "type");
+            Assert.That(frame.Type, Is.EqualTo(opcode), "type");
             Assert.That(frame.GasUsed, Is.EqualTo(outcome == FailedCreate.Revert ? RevertGas : frame.Gas), "gasUsed");
+            Assert.That(frame.To, Is.Null, "a failed CREATE deploys no contract");
+            Assert.That(frame.Output.IsEmpty, Is.True, "failed creation output");
+            Assert.That(root.Error, Is.Null, "the parent survives a failed creation");
+            if (outcome is FailedCreate.DepositOutOfGas or FailedCreate.InvalidDeposit or FailedCreate.InvalidDepositOutOfGas
+                or FailedCreate.Oversize or FailedCreate.ExecutionOutOfGas)
+            {
+                string expectedError = outcome switch
+                {
+                    FailedCreate.DepositOutOfGas or FailedCreate.Oversize => "contract creation code storage out of gas",
+                    FailedCreate.InvalidDeposit or FailedCreate.InvalidDepositOutOfGas => "invalid code: must not begin with 0xef",
+                    _ => "out of gas"
+                };
+                Assert.That(frame.Error, Is.EqualTo(expectedError), "creation error precedence");
+            }
             Assert.That(frame.Error, Is.Not.Null, "error");
             if (outcome == FailedCreate.Revert)
             {
@@ -843,6 +1093,208 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             }
 
             Assert.That(root.GasUsed, Is.EqualTo(spentGas), "the root reports the transaction's gasUsed");
+        }
+    }
+
+    private static byte[] DepositInitCode(int length, byte firstByte = 0) => Prepare.EvmCode
+        .PushData(firstByte).PushData(0).Op(Instruction.MSTORE8)
+        .PushData(length).PushData(0).Op(Instruction.RETURN).Done;
+
+    public enum DepositOutcome { EnoughGas, InsufficientGas, InvalidCode, InvalidCodeAndInsufficientGas, Oversize, OversizeAndInvalidCode, OversizeWithDepositGas, ExecutionOutOfGas }
+
+    private static IEnumerable<TestCaseData> RootDepositCases()
+    {
+        ForkActivation[] forks = [new(0), new(MainnetSpecProvider.HomesteadBlockNumber), MainnetSpecProvider.CancunActivation, MainnetSpecProvider.OsakaActivation];
+        foreach (ForkActivation activation in forks)
+        {
+            foreach (TraceDispatch dispatch in Enum.GetValues<TraceDispatch>())
+            {
+                yield return new TestCaseData(activation, DepositOutcome.EnoughGas, dispatch);
+                yield return new TestCaseData(activation, DepositOutcome.InsufficientGas, dispatch);
+            }
+        }
+        foreach (DepositOutcome outcome in new[] { DepositOutcome.InvalidCode, DepositOutcome.InvalidCodeAndInsufficientGas, DepositOutcome.Oversize, DepositOutcome.OversizeAndInvalidCode, DepositOutcome.ExecutionOutOfGas })
+        {
+            foreach (TraceDispatch dispatch in Enum.GetValues<TraceDispatch>())
+            {
+                yield return new TestCaseData(MainnetSpecProvider.CancunActivation, outcome, dispatch);
+            }
+        }
+        foreach (ForkActivation activation in new[] { MainnetSpecProvider.CancunActivation, MainnetSpecProvider.AmsterdamActivation })
+        {
+            yield return new TestCaseData(activation, DepositOutcome.OversizeWithDepositGas, TraceDispatch.Traced);
+        }
+        // Leaves exactly the 200 * 24577 deposit gas after RETURN; one less cannot pay for it.
+        yield return new TestCaseData(MainnetSpecProvider.CancunActivation, DepositOutcome.OversizeWithDepositGas, TraceDispatch.Traced, 4_972_019UL);
+        yield return new TestCaseData(MainnetSpecProvider.CancunActivation, DepositOutcome.Oversize, TraceDispatch.Traced, 4_972_018UL);
+    }
+
+    [TestCaseSource(nameof(RootDepositCases))]
+    public void Root_create_code_deposit_diagnostic(ForkActivation activation, DepositOutcome outcome, TraceDispatch dispatch,
+        ulong? gasLimitOverride = null)
+    {
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(activation);
+        int length = outcome switch
+        {
+            DepositOutcome.InsufficientGas or DepositOutcome.InvalidCodeAndInsufficientGas => 1024,
+            DepositOutcome.Oversize or DepositOutcome.OversizeAndInvalidCode or DepositOutcome.OversizeWithDepositGas => checked((int)spec.MaxCodeSize + 1),
+            _ => 1
+        };
+        byte[] initCode = outcome == DepositOutcome.ExecutionOutOfGas
+            ? Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(0).Op(Instruction.JUMP).Done
+            : DepositInitCode(length, outcome is DepositOutcome.InvalidCode or DepositOutcome.InvalidCodeAndInsufficientGas or DepositOutcome.OversizeAndInvalidCode ? (byte)0xEF : (byte)0);
+        // 1024 bytes require 204800 deposit gas; this budget comfortably executes the short initcode,
+        // but cannot pay that deposit. The one-byte control requires only 200 deposit gas. Before Amsterdam, about 4.9M
+        // gas pays for an oversized deposit, so only its size fails it; from Amsterdam on, the size is checked first.
+        ulong gasLimit = gasLimitOverride ?? (outcome == DepositOutcome.OversizeWithDepositGas ? 6_000_000UL : 100_000UL);
+        (Block block, Transaction tx) = PrepareInitTx(activation, gasLimit, initCode);
+        Address address = ContractAddress.From(Sender, TestState.GetNonce(Sender));
+        GasSpentTracer receipt = new();
+        _processor.CallAndRestore(tx, block.Header, receipt);
+        using GethLikeTxMemoryTracer baseline = new(tx, GethTraceOptions.Default);
+        _processor.CallAndRestore(tx, block.Header, baseline);
+        using GethLikeTxTrace expectedStruct = baseline.BuildResult();
+
+        NativeCallTracer native = new(tx, spec, GetGethTraceOptions(null));
+        using GethLikeTxMemoryTracer memory = new(tx, GethTraceOptions.Default);
+        using ITxTracer tracer = dispatch switch
+        {
+            TraceDispatch.Untraced => native,
+            TraceDispatch.Cancelable => native.WithCancellation(CancellationToken.None),
+            _ => new CompositeTxTracer(memory.WithCancellation(CancellationToken.None),
+                new CompositeTxTracer(NullTxTracer.Instance, native).WithCancellation(CancellationToken.None))
+        };
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+        using GethLikeTxTrace result = native.BuildResult();
+        using GethLikeTxTrace actualStruct = memory.BuildResult();
+        NativeCallTracerCallFrame frame = (NativeCallTracerCallFrame)result.CustomTracerResult!.Value!;
+        bool frontierEmpty = activation.BlockNumber == 0 && outcome == DepositOutcome.InsufficientGas;
+        bool success = outcome == DepositOutcome.EnoughGas || frontierEmpty;
+        string? error = outcome switch
+        {
+            DepositOutcome.EnoughGas => null,
+            DepositOutcome.InsufficientGas => frontierEmpty ? null : "contract creation code storage out of gas",
+            DepositOutcome.InvalidCode or DepositOutcome.InvalidCodeAndInsufficientGas or DepositOutcome.OversizeAndInvalidCode => "invalid code: must not begin with 0xef",
+            DepositOutcome.Oversize => "contract creation code storage out of gas",
+            DepositOutcome.OversizeWithDepositGas => $"max code size exceeded: code size {length} limit {spec.MaxCodeSize}",
+            _ => "out of gas"
+        };
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.Type, Is.EqualTo(Instruction.CREATE));
+            Assert.That(frame.Error, Is.EqualTo(error));
+            Assert.That(frame.Gas, Is.EqualTo(gasLimit));
+            Assert.That(frame.GasUsed, Is.EqualTo(receipt.SpentGas));
+            if (!success) Assert.That(frame.GasUsed, Is.EqualTo(gasLimit));
+            Assert.That(frame.To, Is.EqualTo(success ? address : null));
+            Assert.That(frame.Output.ToArray(), Is.EqualTo(receipt.Output));
+            Assert.That(TestState.AccountExists(address), Is.EqualTo(success));
+            if (success) Assert.That(TestState.GetCode(address).ToArray(), Is.EqualTo(frontierEmpty ? Array.Empty<byte>() : new byte[length]));
+        }
+        if (dispatch == TraceDispatch.Traced) AssertDepositStructTrace(actualStruct, expectedStruct);
+    }
+
+    private static IEnumerable<TestCaseData> ChildDepositCases()
+    {
+        foreach (ForkActivation activation in new ForkActivation[] { new(0), new(MainnetSpecProvider.HomesteadBlockNumber), MainnetSpecProvider.OsakaActivation })
+        {
+            foreach (int length in new[] { 1, 1024 })
+            {
+                yield return new TestCaseData(activation, Instruction.CREATE, length, false);
+            }
+        }
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.OsakaActivation);
+        int oversize = checked((int)spec.MaxCodeSize + 1);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE, oversize, false);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE2, oversize, false);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE, oversize, false, (byte)0xEF);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE, oversize, false, (byte)0, 6_000_000UL);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE2, 1, false);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE2, 1024, false);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE, 1024, true);
+        yield return new TestCaseData(MainnetSpecProvider.OsakaActivation, Instruction.CREATE2, 1024, true);
+    }
+
+    [TestCaseSource(nameof(ChildDepositCases))]
+    public void Child_create_code_deposit_diagnostic(ForkActivation activation, Instruction opcode, int length, bool onlyTopCall,
+        byte firstByte = 0, ulong gasLimit = 100000)
+    {
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(activation);
+        byte[] initCode = DepositInitCode(length, firstByte);
+        byte[] salt = new byte[32];
+        Prepare create = opcode == Instruction.CREATE
+            ? Prepare.EvmCode.Create(initCode, 0)
+            : Prepare.EvmCode.Create2(initCode, salt, 0);
+        // Before EIP-150, a failed CREATE leaves no parent gas; STOP still exposes its result on the stack.
+        byte[] code = create.STOP().Done;
+        (Block block, Transaction tx) = PrepareTx(activation, gasLimit, code);
+        ulong nonce = TestState.GetNonce(Recipient);
+        Address address = opcode == Instruction.CREATE ? ContractAddress.From(Recipient, nonce) : ContractAddress.From(Recipient, salt, initCode);
+        UInt256 balance = TestState.GetBalance(Recipient);
+        GasSpentTracer receipt = new();
+        _processor.CallAndRestore(tx, block.Header, receipt);
+        using GethLikeTxMemoryTracer baseline = new(tx, GethTraceOptions.Default);
+        _processor.CallAndRestore(tx, block.Header, baseline);
+        using GethLikeTxTrace expectedStruct = baseline.BuildResult();
+        NativeCallTracer native = new(tx, spec, GetGethTraceOptions(onlyTopCall ? OnlyTopCall : null));
+        GethLikeTxMemoryTracer memory = new(tx, GethTraceOptions.Default);
+        using CompositeTxTracer tracer = new(memory.WithCancellation(CancellationToken.None),
+            new CompositeTxTracer(NullTxTracer.Instance, native).WithCancellation(CancellationToken.None));
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+        using GethLikeTxTrace result = native.BuildResult();
+        using GethLikeTxTrace actualStruct = memory.BuildResult();
+        NativeCallTracerCallFrame root = (NativeCallTracerCallFrame)result.CustomTracerResult!.Value!;
+        bool frontierEmpty = activation.BlockNumber == 0 && length == 1024;
+        bool success = length == 1 || frontierEmpty;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.Error, Is.Null, "the parent survives");
+            Assert.That(root.GasUsed, Is.EqualTo(receipt.SpentGas));
+            Assert.That(root.Output.IsEmpty, Is.True);
+            Assert.That(actualStruct.Entries[^1].Opcode, Is.EqualTo("STOP"));
+            Assert.That(actualStruct.Entries[^1].Depth, Is.EqualTo(1));
+            Assert.That(actualStruct.Entries[^1].Stack?.ToArray(), Is.EqualTo(success ? address.Bytes.PadLeft(32) : new byte[32]));
+            Assert.That(root.Calls, Has.Count.EqualTo(onlyTopCall ? 0 : 1));
+            Assert.That(TestState.AccountExists(address), Is.EqualTo(success));
+            if (success) Assert.That(TestState.GetCode(address).ToArray(), Is.EqualTo(frontierEmpty ? Array.Empty<byte>() : new byte[length]));
+            Assert.That(TestState.GetNonce(Recipient), Is.EqualTo(nonce + 1));
+            Assert.That(TestState.GetBalance(Recipient), Is.EqualTo(balance + tx.Value));
+        }
+        if (!onlyTopCall)
+        {
+            NativeCallTracerCallFrame child = root.Calls.AssertSingle();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(child.Type, Is.EqualTo(opcode));
+                string? error = success ? null
+                    : firstByte == 0xEF ? "invalid code: must not begin with 0xef"
+                    // About 4.9M gas pays for an oversized deposit before Amsterdam, so only its size fails it.
+                    : length > spec.MaxCodeSize && gasLimit > 5_000_000 ? $"max code size exceeded: code size {length} limit {spec.MaxCodeSize}"
+                    : "contract creation code storage out of gas";
+                Assert.That(child.Error, Is.EqualTo(error));
+                Assert.That(child.To, Is.EqualTo(success ? address : null));
+                Assert.That(child.Input.ToArray(), Is.EqualTo(initCode));
+                Assert.That(child.Output.ToArray(), Is.EqualTo(success ? new byte[length] : Array.Empty<byte>()));
+                if (frontierEmpty)
+                    Assert.That(child.GasUsed, Is.LessThan(child.Gas), "Frontier retains the child's unspent deposit gas");
+                else if (!success)
+                    Assert.That(child.GasUsed, Is.EqualTo(child.Gas));
+            }
+        }
+        AssertDepositStructTrace(actualStruct, expectedStruct);
+    }
+
+    private static void AssertDepositStructTrace(GethLikeTxTrace actual, GethLikeTxTrace expected)
+    {
+        Assert.That(actual.Entries, Has.Count.EqualTo(expected.Entries.Count));
+        for (int i = 0; i < expected.Entries.Count; i++)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual.Entries[i].Error, Is.EqualTo(expected.Entries[i].Error), $"entry {i} error");
+                Assert.That(actual.Entries[i].GasCost, Is.EqualTo(expected.Entries[i].GasCost), $"entry {i} cost");
+                Assert.That(actual.Entries[i].Gas, Is.EqualTo(expected.Entries[i].Gas), $"entry {i} gas");
+            }
         }
     }
 
@@ -874,6 +1326,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             {
                 Assert.That(checkpoints.Errors, Is.EqualTo(expectedErrors), "action errors");
                 Assert.That(checkpoints.HaltsLeftNoGas, Is.True, "every action error follows a report of no gas left");
+                Assert.That(checkpoints.CodeDepositDetails, Is.Zero, "instruction tracers do not receive code-deposit detail");
             }
         }
 
@@ -884,13 +1337,14 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     private sealed class GasSpentTracer : TxTracer
     {
         public ulong SpentGas { get; private set; }
+        public byte[] Output { get; private set; } = [];
         public override bool IsTracingReceipt => true;
 
         public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
-            SpentGas = gasSpent.SpentGas;
+            (SpentGas, Output) = (gasSpent.SpentGas, output);
 
         public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null) =>
-            SpentGas = gasSpent.SpentGas;
+            (SpentGas, Output) = (gasSpent.SpentGas, output);
     }
 
     [Test]
@@ -1404,7 +1858,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Assert.That(callTrace, Is.EqualTo(expectedCallTrace));
     }
 
-    public enum RejectedAction { CallBalance, CreateBalance, Create2Collision }
+    public enum RejectedAction { CallBalance, CreateBalance, CreateNonceOverflow, Create2Collision }
 
     [Test]
     public void Test_CallTrace_RejectedAction_RecordsFailedFrame([Values] RejectedAction scenario)
@@ -1417,10 +1871,13 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Address collision = ContractAddress.From(TestItem.AddressB, salt, initCode);
         TestState.CreateAccount(collision, 0);
         TestState.InsertCode(collision, Prepare.EvmCode.Op(Instruction.STOP).Done, Spec);
+        if (scenario == RejectedAction.CreateNonceOverflow)
+            TestState.CreateAccount(Recipient, 0, nonce: ulong.MaxValue);
         Prepare rejectedAction = scenario switch
         {
             RejectedAction.CallBalance => Prepare.EvmCode.CallWithValue(TestItem.AddressC, 50000, 1000.Ether),
             RejectedAction.CreateBalance => Prepare.EvmCode.Create(initCode, 1000.Ether),
+            RejectedAction.CreateNonceOverflow => Prepare.EvmCode.Create(initCode, 0),
             _ => Prepare.EvmCode.Create2(initCode, salt, 0),
         };
         byte[] code = rejectedAction.Op(Instruction.POP).STOP().Done;
@@ -1436,11 +1893,16 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
             Assert.That(rejected.GetProperty("type").GetString(), Is.EqualTo(scenario switch
             {
                 RejectedAction.CallBalance => "CALL",
-                RejectedAction.CreateBalance => "CREATE",
-                _ => "CREATE2",
+                RejectedAction.Create2Collision => "CREATE2",
+                _ => "CREATE",
             }), "type");
-            Assert.That(rejected.GetProperty("error").GetString(),
-                Is.EqualTo(collided ? "contract address collision" : "insufficient balance for transfer"), "error");
+            Assert.That(rejected.GetProperty("input").GetString(), Is.EqualTo(scenario == RejectedAction.CallBalance ? "0x" : initCode.ToHexString(withZeroX: true)), "input");
+            Assert.That(rejected.GetProperty("error").GetString(), Is.EqualTo(scenario switch
+            {
+                RejectedAction.Create2Collision => "contract address collision",
+                RejectedAction.CreateNonceOverflow => "nonce uint64 overflow",
+                _ => "insufficient balance for transfer",
+            }), "error");
             // A failed precheck returns all the gas; a collision consumes it.
             Assert.That(rejected.GetProperty("gasUsed").GetString(),
                 Is.EqualTo(collided ? rejected.GetProperty("gas").GetString() : "0x0"), "gasUsed");
@@ -1533,6 +1995,50 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Assert.That(callTrace, Is.EqualTo(expectedCallTrace));
     }
 
+    [Test(Description = "Like geth, a SELFDESTRUCT that runs out of gas paying for the new beneficiary account reports no frame")]
+    public void Test_CallTrace_SelfDestruct_OutOfGas_OmitsFrame([Values] bool enoughGas)
+    {
+        Address beneficiary = new("0x00000000000000000000000000000000000000be");
+        byte[] childCode = Prepare.EvmCode.PushData(beneficiary).Op(Instruction.SELFDESTRUCT).Done;
+        TestState.CreateAccount(TestItem.AddressC, 1);
+        TestState.InsertCode(TestItem.AddressC, childCode, Spec);
+        // The new account charge of 25000 runs after the beneficiary access, so 10000 gas reaches it but cannot pay it.
+        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, enoughGas ? 50000 : 10000).Op(Instruction.POP).STOP().Done;
+
+        (_, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100000, code);
+        using NativeCallTracer tracer = new(tx, CancunSpec, GetGethTraceOptions(null));
+        using GethLikeTxTrace trace = Execute(tracer, code, MainnetSpecProvider.CancunActivation).BuildResult();
+        NativeCallTracerCallFrame child = ((NativeCallTracerCallFrame)trace.CustomTracerResult!.Value!).Calls.AssertSingle();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(child.Error, Is.EqualTo(enoughGas ? null : "out of gas"));
+            Assert.That(child.Calls.Select(static frame => frame.Type), Is.EqualTo(enoughGas ? new[] { Instruction.SELFDESTRUCT } : Array.Empty<Instruction>()));
+        }
+    }
+
+    [Test(Description = "Like geth, the EIP-7708 transfer log of a SELFDESTRUCT comes before its frame")]
+    public void Test_CallTrace_SelfDestruct_TransferLog_Position()
+    {
+        Transaction tx = Build.A.Transaction.WithGasLimit(100000).TestObject;
+        using NativeCallTracer tracer = new(tx, CancunSpec, GetGethTraceOptions(WithLog));
+        LogEntry transferLog = new(TestItem.AddressA, [], [Keccak.Zero]);
+
+        tracer.ReportAction(100000, 0, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+        tracer.ReportSelfDestruct(TestItem.AddressB, 1, TestItem.AddressC);
+        tracer.ReportLog(transferLog);
+        tracer.ReportActionEnd(90000, ReadOnlyMemory<byte>.Empty);
+        tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(10000, 10000), [], [transferLog]);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        NativeCallTracerCallFrame root = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.Logs.AssertSingle().Position, Is.Zero);
+            Assert.That(root.Calls.AssertSingle().Type, Is.EqualTo(Instruction.SELFDESTRUCT));
+        }
+    }
+
     public enum CreateOutcome { Success, Revert, InvalidOpcode, AddressCollision }
 
     [TestCase(CreateOutcome.Success, TestName = "TopLevelCreate_Success")]
@@ -1610,6 +2116,38 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         {
             Assert.That(checkpoints.Errors, Is.EqualTo(1), "action errors");
             Assert.That(checkpoints.HaltsLeftNoGas, Is.True, "every action error follows a report of no gas left");
+        }
+    }
+
+    [Test]
+    public void Invalid_code_frame_reports_zero_gas_once_before_error()
+    {
+        if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Recipient, Sender, Recipient, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+        using StackAccessTracker accessTracker = new();
+        Snapshot snapshot = TestState.TakeSnapshot();
+        using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(100_000), ExecutionType.TRANSACTION, environment, in accessTracker, in snapshot);
+        Machine.SetBlockExecutionContext(new BlockExecutionContext(
+            Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, Spec));
+        Machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero));
+        GasCheckpointTracer checkpoints = new();
+
+        try
+        {
+            TransactionSubstate result = Machine.ExecuteTransaction<OnFlag>(state, TestState, checkpoints);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.InvalidCode));
+                Assert.That(checkpoints.Errors, Is.EqualTo(1), "action errors");
+                Assert.That(checkpoints.RemainingGasReports, Is.EqualTo([0UL]), "invalid code reports no gas exactly once");
+            }
+        }
+        finally
+        {
+            TestState.Restore(snapshot);
         }
     }
 

@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -15,6 +16,7 @@ using Nethermind.Api;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
+using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -81,6 +83,46 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void GetMany_WithScalarFallback_PassesReadFlags()
+        {
+            using TestMemDb store = new();
+            store.Set(new byte[] { 0 }, new byte[] { 1 });
+
+            store.GetMany<long?, CountingValueDecoder>([0, 1], 1, new long?[2], default, ReadFlags.HintCacheMiss);
+
+            store.KeyWasReadWithFlags([0], ReadFlags.HintCacheMiss);
+            store.KeyWasReadWithFlags([1], ReadFlags.HintCacheMiss);
+        }
+
+        [Test]
+        public void GetMany_WithCacheMissHint_DoesNotFillBlockCache([Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
+        {
+            const int keyCount = 4096;
+            const int valueSize = 256;
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            Random random = new(42);
+            byte[] keys = new byte[keyCount * sizeof(int)];
+            byte[] value = new byte[valueSize];
+            for (int i = 0; i < keyCount; i++)
+            {
+                Span<byte> key = keys.AsSpan(i * sizeof(int), sizeof(int));
+                BinaryPrimitives.WriteInt32BigEndian(key, i);
+                random.NextBytes(value);
+                db.PutSpan(key, value, WriteFlags.None);
+            }
+
+            db.Flush();
+            long usageBefore = BlockCacheUsage();
+
+            ((IDb)db).GetMany<long?, CountingValueDecoder>(keys, sizeof(int), new long?[keyCount], default, flags);
+
+            long added = BlockCacheUsage() - usageBefore;
+            Assert.That(added, flags == ReadFlags.HintCacheMiss ? Is.LessThan(keyCount * valueSize / 10) : Is.GreaterThan(keyCount * valueSize / 2));
+
+            long BlockCacheUsage() => long.Parse(db.GatherProperty("rocksdb.block-cache-usage")!);
+        }
+
+        [Test]
         public void GetMany_WithScalarFallback_ReplacesPreviousValueAfterDecoding([Values(1, 2, 3, 257)] int count)
         {
             using IDb store = new MemDb();
@@ -116,6 +158,34 @@ namespace Nethermind.Db.Test
 
             store.GetMany<long?, CountingValueDecoder>([1, 2, 3], 1, output.AsSpan(0, 3), default);
             Assert.That(output, Is.EqualTo(new long?[] { 1010, 2020, 3030, -1 }));
+        }
+
+        [Test]
+        public void GetMany_OnLinux_PrefetchesUncachedBatchKeys([Values("default", "column")] string backend, [Values(15, 16)] int count,
+            [Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
+        {
+            using IDisposable owner = CreateBatchDatabase(backend);
+            IDb store = owner is ColumnsDb<ReceiptsColumns> columns ? columns.GetColumnDb(ReceiptsColumns.Blocks) : (IDb)owner;
+            byte[] keys = new byte[count * sizeof(int)];
+            for (int i = 0; i < count; i++)
+            {
+                BinaryPrimitives.WriteInt32BigEndian(keys.AsSpan(i * sizeof(int)), i);
+                store.PutSpan(keys.AsSpan(i * sizeof(int), sizeof(int)), [(byte)i]);
+            }
+            store.Flush();
+            long?[] output = new long?[count];
+
+            long before = Metrics.PrefetchedKeys;
+            store.GetMany<long?, CountingValueDecoder>(keys, sizeof(int), output, default, flags);
+            long afterUncached = Metrics.PrefetchedKeys;
+            store.GetMany<long?, CountingValueDecoder>(keys, sizeof(int), output, default, flags);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterUncached - before, Is.EqualTo(OperatingSystem.IsLinux() && count >= 16 && flags == ReadFlags.None ? count : 0));
+                Assert.That(Metrics.PrefetchedKeys - afterUncached, Is.Zero);
+                Assert.That(output, Is.All.Not.Null);
+            }
         }
 
         [Test]
@@ -372,8 +442,9 @@ namespace Nethermind.Db.Test
         {
             IDbConfig config = new DbConfig();
             config.EnableFileWarmer = true;
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             {
-                using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+                using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
                 IKeyValueStore asKv = db;
                 for (int i = 0; i < 1000; i++)
                 {
@@ -382,7 +453,7 @@ namespace Nethermind.Db.Test
             }
 
             {
-                using DbOnTheRocks _ = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+                using DbOnTheRocks _ = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
             }
         }
 
@@ -795,6 +866,23 @@ namespace Nethermind.Db.Test
             }
         }
 
+        [Test]
+        public void Open_with_delete_on_start_fails_when_the_old_files_remain()
+        {
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, fileSystem);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            settings.DeleteOnStart = true;
+            string fullPath = factory.GetFullDbPath(settings);
+            Directory.CreateDirectory(fullPath);
+            string table = Path.Join(fullPath, "000001.sst");
+            fileSystem.Directory.Exists(fullPath).Returns(true);
+            fileSystem.Directory.EnumerateFiles(fullPath).Returns([table]);
+            fileSystem.File.When(f => f.Delete(table)).Do(static _ => throw new IOException());
+
+            Assert.That(() => factory.Open(settings, _rocksdbConfigFactory.GetForDatabase("Blocks", null), null), Throws.InstanceOf<IOException>());
+        }
+
         // Background readers can outlive the block that queued them; a read after dispose begins must not reach the closed native DB.
         [Test]
         public void Get_after_dispose_begins_throws_instead_of_reading_the_closed_db([Values] GetPath path)
@@ -873,6 +961,194 @@ namespace Nethermind.Db.Test
             }
 
             Assert.That(db.NativeCloses, Is.EqualTo(1), "the last release must close the database once");
+        }
+
+        [Test]
+        public void Dispose_under_concurrent_pinned_reads_lets_each_read_finish_or_throw_object_disposed([Values] bool snapshot)
+        {
+            const int Readers = 8;
+            byte[] key = [1, 2, 3];
+            NativeCloseTrackingDbOnTheRocks db;
+            IRocksDbConfig config = _rocksdbConfigFactory.GetForDatabase("Blocks", null);
+            using (RocksDbInstance instance = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+                       .Open(GetRocksDbSettings(DbPath, "Blocks"), config, null))
+            {
+                db = new(instance, config, LimboLogs.Instance);
+            }
+            db.PutSpan(key, new byte[64], WriteFlags.None);
+            IKeyValueStoreSnapshot? view = snapshot ? db.CreateSnapshot() : null;
+            IReadOnlyKeyValueStore store = (IReadOnlyKeyValueStore?)view ?? db;
+
+            using CountdownEvent started = new(Readers);
+            Task<int>[] readers = new Task<int>[Readers];
+            for (int i = 0; i < Readers; i++)
+            {
+                bool nativeSlice = !snapshot && i % 2 == 1;
+                readers[i] = Task.Factory.StartNew(() =>
+                {
+                    started.Signal();
+                    int reads = 0;
+                    try
+                    {
+                        while (true)
+                        {
+                            if (nativeSlice)
+                            {
+                                ReadOnlySpan<byte> value = db.GetNativeSlice(key, out nint handle, ReadFlags.None);
+                                int length = value.Length;
+                                db.DangerousReleaseHandle(handle);
+                                if (length != 64) throw new InvalidOperationException($"read {length} bytes");
+                            }
+                            else if (!store.TryGet(key, ReadFlags.None, CheckValueLength, 64))
+                            {
+                                throw new InvalidOperationException("the key was not found");
+                            }
+
+                            reads++;
+                        }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return reads;
+                    }
+                }, TaskCreationOptions.LongRunning);
+            }
+
+            Assert.That(started.Wait(TimeSpan.FromSeconds(10)), "the readers never started");
+            Thread.Sleep(50);
+            view?.Dispose();
+            db.Dispose();
+
+            Assert.That(Task.WaitAll(readers, TimeSpan.FromSeconds(10)), "a reader never stopped");
+            int reads = readers.Sum(static r => r.Result);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reads, Is.GreaterThan(0));
+                Assert.That(db.NativeCloses, Is.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public void Snapshot_dispose_waits_for_a_pinned_read_in_flight([Values] bool hintCacheMiss)
+        {
+            byte[] key = [1, 2, 3];
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance);
+            db.PutSpan(key, new byte[64], WriteFlags.None);
+            IKeyValueStoreSnapshot snapshot = db.CreateSnapshot();
+            using ReadGate gate = new();
+            Task reading = gate.Read(snapshot, key, hintCacheMiss ? ReadFlags.HintCacheMiss : ReadFlags.None);
+
+            Task disposing = Task.Run(snapshot.Dispose);
+            Assert.That(disposing.Wait(TimeSpan.FromMilliseconds(200)), Is.False, "the snapshot was disposed under a pinned read");
+
+            gate.Release();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reading.Wait(TimeSpan.FromSeconds(10)), "the read never finished");
+                Assert.That(disposing.Wait(TimeSpan.FromSeconds(10)), "dispose never finished after the read ended");
+                Assert.That(() => snapshot.TryGet(key, ReadFlags.None, static (_, _) => { }, 0), Throws.InstanceOf<ObjectDisposedException>());
+            }
+        }
+
+        [Test]
+        public void A_snapshot_read_past_the_dispose_timeout_releases_the_snapshot_once_when_it_ends()
+        {
+            byte[] key = [1, 2, 3];
+            int warnings = 0;
+            WarnHookLogger logger = new(() => Interlocked.Increment(ref warnings));
+            IRocksDbConfig config = _rocksdbConfigFactory.GetForDatabase("Blocks", null);
+            NativeCloseTrackingDbOnTheRocks db;
+            using (RocksDbInstance instance = new TestRocksDbFactory(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, new RealFileSystem())
+                       .Open(GetRocksDbSettings(DbPath, "Blocks"), config, null))
+            {
+                db = new(instance, config, new OneLoggerLogManager(new ILogger(logger)))
+                {
+                    PinnedSliceDrainTimeout = TimeSpan.FromMilliseconds(50)
+                };
+            }
+
+            using (db)
+            {
+                db.PutSpan(key, new byte[64], WriteFlags.None);
+                IKeyValueStoreSnapshot snapshot = db.CreateSnapshot();
+                using ReadGate gate = new();
+                Task reading = gate.Read(snapshot, key);
+
+                Assert.That(Task.Run(snapshot.Dispose).Wait(TimeSpan.FromSeconds(10)), "dispose waited past its timeout");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(LiveSnapshots(db), Is.EqualTo(1), "the snapshot was released under a read");
+                    Assert.That(Volatile.Read(ref warnings), Is.EqualTo(1));
+                }
+
+                gate.Release();
+                Assert.That(reading.Wait(TimeSpan.FromSeconds(10)), "the read never finished");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(LiveSnapshots(db), Is.Zero, "the last read did not release the snapshot");
+                    Assert.That(() => snapshot.TryGet(key, ReadFlags.None, static (_, _) => { }, 0), Throws.InstanceOf<ObjectDisposedException>());
+                }
+            }
+        }
+
+        [Test]
+        public void Snapshot_disposed_inside_its_own_read_does_not_wait_and_is_released_when_the_read_ends()
+        {
+            byte[] key = [1, 2, 3];
+            using DbOnTheRocks db = TestRocksDbFactory.OpenDb(DbPath, GetRocksDbSettings(DbPath, "Blocks"), new DbConfig(), _rocksdbConfigFactory, LimboLogs.Instance);
+            db.PutSpan(key, new byte[64], WriteFlags.None);
+            IKeyValueStoreSnapshot snapshot = db.CreateSnapshot();
+            long disposeTicks = 0;
+            ulong snapshotsInRead = 0;
+
+            snapshot.TryGet(key, ReadFlags.None, (_, _) =>
+            {
+                long start = Stopwatch.GetTimestamp();
+                snapshot.Dispose();
+                disposeTicks = Stopwatch.GetTimestamp() - start;
+                snapshotsInRead = LiveSnapshots(db);
+            }, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Stopwatch.GetElapsedTime(0, disposeTicks), Is.LessThan(db.PinnedSliceDrainTimeout / 2), "dispose waited for its own read");
+                Assert.That(snapshotsInRead, Is.EqualTo(1), "the snapshot was released under its own read");
+                Assert.That(LiveSnapshots(db), Is.Zero, "the read did not release the snapshot when it ended");
+            }
+        }
+
+        internal static ulong LiveSnapshots(DbOnTheRocks db) =>
+            db._db.TryGetIntProperty("rocksdb.num-snapshots", out ulong count) ? count : throw new InvalidOperationException("no snapshot count");
+
+        internal static void CheckValueLength(ReadOnlySpan<byte> value, int expected)
+        {
+            if (value.Length != expected) throw new InvalidOperationException($"read {value.Length} bytes, expected {expected}");
+        }
+
+        internal sealed class ReadGate : IDisposable
+        {
+            private readonly ManualResetEventSlim _entered = new();
+            private readonly ManualResetEventSlim _release = new();
+
+            public Task Read(IReadOnlyKeyValueStore store, byte[] key, ReadFlags flags = ReadFlags.None)
+            {
+                Task reading = Task.Factory.StartNew(() => store.TryGet(key, flags, static (_, gate) =>
+                {
+                    gate._entered.Set();
+                    gate._release.Wait();
+                }, this), TaskCreationOptions.LongRunning);
+                Assert.That(_entered.Wait(TimeSpan.FromSeconds(10)), "the read never reached its value");
+                return reading;
+            }
+
+            public void Release() => _release.Set();
+
+            public void Dispose()
+            {
+                _release.Set();
+                _entered.Dispose();
+                _release.Dispose();
+            }
         }
 
         /// <summary>Runs an action on every warning.</summary>
@@ -1954,7 +2230,7 @@ namespace Nethermind.Db.Test
         public void GetAll_on_a_prefix_extractor_database_returns_every_key(
             [Values] bool flush,
             [Values] bool ordered,
-            [Values(16, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
+            [Values(0, 16, DbOnTheRocks.FullEnumerationBatchSize, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
         {
             using DbOnTheRocks db = CreateFreshDb("Code");
 
@@ -2602,6 +2878,37 @@ namespace Nethermind.Db.Test
             Assert.That(view.SeekTo([6]), Is.False, "the only key at or after 6 is the excluded upper bound itself");
             Assert.That(view.SeekTo([0]), Is.True, "a target below the lower bound is clamped to it");
             Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }), "0 sits outside the view, so the seek lands on the lower bound");
+        }
+
+        [Test]
+        public void SeekBefore_MidIteration_LandsOnTheLastKeyAtOrBeforeTheTargetWithinTheViewBounds()
+        {
+            foreach (byte b in new byte[] { 0, 1, 2, 3, 5, 7 })
+            {
+                _db[[b]] = [b];
+            }
+
+            using IBackwardSeekableSortedView view = (IBackwardSeekableSortedView)((ISortedKeyValueStore)_db).GetViewBetween([1], [7]);
+
+#pragma warning disable NUnit2045 // Positioning and seeking must succeed before CurrentKey is accessed.
+            Assert.That(view.MoveNext(), Is.True, "precondition: the view starts on its first key");
+            Assert.That(view.SeekBefore([4]), Is.True, "3 is the last key at or before 4 within the view");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.MoveNext(), Is.True, "MoveNext continues from the seeked key");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False, "7 is the exclusive upper bound");
+
+            Assert.That(view.SeekBefore([3]), Is.True, "exact match lands on the key itself");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.SeekBefore([7]), Is.True, "target at or above the exclusive upper bound lands on the last key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False);
+            Assert.That(view.SeekBefore([1]), Is.True, "exact lower bound matches");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(view.SeekBefore([0]), Is.False, "no key at or before 0 exists within the view bounds");
+            Assert.That(view.MoveNext(), Is.True, "MoveNext after a below-bound SeekBefore starts at the first key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+#pragma warning restore NUnit2045
         }
 
         [Test]

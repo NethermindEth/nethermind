@@ -33,11 +33,17 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public List<CodeChange> CodeChanges { get; } = [];
 
-    private readonly Dictionary<UInt256, GeneratedSlotChanges> _storageChanges = [with(UInt256Comparer.GetOptimized())];
-    private readonly HashSet<UInt256> _storageReads = [with(UInt256Comparer.GetOptimized())];
+    private readonly OptimizedDictionary<StorageSlotKey, GeneratedSlotChanges> _storageChanges = [];
+    // The values of _storageChanges in the order they were added, which nothing removes.
+    private readonly List<GeneratedSlotChanges> _slotChanges = [];
+    private readonly SlotSet _storageReads = [];
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public IReadOnlyCollection<GeneratedSlotChanges> StorageChanges => _storageChanges.Values;
+    public IReadOnlyCollection<GeneratedSlotChanges> StorageChanges => _slotChanges;
+
+    /// <summary>Whether the account was only touched: it has no change and no storage read.</summary>
+    internal bool IsOnlyTouched => BalanceChanges.Count == 0 && NonceChanges.Count == 0 && CodeChanges.Count == 0 &&
+        _storageChanges.Count == 0 && _storageReads.Count == 0;
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public IReadOnlySet<UInt256> StorageReads => _storageReads;
@@ -48,8 +54,8 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
     public ArrayPoolListRef<GeneratedSlotChanges> GetSortedStorageChanges()
     {
         ArrayPoolListRef<GeneratedSlotChanges> result = new(_storageChanges.Count);
-        foreach (GeneratedSlotChanges sc in _storageChanges.Values) result.Add(sc);
-        result.AsSpan().Sort(GenericComparer.GetOptimized<GeneratedSlotChanges>());
+        foreach (GeneratedSlotChanges sc in _slotChanges) result.Add(sc);
+        result.AsSpan().Sort(default(SlotKeyOrder));
         return result;
     }
 
@@ -59,16 +65,29 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
     public ArrayPoolListRef<UInt256> GetSortedStorageReads()
     {
         ArrayPoolListRef<UInt256> result = new(_storageReads.Count);
-        foreach (UInt256 r in _storageReads) result.Add(r);
-        result.AsSpan().Sort(GenericComparer.GetOptimized<UInt256>());
+        foreach (StorageSlotKey slot in _storageReads.Slots) result.Add(slot.Index);
+        result.AsSpan().Sort(default(SlotOrder));
         return result;
     }
 
+    internal int StorageItemCount => _storageChanges.Count + _storageReads.Count;
+
+    /// <remarks>Structs, so the sorts call them directly rather than through a comparer object.</remarks>
+    private readonly struct SlotKeyOrder : IComparer<GeneratedSlotChanges>
+    {
+        public int Compare(GeneratedSlotChanges? x, GeneratedSlotChanges? y) => x!.Key.CompareTo(y!.Key);
+    }
+
+    private readonly struct SlotOrder : IComparer<UInt256>
+    {
+        public int Compare(UInt256 x, UInt256 y) => x.CompareTo(y);
+    }
+
     /// <summary>Whether <paramref name="key"/> is already an item of this account, as a storage change or a storage read.</summary>
-    internal bool HasStorageKey(in UInt256 key) => _storageChanges.ContainsKey(key) || _storageReads.Contains(key);
+    internal bool HasStorageKey(in UInt256 key) => _storageChanges.ContainsKey(StorageSlotKey.Of(in key)) || _storageReads.Contains(key);
 
     public bool TryGetSlotChanges(UInt256 key, [NotNullWhen(true)] out GeneratedSlotChanges? slotChanges)
-        => _storageChanges.TryGetValue(key, out slotChanges);
+        => _storageChanges.TryGetValue(StorageSlotKey.Of(in key), out slotChanges);
 
     public BalanceChange? BalanceChangeAtIndex(uint index) => GetExact(BalanceChanges, index);
     public NonceChange? NonceChangeAtIndex(uint index) => GetExact(NonceChanges, index);
@@ -76,7 +95,7 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
 
     public bool HasSlotChangesAtIndex(uint index)
     {
-        foreach (GeneratedSlotChanges slot in _storageChanges.Values)
+        foreach (GeneratedSlotChanges slot in _slotChanges)
         {
             if (TryGetSlotChangeAtIndex(slot, index, out _)) return true;
         }
@@ -173,19 +192,9 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
         return idx >= 0 ? span[idx] : null;
     }
 
-    public GeneratedSlotChanges GetOrAddSlotChanges(UInt256 key)
-    {
-        if (!_storageChanges.TryGetValue(key, out GeneratedSlotChanges? existing))
-        {
-            existing = new GeneratedSlotChanges(key);
-            _storageChanges.Add(key, existing);
-        }
-        return existing;
-    }
-
     public void AddStorageRead(UInt256 key)
     {
-        if (!_storageChanges.ContainsKey(key))
+        if (!_storageChanges.ContainsKey(StorageSlotKey.Of(in key)))
         {
             _storageReads.Add(key);
         }
@@ -211,14 +220,20 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
 
         foreach (KeyValuePair<UInt256, StorageChange> kv in other.StorageChanges)
         {
-            GeneratedSlotChanges slotChanges = GetOrAddSlotChanges(kv.Key);
-            slotChanges.Changes.Add(kv.Value);
-            _storageReads.Remove(kv.Key);
+            ref GeneratedSlotChanges? slotChanges = ref _storageChanges.GetValueRefOrAddDefault(new StorageSlotKey(kv.Key), out bool exists);
+            if (!exists)
+            {
+                // A read enters _storageReads only while its slot has no changes, so only a new slot can drop one.
+                slotChanges = new GeneratedSlotChanges(kv.Key);
+                _slotChanges.Add(slotChanges);
+                _storageReads.Remove(kv.Key);
+            }
+            slotChanges!.Changes.Add(kv.Value);
         }
 
         foreach (UInt256 read in other.StorageReads)
         {
-            if (!_storageChanges.ContainsKey(read))
+            if (!_storageChanges.ContainsKey(StorageSlotKey.Of(in read)))
             {
                 _storageReads.Add(read);
             }

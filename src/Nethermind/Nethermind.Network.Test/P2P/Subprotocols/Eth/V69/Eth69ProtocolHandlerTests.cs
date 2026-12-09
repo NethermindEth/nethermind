@@ -29,6 +29,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V69;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Stats;
@@ -38,6 +39,7 @@ using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 using GetReceiptsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.GetReceiptsMessage;
+using StatusMessage68 = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages.StatusMessage;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V69;
 
@@ -53,6 +55,7 @@ public class Eth69ProtocolHandlerTests
     private Eth69ProtocolHandler _handler = null!;
     private ITxGossipPolicy _txGossipPolicy = null!;
     private ITimerFactory _timerFactory = null!;
+    private NodeStatsManager _nodeStatsManager = null!;
 
     [SetUp]
     public void Setup()
@@ -77,10 +80,11 @@ public class Eth69ProtocolHandlerTests
         _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(true);
         _txGossipPolicy.ShouldGossipTransaction(Arg.Any<Transaction>()).Returns(true);
         _svc = Build.A.SerializationService().WithEth69(_specProvider).TestObject;
+        _nodeStatsManager = new NodeStatsManager(_timerFactory, LimboLogs.Instance);
         _handler = new Eth69ProtocolHandler(
             _session,
             _svc,
-            new NodeStatsManager(_timerFactory, LimboLogs.Instance),
+            _nodeStatsManager,
             _syncManager,
             RunImmediatelyScheduler.Instance,
             _transactionPool,
@@ -104,6 +108,7 @@ public class Eth69ProtocolHandlerTests
         _handler.Dispose();
         _session.Dispose();
         _syncManager.Dispose();
+        _nodeStatsManager.Dispose();
     }
 
     [Test]
@@ -115,7 +120,6 @@ public class Eth69ProtocolHandlerTests
             Assert.That(_handler.Name, Is.EqualTo("eth69"));
             Assert.That(_handler.ProtocolVersion, Is.EqualTo(69));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(18));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
             Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
             Assert.That(_handler.HeadHash, Is.Null);
             Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -135,6 +139,16 @@ public class Eth69ProtocolHandlerTests
     {
         HandleIncomingStatusMessage();
         Assert.Throws<SubprotocolException>(HandleIncomingStatusMessage);
+    }
+
+    [Test]
+    public void Reports_failed_validation_for_a_status_that_fails_to_decode()
+    {
+        // The eth/68 layout has the total difficulty where eth/69 has the genesis hash.
+        using StatusMessage68 status = new() { ProtocolVersion = 68, BestHash = _genesisBlock.Hash!, GenesisHash = _genesisBlock.Hash! };
+
+        Assert.That(() => HandleZeroMessage(status, Eth69MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
+        Assert.That(_nodeStatsManager.GetOrAdd(_session.Node).FailedCompatibilityValidation, Is.EqualTo(CompatibilityValidationType.InvalidStatus));
     }
 
     [Test] // From Eth63ProtocolHandlerTests
@@ -186,6 +200,39 @@ public class Eth69ProtocolHandlerTests
             byte[] serialized = new byte[serializer.GetLength(message)];
             serializer.Serialize(serialized, message);
             return serialized;
+        }
+    }
+
+    [Test]
+    public void Serves_full_receipts_response_as_decoded_ones()
+    {
+        const int count = 64;
+        TxReceipt[][] blocks = [.. Enumerable.Range(0, count).Select(static i => SoftLimitTestHelper.CreateLogHeavyReceipts(200 + i))];
+        Hash256[] hashes = [.. Enumerable.Range(0, count).Select(static i => Keccak.Compute(i.ToString()))];
+        for (int i = 0; i < count; i++) _syncManager.GetReceipts(hashes[i]).Returns(blocks[i]);
+        IMessageSerializer<ReceiptsMessage69> serializer = new ReceiptsMessageSerializer69(_specProvider);
+        byte[]? response = null;
+        int servedCount = 0;
+        _session.When(session => session.DeliverMessage(Arg.Any<ReceiptsMessage69>()))
+            .Do(call =>
+            {
+                ReceiptsMessage69 message = (ReceiptsMessage69)call[0];
+                servedCount = message.EthMessage.TxReceipts.Count;
+                response = new byte[serializer.GetLength(message)];
+                serializer.Serialize(response, message);
+            });
+        HandleIncomingStatusMessage();
+
+        using GetReceiptsMessage66 request = new(1111, new(hashes.ToPooledList()));
+        HandleZeroMessage(request, Eth63MessageCode.GetReceipts);
+
+        using ReceiptsMessage69 decoded = new(1111, new(blocks[..servedCount].ToPooledList()));
+        byte[] expected = new byte[serializer.GetLength(decoded)];
+        serializer.Serialize(expected, decoded);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(expected, Has.Length.GreaterThan(1024 * 1024));
+            Assert.That(response, Is.EqualTo(expected));
         }
     }
 
@@ -488,6 +535,19 @@ public class Eth69ProtocolHandlerTests
             && m.GenesisHash == _genesisBlock.Hash
             && m.LatestBlockHash == _genesisBlock.Hash
             && m.EarliestBlock == 0));
+
+    [Test]
+    public void Status_range_remains_consistent_when_the_lowest_block_advances_after_the_head_snapshot()
+    {
+        _syncManager.LowestBlock.Returns(_genesisBlock.Number + 1);
+        _session.ClearReceivedCalls();
+
+        typeof(Eth69ProtocolHandler).GetMethod("NotifyOfStatus", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(_handler, [_genesisBlock.Header]);
+
+        _session.Received(1).DeliverMessage(Arg.Is<StatusMessage69>(message =>
+            message.EarliestBlock == message.LatestBlock && message.LatestBlock == _genesisBlock.Number));
+    }
 
     private void HandleIncomingStatusMessage()
     {

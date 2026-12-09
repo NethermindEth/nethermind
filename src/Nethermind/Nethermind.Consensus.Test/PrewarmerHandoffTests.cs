@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -19,11 +20,13 @@ using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
@@ -758,6 +761,32 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         Assert.That(footprints.PendingWakes, Is.GreaterThan(0));
     }
 
+    [Test]
+    public void Footprints_are_not_stored_past_the_gas_budget_of_the_block()
+    {
+        // Warm runs skip the block gas limit check, so runs past it must not keep their footprints and logs.
+        const ulong gasLimit = 1_000_000;
+        const ulong budget = gasLimit * BlockFootprints.GasLimitsPerBlock;
+        Transaction[] txs = new Transaction[4];
+        for (int i = 0; i < txs.Length; i++) txs[i] = Build.A.Transaction.WithNonce((ulong)i).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        BlockFootprints footprints = new(Build.A.Block.WithGasLimit(gasLimit).WithTransactions(txs).TestObject);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprints.Store(0, Spending(txs[0], budget - gasLimit)), Is.True);
+            Assert.That(footprints.Store(1, Spending(txs[1], gasLimit)), Is.True);
+            Assert.That(footprints.Store(2, Spending(txs[2], 1)), Is.False);
+            Assert.That(footprints.TryStoreIfEmpty(2, Spending(txs[2], 1)), Is.False);
+            Assert.That(footprints.Get(2), Is.Null);
+            Assert.That(footprints.Store(1, Spending(txs[1], gasLimit / 2)), Is.True, "a footprint that replaces another is counted in its place");
+            Assert.That(footprints.Store(2, Spending(txs[2], gasLimit / 2)), Is.True);
+            Assert.That(footprints.Store(3, Spending(txs[3], ulong.MaxValue)), Is.False);
+        }
+
+        static TransactionFootprint Spending(Transaction tx, ulong gas) =>
+            new(tx, [], [], [], new FootprintReceipt(true, TestItem.AddressB, gas, [], null), default, default);
+    }
+
     public enum Report { AsPredicted, OtherValue, OtherSlot, Subset, Restored, NoneWithoutFootprint, SomeWithoutFootprint }
 
     [Test]
@@ -1192,6 +1221,119 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         }
     }
 
+    public enum EffectLimitRun
+    {
+        AtTheLimit,
+        PastTheLimit,
+        RevertedBelowTheLimit,
+        RevertedAfterAnUnrecordedEffect,
+        NotReverted,
+    }
+
+    [TestCase(EffectLimitRun.AtTheLimit, true)]
+    [TestCase(EffectLimitRun.PastTheLimit, false)]
+    [TestCase(EffectLimitRun.RevertedBelowTheLimit, true)]
+    [TestCase(EffectLimitRun.RevertedAfterAnUnrecordedEffect, false)]
+    [TestCase(EffectLimitRun.NotReverted, false)]
+    public void A_run_keeps_its_footprint_only_while_every_effect_is_recorded(EffectLimitRun run, bool kept)
+    {
+        TransactionFootprint? footprint = RecordEffects(recorder =>
+        {
+            switch (run)
+            {
+                case EffectLimitRun.AtTheLimit:
+                    AddEffects(recorder, FootprintRecorder.MaxEffects);
+                    break;
+                case EffectLimitRun.PastTheLimit:
+                    AddEffects(recorder, FootprintRecorder.MaxEffects + 1);
+                    break;
+                case EffectLimitRun.RevertedBelowTheLimit:
+                case EffectLimitRun.NotReverted:
+                    AddEffects(recorder, 1);
+                    Snapshot belowTheLimit = recorder.TakeSnapshot();
+                    AddEffects(recorder, FootprintRecorder.MaxEffects + 1);
+                    if (run == EffectLimitRun.RevertedBelowTheLimit) recorder.Restore(belowTheLimit);
+                    break;
+                case EffectLimitRun.RevertedAfterAnUnrecordedEffect:
+                    AddEffects(recorder, FootprintRecorder.MaxEffects + 1);
+                    Snapshot atTheLimit = recorder.TakeSnapshot();
+                    AddEffects(recorder, 1);
+                    recorder.Restore(atTheLimit);
+                    break;
+            }
+        }, out _);
+
+        Assert.That(footprint is not null, Is.EqualTo(kept));
+    }
+
+    [Test]
+    public void A_recorder_reused_after_overflow_keeps_the_next_footprint()
+    {
+        IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
+        using (worldState.BeginScope(Parent))
+        {
+            FootprintRecorder recorder = new(worldState);
+            TransactionFootprint? capped = RecordEffects(worldState, recorder,
+                active => AddEffects(active, FootprintRecorder.MaxEffects + 1));
+            TransactionFootprint? next = RecordEffects(worldState, recorder, active => AddEffects(active, 1));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(capped, Is.Null);
+                Assert.That(next, Is.Not.Null);
+            }
+        }
+    }
+
+    [Test]
+    public void A_code_write_past_the_effect_limit_keeps_no_code()
+    {
+        byte[] code = [0x60, 0x00];
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            AddEffects(active, FootprintRecorder.MaxEffects);
+            active.InsertCode(TestItem.AddressB, ValueKeccak.Compute(code), code, Spec);
+        }, out FootprintRecorder recorder);
+        StateEffect unrecorded = (StateEffect)typeof(FootprintRecorder)
+            .GetField("_unrecordedEffect", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(recorder)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprint, Is.Null);
+            Assert.That(unrecorded.Code, Is.Null);
+        }
+    }
+
+    private TransactionFootprint? RecordEffects(Action<FootprintRecorder> run, out FootprintRecorder recorder)
+    {
+        IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
+        using (worldState.BeginScope(Parent))
+        {
+            recorder = new FootprintRecorder(worldState);
+            return RecordEffects(worldState, recorder, run);
+        }
+    }
+
+    private TransactionFootprint? RecordEffects(IWorldState worldState, FootprintRecorder recorder, Action<FootprintRecorder> run)
+    {
+        Snapshot before = worldState.TakeSnapshot();
+        Transaction tx = Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressB, 1.Wei);
+        recorder.Start(new Progress { MainThreadTxIndex = -1 }, txIndex: 0, CancellationToken.None);
+        recorder.GetNonce(TestItem.AddressA);
+        run(recorder);
+        recorder.Outcome.MarkAsSuccess(TestItem.AddressB, default, [], []);
+        TransactionFootprint? footprint = recorder.Finish(tx, TransactionResult.Ok);
+        recorder.Stop();
+        worldState.Restore(before);
+        return footprint;
+    }
+
+    private void AddEffects(FootprintRecorder recorder, int count)
+    {
+        for (int i = 0; i < count; i++) recorder.AddToBalance(TestItem.AddressB, 1, Spec, out _);
+    }
+
     [Test]
     public void A_run_recorded_without_its_machine_counts_as_reading_the_whole_block_context()
     {
@@ -1204,6 +1346,38 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
                 Is.EqualTo(BlockContextReads.Coinbase | BlockContextReads.Timestamp | BlockContextReads.GasLimit | BlockContextReads.PrevRandao
                     | BlockContextReads.OutOfGas));
         }
+    }
+
+    /// <summary>
+    /// EXTCODESIZE and EXTCODECOPY of a precompile's address report the code of the account there, so a run executing
+    /// them requires its code hash, here of an address without code.
+    /// </summary>
+    [Test]
+    public void A_run_reading_the_code_at_a_precompile_address_requires_its_code_hash([Values] bool copy)
+    {
+        Address observer = new("0x00000000000000000000000000000000004e4d17");
+        Address identity = PrecompiledAddresses.Identity;
+        byte[] code = copy
+            ? Prepare.EvmCode.PushData(32).PushData(0).PushData(0).PushData(identity).Op(Instruction.EXTCODECOPY).Op(Instruction.STOP).Done
+            : Prepare.EvmCode.PushData(identity).Op(Instruction.EXTCODESIZE).Op(Instruction.POP).Op(Instruction.STOP).Done;
+        using IPrewarmerEnv env = ProcessingScope.Resolve<PrewarmerEnvFactory>().Create(ProcessingScope.Resolve<PreBlockCaches>());
+        Assert.That(env.TryBuild(Parent, out IReadOnlyTxProcessingScope? built), Is.True, "the env opens the parent's state");
+        using IReadOnlyTxProcessingScope scope = built!;
+        // The env's processor runs on its recorder, as a prewarmer run does.
+        FootprintRecorder recorder = env.Recorder!;
+        Assert.That(scope.WorldState, Is.SameAs(recorder), "the env's world state");
+        recorder.CreateAccount(observer, 0);
+        recorder.InsertCode(observer, code, Spec);
+        Transaction tx = Call(TestItem.PrivateKeyA, 0, observer);
+        recorder.Start(new Progress { MainThreadTxIndex = -1 }, txIndex: 0, CancellationToken.None);
+        recorder.GetNonce(TestItem.AddressA);
+        TransactionResult result = scope.TransactionProcessor.Warmup(tx, new BlockExecutionContext(BuildBlock(tx).Header, Spec), recorder.Outcome);
+        TransactionFootprint? footprint = recorder.Finish(tx, result);
+        recorder.Stop();
+
+        Assert.That(footprint, Is.Not.Null);
+        AccountPrecondition precompile = footprint!.Accounts.ToArray().Single(account => account.Address == identity);
+        Assert.That(precompile.Fields, Is.EqualTo(AccountFields.Existence | AccountFields.Code));
     }
 
     /// <summary>Records <paramref name="run"/> as the footprint of a transfer from A, returning the state before it.</summary>
@@ -1252,6 +1426,39 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             Assert.That(inner.Accounts, Is.EqualTo(accounts));
             Assert.That(inner.Slots, Is.EqualTo(slots));
         }
+    }
+
+    [Test]
+    public void Canonical_prewarmer_reads_locally_produced_storage_keys_at_the_matching_parent([Values] bool matchingParent)
+    {
+        Block block = ThreeIndependentTransactions();
+        StorageCell cell = new(Counter, (UInt256)0x4321);
+        PayloadStateChanges changes = new();
+        using (IWorldStateScopeProvider.IStorageWriteBatch batch = changes.CreateStorageWriteBatch(Counter, 1))
+            batch.Set(in cell.Index, UInt256.One);
+        PayloadStatePrefetch hints = changes.GetPrefetchKeys(matchingParent ? Parent.StateRoot! : TestItem.KeccakA)!;
+        hints.Attach(block, Parent);
+
+        ConcurrentBag<PrefetchRecordingState> readers = [];
+        PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
+        using BlockCachePreWarmer preWarmer = new(
+            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state =>
+            {
+                PrefetchRecordingState reader = new(state, supported: true);
+                readers.Add(reader);
+                return reader;
+            }),
+            minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
+            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance);
+
+        RunPreWarmCaches(preWarmer, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readers.SelectMany(r => r.Accounts), Does.Contain(TestItem.AddressA));
+            Assert.That(readers.SelectMany(r => r.Slots).Count(s => s.Equals(cell)), Is.EqualTo(matchingParent ? 1 : 0));
+        }
+        GC.KeepAlive(hints);
     }
 
     private sealed class PrefetchRecordingState(IWorldState state, bool supported) : WorldStateDecorator(state), IWorldState

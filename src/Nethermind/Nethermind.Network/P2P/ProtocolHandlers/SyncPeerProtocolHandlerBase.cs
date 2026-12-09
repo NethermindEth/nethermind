@@ -38,6 +38,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         internal static ulong SoftOutgoingMessageSizeLimit = 2UL.MiB;
         internal static ulong HardOutgoingReceiptsMessageSizeLimit = 10UL.MiB;
         internal static ulong HardOutgoingBodiesMessageSizeLimit = 15UL.MiB;
+        // The size limits can end a response early, so blocks are read ahead a window at a time, not all at once.
+        protected const int ServingPrefetchWindow = 16;
         public Node Node => Session.Node;
         public string? ClientId => Node.ClientId;
         public virtual UInt256? TotalDifficulty { get; set; } = UInt256.Zero; // for compatibility with old code, which relies on 0 being the default value
@@ -85,12 +87,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             _bodiesRequests = new MessageQueue<GetBlockBodiesMessage, (OwnedBlockBodies, long)>(this);
         }
 
-        public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-        {
-            SetProtocolRegistrar(registrar);
-            registrar.Register(session, this);
-        }
-
         public void Disconnect(DisconnectReason reason, string details)
         {
             if (Logger.IsTrace) Logger.Trace($"Disconnecting {Node?.ToString("c"):hide} because of the {details:hide}");
@@ -105,7 +101,14 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             }
 
             OwnedBlockBodies blocks = await _nodeStats.RunSizeAndLatencyRequestSizer<OwnedBlockBodies, Hash256, BlockBody?>(RequestType.Bodies, blockHashes, async clampedBlockHashes =>
-                await SendRequest(new GetBlockBodiesMessage(clampedBlockHashes), token));
+            {
+                (OwnedBlockBodies Bodies, long Size) response = await SendRequest(new GetBlockBodiesMessage(clampedBlockHashes), token);
+                if (response.Bodies.Count <= clampedBlockHashes.Count) return response;
+
+                response.Bodies.Dispose();
+                Disconnect(DisconnectReason.BreachOfProtocol, "more block bodies than requested");
+                return (new OwnedBlockBodies([]), response.Size);
+            });
 
             return blocks;
         }
@@ -212,6 +215,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         public virtual Task<IOwnedReadOnlyList<TxReceipt[]>> GetReceipts(IReadOnlyList<Hash256> blockHashes, ReadOnlyMemory<int> expectedReceiptCounts, CancellationToken token) =>
             GetReceipts(blockHashes, token);
 
+        public virtual bool CanGetNodeData => false;
+
         public virtual Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException("Fast sync not supported by eth62 protocol");
 
         public abstract void NotifyOfNewBlock(Block block, SendBlockMode mode);
@@ -234,7 +239,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             if (!tx.CarriesBlobs) //additional protection from sending full tx with blob
             {
-                SendMessage(new ArrayPoolList<Transaction>(1) { tx });
+                SendMessage(new ArrayPoolList<MempoolTransaction>(1) { tx });
             }
         }
 
@@ -258,11 +263,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         protected virtual void SendNewTransactionsCore(ReadOnlySpan<Transaction> txs, bool sendFullTx)
         {
             int packetSizeLeft = TransactionsMessage.MaxPacketSize;
-            ArrayPoolList<Transaction> txsToSend = [with(1024)];
+            ArrayPoolList<MempoolTransaction> txsToSend = [with(1024)];
 
             foreach (Transaction tx in txs)
             {
-                int txSize = tx.GetLength();
+                int txSize = tx.GetNetworkLength();
 
                 if (txSize > packetSizeLeft && txsToSend.Count > 0)
                 {
@@ -289,7 +294,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             }
         }
 
-        private void SendMessage(IOwnedReadOnlyList<Transaction> txsToSend)
+        private void SendMessage(IOwnedReadOnlyList<MempoolTransaction> txsToSend)
         {
             TransactionsMessage msg = new(txsToSend);
             Send(msg);
@@ -336,13 +341,24 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 throw new EthSyncException("Incoming headers request for more than 1024 headers");
             }
 
+            int maxHeaders = (int)msg.MaxHeaders;
+            int skip = (int)msg.Skip;
+            if ((ulong)msg.Skip > int.MaxValue)
+            {
+                // A skip above int.MaxValue is not served: only the first header is, which is also what geth returns
+                // while no block lies that far away. Narrowed to an int, such a skip would be negative: a step of zero
+                // repeats the first header, and a wrapped one walks a forward request back.
+                maxHeaders = Math.Min(maxHeaders, 1);
+                skip = 0;
+            }
+
             Hash256 startingHash = msg.StartBlockHash;
             startingHash ??= SyncServer.FindHash(msg.StartBlockNumber);
 
             IOwnedReadOnlyList<byte> headers =
                 startingHash is null || cancellationToken.IsCancellationRequested
                     ? ArrayPoolList<byte>.Empty()
-                    : SyncServer.FindHeadersRlp(startingHash, (int)msg.MaxHeaders, (int)msg.Skip, msg.Reverse == 1);
+                    : SyncServer.FindHeadersRlp(startingHash, maxHeaders, skip, msg.Reverse == 1);
 
             return Task.FromResult(new BlockHeadersMessage { EncodedHeaders = headers });
         }
@@ -374,6 +390,9 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                     {
                         break;
                     }
+
+                    int remaining = hashes.Count - i;
+                    if (i % ServingPrefetchWindow == 0 && remaining > 1) SyncServer.PrefetchBlocks(hashes, i, Math.Min(ServingPrefetchWindow, remaining));
 
                     MemoryManager<byte>? block = SyncServer.FindBlockRlp(hashes[i]);
                     if (block is null)
@@ -437,13 +456,17 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
             // Before eth/69 the message encodes receipts with the registered decoder, which a plugin can replace.
             // Stored receipts are copied without this decoder, so such a plugin must also decorate IReceiptFinder.
             IRlpDecoder<TxReceipt> decoder = withBloom ? Rlp.GetDecoderOrThrow<TxReceipt>() : ReceiptDecoder69;
-            ArrayPoolList<byte> buffer = new(0);
+            ArrayPoolList<byte> buffer = [with(GetReceiptsBufferCapacity(hashes.Length))];
             using ArrayPoolList<Range> blocks = new(hashes.Length);
             try
             {
-                foreach (Hash256 blockHash in hashes)
+                for (int i = 0; i < hashes.Length; i++)
                 {
                     if (cancellationToken.IsCancellationRequested) break;
+
+                    Hash256 blockHash = hashes[i];
+                    int remaining = hashes.Length - i;
+                    if (i % ServingPrefetchWindow == 0 && remaining > 1) SyncServer.PrefetchReceipts(getReceiptsMessage.Hashes, i, Math.Min(ServingPrefetchWindow, remaining));
 
                     int start = buffer.Count;
                     if (!SyncServer.TryAppendReceipts(blockHash, decoder, withBloom, buffer)) break;
@@ -479,6 +502,16 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
 
         private static readonly RefRlpReaderFunc<TxReceipt[]> DecodeReceipts69 = static (ref RlpReader reader) =>
             reader.DecodeNonNullArray(static (ref RlpReader receipt) => ReceiptDecoder69.Decode(ref receipt)!);
+
+        /// <summary>The initial capacity of the buffer that the receipts of <paramref name="blocks"/> blocks are served from.</summary>
+        /// <remarks>
+        /// Sized up front, so the buffer does not double as it fills and copy the response at each step. A response stops
+        /// after the block that crosses the soft limit, so twice the limit holds it unless that block is larger than the limit.
+        /// </remarks>
+        private protected static int GetReceiptsBufferCapacity(int blocks) =>
+            (int)Math.Min((ulong)blocks * ReceiptsBufferBlockEstimate, 2 * SoftOutgoingMessageSizeLimit);
+
+        private const int ReceiptsBufferBlockEstimate = 128 * 1024;
 
         internal static ulong GetMaxReceiptsResponseSize(ulong receiptsContentSize) =>
             receiptsContentSize > int.MaxValue / 2

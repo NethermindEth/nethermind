@@ -170,7 +170,9 @@ on:
         description: >-
           Extra environment variables for the Nethermind client container (KEY=VALUE, comma-separated),
           injected into the scenario extra_env. Example: DOTNET_GCgen0size=0x20000000. Applied to every
-          scenario, including each image of a multi-image run.
+          scenario, including each image of a multi-image run. Nethermind runs default
+          NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false unless this key is explicitly set in client_env.
+          Real CLI flags retain precedence over this environment default.
         required: false
         default: ""
       docker_cpu_overrides:
@@ -595,6 +597,19 @@ jobs:
             fi
           fi
 
+          # Avoid storing transaction hashes in benchmark receipts by default. Keep this as a container
+          # environment variable rather than a CLI flag: images predating Receipt.StoreTxHashes ignore the
+          # unknown environment key, while they reject an unknown command-line option during startup.
+          # Emit the environment default unless client_env explicitly sets the key. Real CLI flags retain
+          # precedence over the environment, so explicit CLI opt-in experiments remain authoritative.
+          if [[ "${client}" == "nethermind" ]] \
+            && ! printf '%s\n' "${client_env}" | tr '\r' '\n' | tr ',' '\n' | grep -Eq '^[[:space:]]*NETHERMIND_RECEIPTCONFIG_STORETXHASHES[[:space:]]*='; then
+            if [[ -n "${client_env}" ]]; then
+              client_env+=", "
+            fi
+            client_env+="NETHERMIND_RECEIPTCONFIG_STORETXHASHES=false"
+          fi
+
           branch="${branch#refs/heads/}"
           if [[ -z "${branch}" ]]; then
             echo "Failed to resolve branch for event '${EVENT_NAME}'."
@@ -897,14 +912,20 @@ jobs:
             exit 1
           fi
 
-          inspect_output="$(docker buildx imagetools inspect "${IMAGE_LABEL}")"
+          # Concurrent master pushes overwrite :master in whatever order their builds finish, so resolve the
+          # per-commit tag publish-docker adds on master pushes instead of racing the moving one.
+          resolve_label="${IMAGE_LABEL}"
+          if [[ "${IMAGE_LABEL}" == "nethermindeth/nethermind:master" && -n "${EXPECTED_REVISION}" ]]; then
+            resolve_label="${IMAGE_LABEL}-${EXPECTED_REVISION:0:7}"
+          fi
+          inspect_output="$(docker buildx imagetools inspect "${resolve_label}")"
           image_digest="$(printf '%s\n' "${inspect_output}" | awk '$1 == "Digest:" { print $2; exit }')"
           if ! [[ "${image_digest}" =~ ^sha256:[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::Could not resolve an immutable multiarch digest for ${IMAGE_LABEL}."
+            echo "::error::Could not resolve an immutable multiarch digest for ${resolve_label}."
             exit 1
           fi
           image="${IMAGE_LABEL%%@*}@${image_digest}"
-          echo "Resolved ${IMAGE_LABEL} to ${image}."
+          echo "Resolved ${resolve_label} to ${image}."
 
           docker pull "${image}"
           version_status=0
@@ -1267,6 +1288,11 @@ jobs:
               exit 1
             fi
           fi
+          # Without a snapshot checkpoint, wait for the client head instead: JSON-RPC opens while the startup fixer
+          # still replays blocks, and a payload sent then is answered SYNCING.
+          if [[ "${CLIENT}" == "nethermind" && -z "${startup_block}" ]]; then
+            SK="${scenario_key}" "${YQ}" -i '.scenarios.[strenv(SK)].startup_wait_for_head = true' "${RENDERED_CONFIG_FILE}"
+          fi
           echo "startup_block=${startup_block}" >> "${GITHUB_OUTPUT}"
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"
@@ -1430,6 +1456,22 @@ jobs:
             done < <(printf '%s' "${scratch[${mp}]}" | tr ',' '\n' | sed -n 's/^\(upperdir\|workdir\)=//p' | sort -u)
           done
           exit 0
+
+      - name: Reclaim Docker disk and pull the client image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Each master run leaves a digest-pinned image on this box. expb's own pull drops the daemon's error, so
+          # once they fill the disk the run fails later with a bare ImageNotFound. With the overlay2 store, digest-only
+          # images count as dangling; keep this run's image when an earlier matrix cell already pulled it.
+          keep="$(docker image inspect --format '{{.Id}}' "${NETHERMIND_IMAGE}" 2>/dev/null || true)"
+          docker container prune -f >/dev/null || true
+          docker images -q --no-trunc --filter dangling=true | grep -vxF "${keep:-none}" | xargs -r docker rmi >/dev/null 2>&1 || true
+          docker builder prune -af >/dev/null || true
+          echo "Storage driver: $(docker info --format '{{.Driver}}')"
+          docker system df || true
+          df -h / "$(docker info --format '{{.DockerRootDir}}')"
+          docker pull "${NETHERMIND_IMAGE}"
 
       - name: Run expb scenarios
         id: run-expb
@@ -1968,7 +2010,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: /tmp/expb-master-metrics-cache-${{ matrix.cell.id }}
-          key: expb-master-metrics-v7-${{ matrix.cell.id }}-run-${{ github.run_id }}
+          key: expb-master-metrics-v8-${{ matrix.cell.id }}-run-${{ github.run_id }}
 
       - name: Collect and upload profiling artifacts
         id: collect-profiling
@@ -2143,9 +2185,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka
-          key: expb-master-metrics-v7-fusaka-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v8-fusaka-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v7-fusaka-run-
+            expb-master-metrics-v8-fusaka-run-
 
       - name: Restore master metrics (fusaka-delay1s)
         if: needs.benchmark.result == 'success'
@@ -2154,9 +2196,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: /tmp/expb-master-metrics-cache-fusaka-delay1s
-          key: expb-master-metrics-v7-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
+          key: expb-master-metrics-v8-fusaka-delay1s-run-${{ github.event.pull_request.base.sha }}
           restore-keys: |
-            expb-master-metrics-v7-fusaka-delay1s-run-
+            expb-master-metrics-v8-fusaka-delay1s-run-
 
       - name: Build PR comparison comment
         id: pr-comment

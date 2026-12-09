@@ -3,10 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus;
@@ -107,7 +107,7 @@ public class TxGossipAllocationTests
 
         IBlockTree blockTree = Build.A.BlockTree(_specProvider).OfChainLength(1).TestObject;
         ChainHeadSpecProvider headSpec = new(_specProvider, blockTree);
-        IComparer<Transaction> comparer = new TransactionComparerProvider(_specProvider, blockTree).GetDefaultComparer();
+        IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(_specProvider, blockTree).GetDefaultComparer();
         TxPoolConfig txPoolConfig = new() { Size = 4 * TxsPerBatch * 4, GasLimit = 1_000_000 };
 
         _txPool = new TxPool.TxPool(
@@ -207,10 +207,10 @@ public class TxGossipAllocationTests
             LoopbackSession session = _sessions[i];
             if (session.RequestCount == 0) continue;
             Assert.That(session.RequestCount, Is.EqualTo(1), "harness expects one pooled-transactions request per peer");
-            Transaction[] requested = Requested(txs, session.RequestedHashes);
+            MempoolTransaction[] requested = Requested(txs, session.RequestedHashes);
             requestedTxs += requested.Length;
             responses[i] = Packet(
-                new PooledTransactionsMessage(session.LastRequestId, new V65PooledTransactionsMessage(new ArrayPoolList<Transaction>(requested.Length, requested))),
+                new PooledTransactionsMessage(session.LastRequestId, new V65PooledTransactionsMessage(new ArrayPoolList<MempoolTransaction>(requested.Length, requested))),
                 Eth66MessageCode.PooledTransactions);
         }
         Assert.That(requestedTxs, Is.EqualTo(txs.Length), "every announced tx is requested exactly once");
@@ -222,7 +222,7 @@ public class TxGossipAllocationTests
         for (int i = 0; i < Peers; i++)
         {
             if (responses[i] is not null) continue;
-            duplicates[i] = Packet(new TransactionsMessage(new ArrayPoolList<Transaction>(txs.Length, txs)), Eth62MessageCode.Transactions);
+            duplicates[i] = Packet(new TransactionsMessage(new ArrayPoolList<MempoolTransaction>(txs.Length, txs.Select(static tx => (MempoolTransaction)tx))), Eth62MessageCode.Transactions);
         }
         int duplicatePeers = Peers - 1;
         long duplicate = MeasureHandling(duplicates);
@@ -319,16 +319,16 @@ public class TxGossipAllocationTests
         return new NewPooledTransactionHashesMessage68(types, sizes, hashes);
     }
 
-    private static Transaction[] Requested(Transaction[] txs, ReadOnlySpan<ValueHash256> hashes)
+    private static MempoolTransaction[] Requested(Transaction[] txs, ReadOnlySpan<ValueHash256> hashes)
     {
-        Transaction[] requested = new Transaction[hashes.Length];
+        MempoolTransaction[] requested = new MempoolTransaction[hashes.Length];
         for (int i = 0; i < hashes.Length; i++)
         {
             foreach (Transaction tx in txs)
             {
                 if (tx.Hash!.ValueHash256 == hashes[i]) requested[i] = tx;
             }
-            Assert.That(requested[i], Is.Not.Null, "requested hash was never announced");
+            Assert.That(requested[i].Transaction, Is.Not.Null, "requested hash was never announced");
         }
         return requested;
     }
@@ -463,6 +463,8 @@ public class TxGossipAllocationTests
         public SessionState State => SessionState.Initialized;
         public SessionState BestStateReached => SessionState.Initialized;
         public bool IsClosing => false;
+        public bool IsChannelClosed => false;
+        public bool IsOutboundBufferFull => false;
         public PublicKey RemoteNodeId => node.Id;
         public PublicKey ObsoleteRemoteNodeId => null!;
         public string RemoteHost { get; set; } = string.Empty;
@@ -477,22 +479,19 @@ public class TxGossipAllocationTests
         public IPingSender PingSender { get; set; } = null!;
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
+        public bool TryRejectMessage(int packetType, int size) => false;
         public void EnableSnappy() { }
-        public void AddSupportedCapability(Capability capability) { }
-        public bool HasAvailableCapability(Capability capability) => true;
-        public bool HasAgreedCapability(Capability capability) => true;
         public void AddProtocolHandler(IProtocolHandler handler) { }
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler)
         {
             handler = null!;
             return false;
         }
-        public void Init(byte p2PVersion, IChannelHandlerContext context, IPacketSender packetSender) { }
+        public void Init(byte p2PVersion, IPacketSender packetSender) { }
         public void InitiateDisconnect(DisconnectReason disconnectReason, string details) =>
             throw new AssertionException($"peer {node.Id} disconnected: {disconnectReason} {details}");
         public void MarkDisconnected(DisconnectReason disconnectReason, DisconnectType disconnectType, string details) { }
         public void Handshake(PublicKey handshakeRemoteNodeId) { }
-        public void StartTrackingSession() { }
         public void Dispose() { }
 
         public event EventHandler<DisconnectEventArgs> Disconnecting { add { } remove { } }
