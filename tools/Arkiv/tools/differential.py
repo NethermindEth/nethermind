@@ -21,17 +21,19 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            code (not a boolean) and a string message. A reply member that is not a JSON object or whose id is not an
            integer answers nothing, and a call left without such a response (none, two, another version, both or
            neither) gets the client's own error saying why; so does an error of another shape, normalized to a
-           diagnostic with a message ("invalid error: ..."). Such an error is a failure, never one of the call's
-           answers, and never says that a side moved on: only an endpoint's error object (-32006 or "chain head only")
-           does. A lookup of the node's head that gives no block hash (an error, no block, a malformed hash, or no
-           answer after the RPC client's attempts) is retried with the slot, never taken for a held block; if no slot
-           gets past it, the chain-head calls count as failed. A pairing read or reread at X that gives an error or a
-           malformed hash (or a reference head without a block number), and a compared call at X, chain-head calls
+           diagnostic with a message ("invalid error: ..."). Such an error is a failure, never one of the call's answers
+           (a vector's included), and never says that a side moved on: only an endpoint's error object (-32006 or "chain
+           head only") does. A lookup of the node's head that gives no block hash (an error, no block, a malformed hash,
+           or no answer after the RPC client's attempts) is retried with the slot, never taken for a held block; if no
+           slot gets past it, the chain-head calls count as failed. A pairing read or reread at X that gives an error or
+           a malformed hash (or a reference head without a block number), and a compared call at X, chain-head calls
            included, that gets no valid response on either side, leave the slot unresolved: it is retried, and if no
-           slot gets past it the section fails, naming the last such call (its side, method and request id) with the
-           client's diagnosis, truncated. A result of another type than the call's, and any call but the starting
-           heights and the node's head lookup that gets no answer after the RPC client's attempts (the reference's head
-           read included), can still stop the tool without a report. --no-live skips the section.
+           slot gets past it the section fails. A failure of the pairing reads names the read ("the reference's head",
+           say) and quotes its last unusable observation; a failure of the compared calls names the last such call (its
+           side, method and request id) with the client's diagnosis, truncated, and the written report keeps it (see
+           below). A result of another type than the call's, and any call but the starting heights and the node's head
+           lookup that gets no answer after the RPC client's attempts (the reference's head read included), can still
+           stop the tool without a report. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -41,15 +43,19 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
 
 Fields compared are the consensus ones; presentation-only fields one client adds and the other does not are listed
 separately, not counted as mismatches. A call that fails on either side, or a block or receipt either side lacks, is
-counted as failed, never as compared, and so is a failed fetch of the blocks and receipts the live and proof checks
-take their addresses and entities from. A recorded error is the reference's answer and is compared whole with the
-node's answer (a node error against a recorded result fails); a query vector the node answers -32006 at a block below
-its head, as neither client keeps past query state, is counted as skipped. A starting head (eth_blockNumber on either
-side) is decided by the first reply that parses: an error (the client's own included) or a result that is not a minimal
-hex quantity (0x0, or 0x and a nonzero first digit) is a startup failure at once; a transport failure or a reply that is
-not JSON is retried within the RPC client's attempts, and is a startup failure once they run out. No section then runs,
-and the report is still written. The exit code is 1 when anything mismatched or failed, or when a section that ran
-(history, vectors when given, live unless --no-live) compared nothing.
+counted as failed, never as compared, and so is a failed fetch of the blocks and receipts the live and proof checks take
+their addresses and entities from. A recorded error is the reference's answer and is compared whole with the node's
+answer (a node error against a recorded result fails); a vector call whose node reply holds no valid response, or whose
+recorded response is not one (the sampler keeps the reference's reply as it came), fails instead. A query vector the
+node answers -32006 at a block below its head, as neither client keeps past query state, is counted as skipped. A
+starting head (eth_blockNumber on either side) is decided by the first value that decodes, checked once: an error (the
+client's own included) or a result that is not a minimal hex quantity (0x0, or 0x and a nonzero first digit) is a
+startup failure at once. Transport errors and JSON decoder exceptions are retried within the RPC client's attempts, and
+are a startup failure once they run out; Python's decoder takes NaN and Infinity, so such a reply is checked, not
+retried. No section then runs, and the report is still written. The report holds at most 200 failure details
+(failed_count counts them all): past that, the live section's own failures are kept and the others fill the rest in
+order. The exit code is 1 when anything mismatched or failed, or when a section that ran (history, vectors when given,
+live unless --no-live) compared nothing.
 """
 import argparse, collections, concurrent.futures, json, random, re, subprocess, sys, time
 
@@ -115,7 +121,8 @@ class Rpc:
 class Unanswered(dict):
     """What a call gets when the reply holds no valid response for it: an error, as every caller expects, but the
     client's own diagnosis rather than the endpoint's answer, so its text (which quotes the reply) never counts as
-    anything the endpoint said (see `moved`). Rpc.batch sets `request` to the (method, id) it was asked."""
+    anything the endpoint said (see `moved`), nor is compared as its answer (see `vectors`). Rpc.batch sets `request`
+    to the (method, id) it was asked."""
 
 
 def endpoint_error(e):
@@ -140,6 +147,16 @@ def lone_answer(rid, by_id, answers, res):
     if "error" in r and not endpoint_error(r["error"]):
         return Unanswered(error={"message": f"invalid error: {json.dumps(r['error'])[:200]}"})
     return r
+
+
+def recorded_answer(response):
+    """A vector's recorded reference response taken as Rpc.batch takes a reply member: the response when it is a
+    JSON-RPC 2.0 response ("jsonrpc": "2.0") with exactly one of result and error, an error being an error object;
+    otherwise an Unanswered error saying why (lone_answer's diagnoses, or another version)."""
+    if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+        return Unanswered(error={"message": f"not a JSON-RPC 2.0 response: {json.dumps(response)[:200]}"})
+    rid = response.get("id")
+    return lone_answer(rid, {rid: response}, {rid: 1}, [response])
 
 
 def moved(rs):
@@ -306,7 +323,8 @@ def history(node, ref, report, heights, top):
 
 def vectors(node, report, path, node_head, accounts):
     """Replays the samples the node has reached; adds the (block, address) -> balance / nonce the reference gave to
-    `accounts`, for the proof check."""
+    `accounts`, for the proof check. A call whose node reply holds no valid response for it, or whose recorded response
+    is not one, fails; it is neither compared nor skipped."""
     used = 0
     for line in open(path):
         sample = json.loads(line)
@@ -317,7 +335,15 @@ def vectors(node, report, path, node_head, accounts):
         calls = [(c["method"], c["params"]) for c in sample["calls"]]
         for c, a in zip(sample["calls"], node.batch(calls)):
             kind, label = f"vector:{c['method']}", f"{sample['block']}:{json.dumps(c['params'])[:80]}"
-            expected = c["response"].get("result", c["response"].get("error"))
+            recorded = recorded_answer(c["response"])
+            # Only endpoint answers are compared or skipped. A call the node left without one valid response, or whose
+            # recorded response is not one (the sampler keeps the reference's reply as it came), fails: the client's
+            # own diagnosis (Unanswered) is never an answer, though it may read like the other side's.
+            if isinstance(a, Unanswered) or isinstance(recorded, Unanswered):
+                report.fail(kind, label, {side: r["error"] for side, r in (("node", a), ("reference", recorded))
+                                          if isinstance(r, Unanswered)})
+                continue
+            expected = recorded.get("result", recorded.get("error"))
             got = a.get("result", a.get("error"))
             # Query results at a past block: neither client keeps them (GolemDB v1.0.0 reads at its head only). The
             # reference answered because the block was its head then; the node answers -32006 as the reference does
@@ -533,6 +559,20 @@ def proofs(node, report, accounts, limit=30):
     return len(points)
 
 
+def written_failures(failures, cap=200):
+    """The failure details the report holds (failed_count counts them all): every one up to `cap`. Past it, the live
+    section's own failures are kept (kind "live", which names the last unanswered compared call or unusable read, and
+    "live:<method>", the head lookup and the calls at the one compared block: a few dozen at most, recorded last), and
+    the others fill the rest in the order they were found."""
+    if len(failures) <= cap:
+        return failures
+    live = [f["kind"] == "live" or f["kind"].startswith("live:") for f in failures]
+    kept = [f for f, own in zip(failures, live) if own][-cap:]
+    kept += [f for f, own in zip(failures, live) if not own][:cap - len(kept)]
+    kept_ids = {id(f) for f in kept}
+    return [f for f in failures if id(f) in kept_ids]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--node", required=True)
@@ -557,7 +597,8 @@ def main():
         "random_heights": len(heights), "seed": args.seed, "vectors_replayed": used_vectors, "live_block": live_block,
         "proof_accounts": proof_points, "sections": report.sections(),
         "checks": report.checks, "mismatch_count": len(report.mismatches), "mismatches": report.mismatches[:200],
-        "failed": report.failed, "failed_count": len(report.failures), "failures": report.failures[:200], "skipped": report.skipped,
+        "failed": report.failed, "failed_count": len(report.failures), "failures": written_failures(report.failures),
+        "skipped": report.skipped,
         "reference_errors": report.reference_findings,
         "historical_queries_unavailable_on_both": report.unavailable,
         "presentation_fields": {k: {kk: sorted(vv) for kk, vv in v.items()} for k, v in report.extras.items()},
@@ -572,11 +613,12 @@ def main():
 
 
 def start_height(rpc, side, report):
-    """`rpc`'s head number from eth_blockNumber, or None after recording a startup failure. The first reply that
-    parses decides at once, without a retry: an error (the client's own included, such as two responses or another
-    version) or a result that is not a minimal hex quantity (0x0, or 0x and a nonzero hex digit first: "0x01" is not
-    one) fails. A transport failure or a reply that is not JSON is retried within the RPC client's attempts, and
-    failing them all fails too. The sections then do not run, and the report is still written."""
+    """`rpc`'s head number from eth_blockNumber, or None after recording a startup failure. The first value that decodes
+    is checked once, without a retry: an error (the client's own included, such as two responses or another version) or
+    a result that is not a minimal hex quantity (0x0, or 0x and a nonzero hex digit first: "0x01" is not one) fails. A
+    transport error or a JSON decoder exception is retried within the RPC client's attempts, and failing them all fails
+    too (Python's decoder takes NaN and Infinity: such a reply is checked, not retried). The sections then do not run,
+    and the report is still written."""
     try:
         r = rpc.call("eth_blockNumber", [])
     except RuntimeError as e:  # the transport gave up after its attempts

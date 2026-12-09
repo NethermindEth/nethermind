@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import contextlib
+import io
 import json
 import os
 import stat
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import warnings
 from pathlib import Path
 
 import differential
@@ -351,6 +354,143 @@ class StartHeightTests(unittest.TestCase):
                 head, failures = self.start(result)
                 self.assertIsNone(head)
                 self.assertEqual([kind for kind, _, _ in failures], ["startup"])
+
+
+def run_main(argv: list[str], answer) -> tuple[object, dict | None]:
+    """differential.main() in process with curl replaced: `answer(side, request)` gives each request's reply members
+    (side is "node" or "ref"). Its exit code and its report."""
+    def wire(args, input, **kwargs):
+        out = [m for q in json.loads(input) for m in answer(args[-1], q)]
+        return subprocess.CompletedProcess(args, 0, json.dumps(out).encode())
+
+    with tempfile.TemporaryDirectory() as directory:
+        out = Path(directory) / "report.json"
+        args = ["differential.py", "--node", "node", "--reference", "ref", "--out", str(out)] + argv
+        with unittest.mock.patch.object(differential.subprocess, "run", wire), \
+                unittest.mock.patch.object(differential.time, "sleep", lambda _: None), \
+                unittest.mock.patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()), \
+                warnings.catch_warnings():
+            # The tool leaves the vectors file and the report to be closed when they are released.
+            warnings.simplefilter("ignore", ResourceWarning)
+            try:
+                differential.main()
+                code = 0
+            except SystemExit as stop:
+                code = stop.code
+        return code, json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+
+
+def chain(q: dict) -> dict:
+    """A reply member for a chain both sides hold: block 1 (hash 0xab..ab), empty logs, a proof, "0x0" otherwise."""
+    f, r = q["method"], {"jsonrpc": "2.0", "id": q["id"], "result": "0x0"}
+    if f == "eth_blockNumber":
+        r["result"] = "0x1"
+    elif f == "eth_getBlockByNumber":
+        r["result"] = {"hash": "0x" + "ab" * 32, "number": "0x1", "transactions": []}
+    elif f == "eth_getLogs":
+        r["result"] = []
+    elif f == "eth_getProof":
+        r["result"] = {"accountProof": ["0xc0"], "balance": "0x0", "nonce": "0x0"}
+    return r
+
+
+class VectorReplayTests(unittest.TestCase):
+    """A vector call is compared only between two endpoint answers: one whose node reply holds no valid response, or
+    whose recorded response is not one, fails. A recorded error object is still compared whole, data included."""
+
+    VALID = {"code": -32000, "message": "unavailable", "data": ["detail"]}
+
+    def replay(self, recorded: dict, node: dict) -> tuple[object, dict]:
+        def answer(side: str, q: dict) -> list[dict]:
+            if side == "node" and q["method"] == "arkiv_getEntity":
+                return [dict(node, id=q["id"])]
+            return [chain(q)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            samples = Path(directory) / "samples.jsonl"
+            sample = {"block": 1, "calls": [{"method": "arkiv_getEntity", "params": ["key", 1], "response": recorded}]}
+            samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
+            code, report = run_main(["--samples", "1", "--no-live", "--vectors", str(samples)], answer)
+        self.assertIsNotNone(report)
+        return code, report
+
+    def outcome(self, report: dict) -> tuple[int, int, str]:
+        failures = json.dumps([f for f in report["failures"] if f["kind"] == "vector:arkiv_getEntity"])
+        return report["checks"].get("vector:arkiv_getEntity", 0), report["mismatch_count"], failures
+
+    def test_a_recorded_error_object_is_compared_whole(self) -> None:
+        recorded = {"jsonrpc": "2.0", "id": 0, "error": self.VALID}
+        code, report = self.replay(recorded, {"jsonrpc": "2.0", "error": self.VALID})
+        self.assertEqual((code, self.outcome(report)), (0, (1, 0, "[]")))
+        code, report = self.replay(recorded, {"jsonrpc": "2.0", "error": dict(self.VALID, data=["different"])})
+        self.assertEqual((code, self.outcome(report)), (1, (1, 1, "[]")))
+
+    def test_a_node_reply_without_a_valid_response_fails_the_call(self) -> None:
+        recorded = {"jsonrpc": "2.0", "id": 0, "error": self.VALID}
+        for node in ({"jsonrpc": "2.0", "error": "unavailable"}, {"jsonrpc": "1.0", "error": self.VALID}):
+            with self.subTest(node=node):
+                code, report = self.replay(recorded, node)
+                compared, mismatches, failures = self.outcome(report)
+                self.assertEqual((code, compared, mismatches), (1, 0, 0))
+                self.assertIn('"node"', failures)
+                self.assertNotIn('"reference"', failures)
+
+    def test_a_diagnosis_matching_the_recorded_error_is_no_pass(self) -> None:
+        recorded = {"jsonrpc": "2.0", "id": 0, "error": {"message": 'invalid error: "unavailable"'}}
+        code, report = self.replay(recorded, {"jsonrpc": "2.0", "error": "unavailable"})
+        compared, mismatches, failures = self.outcome(report)
+        self.assertEqual((code, compared, mismatches), (1, 0, 0))
+        self.assertIn('"node"', failures)
+        self.assertIn('"reference"', failures)
+
+    def test_a_recorded_response_that_is_not_valid_fails_the_call(self) -> None:
+        for recorded in ({"jsonrpc": "2.0", "id": 0, "error": "unavailable"}, {"jsonrpc": "1.0", "id": 0, "error": self.VALID},
+                         {"jsonrpc": "2.0", "id": 0, "result": "0x0", "error": self.VALID}):
+            with self.subTest(recorded=recorded):
+                code, report = self.replay(recorded, {"jsonrpc": "2.0", "error": self.VALID})
+                compared, mismatches, failures = self.outcome(report)
+                self.assertEqual((code, compared, mismatches), (1, 0, 0))
+                self.assertIn('"reference"', failures)
+                self.assertNotIn('"node"', failures)
+
+
+class WrittenFailuresTests(unittest.TestCase):
+    """The report holds at most 200 failure details; past that the live section's own failures are kept."""
+
+    def test_under_the_cap_every_detail_is_written(self) -> None:
+        failures = [{"kind": "eth_getBlockByNumber(full)", "at": i, "reason": "x"} for i in range(200)]
+        self.assertEqual(differential.written_failures(failures), failures)
+
+    def test_past_the_cap_the_live_failures_are_kept_in_order(self) -> None:
+        early = [{"kind": "eth_getBlockByNumber(full)", "at": i, "reason": "x"} for i in range(250)]
+        live = [{"kind": "live:eth_getBalance", "at": "9:[]", "reason": "x"}, {"kind": "live:eth_call", "at": None,
+                "reason": "lookup"}, {"kind": "live", "at": None, "reason": "unresolved"}]
+        late = [{"kind": "eth_getProof", "at": "9:0x", "reason": "x"}]
+        written = differential.written_failures(early + live + late)
+        self.assertEqual(written, early[:197] + live)
+        self.assertEqual(differential.written_failures(early[:150] + live + late), early[:150] + live + late)
+
+    def test_a_long_report_names_the_last_unanswered_call(self) -> None:
+        # 220 failed historical blocks, 40 failed discovery fetches, and a count the node answers twice in every slot.
+        twice = []
+
+        def answer(side: str, q: dict) -> list[dict]:
+            r = chain(q)
+            if q["method"] == "eth_blockNumber":
+                r["result"] = "0xdc"
+            if side == "node" and q["method"] == "eth_getBlockByNumber" and q["params"][1] is True:
+                r = {"jsonrpc": "2.0", "id": q["id"], "error": {"code": -32000, "message": "historical block unavailable"}}
+            if side == "node" and q["method"] == "arkiv_getEntityCount":
+                twice.append(q["id"])
+                return [r, dict(r)]
+            return [r]
+
+        code, report = run_main(["--samples", "220"], answer)
+        self.assertEqual(code, 1)
+        self.assertGreater(report["failed_count"], 200)
+        self.assertEqual(len(report["failures"]), 200)
+        self.assertIn(f"(the node's arkiv_getEntityCount, request id {twice[-1]})",
+                      json.dumps([f for f in report["failures"] if f["kind"] == "live"]))
 
 
 if __name__ == "__main__":
