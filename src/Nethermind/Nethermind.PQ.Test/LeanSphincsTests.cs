@@ -230,7 +230,7 @@ internal static class LeanSphincsTests
         // The key keeps PK.seed, SK.prf and the top tree, which saves exactly the 271,361 of key generation.
         long specification = 5 + 271_359 + 73_708 + 135_678 + 3 * (64 + 128) + trials;
         Check.Equal(specification - 271_361, CountingPermuter.Permutations, "signing: the specification's count less key generation");
-        long signCalls = CountingPermuter.Calls;
+        (long signCalls, long signOneStateCalls) = (CountingPermuter.Calls, CountingPermuter.OneStateCalls);
 
         CountingPermuter.Reset();
         Check.True(LeanSphincsEngine<CountingPermuter>.Verify(key.PublicKey, message, signature), "counted verification");
@@ -238,7 +238,7 @@ internal static class LeanSphincsTests
         Check.Equal(54L, CountingPermuter.OneStateCalls, "verification: 54 one-state calls (T_k 4, T_v 3 x 8, Tree.fold 26)");
         long verifyCalls = CountingPermuter.Calls;
         Console.WriteLine($"  permutations: key generation 271,361 in {keyCalls:N0} eight-state calls; signing {specification - 271_361:N0} " +
-                          $"(specification {specification:N0} with the top tree) in {signCalls:N0} calls; verification 515 in {verifyCalls} eight-state and {CountingPermuter.OneStateCalls} one-state calls");
+                          $"(specification {specification:N0} with the top tree) in {signCalls:N0} eight-state and {signOneStateCalls} one-state calls; verification 515 in {verifyCalls} eight-state and {CountingPermuter.OneStateCalls} one-state calls");
     }
 
     /// <summary>The probability p of Section 7 and the average number of encoding attempts against 1/p.</summary>

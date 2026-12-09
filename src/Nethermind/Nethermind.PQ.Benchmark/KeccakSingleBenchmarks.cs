@@ -28,7 +28,7 @@ internal static class KeccakSingleBenchmarks
         }
 #if NET11_0_OR_GREATER
         if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
-            Bench.Row("design: one lane per 128-bit register, Arm64 SHA3", () => KeccakF1600Single.PermuteLanesSha3(ref state[0]), null);
+            Bench.Row("design: one lane per 128-bit register with Arm64 SHA3", () => KeccakF1600Single.PermuteLanesSha3(ref state[0]), null);
 #endif
         Bench.Row("eight states (KeccakF1600.PermuteX8), for scale", null, () => KeccakF1600.PermuteX8(ref x8[0]));
 
@@ -44,8 +44,8 @@ internal static class KeccakSingleBenchmarks
 #if NET11_0_OR_GREATER
         if (System.Runtime.Intrinsics.Arm.Sha3.IsSupported)
         {
-            Bench.Row("lanes 0 to 3 only, fallback", () => KeccakF1600Single.PermuteFirst4Fallback(ref state[0]), null, null);
-            Bench.Row("sponge, 8 blocks of 17 lanes, fallback", () => KeccakF1600Single.Absorb17Fallback(ref state[0], ref lanes[0], 8), null, null);
+            Bench.Row("lanes 0 to 3 only (fallback)", () => KeccakF1600Single.PermuteFirst4Fallback(ref state[0]), null, null);
+            Bench.Row("sponge of 8 blocks of 17 lanes (fallback)", () => KeccakF1600Single.Absorb17Fallback(ref state[0], ref lanes[0], 8), null, null);
         }
 #endif
     }
