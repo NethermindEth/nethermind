@@ -31,6 +31,7 @@ using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NonBlocking;
+using WideVBody = Nethermind.Core.OwnedBlockBodies.WideVBody;
 
 namespace Nethermind.Synchronization.Blocks
 {
@@ -215,7 +216,7 @@ namespace Nethermind.Synchronization.Blocks
                     (shouldProcess, downloadReceipts) = ReceiptEdgeCase(headersSpan[1].Number, originalShouldProcess, originalDownloadReceiptOpts);
                 }
 
-                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, shouldProcess, downloadReceipts);
+                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, shouldProcess, downloadReceipts, out BlockEntry? invalidBodyEntry);
 
                 if (satisfiedEntry.Count == 0)
                 {
@@ -257,6 +258,8 @@ namespace Nethermind.Synchronization.Blocks
                         blocksSynced++;
                     }
                 }
+
+                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) RecordInvalidBody(invalidBodyEntry);
 
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
@@ -506,9 +509,11 @@ namespace Nethermind.Synchronization.Blocks
             };
         }
 
-        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, bool shouldProcess, bool shouldDownloadReceipt)
+        /// <param name="invalidBodyEntry">The entry after the satisfied ones when its body is rejected as invalid in its block.</param>
+        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, bool shouldProcess, bool shouldDownloadReceipt, out BlockEntry? invalidBodyEntry)
         {
             ArrayPoolList<BlockEntry>? satisfiedEntry = null;
+            invalidBodyEntry = null;
             try
             {
                 satisfiedEntry = [with(headers.Count)];
@@ -527,7 +532,11 @@ namespace Nethermind.Synchronization.Blocks
                     }
 
                     blockEntry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
-                    if (blockEntry.Block is null) break;
+                    if (blockEntry.Block is null)
+                    {
+                        if (blockEntry.HasInvalidBody) invalidBodyEntry = blockEntry;
+                        break;
+                    }
                     // A peer that answered without the list sleeps for lists, so the block need not wait for the next request.
                     UpdateNoAccessListPeer(blockEntry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
                     if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
@@ -572,7 +581,7 @@ namespace Nethermind.Synchronization.Blocks
                 // legacy v too wide to decode.
                 catch (Exception e)
                 {
-                    bodies = e is RlpReaderException && RecordsInvalidBlockBodies ? DecodeBodiesAlone(response.OwnedBodies!, out wideVBodies) : null;
+                    bodies = e is RlpReaderException && RecordsInvalidBlockBodies ? response.OwnedBodies!.DecodeEachAlone(_specProvider.ChainId, out wideVBodies) : null;
                     if (bodies is null)
                     {
                         if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
@@ -1102,7 +1111,7 @@ namespace Nethermind.Synchronization.Blocks
 
         /// <summary>
         /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body that holds a legacy transaction whose
-        /// <c>v</c> is invalid in its block and too wide to decode is not downloaded again without end.
+        /// <c>v</c> is invalid in its block and too wide to decode makes the block invalid rather than the peer at fault.
         /// </summary>
         /// <remarks>Without it, such a body is the peer's fault and no body of the reply is used.</remarks>
         protected virtual bool RecordsInvalidBlockBodies => false;
@@ -1111,88 +1120,46 @@ namespace Nethermind.Synchronization.Blocks
         /// Called for a requested block that is invalid because its body, bound to the header by its hash and every body
         /// root, holds a legacy transaction whose <c>v</c> is invalid in the block and too wide to decode.
         /// </summary>
-        /// <remarks>Called only when <see cref="RecordsInvalidBlockBodies"/> is set.</remarks>
+        /// <remarks>
+        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
+        /// so that its parent is processed or queued for processing, as for a block that fails validation when suggested.
+        /// </remarks>
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
-        /// <summary>Decodes each body alone, after the decode of the whole reply failed.</summary>
-        /// <param name="ownedBodies">The reply, which keeps the encoded memory that the bodies with a wide <c>v</c> refer to.</param>
-        /// <param name="wideVBodies">
-        /// Which bodies hold a canonical legacy transaction whose <c>v</c> is too wide to decode, held with their
-        /// transactions encoded so that their roots are those of the headers; <c>null</c> when no body is such.
-        /// </param>
-        /// <returns>The bodies, or <c>null</c> when a body fails for another reason, which is the peer's fault.</returns>
-        private BlockBody?[]? DecodeBodiesAlone(OwnedBlockBodies ownedBodies, out WideVBody[]? wideVBodies)
-        {
-            BlockBody?[] bodies = new BlockBody?[ownedBodies.Count];
-            WideVBody[]? kinds = null;
-            wideVBodies = null;
-            bool decoded = false;
-            try
-            {
-                for (int i = 0; i < bodies.Length; i++)
-                {
-                    try
-                    {
-                        bodies[i] = ownedBodies.DecodeAlone(i);
-                    }
-                    // Only a body that the decoder rejects for its bytes is judged by its transactions.
-                    catch (RlpReaderException)
-                    {
-                        BlockBody? body = bodies[i] = ownedBodies.DecodeWithEncodedTransactions(i);
-                        if (body is null || !BlockBodyDecoder.HasCanonicalLegacyTransactionWithVTooWide(body, _specProvider.ChainId, out bool areAllOfChain)) return null;
-
-                        (kinds ??= new WideVBody[bodies.Length])[i] = areAllOfChain ? WideVBody.OfThisChain : WideVBody.OfOtherChain;
-                    }
-                }
-
-                decoded = true;
-                wideVBodies = kinds;
-                return bodies;
-            }
-            // Any other failure is the peer's, as for the decode of the whole reply; it classifies no body.
-            catch (Exception)
-            {
-                return null;
-            }
-            finally
-            {
-                if (!decoded)
-                {
-                    foreach (BlockBody? body in bodies) BlockBodyDecoder.ReturnTransactions(body);
-                }
-            }
-        }
-
         /// <summary>
-        /// Rejects the block of <paramref name="header"/> when its body, which fits it by every body root and holds a
-        /// canonical legacy transaction whose <c>v</c> is too wide to decode, is invalid in it.
+        /// Rejects the body of <paramref name="header"/> when the body, which fits the header by every body root and holds a
+        /// canonical legacy transaction whose <c>v</c> is too wide to decode, is invalid in its block.
         /// </summary>
-        /// <returns>Whether the block is rejected; otherwise the body is not proven invalid and the peer is at fault.</returns>
+        /// <remarks>A rejected body is not downloaded again.</remarks>
+        /// <returns>Whether the body is rejected; otherwise the body is not proven invalid and the peer is at fault.</returns>
         private bool RejectInvalidBody(BlockHeader header, BlockEntry? entry, WideVBody wideVBody)
         {
-            entry?.RetryBlockRequest();
-            if (entry is null || entry.Block is not null || !HeaderValidator.ValidateHash(header)) return false;
+            if (entry is null || entry.Block is not null || !HeaderValidator.ValidateHash(header))
+            {
+                entry?.RetryBlockRequest();
+                return false;
+            }
 
             // As LegacySignatureTxValidator: a v other than 27 or 28 is valid where chain ids are not validated, and the
             // EIP-155 v of this chain is valid once EIP-155 is enabled.
             IReleaseSpec spec = _specProvider.GetSpec(header);
-            if (!spec.ValidateChainId || (spec.IsEip155Enabled && wideVBody == WideVBody.OfThisChain)) return false;
+            if (!spec.ValidateChainId || (spec.IsEip155Enabled && wideVBody == WideVBody.OfThisChain))
+            {
+                entry.RetryBlockRequest();
+                return false;
+            }
 
             if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: a legacy transaction has a v invalid in it and too wide to decode");
-            OnInvalidBlockBody(header);
+            entry.RejectBody();
             return true;
         }
 
-        /// <summary>Whether a body holds a canonical legacy transaction whose <c>v</c> is too wide to decode.</summary>
-        private enum WideVBody : byte
+        private void RecordInvalidBody(BlockEntry entry)
         {
-            None,
+            if (entry.IsInvalidBodyRecorded) return;
 
-            /// <summary>Such a <c>v</c> is not the EIP-155 <c>v</c> of this chain.</summary>
-            OfOtherChain,
-
-            /// <summary>Every such <c>v</c> is the EIP-155 <c>v</c> of this chain.</summary>
-            OfThisChain,
+            entry.IsInvalidBodyRecorded = true;
+            OnInvalidBlockBody(entry.Header);
         }
 
         /// <summary>Returns the pooled transactions of the bodies that hold a <c>v</c> too wide to decode.</summary>
@@ -1431,9 +1398,14 @@ namespace Nethermind.Synchronization.Blocks
             public bool HasAccessList => AccessListStored || (CanExecuteMissingData && (SkipAccessListDownload || NoAccessListPeer)) || Header.BlockAccessListHash is null || EncodedAccessList is not null || Block?.BlockAccessList is not null;
             public bool HasReceipt => (CanExecuteMissingData && (SkipReceiptDownload || SkipAccessListDownload || (NoAccessListPeer && !AccessListStored && EncodedAccessList is null))) || !Header.HasTransactions || Receipts?.Length > 0;
             private DateTimeOffset _blockRequestDeadline = DateTimeOffset.MinValue;
-            public bool NeedBodyDownload => Block is null && _blockRequestDeadline < DateTimeOffset.Now;
+            public bool NeedBodyDownload => Block is null && !HasInvalidBody && _blockRequestDeadline < DateTimeOffset.Now;
             public void MarkBlockRequestSent() => _blockRequestDeadline = DateTimeOffset.UtcNow + RequestHardTimeout;
             public void RetryBlockRequest() => _blockRequestDeadline = DateTimeOffset.MinValue;
+
+            /// <summary>Whether the body is invalid in its block, so that it is not downloaded again.</summary>
+            public bool HasInvalidBody { get; private set; }
+            public bool IsInvalidBodyRecorded { get; set; }
+            public void RejectBody() => HasInvalidBody = true;
 
             private DateTimeOffset _accessListRequestDeadline = DateTimeOffset.MinValue;
             public bool NeedAccessListDownload =>

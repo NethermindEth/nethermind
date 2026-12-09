@@ -549,7 +549,7 @@ public partial class BlockDownloaderTests
         ctx.FullSyncUntilNoRequest(new PeerInfo(syncPeer));
     }
 
-    public enum WideVReply { Committed, NotCommitted, NonCanonicalR, OwnChainV, OwnChainVBeforeEip155, ChainIdNotValidated, MalformedSibling, NotMerge }
+    public enum WideVReply { Committed, ParentPending, NotCommitted, NonCanonicalR, OwnChainV, OwnChainVBeforeEip155, ChainIdNotValidated, MalformedSibling, NotMerge }
 
     // The v items hold chain ids 2^64 - 1 and 2^64, and a 32-byte v. A non-canonical r has a leading zero, which the
     // wide v diagnostic reads past. 2^64 - 1 is the chain id of the OwnChainV nodes, so its v is valid there once
@@ -557,6 +557,7 @@ public partial class BlockDownloaderTests
     [TestCase("0x020000000000000021", WideVReply.Committed, TestName = "Committed body with chain id 2^64 - 1 in v marks its block invalid and keeps its sibling")]
     [TestCase("0x020000000000000023", WideVReply.Committed, TestName = "Committed body with chain id 2^64 in v marks its block invalid and keeps its sibling")]
     [TestCase("0x0100000000000000000000000000000000000000000000000000000000000000", WideVReply.Committed, TestName = "Committed body with a 32-byte v marks its block invalid and keeps its sibling")]
+    [TestCase("0x020000000000000023", WideVReply.ParentPending, TestName = "Committed body with chain id 2^64 in v is not requested again and marks its block invalid once its pending parent is suggested")]
     [TestCase("0x020000000000000023", WideVReply.NotCommitted, TestName = "Body with chain id 2^64 in v that the header does not commit to is a breach")]
     [TestCase("0x020000000000000023", WideVReply.NonCanonicalR, TestName = "Body with chain id 2^64 in v and a non-canonical r is a breach")]
     [TestCase("0x020000000000000021", WideVReply.OwnChainV, TestName = "Committed body with the v of the chain id of the node is a breach")]
@@ -613,21 +614,31 @@ public partial class BlockDownloaderTests
         BlockDownloader downloader = ctx.FullSyncFeedComponent.BlockDownloader;
         BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
         Assert.That(request.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { validChild.Hash, invalidChild.Hash }));
-        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(siblingBody.Length + invalidBody.Length);
-        siblingBody.CopyTo(memory.Memory);
-        invalidBody.CopyTo(memory.Memory[siblingBody.Length..]);
-        request.OwnedBodies = new OwnedBlockBodies(memory,
-            [new Range(0, siblingBody.Length), new Range(siblingBody.Length, siblingBody.Length + invalidBody.Length)], BlockBodyDecoder.Instance);
+        request.OwnedBodies = reply == WideVReply.ParentPending ? Encoded(invalidBody) : Encoded(siblingBody, invalidBody);
 
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
         SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
         // Suggests the blocks whose bodies the reply gave.
-        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        if (reply == WideVReply.ParentPending)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(retry?.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { validChild.Hash }), "the rejected body must not be requested again");
+                Assert.That(tracker!.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.False, "the block must not be marked before its parent is suggested");
+            }
 
-        bool tracked = reply is WideVReply.Committed or WideVReply.OwnChainVBeforeEip155;
+            retry!.OwnedBodies = Encoded(siblingBody);
+            Assert.That(downloader.HandleResponse(retry, peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+            retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        }
+
+        retry?.Dispose();
+
+        bool tracked = reply is WideVReply.Committed or WideVReply.ParentPending or WideVReply.OwnChainVBeforeEip155;
         string? breach = reply switch
         {
-            WideVReply.Committed or WideVReply.OwnChainVBeforeEip155 => null,
+            WideVReply.Committed or WideVReply.ParentPending or WideVReply.OwnChainVBeforeEip155 => null,
             WideVReply.NotCommitted => "invalid block received: body matches none of the requested headers",
             _ => "invalid block bodies received"
         };
@@ -653,6 +664,29 @@ public partial class BlockDownloaderTests
 
             Assert.That(ctx.BlockTree.FindBlock(validChild.Hash!, BlockTreeLookupOptions.None), siblingStored ? Is.Not.Null : Is.Null);
             Assert.That(ctx.BlockTree.FindBlock(invalidChild.Hash!, BlockTreeLookupOptions.None), Is.Null);
+        }
+
+        if (tracked)
+        {
+            tracker!.OnInvalidBlock(validChild.Hash!, genesis.Hash);
+            tracker.IsOnKnownInvalidChain(validChild.Hash!, out Hash256? parentLastValidHash);
+            tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash);
+            Assert.That(lastValidHash, Is.EqualTo(parentLastValidHash), "a parent found invalid later must move the last valid hash back");
+        }
+
+        static OwnedBlockBodies Encoded(params byte[][] bodies)
+        {
+            IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(bodies.Sum(static body => body.Length));
+            Range[] ranges = new Range[bodies.Length];
+            int start = 0;
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                bodies[i].CopyTo(memory.Memory[start..]);
+                ranges[i] = new Range(start, start + bodies[i].Length);
+                start += bodies[i].Length;
+            }
+
+            return new OwnedBlockBodies(memory, ranges, BlockBodyDecoder.Instance);
         }
 
         static byte[] Sequence(byte[] content) => content.Length <= 55

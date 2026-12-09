@@ -80,8 +80,16 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override bool RecordsInvalidBlockBodies => true;
 
         /// <inheritdoc/>
-        /// <remarks>Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are answered invalid.</remarks>
-        protected override void OnInvalidBlockBody(BlockHeader header) => invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);
+        /// <remarks>
+        /// Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are
+        /// answered invalid, and linked to its parent as a suggested block is, so that a parent that fails later moves the
+        /// last valid hash back.
+        /// </remarks>
+        protected override void OnInvalidBlockBody(BlockHeader header)
+        {
+            invalidChainTracker.OnInvalidBlock(header.Hash!, header.ParentHash);
+            invalidChainTracker.SetChildParent(header.Hash!, header.ParentHash!);
+        }
 
         /// <inheritdoc/>
         /// <remarks>

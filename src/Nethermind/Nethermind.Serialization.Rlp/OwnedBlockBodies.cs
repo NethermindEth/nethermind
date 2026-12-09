@@ -125,13 +125,56 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
     public BlockBody? DecodeWithEncodedTransactions(int index) =>
         (_decoder ?? BlockBodyDecoder.Instance).DecodeWithEncodedTransactions(GetEncoded(index));
 
-    /// <summary>The body at <paramref name="index"/> decoded alone, as a read of <see cref="Bodies"/> decodes it.</summary>
-    /// <remarks>
-    /// For a caller that judges each body on its own after a read of <see cref="Bodies"/> failed. The body does not refer
-    /// to the encoded memory, and the caller owns its pooled transactions.
-    /// </remarks>
-    /// <exception cref="RlpReaderException">The encoded body is not a valid body.</exception>
-    internal BlockBody? DecodeAlone(int index)
+    /// <summary>Decodes each body alone, for a caller that judges each body on its own after a read of <see cref="Bodies"/> failed.</summary>
+    /// <param name="chainId">The id of the chain the bodies are in.</param>
+    /// <param name="wideVBodies">
+    /// Which bodies hold a canonical legacy transaction whose <c>v</c> is too wide to decode, held with their
+    /// transactions encoded so that their roots are those of the headers; <c>null</c> when no body is such.
+    /// </param>
+    /// <returns>
+    /// The bodies, or <c>null</c> when a body fails for another reason. The caller owns their pooled transactions; those
+    /// of a body with a wide <c>v</c> refer to the encoded memory, which is valid until this owner is disposed.
+    /// </returns>
+    public BlockBody?[]? DecodeEachAlone(ulong chainId, out WideVBody[]? wideVBodies)
+    {
+        BlockBody?[] bodies = new BlockBody?[_count];
+        WideVBody[]? kinds = null;
+        wideVBodies = null;
+        bool decoded = false;
+        try
+        {
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                try
+                {
+                    bodies[i] = DecodeAlone(i);
+                }
+                // Only a body that the decoder rejects for its bytes is judged by its transactions.
+                catch (RlpReaderException)
+                {
+                    BlockBody? body = bodies[i] = DecodeWithEncodedTransactions(i);
+                    if (body is null || !BlockBodyDecoder.HasCanonicalLegacyTransactionWithVTooWide(body, chainId, out bool areAllOfChain)) return null;
+
+                    (kinds ??= new WideVBody[bodies.Length])[i] = areAllOfChain ? WideVBody.OfThisChain : WideVBody.OfOtherChain;
+                }
+            }
+
+            decoded = true;
+            wideVBodies = kinds;
+            return bodies;
+        }
+        // Any other failure is in the bytes, as for a read of Bodies; it classifies no body.
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!decoded) ReturnPooledTransactions(bodies);
+        }
+    }
+
+    private BlockBody? DecodeAlone(int index)
     {
         RlpReader reader = new(GetEncoded(index).Span);
         BlockBody? body = (_decoder ?? BlockBodyDecoder.Instance).Decode(ref reader);
@@ -145,6 +188,18 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
             BlockBodyDecoder.ReturnTransactions(body);
             throw;
         }
+    }
+
+    /// <summary>Whether a body holds a canonical legacy transaction whose <c>v</c> is too wide to decode.</summary>
+    public enum WideVBody : byte
+    {
+        None,
+
+        /// <summary>Such a <c>v</c> is not the EIP-155 <c>v</c> of the chain.</summary>
+        OfOtherChain,
+
+        /// <summary>Every such <c>v</c> is the EIP-155 <c>v</c> of the chain.</summary>
+        OfThisChain,
     }
 
     private BlockBody?[] DecodeBodies()
