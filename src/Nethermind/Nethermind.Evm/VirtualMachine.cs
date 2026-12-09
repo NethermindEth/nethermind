@@ -1919,12 +1919,18 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
     /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    [SkipLocalsInit]
     private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
     {
         Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
-        preimage.Clear();
         Eip8151Constants.VouchPrefix.CopyTo(preimage);
-        input[..Math.Min(input.Length, Eip8151Constants.InputLength)].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
+        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        if (copied < Eip8151Constants.InputLength)
+        {
+            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
+        }
+
         UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
         _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
         return !value.IsZero;
