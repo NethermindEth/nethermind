@@ -225,8 +225,13 @@ public class ChainSpecLoaderTests
         }
     }
 
-    /// <summary>Shanghai's withdrawals and Cancun's header fields at genesis, which EIP-8483 needs at or before it.</summary>
-    private const string CancunHeaderFieldsAtGenesis = "\"eip4895TransitionTimestamp\": \"0x0\", \"eip4844TransitionTimestamp\": \"0x0\", \"eip4788TransitionTimestamp\": \"0x0\",";
+    /// <summary>Shanghai's PUSH0 and withdrawals and Cancun's header fields at genesis, which EIP-8483 needs at or before it.</summary>
+    private const string Eip8483PrerequisitesAtGenesis = "\"eip3855TransitionTimestamp\": \"0x0\", \"eip4895TransitionTimestamp\": \"0x0\", \"eip4844TransitionTimestamp\": \"0x0\", \"eip4788TransitionTimestamp\": \"0x0\",";
+
+    private const string Push0At16 = "\"eip3855TransitionTimestamp\": \"0x10\",";
+    private const string WithdrawalsAt16 = "\"eip4895TransitionTimestamp\": \"0x10\",";
+    private const string BlobGasAt16 = "\"eip4844TransitionTimestamp\": \"0x10\",";
+    private const string BeaconRootAt16 = "\"eip4788TransitionTimestamp\": \"0x10\",";
 
     /// <summary>Loads a chain spec whose genesis, at timestamp 0, follows <paramref name="transitionParam"/> set to <paramref name="transitionTimestamp"/>.</summary>
     private static ChainSpec LoadChainSpecWithTransition(string transitionParam, ulong transitionTimestamp, string extraParams = "")
@@ -264,7 +269,7 @@ public class ChainSpecLoaderTests
     [Test]
     public void Genesis_requests_hash_matches_pq_registration_request_activation([Values(0ul, 1ul)] ulong transitionTimestamp)
     {
-        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, CancunHeaderFieldsAtGenesis);
+        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, Eip8483PrerequisitesAtGenesis);
         bool activeAtGenesis = transitionTimestamp == 0;
 
         using (Assert.EnterMultipleScope())
@@ -275,13 +280,22 @@ public class ChainSpecLoaderTests
         }
     }
 
-    [TestCase("eip8483TransitionTimestamp", "", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]
-    [TestCase("eip8483Prototype", "", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]
-    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x0\",", "Cancun (EIP-4788) not enabled, but EIP-8483 enabled at timestamp 16")]
-    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x20\", \"eip4788TransitionTimestamp\": \"0x0\",", "Cancun (EIP-4844) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
-    [TestCase("eip8483TransitionTimestamp", "\"eip4844TransitionTimestamp\": \"0x10\", \"eip4788TransitionTimestamp\": \"0x10\",", null)]
-    public void Eip8483_needs_cancun_at_or_before_it(string transitionParam, string cancunParams, string? expectedError) =>
-        Assert.That(() => LoadChainSpecWithTransition(transitionParam, 0x10, cancunParams), expectedError is null
+    [TestCase("eip8483TransitionTimestamp", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483Prototype", "", "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-3855) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-4895) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + BeaconRootAt16, "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + BlobGasAt16, "Cancun (EIP-4788) not enabled, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip3855TransitionTimestamp\": \"0x20\"," + WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-3855) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + "\"eip4895TransitionTimestamp\": \"0x20\"," + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-4895) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + "\"eip4844TransitionTimestamp\": \"0x20\"," + BeaconRootAt16, "Cancun (EIP-4844) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + BlobGasAt16 + "\"eip4788TransitionTimestamp\": \"0x20\",", "Cancun (EIP-4788) enabled at timestamp 32, but EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip3855Transition\": \"0x5\"," + WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, "Shanghai (EIP-3855) enabled at block 5, which cannot be ordered against EIP-8483 enabled at timestamp 16")]
+    [TestCase("eip8483TransitionTimestamp", "\"eip3855Transition\": \"0x0\"," + WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, null)]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + "\"eip4844Transition\": \"0x0\"," + BeaconRootAt16, null)]
+    [TestCase("eip8483TransitionTimestamp", Push0At16 + WithdrawalsAt16 + BlobGasAt16 + BeaconRootAt16, null)]
+    public void Eip8483_needs_its_prerequisites_at_or_before_it(string transitionParam, string prerequisiteParams, string? expectedError) =>
+        Assert.That(() => LoadChainSpecWithTransition(transitionParam, 0x10, prerequisiteParams), expectedError is null
             ? Throws.Nothing
             : Throws.InstanceOf<InvalidDataException>().With.Message.Contains($"Unsupported fork ordering: {expectedError}"));
 
@@ -296,7 +310,7 @@ public class ChainSpecLoaderTests
                 "eip8483ValidatorContractAddress": "{{validatorContract}}", "eip8483BuilderContractAddress": "{{builderContract}}",
                 """
             : string.Empty;
-        ChainSpecBasedSpecProvider provider = new(LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, CancunHeaderFieldsAtGenesis + addresses));
+        ChainSpecBasedSpecProvider provider = new(LoadChainSpecWithTransition("eip8483TransitionTimestamp", transitionTimestamp, Eip8483PrerequisitesAtGenesis + addresses));
         Address expectedValidator = configured ? new Address(validatorContract) : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress;
         Address expectedBuilder = configured ? new Address(builderContract) : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress;
 

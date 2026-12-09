@@ -77,9 +77,11 @@ public class ChainSpecHardforkLabelTests
     [TestCaseSource(nameof(AllLabels))]
     public void Label_expands_to_all_constituent_transition_fields(IHardforkLabel label)
     {
-        // EIP-8483 needs Cancun at or before it, so a label that schedules it loads with Cancun at the same time.
-        string cancun = label.EipPropertyNames.Contains(nameof(ChainParameters.Eip8483TransitionTimestamp)) ? $"\"cancun\": \"0x{ActivationValue:x}\", " : "";
-        ChainSpec spec = Load($"{cancun}\"{ToCamelCase(label.LabelName)}\": \"0x{ActivationValue:x}\"");
+        // EIP-8483 needs Shanghai and Cancun at or before it, so a label that schedules it loads with both at the same time.
+        string prerequisites = label.EipPropertyNames.Contains(nameof(ChainParameters.Eip8483TransitionTimestamp))
+            ? $"\"shanghai\": \"0x{ActivationValue:x}\", \"cancun\": \"0x{ActivationValue:x}\", "
+            : "";
+        ChainSpec spec = Load($"{prerequisites}\"{ToCamelCase(label.LabelName)}\": \"0x{ActivationValue:x}\"");
 
         foreach (string propName in label.EipPropertyNames)
         {
