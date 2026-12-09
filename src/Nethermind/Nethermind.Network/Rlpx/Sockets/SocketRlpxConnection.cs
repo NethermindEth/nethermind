@@ -900,6 +900,11 @@ internal sealed class SocketRlpxConnection(
                 return;
             }
 
+            if (_session.TryRejectMessage(input.PacketType, uncompressedLength))
+            {
+                return;
+            }
+
             if (_logger.IsTrace) TraceSnappyMessage(content.Length);
 
             PooledPacket output = TakeSnappyOutput(uncompressedLength);

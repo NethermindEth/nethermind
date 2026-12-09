@@ -1701,7 +1701,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ref byte source = ref state.Vm.VmState.Memory.GetActiveInitializedWord(offset);
+            ref byte source = ref state.Memory.GetActiveInitializedWord(offset);
             if (Unsafe.IsNullRef(ref source))
                 return false;
 
@@ -1749,7 +1749,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ulong expansionCost = state.Vm.VmState.Memory.GetWordOverwriteCost(offset);
+            ulong expansionCost = state.Memory.GetWordOverwriteCost(offset);
             if (gasLeft - GasPolicy.VeryLowGasCost.GasCost < expansionCost)
                 return false;
 
@@ -1757,7 +1757,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // The slot and the memory are found again after the charge rather than held through it, where each would
             // take a callee-saved register; the charge writes through a reference, so the JIT reloads them.
             ref byte top = ref stack.PeekBytesByRefUnchecked();
-            ref byte destination = ref state.Vm.VmState.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
+            ref byte destination = ref state.Memory.CommitWordOverwrite(Unsafe.As<byte, ulong>(ref top));
             // The value sits below the offset in limb layout; memory holds it big-endian, or swizzled.
             if (EvmPooledMemory.IsSwizzled)
                 SwizzledMemory.StoreWord(ref destination, ref Unsafe.As<byte, ulong>(ref top));
@@ -1801,7 +1801,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
                 return false;
 
-            ref byte target = ref state.Vm.VmState.Memory.GetActiveInitializedByte(offset);
+            ref byte target = ref state.Memory.GetActiveInitializedByte(offset);
             if (Unsafe.IsNullRef(ref target))
                 return false;
 
@@ -2026,7 +2026,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
-            TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory);
+            TryCopyInPlace(ref stack, ref gas, ref state.Memory);
 
         /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
