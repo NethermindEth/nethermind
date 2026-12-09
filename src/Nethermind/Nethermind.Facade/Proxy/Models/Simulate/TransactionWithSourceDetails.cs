@@ -12,5 +12,8 @@ public class TransactionWithSourceDetails
 
     /// <summary>The gas limit the block must still be able to include, or <c>null</c> to skip that check.</summary>
     public ulong? GasLimitToFitBlock;
+
+    /// <summary>The rejection of a priority fee above the fee cap, which fails the call when it runs, or <c>null</c>.</summary>
+    public string? TipAboveFeeCapError;
     public Transaction Transaction { get; set; }
 }

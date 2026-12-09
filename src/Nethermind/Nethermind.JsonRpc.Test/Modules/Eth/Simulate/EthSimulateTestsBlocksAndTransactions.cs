@@ -2634,6 +2634,68 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.BlockGasLimitReached));
     }
 
+    public enum FeeOrderCall { OnOsaka, OnAmsterdamWithBlockAccessLists, BlobOnShanghai, SetCodeOnCancun }
+
+    public enum CallAboveBlockGasLimit { None, FeeOrderCall, EarlierCall }
+
+    private static IEnumerable<TestCaseData> FeeOrderAfterBlockGasLimitCases()
+    {
+        foreach (FeeOrderCall feeOrderCall in (FeeOrderCall[])[FeeOrderCall.OnOsaka, FeeOrderCall.OnAmsterdamWithBlockAccessLists])
+            foreach (bool validation in (bool[])[false, true])
+                foreach (CallAboveBlockGasLimit aboveBlockGasLimit in Enum.GetValues<CallAboveBlockGasLimit>())
+                    yield return new TestCaseData(feeOrderCall, validation, aboveBlockGasLimit);
+
+        foreach (FeeOrderCall feeOrderCall in (FeeOrderCall[])[FeeOrderCall.BlobOnShanghai, FeeOrderCall.SetCodeOnCancun])
+            foreach (CallAboveBlockGasLimit aboveBlockGasLimit in (CallAboveBlockGasLimit[])[CallAboveBlockGasLimit.None, CallAboveBlockGasLimit.EarlierCall])
+                yield return new TestCaseData(feeOrderCall, true, aboveBlockGasLimit);
+    }
+
+    /// <summary>
+    /// A priority fee above the fee cap fails the call as it runs, as in geth: after the call's own block gas check and
+    /// after the earlier calls, with and without block access lists, and before the fork check of a blob or set-code call.
+    /// </summary>
+    [TestCaseSource(nameof(FeeOrderAfterBlockGasLimitCases))]
+    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit(FeeOrderCall feeOrderCall, bool validation, CallAboveBlockGasLimit aboveBlockGasLimit)
+    {
+        using TestRpcBlockchain chain = feeOrderCall switch
+        {
+            FeeOrderCall.OnAmsterdamWithBlockAccessLists => await BuildAmsterdamBalChain(),
+            FeeOrderCall.BlobOnShanghai => await EthRpcSimulateTestsBase.CreateChain(Shanghai.Instance),
+            FeeOrderCall.SetCodeOnCancun => await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance),
+            _ => await EthRpcSimulateTestsBase.CreateChain(Osaka.Instance)
+        };
+        EIP1559TransactionForRpc call = feeOrderCall switch
+        {
+            FeeOrderCall.BlobOnShanghai => new BlobTransactionForRpc { BlobVersionedHashes = [[0x01, .. new byte[31]]], MaxFeePerBlobGas = 1 },
+            FeeOrderCall.SetCodeOnCancun => new SetCodeTransactionForRpc { AuthorizationList = new AuthorizationListForRpc() },
+            _ => new EIP1559TransactionForRpc()
+        };
+        call.From = TestItem.AddressA;
+        call.To = TestItem.AddressB;
+        call.Gas = aboveBlockGasLimit == CallAboveBlockGasLimit.FeeOrderCall ? 100_000UL : 21_000UL;
+        call.MaxFeePerGas = 1;
+        call.MaxPriorityFeePerGas = 2;
+        TransactionForRpc[] calls = aboveBlockGasLimit == CallAboveBlockGasLimit.EarlierCall
+            ? [new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Gas = 100_000, GasPrice = UInt256.Zero }, call]
+            : [call];
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls = [new() { BlockOverrides = new BlockOverride { GasLimit = 50_000, BaseFeePerGas = 0 }, Calls = calls }],
+            Validation = validation
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(aboveBlockGasLimit == CallAboveBlockGasLimit.None ? ErrorCodes.InvalidParams : ErrorCodes.BlockGasLimitReached), result.Result.Error);
+            Assert.That(result.Result.Error, aboveBlockGasLimit == CallAboveBlockGasLimit.None
+                ? Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2))
+                : Does.StartWith("block gas limit reached"));
+        }
+    }
+
     /// <summary>
     /// Regression test for #12692: under EIP-7928 the block-access-list path must enforce the
     /// <c>JsonRpc.GasCap</c> budget across the calls of a request. The clamp to the running

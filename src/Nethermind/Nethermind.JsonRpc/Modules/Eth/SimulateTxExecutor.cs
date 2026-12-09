@@ -34,9 +34,8 @@ public class SimulateTxExecutor<TTrace>(
     private readonly long _callsPerBlockLimit = rpcConfig.MaxSimulateCallsPerBlockCap ?? 5000;
     private readonly ulong _secondsPerSlot = secondsPerSlot ?? new BlocksConfig().SecondsPerSlot;
 
-    private Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header, out int errorCode)
+    private Result<SimulatePayload<TransactionWithSourceDetails>> Prepare(SimulatePayload<TransactionForRpc> call, BlockHeader header)
     {
-        errorCode = ErrorCodes.InvalidInput;
         List<BlockStateCall<TransactionWithSourceDetails>>? blockStateCalls = null;
 
         if (call.BlockStateCalls is not null)
@@ -68,19 +67,15 @@ public class SimulateTxExecutor<TTrace>(
                         bool hadGasLimitInRequest = asLegacy?.Gas is not null;
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
+                        // After London geth's preCheck compares the fees before the fork of a blob or set-code call, so a
+                        // call with a fee cap below its priority fee converts without the fork check and fails on the fee
+                        // order when it runs.
+                        string? feeOrderError = spec.IsEip1559Enabled ? GetExplicitFeeOrderError(callTransactionModel) : null;
                         Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
-                            validateUserInput: call.Validation, validateFeeCapOrder: false);
+                            validateUserInput: call.Validation, validateFeeCapOrder: false, checksFork: feeOrderError is null);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;
-                        }
-
-                        // After London a priority fee above the fee cap fails with or without validation: as invalid
-                        // params, as in geth's simulate, or as invalid input for calls, as eth_call fails it.
-                        if (GetFeeOrderError(callTransactionModel, tx, spec) is { } feeOrderError)
-                        {
-                            errorCode = callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
-                            return feeOrderError;
                         }
 
                         // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
@@ -92,6 +87,7 @@ public class SimulateTxExecutor<TTrace>(
                             // The block checks the gas as requested, before the conversion clamped it to the RPC gas cap.
                             GasLimitToFitBlock = !callSemantics && hadGasLimitInRequest ? asLegacy!.Gas : null,
                             HadNonceInRequest = hadNonceInRequest,
+                            TipAboveFeeCapError = feeOrderError ?? GetOmittedFeeCapError(callTransactionModel, tx, spec),
                             Transaction = tx
                         };
                     }
@@ -115,19 +111,27 @@ public class SimulateTxExecutor<TTrace>(
         };
     }
 
-    /// <summary>The rejection of a call whose priority fee is above its fee cap, or <see langword="null"/>.</summary>
+    /// <summary>
+    /// The code of a priority fee above the fee cap: invalid params, as in geth's simulate, or invalid input for calls,
+    /// as eth_call fails them.
+    /// </summary>
+    private int FeeOrderErrorCode => callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
+
+    /// <summary>The rejection of a call whose fee cap is below its priority fee, or <see langword="null"/>.</summary>
+    private static string? GetExplicitFeeOrderError(TransactionForRpc request) =>
+        request is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee } && feeCap < priorityFee
+            ? RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee)
+            : null;
+
+    /// <summary>The rejection of a call that sets a priority fee but omits the fee cap, or <see langword="null"/>.</summary>
     /// <remarks>
     /// As in geth's call defaults, a fee cap omitted with no <c>gasPrice</c> to stand in for it is zero. A frame
-    /// transaction is checked only for an explicit pair, as its <c>max_fee</c> budget caps its tip.
+    /// transaction is exempt, as its <c>max_fee</c> budget caps its tip.
     /// </remarks>
-    private static string? GetFeeOrderError(TransactionForRpc request, Transaction tx, IReleaseSpec spec) => request switch
-    {
-        EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee } when feeCap < priorityFee
-            => RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee),
-        EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } when tx.GetTipAboveFeeCapError(spec) is not null
-            => RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas),
-        _ => null
-    };
+    private static string? GetOmittedFeeCapError(TransactionForRpc request, Transaction tx, IReleaseSpec spec) =>
+        request is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.GetTipAboveFeeCapError(spec) is not null
+            ? RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas)
+            : null;
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         SimulatePayload<TransactionForRpc> call,
@@ -243,9 +247,9 @@ public class SimulateTxExecutor<TTrace>(
             call.BlockStateCalls = [.. completeBlockStateCalls];
         }
 
-        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header, out int prepareErrorCode);
+        Result<SimulatePayload<TransactionWithSourceDetails>> prepareResult = Prepare(call, header);
         return !prepareResult.Success(out SimulatePayload<TransactionWithSourceDetails>? data, out string? error)
-            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, prepareErrorCode)
+            ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, ErrorCodes.InvalidInput)
             : Execute(header.Clone(), data, stateOverride, cancellationToken);
     }
 
@@ -294,8 +298,13 @@ public class SimulateTxExecutor<TTrace>(
         return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(results.Error);
     }
 
-    private static int MapSimulateErrorCode(TransactionResult txResult)
+    private int MapSimulateErrorCode(TransactionResult txResult)
     {
+        if (txResult.Error == TransactionResult.ErrorType.TipAboveFeeCap)
+        {
+            return FeeOrderErrorCode;
+        }
+
         if (txResult.Error != TransactionResult.ErrorType.None)
         {
             return TransactionErrorCodes.Get(txResult.Error) ?? ErrorCodes.InternalError;
