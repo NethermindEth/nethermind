@@ -9,7 +9,7 @@ using Nethermind.State;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
-/// <summary>Durably stages validated memberships before main processing can commit chain state.</summary>
+/// <summary>Stages validated memberships and checkpoints reusable state before main processing can commit chain state.</summary>
 internal sealed class PackedHistoryBlockProcessor(
     IBlockProcessor inner, PackedHistoryBlockTracer collector, PackedHistory index, IStateReader stateReader) : IBlockProcessor
 {

@@ -59,6 +59,59 @@ public class PackedHistoryPendingBlocksTests
     }
 
     [Test]
+    public void Ram_retention_beyond_the_old_record_limit_checkpoints_and_reopens_with_fork_identity()
+    {
+        const int captured = 16_385;
+        using FaultDb db = new();
+        Block fork = Block(1, 1);
+        long retainedBytes;
+        using (PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true))
+        {
+            long writes = db.WritesCount;
+            int syncs = db.SyncCalls;
+            for (int number = 1; number <= captured; number++) journal.Stage(Block(number), Groups(), CancellationToken.None);
+            journal.Stage(fork, new() { [TestItem.AddressF] = [0] }, CancellationToken.None);
+            retainedBytes = journal.Bytes;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(journal.Count, Is.EqualTo(captured + 1));
+                Assert.That(journal.UnderPressure, Is.False, "the former record cap must not force an early packed publication");
+                Assert.That(db.WritesCount, Is.EqualTo(writes));
+                Assert.That(db.SyncCalls, Is.EqualTo(syncs));
+                Assert.That(PackedHistoryPendingBlocks.MaxBlocks * 3 / 4 * (10L * 1024), Is.GreaterThan(500L * 1024 * 1024),
+                    "10-KiB sparse records can cross the 500-MiB target before record-count pressure");
+            }
+            journal.Checkpoint(CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(db.SyncCalls, Is.EqualTo(syncs + 1));
+                Assert.That(db.Get("pk64-tail/v2/manifest"u8), Has.Length.EqualTo((captured + 1) * 40));
+            }
+        }
+        using PackedHistoryPendingBlocks reopened = new(db, Anchor, buffered: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Count, Is.EqualTo(captured + 1));
+            Assert.That(reopened.Bytes, Is.EqualTo(retainedBytes));
+            Assert.That(reopened.DurableRecords, Is.EqualTo(captured + 1));
+            Assert.That(reopened.UncheckpointedRecords, Is.Zero);
+            Assert.That(reopened.FindPositions(fork, TestItem.AddressF, CancellationToken.None), Is.EqualTo(new[] { 0 }));
+            Assert.That(reopened.FindPositions(Block(), TestItem.AddressF, CancellationToken.None), Is.Empty);
+        }
+        foreach (int number in new[] { 1, 16_384, captured })
+            Assert.That(reopened.FindPositions(Block(number), TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+    }
+
+    [Test]
+    public void Manifest_beyond_the_larger_hard_record_bound_is_still_rejected()
+    {
+        using FaultDb db = new();
+        using (PackedHistoryPendingBlocks initialized = new(db, Anchor)) { }
+        db.Set("pk64-tail/v2/manifest"u8, new byte[(PackedHistoryPendingBlocks.MaxBlocks + 1) * 40]);
+        Assert.Throws<InvalidDataException>(() => new PackedHistoryPendingBlocks(db, Anchor));
+    }
+
+    [Test]
     public void Ram_staging_writes_nothing_until_one_batched_checkpoint([Values] bool checkpoint)
     {
         using FaultDb db = new();

@@ -10,13 +10,13 @@ using Nethermind.Db;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
-/// <summary>Durably hands off validated execution memberships before chain state can commit.</summary>
+/// <summary>Stages validated execution memberships for checkpointing before state becomes recoverable.</summary>
 /// <remarks>Contains only addresses and transaction positions, not call trees or execution inputs/outputs.</remarks>
 internal sealed class PackedHistoryPendingBlocks : IDisposable
 {
     internal const string DbName = "OtsPackedHistoryTail";
-    // Retained forks must coexist with an 8192-block processing branch.
-    internal const int MaxBlocks = 16_384;
+    // Leave room for a 500-MiB cohort of sparse records plus retained forks and an 8192-block processing branch.
+    internal const int MaxBlocks = 131_072;
     private const long MaxBytes = 1024L * 1024 * 1024;
     private const int HeaderSize = 116;
     private const int MaxPositions = 2_000_000;
@@ -55,7 +55,7 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
     }
     private bool _poisoned, _disposed;
     internal bool IsPoisoned => _poisoned;
-    internal sealed class CapacityException() : InvalidOperationException("Packed membership handoff reached its 16384-block/1-GiB budget; retry after canonical draining and pruning.") { }
+    internal sealed class CapacityException() : InvalidOperationException("Packed membership handoff reached its 131072-record/1-GiB encoded budget; retry after canonical draining and pruning.") { }
 
     internal PackedHistoryPendingBlocks(IDb db, TraceAddressIndex.Checkpoint anchor, bool buffered = false,
         long maxBytes = MaxBytes, int maxBlocks = MaxBlocks)

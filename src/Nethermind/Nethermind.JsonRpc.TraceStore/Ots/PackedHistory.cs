@@ -18,7 +18,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
 {
     internal const string WriterSwitch = "Nethermind.Experimental.OtsPackedHistoryWriter";
     internal const string FinalizedDbName = "OtsPackedHistoryFinalized";
-    private const int MaxAncestryHeaders = 131072;
+    private const int MaxAncestryHeaders = PackedHistoryPendingBlocks.MaxBlocks;
     private readonly IDbFactory _factory;
     private readonly IBlockTree _blocks;
     private readonly bool _writer;
