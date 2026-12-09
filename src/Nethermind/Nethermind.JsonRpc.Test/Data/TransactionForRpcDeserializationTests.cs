@@ -175,24 +175,25 @@ public class TransactionForRpcDeserializationTests
             static TestCaseData Make(TxType expected, string json, IReleaseSpec? spec) =>
                 new(json, spec) { TestName = $"Resolves to {expected} from {json} on {spec?.Name ?? "null"}", ExpectedResult = expected };
 
-            // Defaulted type on pre-Berlin (no EIP-2930) → Legacy
+            // Defaulted type before London → Legacy (Berlin has access lists but not EIP-1559)
             yield return Make(TxType.Legacy, """{}""", Istanbul.Instance);
+            yield return Make(TxType.Legacy, """{}""", Berlin.Instance);
             yield return Make(TxType.Legacy, """{"nonce":"0x0","input":null}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"type":null}""", Istanbul.Instance);
             // A null discriminator is the same as omitting it, so the type stays defaulted.
             yield return Make(TxType.Legacy, """{"accessList":null}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"maxFeePerGas":null,"maxPriorityFeePerGas":null}""", Istanbul.Instance);
 
-            // Defaulted type on post-Berlin → keeps EIP1559
-            yield return Make(TxType.EIP1559, """{}""", Berlin.Instance);
+            // Defaulted type from London → keeps EIP1559
             yield return Make(TxType.EIP1559, """{}""", London.Instance);
 
             // An explicit type alone is not a feature, so the call is defaulted by spec like any other
             yield return Make(TxType.Legacy, """{"type":"0x2"}""", Istanbul.Instance);
             yield return Make(TxType.Legacy, """{"type":"0x1"}""", Istanbul.Instance);
 
-            // Discriminator-matched type is not defaulted → preserved
+            // accessList alone: 0x1 before London, 0x2 from London (execution-apis#999)
             yield return Make(TxType.AccessList, """{"accessList":[]}""", Berlin.Instance);
+            yield return Make(TxType.EIP1559, """{"accessList":[]}""", London.Instance);
             yield return Make(TxType.AccessList, """{"gasPrice":"0x1","accessList":[]}""", London.Instance);
             yield return Make(TxType.EIP1559, """{"maxFeePerGas":"0x0"}""", London.Instance);
 
