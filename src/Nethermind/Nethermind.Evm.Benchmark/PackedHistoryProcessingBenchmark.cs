@@ -87,6 +87,8 @@ public class PackedHistoryProcessingBenchmark
     private int _finalityStep;
     private int _transactionScale;
     private bool _background;
+    private bool _profileLayers;
+    private double _branchProcessingMs, _canonicalAdoptionMs;
     private bool _previousWriterSwitch;
     private bool _succeeded;
     private Sample? _sample;
@@ -151,6 +153,9 @@ public class PackedHistoryProcessingBenchmark
         string mode = Environment.GetEnvironmentVariable("NETHERMIND_PK64_SCHEDULING") ?? "serial";
         if (mode is not ("serial" or "background")) throw new InvalidOperationException("Scheduling must be serial or background.");
         _background = mode == "background";
+        string? layerProfile = Environment.GetEnvironmentVariable("NETHERMIND_PK64_PROFILE_LAYERS");
+        if (!string.IsNullOrEmpty(layerProfile) && !bool.TryParse(layerProfile, out _profileLayers))
+            throw new InvalidOperationException("NETHERMIND_PK64_PROFILE_LAYERS must be true or false.");
         if (AppContext.GetData("Nethermind.Ots.PackedHistoryPath") is not null)
             throw new InvalidOperationException("An external packed-history path is forbidden.");
         if (AppContext.TryGetSwitch("Nethermind.Experimental.OtsPositionSidecarP1", out bool positions) && positions)
@@ -274,7 +279,7 @@ public class PackedHistoryProcessingBenchmark
         int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
         long? writeBefore = PhysicalWrites();
         long start = Stopwatch.GetTimestamp();
-        long drainTicks = 0;
+        long drainTicks = 0, branchTicks = 0, adoptionTicks = 0;
         int peakObservedLag = 0;
         int peakUnfinalized = 0;
         int? peakTailRecords = null;
@@ -285,10 +290,14 @@ public class PackedHistoryProcessingBenchmark
         for (int i = 0; i < _blocks.Length; i++)
         {
             token.ThrowIfCancellationRequested();
+            long branchStart = _profileLayers ? Stopwatch.GetTimestamp() : 0;
             Block[] processed = _main.BranchProcessor.Process(parent, [_blocks[i]], ProcessingOptions.StoreReceipts, _tracer, token);
+            if (_profileLayers) branchTicks += Stopwatch.GetTimestamp() - branchStart;
             Require(processed.Length == 1 && processed[0].Hash == _fixture[i].Hash, "Validated processing returned a different block.");
             Block block = processed[0];
+            long adoptionStart = _profileLayers ? Stopwatch.GetTimestamp() : 0;
             Require(_tree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block), "Canonical adoption failed.");
+            if (_profileLayers) adoptionTicks += Stopwatch.GetTimestamp() - adoptionStart;
             Require(_tree.Head?.Hash == block.Hash, "Processed block was not adopted as head.");
             if (!_background && _index is { } sampledIndex)
             {
@@ -325,6 +334,8 @@ public class PackedHistoryProcessingBenchmark
         long flushStart = Stopwatch.GetTimestamp();
         Container.Resolve<IWorldStateManager>().FlushCache(token);
         long end = Stopwatch.GetTimestamp();
+        _branchProcessingMs = TicksMs(branchTicks);
+        _canonicalAdoptionMs = TicksMs(adoptionTicks);
         _sample = new Sample(_invocation, Stopwatch.GetElapsedTime(start, end).TotalMilliseconds,
             TicksMs(_timing.ProcessTicks), TicksMs(drainTicks), TicksMs(finalAdvanceTicks), Stopwatch.GetElapsedTime(flushStart, end).TotalMilliseconds,
             (process.TotalProcessorTime - cpuBefore).TotalMilliseconds, GC.GetTotalAllocatedBytes() - allocatedBefore,
@@ -357,6 +368,17 @@ public class PackedHistoryProcessingBenchmark
                     verified = true,
                     indexImplementation = _index?.Implementation ?? "none",
                     balParallelExecution = parallelBal,
+                    layerProfile = _profileLayers && _sample is { } measured ? new
+                    {
+                        ProcessOneAndStageMs = measured.ProcessAndStageMs,
+                        BranchStateScopeAndPrewarmJoinMs = _branchProcessingMs - measured.ProcessAndStageMs,
+                        CanonicalAdoptionMs = _canonicalAdoptionMs,
+                        InLoopSignalAndCatchupMs = measured.DrainAndFinalityMs - measured.FinalAdvanceAndDrainMs,
+                        FinalSignalAndCompletionAckMs = measured.FinalAdvanceAndDrainMs,
+                        FinalStateCacheFlushMs = measured.StateFlushMs,
+                        OrchestrationMs = measured.TotalMs - _branchProcessingMs - _canonicalAdoptionMs - measured.DrainAndFinalityMs - measured.StateFlushMs,
+                        TotalMs = measured.TotalMs
+                    } : null,
                     postTimedTailRecords = finalTail?.Records,
                     postTimedTailBytes = finalTail?.Bytes,
                     postTimedCanonicalTailBlocks = finalTail?.CanonicalBlocks
@@ -686,6 +708,7 @@ public class PackedHistoryProcessingBenchmark
             transactionScale = _transactionScale,
             scheduling = _background ? "background" : "serial-inclusive-work",
             indexSampling = _background ? "outside-timer" : "per-block-no-background-worker",
+            layerProfiling = _profileLayers,
             evidence = _evidence,
             scratch = _scratch,
             finalityStep = _finalityStep,

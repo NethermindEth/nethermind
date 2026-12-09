@@ -19,6 +19,11 @@ on:
         description: Space-separated BenchmarkDotNet filter patterns, e.g. "*RlpxRoundTripBenchmarks* *Keccak256Benchmarks*".
         required: true
         type: string
+      pk64_profile_layers:
+        description: Add wall-clock layer diagnostics; keep profiled results separate from uninstrumented timings.
+        required: false
+        default: false
+        type: boolean
       pk64_blocks:
         description: Optional packed-history segment length (128 for initial window, 256 to exercise mutable journal pruning).
         required: false
@@ -170,6 +175,7 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-base/evidence
+          NETHERMIND_PK64_PROFILE_LAYERS: ${{ inputs.pk64_profile_layers && 'true' || 'false' }}
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
           NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
@@ -193,6 +199,7 @@ jobs:
         env:
           FILTER: ${{ inputs.filter }}
           NETHERMIND_PK64_EVIDENCE: ${{ runner.temp }}/bdn-head/evidence
+          NETHERMIND_PK64_PROFILE_LAYERS: ${{ inputs.pk64_profile_layers && 'true' || 'false' }}
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks }}
           NETHERMIND_PK64_SCHEDULING: ${{ inputs.pk64_scheduling || 'serial' }}
           NETHERMIND_PK64_FINALITY_STEP: ${{ inputs.pk64_finality_step || '1' }}
