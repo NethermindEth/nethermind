@@ -63,15 +63,17 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            T[] ts = new T[Count];
-            CopyTo(ts, 0);
             HashSet<T> set = other.ToHashSet(_dict.Comparer);
-            foreach (T t in ts)
+            LinkedListNode<T>? node = _list.First;
+            while (node is not null)
             {
-                if (!set.Contains(t))
+                LinkedListNode<T>? next = node.Next;
+                if (!set.Contains(node.Value))
                 {
-                    Remove(t);
+                    RemoveNode(node);
                 }
+
+                node = next;
             }
         }
 
@@ -125,17 +127,18 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            T[] ts = new T[Count];
-            CopyTo(ts, 0);
-
-            HashSet<T> set = other.ToHashSet(_dict.Comparer);
-            for (int index = 0; index < ts.Length; index++)
+            // Enumerates other instead of copying a HashSet's entries, so the order of the added elements follows other.
+            HashSet<T> set = [with(_dict.Comparer), .. other];
+            LinkedListNode<T>? node = _list.First;
+            while (node is not null)
             {
-                T t = ts[index];
-                if (set.Remove(t))
+                LinkedListNode<T>? next = node.Next;
+                if (set.Remove(node.Value))
                 {
-                    Remove(t);
+                    RemoveNode(node);
                 }
+
+                node = next;
             }
 
             foreach (T t in set)
@@ -184,6 +187,12 @@ namespace Nethermind.Core.Collections
             }
 
             return false;
+        }
+
+        private void RemoveNode(LinkedListNode<T> node)
+        {
+            _dict.Remove(node.Value);
+            _list.Remove(node);
         }
 
         #endregion

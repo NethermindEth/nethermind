@@ -144,6 +144,20 @@ namespace Nethermind.Core.Test.Collections
         }
 
         [Test]
+        public void symmetric_except_with_adds_in_enumeration_order_of_other()
+        {
+            LinkedHashSet<string> linkedHashSet = [with(StringComparer.OrdinalIgnoreCase), "A"];
+            linkedHashSet.SymmetricExceptWith(new ReversedHashSet(StringComparer.OrdinalIgnoreCase) { "x", "y" });
+            Assert.That(linkedHashSet, Is.EqualTo(new[] { "A", "y", "x" }));
+        }
+
+        [Test]
+        public void intersect_with_itself() => ChangeSetTest(_defaultSet, s => s.IntersectWith(s));
+
+        [Test]
+        public void symmetric_except_with_itself() => ChangeSetTest([], s => s.SymmetricExceptWith(s));
+
+        [Test]
         public void union_with() => ChangeSetTest(_defaultSet.Union(_testSet), s => s.UnionWith(_testSet));
 
         private void ChangeSetTest(IEnumerable<int> expected, Action<LinkedHashSet<int>> action)
@@ -200,6 +214,7 @@ namespace Nethermind.Core.Test.Collections
         [TestCase(new[] { 5, 4, 3, 2, 1 }, ExpectedResult = true)]
         [TestCase(new[] { 1, 1, 2, 4 }, ExpectedResult = false)]
         [TestCase(new[] { 1, 1, 2, 3, 4 }, ExpectedResult = true)]
+        [TestCase(new[] { 1, 2, 4, 5 }, ExpectedResult = false)]
         public bool is_proper_subset_of(IEnumerable<int> set)
         {
             LinkedHashSet<int> linkedHashSet = [.. _defaultSet];
@@ -210,6 +225,7 @@ namespace Nethermind.Core.Test.Collections
         [TestCase(new[] { 1, 3, 4 }, ExpectedResult = false)]
         [TestCase(new[] { 1, 2 }, ExpectedResult = true)]
         [TestCase(new[] { 5, 4, 3, 2, 1 }, ExpectedResult = false)]
+        [TestCase(new[] { 1, 4 }, ExpectedResult = false)]
         public bool is_proper_superset_of(IEnumerable<int> set)
         {
             LinkedHashSet<int> linkedHashSet = [.. _defaultSet];
@@ -228,6 +244,17 @@ namespace Nethermind.Core.Test.Collections
                 Assert.That(linkedHashSet.IsProperSubsetOf(["a", "A", "b"]), Is.False);
                 Assert.That(linkedHashSet.IsProperSupersetOf(["a", "A"]), Is.True);
                 Assert.That(linkedHashSet.SetEquals(["a", "A", "b"]), Is.True);
+            }
+        }
+
+        private sealed class ReversedHashSet(IEqualityComparer<string> comparer) : HashSet<string>(comparer), IEnumerable<string>
+        {
+            IEnumerator<string> IEnumerable<string>.GetEnumerator()
+            {
+                string[] items = new string[Count];
+                CopyTo(items);
+                Array.Reverse(items);
+                return ((IEnumerable<string>)items).GetEnumerator();
             }
         }
     }
