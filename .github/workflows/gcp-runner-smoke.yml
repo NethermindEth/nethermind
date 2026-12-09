@@ -12,56 +12,18 @@ on:
         default: "2"
         required: true
       provisioning_model:
-        description: "SPOT or STANDARD"
+        description: "SPOT, STANDARD or SPOT_OR_STANDARD"
         type: choice
         options:
           - SPOT
           - STANDARD
+          - SPOT_OR_STANDARD
         default: SPOT
         required: true
 
 jobs:
-  create_a_runner:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      runner_label: ${{ steps.label.outputs.value }}
-    steps:
-      - name: Derive runner label
-        id: label
-        run: echo "value=smoke-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Authenticate App
-        id: gh-app
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-
-      - name: Create a Runner
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: create
-          runner_label: ${{ steps.label.outputs.value }}
-          github_token: ${{ steps.gh-app.outputs.token }}
-          machine_type: ${{ inputs.machine_type }}
-          local_ssd_count: ${{ inputs.local_ssd_count }}
-          provisioning_model: ${{ inputs.provisioning_model }}
-          max_run_duration: 40m
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
   inspect:
-    needs: [create_a_runner]
-    runs-on: ${{ needs.create_a_runner.outputs.runner_label }}
+    runs-on: ${{ fromJSON(format('["gcp-broker","id=smoke-{0}-{1}","machine={2}","lssd={3}","model={4}","duration=40m"]', github.run_id, github.run_attempt, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model)) }}
     timeout-minutes: 15
     steps:
       - name: Machine shape
@@ -110,8 +72,8 @@ jobs:
             --time_based --group_reporting --output-format=normal \
             | grep -E "WRITE:|bw=" | head -5
 
-  destroy_runner:
-    needs: [create_a_runner, inspect]
+  report:
+    needs: [inspect]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -121,30 +83,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Authenticate App
-        id: gh-app
-        uses: actions/create-github-app-token@v3
+      - name: Read the broker record
+        id: report
+        uses: ./.github/actions/gcp-broker-report
         with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-
-      - name: Destroy Runner
-        id: destroy
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: destroy
-          runner_label: ${{ needs.create_a_runner.outputs.runner_label }}
-          github_token: ${{ steps.gh-app.outputs.token }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
+          id: smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+          service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Report teardown
         env:
-          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
-          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
+          TERMINATED_BY: ${{ steps.report.outputs.terminated_by }}
+          PREEMPTED: ${{ steps.report.outputs.preempted }}
         run: |
           echo "terminated_by=${TERMINATED_BY}"
           echo "preempted=${PREEMPTED}"
