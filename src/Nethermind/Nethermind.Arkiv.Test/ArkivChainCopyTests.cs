@@ -1014,6 +1014,59 @@ public sealed class ArkivChainCopyTests
     }
 
     /// <summary>
+    /// A reopen after a failed swap that finds a genesis store in the store directory, over an arkiv database whose
+    /// history-tracking stamp is missing (as an earlier version leaves it), and fails after its rewind, at the open's
+    /// next read of the stamp. The rewind writes the stamp in its own batch, so the head at genesis, the entity history
+    /// removed above it and the stamp are all written, as a completed open leaves them, and the next read is refused as
+    /// one whose head is not the canonical tip.
+    /// </summary>
+    [Test]
+    public void A_reopen_that_fails_after_its_rewind_to_genesis_keeps_the_rewind_with_its_stamp()
+    {
+        HookLogger logger = new();
+        RewindFaultingDb db = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(560));
+        using ArkivChain chain = OpenNode(db, logs: logger.Manager, tree: tree);
+        for (int n = 1; n <= 560; n++) chain.Execute(B(n), commit: true);
+        ArkivRpcModule rpc = new(chain, tree);
+        Block fork = RabdiFixture.Sibling(B(551));
+        _tree[fork.Hash!] = fork;
+        // The restored store fails to open as the swap reopens it, and the rollback's reopen fails too.
+        logger.OnInfo = text =>
+        {
+            if (text.StartsWith("Arkiv store at", StringComparison.Ordinal)) throw new IOException("injected open failure");
+        };
+        Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
+        logger.OnInfo = null;
+        // A genesis store takes the store's place, and the stamp is missing.
+        string other = Path.Combine(_directory, "other");
+        using (RabdiFixture.OpenChain(other, new MemDb(), RabdiFixture.BlockTreeOver(_tree))) { }
+        Directory.Move(chain.StoreDirectory, chain.StoreDirectory + ".kept");
+        Directory.Move(Path.Combine(other, "store"), chain.StoreDirectory);
+        db[HistoryTrackingKey] = null;
+        int snapshots = Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal));
+
+        // The rewind reads the stamp once; the open's next read of it fails.
+        db.StampReadsBeforeFailure = 1;
+        Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith("Arkiv: the store has been closed since a failed swap could not be rolled back")
+            .And.Message.Contains("injected stamp read failure"));
+        db.StampReadsBeforeFailure = null;
+        ResultWrapper<JsonElement?> count = rpc.arkiv_getEntityCount();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshots, Is.GreaterThan(0), "entity snapshots to remove");
+            Assert.That(chain.Head.Number, Is.Zero, "the rewind written");
+            Assert.That(Contents(db).Count(row => row.StartsWith("04", StringComparison.Ordinal)), Is.Zero, "the history above genesis removed");
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }), "the stamp written with the rewind");
+            Assert.That(chain.Handle, Is.Zero, "still closed");
+            Assert.That(count.ErrorCode, Is.EqualTo(-32006), "refused at its admission");
+            Assert.That(count.Data?.GetProperty("latest").GetUInt64(), Is.Zero);
+        }
+    }
+
+    /// <summary>
     /// A restore whose last step fails after its publication, with its journal already cleared and the store's files
     /// missing by then (a detached volume, say): the reopen after the failure checks the store directory as a start
     /// does, and refuses to make a genesis store over the progress the arkiv database records. The store stays closed
@@ -2162,18 +2215,26 @@ public sealed class ArkivChainCopyTests
 
     /// <summary>
     /// An arkiv database whose scans can fail just after they return the row <see cref="FailScanAfter"/>, whose reads of
-    /// the history-tracking stamp can fail, and whose batches write each change at once, as MemDb's do, or, while
-    /// <see cref="FailsHeadWrite"/> is set, hold their writes until they are disposed, as the production database's do,
-    /// and fail the write of the recorded head.
+    /// the history-tracking stamp can fail (each, or the one after <see cref="StampReadsBeforeFailure"/> reads), and
+    /// whose batches write each change at once, as MemDb's do, or, while <see cref="FailsHeadWrite"/> is set, hold their
+    /// writes until they are disposed, as the production database's do, and fail the write of the recorded head.
     /// </summary>
     private sealed class RewindFaultingDb : MemDb, IDb
     {
         public byte[]? FailScanAfter { get; set; }
         public bool FailsStampRead { get; set; }
+        public int? StampReadsBeforeFailure { get; set; }
         public bool FailsHeadWrite { get; set; }
 
-        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) =>
-            FailsStampRead && key.SequenceEqual(HistoryTrackingKey) ? throw new IOException("injected stamp read failure") : base.Get(key, flags);
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            if (key.SequenceEqual(HistoryTrackingKey))
+            {
+                if (FailsStampRead || StampReadsBeforeFailure == 0) throw new IOException("injected stamp read failure");
+                if (StampReadsBeforeFailure is { } left) StampReadsBeforeFailure = left - 1;
+            }
+            return base.Get(key, flags);
+        }
 
         public override IWriteBatch StartWriteBatch() => FailsHeadWrite ? new HeadFailingBatch(new InMemoryWriteBatch(this)) : base.StartWriteBatch();
 
