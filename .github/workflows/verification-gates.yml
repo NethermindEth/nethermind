@@ -70,7 +70,10 @@ jobs:
           git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$revision"
           git -C leancil-source checkout --quiet FETCH_HEAD
           dotnet pack leancil-source/Extractor -c Release -o leancil-package
-          dotnet tool install Nethermind.LeanCIL --tool-path leancil-tool --add-source leancil-package --prerelease
+          # Pinned to the version just packed so that no other source can supply the tool.
+          package=$(basename leancil-package/Nethermind.LeanCIL.*.nupkg .nupkg)
+          dotnet tool install Nethermind.LeanCIL --tool-path leancil-tool --add-source leancil-package \
+            --version "${package#Nethermind.LeanCIL.}"
           leancil-tool/leancil --version
 
       # A tarball keeps the executable bits that an artifact upload drops.
