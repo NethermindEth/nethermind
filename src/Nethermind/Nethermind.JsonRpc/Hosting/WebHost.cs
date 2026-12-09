@@ -35,6 +35,8 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
     private readonly IStartup _startup;
 
     private readonly Lock _stopLock = new();
+    private readonly List<IHostedService> _startedHostedServices = [];
+    private TaskCompletionSource? _startupCompletion;
     private Task? _stopTask;
     private bool _startedServer;
 
@@ -74,20 +76,67 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
     /// <inheritdoc/>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
+        TaskCompletionSource startupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ApplicationLifetime applicationLifetime = Services.GetRequiredService<ApplicationLifetime>();
+        lock (_stopLock)
+        {
+            if (_startupCompletion is not null || _stopTask is not null)
+                throw new InvalidOperationException("JSON-RPC host has already been started.");
+
+            _applicationLifetime = applicationLifetime;
+            _startupCompletion = startupCompletion;
+        }
+
+        try
+        {
+            await StartCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            startupCompletion.TrySetResult();
+            try
+            {
+                await StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                if (_logger.IsError) _logger.Error("Error while rolling back JSON-RPC startup", exception);
+            }
+
+            throw;
+        }
+        finally
+        {
+            startupCompletion.TrySetResult();
+        }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    {
         Debug.Assert(_applicationServices != null, "Initialize must be called first.");
 
         RequestDelegate application = BuildApplication();
 
-        _applicationLifetime = _applicationServices.GetRequiredService<ApplicationLifetime>();
+        IHostedService[] hostedServices = Services.GetKeyedServices<IHostedService>(JsonRpcHosting.HostedServiceKey).ToArray();
+        using CancellationTokenSource startupCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, _applicationLifetime!.ApplicationStopping);
 
         HttpContextFactory httpContextFactory = new(Services);
         HostingApplication hostingApp = new(application, _logManager, httpContextFactory);
 
-        await Server.StartAsync(hostingApp, cancellationToken).ConfigureAwait(false);
+        foreach (IHostedService hostedService in hostedServices)
+        {
+            startupCancellation.Token.ThrowIfCancellationRequested();
+            _startedHostedServices.Add(hostedService);
+            await hostedService.StartAsync(startupCancellation.Token).ConfigureAwait(false);
+        }
+
         _startedServer = true;
+        await Server.StartAsync(hostingApp, startupCancellation.Token).ConfigureAwait(false);
 
         // Fire IApplicationLifetime.Started
-        _applicationLifetime?.NotifyStarted();
+        startupCancellation.Token.ThrowIfCancellationRequested();
+        _applicationLifetime!.NotifyStarted();
     }
 
     [MemberNotNull(nameof(Server))]
@@ -178,13 +227,29 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
         {
             using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromMinutes(1));
-            cancellationToken = cts.Token;
+            CancellationToken stopToken = cts.Token;
 
             // Fire IApplicationLifetime.Stopping
             _applicationLifetime?.StopApplication();
 
+            Task? startupTask;
+            lock (_stopLock) startupTask = _startupCompletion?.Task;
+            if (startupTask is not null)
+                await startupTask.ConfigureAwait(false);
+
+            await StopHostedServicesAsync(stopToken).ConfigureAwait(false);
+
             if (Server != null && _startedServer)
-                await Server.StopAsync(cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    await Server.StopAsync(stopToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _startedServer = false;
+                }
+            }
 
             // Fire IApplicationLifetime.Stopped
             _applicationLifetime?.NotifyStopped();
@@ -197,6 +262,28 @@ public sealed partial class WebHost : IHost, IAsyncDisposable
         catch (Exception exception)
         {
             completion.TrySetException(exception);
+        }
+    }
+
+    private async Task StopHostedServicesAsync(CancellationToken cancellationToken)
+    {
+        for (int i = _startedHostedServices.Count - 1; i >= 0; i--)
+        {
+            await StopHostedServiceAsync(_startedHostedServices[i], cancellationToken).ConfigureAwait(false);
+        }
+
+        _startedHostedServices.Clear();
+    }
+
+    private async Task StopHostedServiceAsync(IHostedService hostedService, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await hostedService.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            if (_logger.IsError) _logger.Error("Error while stopping JSON-RPC hosted service", exception);
         }
     }
 

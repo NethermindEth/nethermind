@@ -14,6 +14,7 @@ using Microsoft.Extensions.Hosting;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Hosting;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
@@ -94,12 +95,24 @@ public class HealthCheckJsonRpcConfigurer(
                 uiBuilder.AddInMemoryStorage(options => options.UseInMemoryDatabase(UiDatabaseName, _uiDatabaseRoot));
             }
 
-            // The singleton configurer serves both hosts of one runner; the first host owns shared UI state and worker lifetime.
-            if (uiEndpoint is not null && Interlocked.CompareExchange(ref _uiHostConfigured, 1, 0) != 0)
+            if (uiEndpoint is not null)
             {
+                // The singleton configurer serves both hosts of one runner; the first host owns shared UI state and worker lifetime.
+                bool ownsUiHost = Interlocked.CompareExchange(ref _uiHostConfigured, 1, 0) == 0;
                 for (int i = service.Count - 1; i >= serviceCount; i--)
                 {
-                    if (service[i].ServiceType == typeof(IHostedService))
+                    ServiceDescriptor descriptor = service[i];
+                    if (descriptor.ServiceType != typeof(IHostedService) ||
+                        descriptor.ImplementationType?.Assembly != typeof(IHealthCheckReportCollector).Assembly)
+                    {
+                        continue;
+                    }
+
+                    if (ownsUiHost)
+                    {
+                        service[i] = ServiceDescriptor.DescribeKeyed(typeof(IHostedService), JsonRpcHosting.HostedServiceKey, descriptor.ImplementationType!, descriptor.Lifetime);
+                    }
+                    else
                     {
                         service.RemoveAt(i);
                     }

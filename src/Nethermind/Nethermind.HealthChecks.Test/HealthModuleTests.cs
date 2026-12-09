@@ -19,6 +19,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Hosting;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
@@ -142,8 +143,10 @@ namespace Nethermind.HealthChecks.Test
             publicDb.Configurations.Add(new HealthCheckConfiguration { Name = "health", Uri = "http://localhost:1/health" });
             await publicDb.SaveChangesAsync();
             static int CountUiHostedServices(ServiceCollection services) => services.Count(descriptor =>
+                descriptor.IsKeyedService &&
                 descriptor.ServiceType == typeof(IHostedService) &&
-                descriptor.ImplementationType?.Assembly == typeof(IHealthCheckReportCollector).Assembly);
+                descriptor.ServiceKey is JsonRpcHosting.HostedServiceKey &&
+                descriptor.KeyedImplementationType?.Assembly == typeof(IHealthCheckReportCollector).Assembly);
 
             using (Assert.EnterMultipleScope())
             {

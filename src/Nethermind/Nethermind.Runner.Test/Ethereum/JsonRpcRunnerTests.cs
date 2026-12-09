@@ -12,7 +12,10 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
@@ -276,11 +279,23 @@ public class JsonRpcRunnerTests
 
             await runner.Start(deadline.Token);
             using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(10) };
+            string healthApiResponse;
+            do
+            {
+                using HttpResponseMessage healthApi = await client.GetAsync($"http://{host}:{healthPort}/healthchecks-api", deadline.Token);
+                healthApiResponse = await healthApi.Content.ReadAsStringAsync(deadline.Token);
+                if (healthApi.IsSuccessStatusCode && healthApiResponse.Contains("\"node-health\"", StringComparison.Ordinal)) break;
+                await Task.Delay(TimeSpan.FromMilliseconds(50), deadline.Token);
+            }
+            while (true);
+
+            nodeHealthService.Received().CheckHealth();
             using HttpResponseMessage extraResponse = await client.GetAsync($"http://{host}:{healthPort}/healthchecks-ui", deadline.Token);
             using HttpResponseMessage primaryResponse = await client.GetAsync($"http://{host}:{primaryPort}/healthchecks-ui", deadline.Token);
 
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(healthApiResponse, Does.Contain("\"node-health\""));
                 Assert.That(extraResponse.StatusCode, Is.EqualTo(HttpStatusCode.OK));
                 Assert.That(primaryResponse.StatusCode, Is.Not.EqualTo(HttpStatusCode.OK));
             }
@@ -288,6 +303,76 @@ public class JsonRpcRunnerTests
         finally
         {
             if (stylesheetCreated) File.Delete(stylesheetPath);
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_starts_engine_shutdown_while_public_request_is_in_flight()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int publicPort = FreePort();
+        int enginePort = FreePort();
+        string host = IPAddress.Loopback.ToString();
+        JsonRpcConfig rpcConfig = new() { Enabled = true, Host = host, Port = publicPort, EngineHost = host, EnginePort = enginePort };
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        TaskCompletionSource requestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource engineStopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentShutdownConfigurer configurer = new(requestStarted, releaseRequest, engineStopping);
+        await using JsonRpcRunner runner = new(
+            Substitute.For<IJsonRpcProcessor>(),
+            new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
+            StartupTests.JsonRpcWebSocketsManager(),
+            new ConfigProvider(rpcConfig, new InitConfig(), new HealthChecksConfig()),
+            Substitute.For<IRpcAuthentication>(),
+            LimboLogs.Instance,
+            [configurer],
+            Substitute.For<ITxPool>(),
+            Substitute.For<ISpecProvider>(),
+            Substitute.For<IReceiptFinder>(),
+            Substitute.For<IBlockTree>(),
+            Substitute.For<ISyncPeerPool>(),
+            Substitute.For<IMainProcessingContext>());
+
+        await runner.Start(deadline.Token);
+        using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(10) };
+        Task<HttpResponseMessage> publicRequest = client.GetAsync(
+            $"http://{host}:{publicPort}/hold",
+            HttpCompletionOption.ResponseHeadersRead,
+            deadline.Token);
+        Task disposeTask = null;
+        HttpResponseMessage publicResponse = null;
+        try
+        {
+            await requestStarted.Task.WaitAsync(deadline.Token);
+            disposeTask = runner.DisposeAsync().AsTask();
+            await engineStopping.Task.WaitAsync(deadline.Token);
+
+            Assert.That(publicRequest.IsCompleted, Is.False, "the public request must remain gated until shutdown has started on the engine host");
+
+            releaseRequest.TrySetResult();
+            publicResponse = await publicRequest.WaitAsync(deadline.Token);
+            await disposeTask.WaitAsync(deadline.Token);
+            Assert.That(publicResponse.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        }
+        finally
+        {
+            releaseRequest.TrySetResult();
+            disposeTask ??= runner.DisposeAsync().AsTask();
+            try
+            {
+                publicResponse ??= await publicRequest.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                publicResponse?.Dispose();
+                await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
     }
 
@@ -308,5 +393,55 @@ public class JsonRpcRunnerTests
         public void Configure(IServiceCollection services) { }
 
         public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection) => UrlCollections.Add(urlCollection);
+    }
+
+    private sealed class ConcurrentShutdownConfigurer(
+        TaskCompletionSource requestStarted,
+        TaskCompletionSource releaseRequest,
+        TaskCompletionSource engineStopping) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
+    {
+        public void Configure(IServiceCollection services) { }
+
+        public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+        {
+            if (urlCollection.Values.All(static url => url.IsAuthenticated))
+            {
+                services.AddSingleton<IStartupFilter>(provider => new ApplicationStoppingFilter(
+                    provider.GetRequiredService<IHostApplicationLifetime>(), engineStopping));
+            }
+            else
+            {
+                services.AddSingleton<IStartupFilter>(new BlockingRequestFilter(requestStarted, releaseRequest));
+            }
+        }
+    }
+
+    private sealed class BlockingRequestFilter(TaskCompletionSource requestStarted, TaskCompletionSource releaseRequest) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, nextRequest) =>
+            {
+                if (context.Request.Path.Value is not "/hold")
+                {
+                    await nextRequest();
+                    return;
+                }
+
+                requestStarted.TrySetResult();
+                await releaseRequest.Task;
+                context.Response.StatusCode = (int)HttpStatusCode.OK;
+            });
+            next(app);
+        };
+    }
+
+    private sealed class ApplicationStoppingFilter(IHostApplicationLifetime lifetime, TaskCompletionSource engineStopping) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+        {
+            lifetime.ApplicationStopping.Register(() => engineStopping.TrySetResult());
+            return next;
+        }
     }
 }
