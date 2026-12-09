@@ -25,14 +25,22 @@ say) stops the run there. Once the nodes' common head has been read, the report 
 nodes included: it is written when the scenarios have run or one stopped, before the final heads are read; a final
 head that cannot be read is reported in the result summary. The exit code is 1 when a node got stuck in a requested
 step, a scenario stopped, or a final head could not be read. JWT is the shared secret's file (env JWT, default
-jwt.hex).
+jwt.hex), read once the arguments are parsed, so --help needs no file.
 """
 import argparse, base64, hashlib, hmac, json, os, sys, time, urllib.request
 
-SECRET = bytes.fromhex(open(os.environ.get("JWT", "jwt.hex")).read().strip().removeprefix("0x"))
+SECRET = None  # read by main() once the arguments are parsed (so --help needs no file), or at the first engine call
+
+
+def load_secret():
+    """The shared secret from JWT's file (env JWT, default jwt.hex)."""
+    return bytes.fromhex(open(os.environ.get("JWT", "jwt.hex")).read().strip().removeprefix("0x"))
 
 
 def jwt():
+    global SECRET
+    if SECRET is None:
+        SECRET = load_secret()
     enc = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")
     h, p = enc(b'{"alg":"HS256","typ":"JWT"}'), enc(json.dumps({"iat": int(time.time())}).encode())
     return (h + b"." + p + b"." + enc(hmac.new(SECRET, h + b"." + p, hashlib.sha256).digest())).decode()
@@ -196,6 +204,8 @@ def main():
     nodes = [Node(s) for s in args.nodes]
     builder = next((n for n in nodes if n.name == args.builder), None)
     if builder is None: ap.error(f"the builder {args.builder} is not one of the nodes")
+    global SECRET
+    SECRET = load_secret()  # before any call: a missing or unreadable file stops the run here
     timeout = args.timeout
     log = []
     heads = {n.name: n.head()["hash"] for n in nodes}
