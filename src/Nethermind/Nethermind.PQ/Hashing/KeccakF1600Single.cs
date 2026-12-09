@@ -86,10 +86,10 @@ public static class KeccakF1600Single
         else Absorb17Fallback(ref state, ref lanes, count);
     }
 
-    /// <summary>The path of <see cref="PermuteFirst4"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="PermuteFirst4"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void PermuteFirst4Fallback(ref ulong state) => KeccakF1600.PermuteFirst4Plain(ref state);
 
-    /// <summary>The path of <see cref="Absorb17"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="Absorb17"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void Absorb17Fallback(ref ulong state, ref ulong lanes, int count)
     {
         for (int block = 0; block < count; block++)
@@ -100,7 +100,7 @@ public static class KeccakF1600Single
         }
     }
 
-    /// <summary>The path of <see cref="Permute"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="Permute"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void PermuteFallback(ref ulong state) => PermuteScalarMemory(ref state);
 
     /// <summary>One state in five 512-bit registers, one row each: pi gathers each output row from the unrotated input rows (three permutations), theta is added to it by two permutations of the column parity, rho is one variable rotation of the output row, chi two lane rotations and one TernaryLogic (the design of Permute).</summary>

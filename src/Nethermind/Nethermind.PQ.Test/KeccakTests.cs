@@ -71,7 +71,7 @@ internal static class KeccakTests
             }
         }
 
-        // The three widths of the permutation give the same eight states.
+        // Every path of the permutation gives the same eight states.
         ulong[] start = new ulong[200], scalar = new ulong[200], other = new ulong[200];
         for (int round = 0; round < 50; round++)
         {
