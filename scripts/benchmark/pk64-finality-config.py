@@ -137,6 +137,9 @@ def apply(config_path, yq, raw, out):
             raise ValueError(f"Insufficient {backend} snapshot space: source={source_bytes}, free={free}, reserve={reserve}")
         scenario["snapshot_backend"] = backend
         print(f"PK64_SNAPSHOT_SPACE backend={backend}, source={source}, copiedSourceBytes={source_bytes}, destinationFilesystem={destination}, freeBytes={free}, reserveBytes={reserve}")
+    if env.get("EXPB_PK64_ENABLE_OTS") == "1":
+        scenario["extra_flags"] = [flag for flag in scenario.get("extra_flags", []) if not flag.startswith("--JsonRpc.EnabledModules=")]
+        scenario["extra_flags"].append("--JsonRpc.EnabledModules=Eth,Net,Web3,Ots,Engine")
     skip = positive(env.get("EXPB_SKIP_OVERRIDE", scenario.get("skip", 0)), "skip", True)
     warmup = positive(env.get("EXPB_WARMUP_OVERRIDE", scenario.get("warmup", 0)), "warmup")
     amount = positive(scenario["amount"], "amount")
