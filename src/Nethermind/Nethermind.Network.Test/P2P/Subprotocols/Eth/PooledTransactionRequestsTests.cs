@@ -79,6 +79,26 @@ public class PooledTransactionRequestsTests
     }
 
     [Test]
+    public void Snapshot_keeps_request_generations_with_hashes()
+    {
+        using PooledTransactionRequests requests = new(1);
+        ValueHash256[] hashes = [TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256];
+        long[] generations = [17, 29];
+
+        requests.Add(1, hashes, generations);
+
+        Assert.That(requests.TryClaim(1, out PooledTransactionRequests.Request request), Is.True);
+        using (request)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(request.HashesMemory.ToArray(), Is.EqualTo(hashes));
+                Assert.That(request.RequestGenerationsMemory.ToArray(), Is.EqualTo(generations));
+            }
+        }
+    }
+
+    [Test]
     public void Replacing_and_evicting_returns_snapshots_and_preserves_fifo()
     {
         TrackingPool pool = new();

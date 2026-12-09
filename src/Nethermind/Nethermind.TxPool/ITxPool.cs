@@ -92,6 +92,7 @@ namespace Nethermind.TxPool
                 NotifyUndelivered(in txhash, requestHandler);
             }
         }
+
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
         /// Validates a sparse blob transaction before sampler cell retrieval without inserting it
@@ -291,5 +292,24 @@ namespace Nethermind.TxPool
         /// and removing all pending transactions. Used for integration testing after chain reorgs.
         /// </summary>
         void ResetTxPoolState();
+    }
+
+    /// <summary>Exposes request-attempt identity to the network requestor without changing ordinary pool contracts.</summary>
+    internal interface IRequestGenerationTxPool
+    {
+        AnnounceResult NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration);
+
+        void NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration);
+
+        void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler);
     }
 }

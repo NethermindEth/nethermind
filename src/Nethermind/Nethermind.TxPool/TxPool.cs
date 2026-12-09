@@ -46,7 +46,7 @@ namespace Nethermind.TxPool
     /// Stores all pending transactions. These will be used by block producer if this node is a miner / validator
     /// or simply for broadcasting and tracing in other cases.
     /// </summary>
-    public partial class TxPool : ITxPool, IAsyncDisposable, IRecyclableTxPool
+    public partial class TxPool : ITxPool, IAsyncDisposable, IRecyclableTxPool, IRequestGenerationTxPool
     {
         private const int RevalidationAbandonmentWarningThreshold = 3;
         private const int MarkerPublicationDeferralWarningThreshold = 3;
@@ -2032,11 +2032,36 @@ namespace Nethermind.TxPool
         public void NotifyUndelivered(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
             _retryCache.Undelivered(in hash, requestHandler);
 
+        void IRequestGenerationTxPool.NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration) =>
+            _retryCache.Undelivered(in hash, requestHandler, requestGeneration);
+
         public void NotifyUndelivered(ReadOnlyMemory<ValueHash256> hashes, IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
             _retryCache.Undelivered(hashes.Span, requestHandler);
 
+        void IRequestGenerationTxPool.NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler) =>
+            _retryCache.Undelivered(hashes.Span, requestGenerations.Span, requestHandler);
+
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
+            => NotifyAboutTxCore(in hash, retryHandler, out _);
+
+        AnnounceResult IRequestGenerationTxPool.NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+            => NotifyAboutTxCore(in hash, retryHandler, out requestGeneration);
+
+        private AnnounceResult NotifyAboutTxCore(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
         {
+            requestGeneration = 0;
             if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
             {
                 return AnnounceResult.Delayed;
@@ -2044,10 +2069,10 @@ namespace Nethermind.TxPool
 
             if (!_hashCache.Get(in hash) || _hashCache.HasInvalidBlobProofs(in hash))
             {
-                return _retryCache.Announced(in hash, retryHandler);
+                return _retryCache.Announced(in hash, retryHandler, out requestGeneration);
             }
 
-            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler))
+            if (!_retryCache.TryClaimUnrequested(in hash, retryHandler, out requestGeneration))
             {
                 return AnnounceResult.Delayed;
             }

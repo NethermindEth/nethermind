@@ -315,6 +315,44 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         }
 
         [Test]
+        public async Task Pooled_response_defers_omission_analysis_and_reporting_to_the_scheduler()
+        {
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };
+            _handler.Dispose();
+            _handler = CreateHandler(scheduler);
+            HandleIncomingStatusMessage();
+
+            Transaction delivered = Build.A.Transaction.SignedAndResolved().TestObject;
+            ValueHash256 missingHash = TestItem.KeccakA.ValueHash256;
+            Hash256 deliveredHashValue = delivered.Hash ?? throw new InvalidOperationException("Test transaction hash was not calculated.");
+            ValueHash256 deliveredHash = deliveredHashValue.ValueHash256;
+
+            int notificationCount = 0;
+            _transactionPool.When(pool => pool.NotifyUndelivered(Arg.Any<ValueHash256>(), _handler)).Do(_ => notificationCount++);
+            _handler.HandleMessages([missingHash, deliveredHash]);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { delivered });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.Zero);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+
+            await scheduler.RunNext(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.EqualTo(1));
+                _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                _transactionPool.Received(1).NotifyUndelivered(Arg.Is<ValueHash256>(hash => hash == missingHash), _handler);
+            }
+        }
+
+        [Test]
         public void Complete_pooled_response_reports_nothing_undelivered()
         {
             Transaction tx = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;

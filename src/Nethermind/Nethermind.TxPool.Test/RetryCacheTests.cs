@@ -124,10 +124,11 @@ public class RetryCacheTests
 
     private delegate void BatchCallback(ReadOnlySpan<ResourceId> resources);
 
-    private class BatchTestHandler : TestHandler, IBatchMessageHandler<ResourceRequestMessage, ResourceId>
+    private class BatchTestHandler : TestHandler, IGenerationAwareBatchMessageHandler<ResourceRequestMessage, ResourceId>
     {
         private readonly Lock _lock = new();
         private readonly List<int> _batchResourceValues = [];
+        private readonly List<long> _batchRequestGenerations = [];
         private int _handleMessagesCallCount;
         public BatchCallback OnBatch { get; set; }
 
@@ -144,6 +145,17 @@ public class RetryCacheTests
             }
         }
 
+        public long[] BatchRequestGenerations
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _batchRequestGenerations];
+                }
+            }
+        }
+
         public void HandleMessages(ReadOnlySpan<ResourceId> resourceIds)
         {
             Interlocked.Increment(ref _handleMessagesCallCount);
@@ -155,6 +167,16 @@ public class RetryCacheTests
                 }
             }
             OnBatch?.Invoke(resourceIds);
+        }
+
+        public void HandleMessages(ReadOnlySpan<ResourceId> resourceIds, ReadOnlySpan<long> requestGenerations)
+        {
+            lock (_lock)
+            {
+                _batchRequestGenerations.AddRange(requestGenerations.ToArray());
+            }
+
+            HandleMessages(resourceIds);
         }
     }
 
@@ -836,6 +858,44 @@ public class RetryCacheTests
     }
 
     [Test]
+    public void Undelivered_StaleRequestGenerationDoesNotAdvanceAReusedPeerLifecycle()
+    {
+        TestHandler peer = new();
+        TestHandler firstAlternate = new();
+        TestHandler secondAlternate = new();
+
+        AnnounceResult firstAdmission = _cache.Announced(1, peer, out long firstGeneration);
+        AnnounceResult firstAlternateAdmission = _cache.Announced(1, firstAlternate);
+        _cache.Received(1);
+
+        AnnounceResult secondAdmission = _cache.Announced(1, peer, out long secondGeneration);
+        bool generationsDiffer = secondGeneration != firstGeneration;
+        AnnounceResult secondAlternateAdmission = _cache.Announced(1, secondAlternate);
+        int retryQueueBeforeStaleResponse = _cache.ResourcesInRetryQueue;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstAdmission, Is.EqualTo(AnnounceResult.RequestRequired));
+            Assert.That(firstAlternateAdmission, Is.EqualTo(AnnounceResult.Delayed));
+            Assert.That(secondAdmission, Is.EqualTo(AnnounceResult.RequestRequired));
+            Assert.That(generationsDiffer, Is.True);
+            Assert.That(secondAlternateAdmission, Is.EqualTo(AnnounceResult.Delayed));
+        }
+
+        _cache.Undelivered(1, peer, firstGeneration);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondAlternate.WasCalled, Is.False);
+            Assert.That(_cache.ResourcesInRetryQueue, Is.EqualTo(retryQueueBeforeStaleResponse));
+            Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(1));
+        }
+
+        _cache.Undelivered(1, peer, secondGeneration);
+        Assert.That(secondAlternate.HandleMessageCallCount, Is.EqualTo(1));
+    }
+
+    [Test]
     public void Undelivered_FromTheCurrentHandler_AdvancesToTheNextRetry()
     {
         TestHandler source = new();
@@ -886,6 +946,8 @@ public class RetryCacheTests
         {
             Assert.That(retry.HandleMessagesCallCount, Is.EqualTo(1));
             Assert.That(retry.BatchResourceValues, Is.EqualTo(new[] { 1, 2, 3 }));
+            Assert.That(retry.BatchRequestGenerations, Has.Length.EqualTo(resources.Length));
+            Assert.That(retry.BatchRequestGenerations, Has.All.GreaterThan(0));
             Assert.That(_cache.TrackedRequestsInUse, Is.EqualTo(resources.Length));
         }
 

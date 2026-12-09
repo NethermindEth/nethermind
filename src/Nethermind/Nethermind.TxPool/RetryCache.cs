@@ -8,6 +8,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Logging;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -149,7 +150,9 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     private sealed class RetryBatches
     {
         public readonly Dictionary<IBatchMessageHandler<TMessage, TResourceId>, List<TResourceId>> Requests = [with(ReferenceEqualityComparer.Instance)];
+        public readonly Dictionary<IBatchMessageHandler<TMessage, TResourceId>, List<long>> RequestGenerations = [with(ReferenceEqualityComparer.Instance)];
         private readonly List<List<TResourceId>> _buffers = [];
+        private readonly List<List<long>?> _generationBuffers = [];
 
         public int Capacity
         {
@@ -162,6 +165,9 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         }
 
         public void Add(IBatchMessageHandler<TMessage, TResourceId> handler, TResourceId resourceId)
+            => Add(handler, resourceId, 0);
+
+        public void Add(IBatchMessageHandler<TMessage, TResourceId> handler, TResourceId resourceId, long requestGeneration)
         {
             if (!Requests.TryGetValue(handler, out List<TResourceId>? resources))
             {
@@ -169,16 +175,42 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                 if (index == _buffers.Count) _buffers.Add([]);
                 resources = _buffers[index];
                 Requests.Add(handler, resources);
+                if (handler is IGenerationAwareBatchMessageHandler<TMessage, TResourceId> generationAwareHandler)
+                {
+                    if (index == _generationBuffers.Count)
+                    {
+                        _generationBuffers.Add([]);
+                    }
+                    else
+                    {
+                        _generationBuffers[index] ??= [];
+                    }
+
+                    RequestGenerations.Add(generationAwareHandler, _generationBuffers[index]!);
+                }
+                else if (index == _generationBuffers.Count)
+                {
+                    _generationBuffers.Add(null);
+                }
             }
             resources.Add(resourceId);
+            if (RequestGenerations.TryGetValue(handler, out List<long>? generations))
+            {
+                generations.Add(requestGeneration);
+            }
         }
 
         public bool Reset()
         {
             Requests.Clear();
+            RequestGenerations.Clear();
             foreach (List<TResourceId> buffer in _buffers)
             {
                 buffer.Clear();
+            }
+            foreach (List<long>? buffer in _generationBuffers)
+            {
+                buffer?.Clear();
             }
             return Capacity <= MaxRetryResourcesPerTick * 4;
         }
@@ -247,7 +279,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
             IMessageHandler<TMessage>? expectedRequestHandler,
             ref BatchedHandlerPreference handlerPreference,
             out RetryRequestEntry currentEntry,
-            out IMessageHandler<TMessage>? retryHandler,
+            [NotNullWhen(true)] out IMessageHandler<TMessage>? retryHandler,
             out bool removeEntry)
         {
             Stripe stripe = GetStripe(resourceId);
@@ -294,21 +326,13 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     }
 
                     removeEntry = true;
-                    if (currentEntry.SourceHandler is null)
+                    currentEntry = currentEntry with
                     {
-                        stripe.Entries.Remove(resourceId);
-                        TrimEmptyStripe(stripe);
-                    }
-                    else
-                    {
-                        currentEntry = currentEntry with
-                        {
-                            RequestGeneration = requestGeneration,
-                            RequestHandler = null,
-                            IsTerminal = true
-                        };
-                        stripe.Entries[resourceId] = currentEntry;
-                    }
+                        RequestGeneration = requestGeneration,
+                        RequestHandler = null,
+                        IsTerminal = true
+                    };
+                    stripe.Entries[resourceId] = currentEntry;
                     return false;
                 }
 
@@ -552,7 +576,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                         ReleaseHandlerSlot(retryHandler!);
                         Enqueue(item.ResourceId, currentEntry);
                         queueSlotTransferred = true;
-                        CollectRetryRequest(item.ResourceId, retryHandler!, ref batchedRetryRequests);
+                        CollectRetryRequest(item.ResourceId, retryHandler!, currentEntry.RequestGeneration, ref batchedRetryRequests);
                     }
                 }
                 finally
@@ -621,7 +645,13 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     }
 
     public AnnounceResult Announced(in TResourceId resourceId, IMessageHandler<TMessage> handler)
+        => Announced(in resourceId, handler, out _);
+
+    /// <summary>Announces a resource and returns the request-generation token for a request that this call admits.</summary>
+    /// <param name="requestGeneration">The token identifying the admitted request attempt, or zero when it is not tracked.</param>
+    public AnnounceResult Announced(in TResourceId resourceId, IMessageHandler<TMessage> handler, out long requestGeneration)
     {
+        requestGeneration = 0;
         if (!TryEnterOperation())
         {
             return AnnounceResult.RequestRequired;
@@ -629,7 +659,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
 
         try
         {
-            return AnnouncedCore(resourceId, handler);
+            return AnnouncedCore(resourceId, handler, out requestGeneration);
         }
         finally
         {
@@ -637,8 +667,9 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         }
     }
 
-    private AnnounceResult AnnouncedCore(in TResourceId resourceId, IMessageHandler<TMessage> handler)
+    private AnnounceResult AnnouncedCore(in TResourceId resourceId, IMessageHandler<TMessage> handler, out long requestGeneration)
     {
+        requestGeneration = 0;
         if (_token.IsCancellationRequested)
         {
             return AnnounceResult.RequestRequired;
@@ -655,7 +686,12 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
 
                 if (existingEntry.SourceHandler is null)
                 {
-                    return TryClaim(resourceId, existingEntry, handler) ? AnnounceResult.RequestRequired : AnnounceResult.Delayed;
+                    if (TryClaim(resourceId, existingEntry, handler, out requestGeneration))
+                    {
+                        return AnnounceResult.RequestRequired;
+                    }
+
+                    return AnnounceResult.Delayed;
                 }
 
                 if (ReferenceEquals(existingEntry.SourceHandler, handler))
@@ -755,6 +791,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     trackedSlotReserved = false;
                     queueSlotReserved = false;
                     handlerSlotReserved = false;
+                    requestGeneration = newEntry.RequestGeneration;
                     return AnnounceResult.RequestRequired;
                 }
 
@@ -821,6 +858,14 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     /// restarted for the new request. With no other announcer left, the resource is dropped as a timeout would drop it.
     /// </remarks>
     public void Undelivered(in TResourceId resourceId, IMessageHandler<TMessage> requestHandler)
+        => Undelivered(in resourceId, requestHandler, null);
+
+    /// <summary>Reports an omitted resource for the specific request attempt that carried it.</summary>
+    /// <param name="requestGeneration">The request-generation token captured when that attempt was admitted.</param>
+    public void Undelivered(in TResourceId resourceId, IMessageHandler<TMessage> requestHandler, long requestGeneration)
+        => Undelivered(in resourceId, requestHandler, (long?)requestGeneration);
+
+    private void Undelivered(in TResourceId resourceId, IMessageHandler<TMessage> requestHandler, long? requestGeneration)
     {
         if (!TryEnterOperation())
         {
@@ -830,7 +875,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         RetryBatches? batchedRetryRequests = null;
         try
         {
-            UndeliveredCore(in resourceId, requestHandler, ref batchedRetryRequests);
+            UndeliveredCore(in resourceId, requestHandler, requestGeneration, ref batchedRetryRequests);
             SendBatchedRetryRequests(batchedRetryRequests);
         }
         finally
@@ -844,6 +889,44 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     /// <param name="resourceIds">Resources whose current request was answered without the resource.</param>
     /// <param name="requestHandler">The handler that made the current request for every resource.</param>
     public void Undelivered(ReadOnlySpan<TResourceId> resourceIds, IMessageHandler<TMessage> requestHandler)
+        => Undelivered(resourceIds, requestHandler, null);
+
+    /// <summary>Reports omitted resources together with the request-generation token for each attempt.</summary>
+    public void Undelivered(ReadOnlySpan<TResourceId> resourceIds, ReadOnlySpan<long> requestGenerations, IMessageHandler<TMessage> requestHandler)
+    {
+        if (resourceIds.Length != requestGenerations.Length)
+        {
+            throw new ArgumentException("Resource and request-generation counts must match.", nameof(requestGenerations));
+        }
+
+        if (!TryEnterOperation())
+        {
+            return;
+        }
+
+        RetryBatches? batchedRetryRequests = null;
+        try
+        {
+            for (int i = 0; i < resourceIds.Length; i++)
+            {
+                if (requestGenerations[i] == 0)
+                {
+                    continue;
+                }
+
+                UndeliveredCore(in resourceIds[i], requestHandler, requestGenerations[i], ref batchedRetryRequests);
+            }
+
+            SendBatchedRetryRequests(batchedRetryRequests);
+        }
+        finally
+        {
+            ReturnBatchedRetryRequests(batchedRetryRequests);
+            ExitOperation();
+        }
+    }
+
+    private void Undelivered(ReadOnlySpan<TResourceId> resourceIds, IMessageHandler<TMessage> requestHandler, long? requestGeneration)
     {
         if (!TryEnterOperation())
         {
@@ -855,7 +938,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         {
             foreach (ref readonly TResourceId resourceId in resourceIds)
             {
-                UndeliveredCore(in resourceId, requestHandler, ref batchedRetryRequests);
+                UndeliveredCore(in resourceId, requestHandler, requestGeneration, ref batchedRetryRequests);
             }
 
             SendBatchedRetryRequests(batchedRetryRequests);
@@ -870,11 +953,13 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     private void UndeliveredCore(
         in TResourceId resourceId,
         IMessageHandler<TMessage> requestHandler,
+        long? expectedRequestGeneration,
         ref RetryBatches? batchedRetryRequests)
     {
         if (!_retryRequests.TryGetValue(resourceId, out RetryRequestEntry entry)
             || entry.SourceHandler is null
             || !ReferenceEquals(entry.RequestHandler, requestHandler)
+            || expectedRequestGeneration is long expected && entry.RequestGeneration != expected
             || !TryReserveExpiringQueueSlot())
         {
             return;
@@ -888,7 +973,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                 _maxPreferredRetryResourcesPerHandlerPerTick);
             if (_retryRequests.TryTakeRetryHandler(
                     resourceId,
-                    entry.RequestGeneration,
+                    expectedRequestGeneration ?? entry.RequestGeneration,
                     Interlocked.Increment(ref _requestGeneration),
                     requestHandler,
                     ref handlerPreference,
@@ -899,7 +984,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                 ReleaseHandlerSlot(retryHandler!);
                 Enqueue(resourceId, currentEntry);
                 queueSlotTransferred = true;
-                CollectRetryRequest(resourceId, retryHandler!, ref batchedRetryRequests);
+                CollectRetryRequest(resourceId, retryHandler!, currentEntry.RequestGeneration, ref batchedRetryRequests);
             }
             else if (removeEntry)
             {
@@ -980,7 +1065,11 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
 
     /// <summary>Lets <paramref name="handler"/> make the request an unclaimed entry waits for; true means request it.</summary>
     internal bool TryClaimUnrequested(in TResourceId resourceId, IMessageHandler<TMessage> handler)
+        => TryClaimUnrequested(in resourceId, handler, out _);
+
+    internal bool TryClaimUnrequested(in TResourceId resourceId, IMessageHandler<TMessage> handler, out long requestGeneration)
     {
+        requestGeneration = 0;
         if (!MayHaveUnclaimed() || !TryEnterOperation())
         {
             return false;
@@ -991,7 +1080,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
             return !_token.IsCancellationRequested
                 && _retryRequests.TryGetValue(resourceId, out RetryRequestEntry entry)
                 && entry.SourceHandler is null
-                && TryClaim(resourceId, entry, handler);
+                && TryClaim(resourceId, entry, handler, out requestGeneration);
         }
         finally
         {
@@ -1062,8 +1151,9 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         return _retryRequests.TryGetValue(resourceId, out existingEntry) && existingEntry.SourceHandler is null;
     }
 
-    private bool TryClaim(in TResourceId resourceId, RetryRequestEntry entry, IMessageHandler<TMessage> handler)
+    private bool TryClaim(in TResourceId resourceId, RetryRequestEntry entry, IMessageHandler<TMessage> handler, out long requestGeneration)
     {
+        requestGeneration = 0;
         if (!TryReserveHandlerSlot(handler))
         {
             _logger.TraceWarn($"{handler} has reached the pending {typeof(TResourceId)} limit, suppressing request");
@@ -1087,6 +1177,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         if (_retryRequests.TryUpdate(resourceId, claimed, entry))
         {
             Enqueue(resourceId, claimed);
+            requestGeneration = claimed.RequestGeneration;
             return true;
         }
 
@@ -1212,7 +1303,16 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         {
             try
             {
-                kvp.Key.HandleMessages(CollectionsMarshal.AsSpan(kvp.Value));
+                ReadOnlySpan<TResourceId> resourceIds = CollectionsMarshal.AsSpan(kvp.Value);
+                if (kvp.Key is IGenerationAwareBatchMessageHandler<TMessage, TResourceId> generationAwareHandler
+                    && batchedRetryRequests.RequestGenerations.TryGetValue(kvp.Key, out List<long>? requestGenerations))
+                {
+                    generationAwareHandler.HandleMessages(resourceIds, CollectionsMarshal.AsSpan(requestGenerations));
+                }
+                else
+                {
+                    kvp.Key.HandleMessages(resourceIds);
+                }
             }
             catch (Exception ex)
             {
@@ -1224,6 +1324,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     private void CollectRetryRequest(
         TResourceId resourceId,
         IMessageHandler<TMessage> retryHandler,
+        long requestGeneration,
         ref RetryBatches? batchedRetryRequests)
     {
         if (_logger.IsTrace) _logger.Trace($"Sending a retry request for {resourceId}");
@@ -1231,7 +1332,7 @@ public sealed class RetryCache<TMessage, TResourceId> : IAsyncDisposable
         if (retryHandler is IBatchMessageHandler<TMessage, TResourceId> batchRetryHandler)
         {
             batchedRetryRequests ??= Interlocked.Exchange(ref _batchedRetryRequests, null) ?? new();
-            batchedRetryRequests.Add(batchRetryHandler, resourceId);
+            batchedRetryRequests.Add(batchRetryHandler, resourceId, requestGeneration);
             return;
         }
 
@@ -1814,7 +1915,7 @@ internal sealed class HandlerBag<TMessage>
     /// <summary>
     /// Selects one pending retry handler from the matching lifecycle.
     /// </summary>
-    public bool TryTake(long generation, out IMessageHandler<TMessage>? handler, out bool hasMoreHandlers)
+    public bool TryTake(long generation, [NotNullWhen(true)] out IMessageHandler<TMessage>? handler, out bool hasMoreHandlers)
     {
         NoHandlerPreference<TMessage> preference = default;
         return TryTake(generation, ref preference, out handler, out hasMoreHandlers);
@@ -1826,7 +1927,7 @@ internal sealed class HandlerBag<TMessage>
     public bool TryTake<TPreference>(
         long generation,
         ref TPreference preference,
-        out IMessageHandler<TMessage>? handler,
+        [NotNullWhen(true)] out IMessageHandler<TMessage>? handler,
         out bool hasMoreHandlers,
         bool keepEmptyBagActive = false)
         where TPreference : struct, IHandlerBagPreference<TMessage>

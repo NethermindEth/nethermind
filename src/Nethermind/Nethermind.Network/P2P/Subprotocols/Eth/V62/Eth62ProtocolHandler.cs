@@ -43,7 +43,13 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handleSlow;
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handlePooledTransactionsSlow;
 
-        protected readonly record struct TransactionsRequest(IOwnedReadOnlyList<MempoolTransaction> Transactions, int StartIndex);
+        protected readonly record struct TransactionsRequest(
+            IOwnedReadOnlyList<MempoolTransaction> Transactions,
+            int StartIndex) : IDisposable
+        {
+            internal PooledTransactionRequests.Lease Snapshot { get; init; }
+            public void Dispose() => Snapshot.Dispose();
+        }
 
         public Eth62ProtocolHandler(ISession session,
             IMessageSerializationService serializer,
@@ -77,6 +83,50 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         internal bool IsFloodDowngraded => _floodController.IsDowngraded;
 
         private protected void IgnorePooledTransactionResponse() => _floodController.ClearPooledTransactionRequests();
+
+        private protected AnnounceResult NotifyAboutTx(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+        {
+            if (_txPool is IRequestGenerationTxPool generationAwarePool)
+            {
+                return generationAwarePool.NotifyAboutTx(in hash, retryHandler, out requestGeneration);
+            }
+
+            requestGeneration = 0;
+            return _txPool.NotifyAboutTx(in hash, retryHandler);
+        }
+
+        private protected void NotifyUndelivered(
+            in ValueHash256 hash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration)
+        {
+            if (_txPool is IRequestGenerationTxPool generationAwarePool)
+            {
+                generationAwarePool.NotifyUndelivered(in hash, requestHandler, requestGeneration);
+            }
+            else
+            {
+                _txPool.NotifyUndelivered(in hash, requestHandler);
+            }
+        }
+
+        private protected void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> hashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
+        {
+            if (_txPool is IRequestGenerationTxPool generationAwarePool)
+            {
+                generationAwarePool.NotifyUndelivered(hashes, requestGenerations, requestHandler);
+            }
+            else
+            {
+                _txPool.NotifyUndelivered(hashes, requestHandler);
+            }
+        }
 
         public static string Code => Protocol.Eth;
         public override byte ProtocolVersion => EthVersions.Eth62;
@@ -364,13 +414,31 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         /// A response out of that order reports nothing rather than reporting transactions it did deliver.</remarks>
         private protected void ReportUndeliveredTransactions(
             ReadOnlyMemory<ValueHash256> requested,
+            ReadOnlyMemory<long> requestGenerations,
             ReadOnlySpan<MempoolTransaction> delivered,
             IMessageHandler<PooledTransactionRequestMessage> requester)
         {
+            if (!requestGenerations.IsEmpty && requestGenerations.Length != requested.Length)
+            {
+                throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
+            }
+
+            if (requestGenerations.IsEmpty && _txPool is IRequestGenerationTxPool)
+            {
+                return;
+            }
+
+            ReadOnlySpan<long> generations = requestGenerations.Span;
             if (delivered.Length == 0)
             {
-                if (requested.Length != 0)
+                if (generations.IsEmpty)
+                {
                     _txPool.NotifyUndelivered(requested, requester);
+                }
+                else
+                {
+                    NotifyUndelivered(requested, requestGenerations, requester);
+                }
 
                 return;
             }
@@ -379,9 +447,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
             int maximumUndelivered = requested.Length - delivered.Length;
             using ArrayPoolListRef<ValueHash256> undelivered = new(0);
+            using ArrayPoolListRef<long> undeliveredGenerations = new(0);
             int next = 0;
-            foreach (ValueHash256 hash in requested.Span)
+            for (int i = 0; i < requested.Length; i++)
             {
+                ValueHash256 hash = requested.Span[i];
                 if (next < delivered.Length && delivered[next].Hash?.ValueHash256 == hash)
                 {
                     next++;
@@ -389,36 +459,62 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 }
                 else
                 {
-                    if (undelivered.Count >= maximumUndelivered) return;
-                    undelivered.Add(hash);
+                    if (undelivered.Count < maximumUndelivered && (generations.IsEmpty || generations[i] != 0))
+                    {
+                        undelivered.Add(hash);
+                        if (!generations.IsEmpty) undeliveredGenerations.Add(generations[i]);
+                    }
                 }
             }
 
             if (next != delivered.Length) return;
             if (undelivered.Count is 0) return;
-            if (undelivered.Count is 1)
+            NotifyUndelivered(undelivered, undeliveredGenerations, requester);
+        }
+
+        private void NotifyUndelivered(
+            ArrayPoolListRef<ValueHash256> hashes,
+            ArrayPoolListRef<long> generations,
+            IMessageHandler<PooledTransactionRequestMessage> requester)
+        {
+            if (hashes.Count is 1)
             {
-                ValueHash256 hash = undelivered[0];
-                _txPool.NotifyUndelivered(in hash, requester);
+                ValueHash256 hash = hashes[0];
+                if (generations.Count is 0)
+                {
+                    _txPool.NotifyUndelivered(in hash, requester);
+                }
+                else
+                {
+                    NotifyUndelivered(in hash, requester, generations[0]);
+                }
+            }
+            else if (generations.Count is 0)
+            {
+                _txPool.NotifyUndelivered(hashes.AsReadOnlyMemory(), requester);
             }
             else
             {
-                _txPool.NotifyUndelivered(undelivered.AsReadOnlyMemory(), requester);
+                NotifyUndelivered(hashes.AsReadOnlyMemory(), generations.AsReadOnlyMemory(), requester);
             }
         }
 
-        private protected void HandlePooledTransactions(TransactionsMessage msg)
+        private protected void HandlePooledTransactions(TransactionsMessage msg, PooledTransactionRequests.Lease snapshot = default)
         {
-            if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow))
+            if (!TryScheduleTransactions(msg, _handlePooledTransactionsSlow, snapshot))
             {
                 IgnorePooledTransactionResponse();
             }
         }
 
-        private bool TryScheduleTransactions(TransactionsMessage msg, Func<TransactionsRequest, CancellationToken, ValueTask> handler)
+        private bool TryScheduleTransactions(
+            TransactionsMessage msg,
+            Func<TransactionsRequest, CancellationToken, ValueTask> handler,
+            PooledTransactionRequests.Lease snapshot = default)
         {
             IOwnedReadOnlyList<MempoolTransaction> iList = msg.Transactions;
-            if (!BackgroundTaskScheduler.TryScheduleBackgroundTask(new TransactionsRequest(iList, 0), handler))
+            TransactionsRequest request = new(iList, 0) { Snapshot = snapshot };
+            if (!BackgroundTaskScheduler.TryScheduleBackgroundTask(request, handler))
             {
                 ReturnUnsubmittedTransactions(iList.AsSpan());
                 iList.Dispose();
@@ -428,10 +524,39 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             return true;
         }
 
-        private ValueTask HandlePooledTransactionsSlow(TransactionsRequest request, CancellationToken cancellationToken)
+        private async ValueTask HandlePooledTransactionsSlow(TransactionsRequest request, CancellationToken cancellationToken)
         {
-            _floodController.ReportPooledTransactionsReturned(request.Transactions.AsSpan());
-            return HandleSlow(request, cancellationToken);
+            PooledTransactionRequests.Request snapshot = default;
+            bool transferred = false;
+            try
+            {
+                _floodController.ReportPooledTransactionsReturned(request.Transactions.AsSpan());
+                if (!cancellationToken.IsCancellationRequested
+                    && request.Snapshot.TryClaim(out snapshot)
+                    && snapshot.ShouldReportUndelivered
+                    && this is IMessageHandler<PooledTransactionRequestMessage> requester)
+                {
+                    ReportUndeliveredTransactions(
+                        snapshot.HashesMemory,
+                        snapshot.RequestGenerationsMemory,
+                        request.Transactions.AsSpan(),
+                        requester);
+                }
+
+                transferred = true;
+                await HandleSlow(request with { Snapshot = default }, cancellationToken);
+            }
+            finally
+            {
+                if (!transferred)
+                {
+                    ReturnUnsubmittedTransactions(request.Transactions.AsSpan());
+                    request.Transactions.Dispose();
+                }
+
+                snapshot.Dispose();
+                request.Snapshot.Dispose();
+            }
         }
 
         protected virtual ValueTask HandleSlow(TransactionsRequest request, CancellationToken cancellationToken)

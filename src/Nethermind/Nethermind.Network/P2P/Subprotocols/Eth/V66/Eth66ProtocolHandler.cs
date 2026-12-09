@@ -108,19 +108,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                             ReportIn($"Uncorrelated {nameof(PooledTransactionsMessage)} response ignored", size);
                             return true;
                         }
-                        bool hasSnapshot = _pooledTransactionSnapshots.TryClaim(requestId, out PooledTransactionRequests.Request snapshot);
+                        bool hasSnapshot = _pooledTransactionSnapshots.TryGetLease(requestId, out PooledTransactionRequests.Lease snapshotLease);
+                        bool snapshotHandedOff = false;
                         try
                         {
                             if (!TryDeserializeTransactions(message, out PooledTransactionsMessage pooledTxMsg, static txMessage => txMessage.EthMessage, pooledResponse: true))
                                 return true;
                             ReportIn(pooledTxMsg, size);
-                            if (hasSnapshot && snapshot.ShouldReportUndelivered)
-                                ReportUndeliveredTransactions(snapshot.HashesMemory, pooledTxMsg.EthMessage.Transactions.AsSpan(), this);
-                            HandlePooledTransactions(pooledTxMsg.EthMessage);
+                            HandlePooledTransactions(pooledTxMsg.EthMessage, snapshotLease);
+                            snapshotHandedOff = true;
                         }
                         finally
                         {
-                            if (hasSnapshot) snapshot.Dispose();
+                            if (hasSnapshot && !snapshotHandedOff) snapshotLease.Dispose();
                         }
                     }
                     else
@@ -183,16 +183,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
             return new NodeDataMessage(message.RequestId, nodeDataMessage);
         }
 
-        private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered)
+        private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered, ReadOnlySpan<long> requestGenerations)
         {
             if (message is GetPooledTransactionsMessage request)
             {
                 LazyInitializer.EnsureInitialized(ref _pooledTransactionRequests, static () => new(MaxPooledTransactionRequests, lockPartition: 1))
                     .Set(request.RequestId, 0);
                 if (reportUndelivered)
-                    _pooledTransactionSnapshots.Add(request.RequestId, request.EthMessage.Hashes.AsSpan());
+                    _pooledTransactionSnapshots.Add(request.RequestId, request.EthMessage.Hashes.AsSpan(), requestGenerations);
             }
         }
+
+        protected override void HandleMessagesWithGenerations(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations) =>
+            HandleMessagesWithGenerations<GetPooledTransactionsMessage>(txHashes, requestGenerations);
 
         protected override void OnDisposed()
         {

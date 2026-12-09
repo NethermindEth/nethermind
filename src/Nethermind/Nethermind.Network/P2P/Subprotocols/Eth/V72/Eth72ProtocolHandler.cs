@@ -211,7 +211,11 @@ public class Eth72ProtocolHandler(
                     }
 
                     if (snapshot.ShouldReportUndelivered)
-                        ReportUndeliveredTransactions(snapshot.HashesMemory, pooledTransactions.EthMessage.Transactions.AsSpan(), this);
+                        ReportUndeliveredTransactions(
+                            snapshot.HashesMemory,
+                            snapshot.RequestGenerationsMemory,
+                            pooledTransactions.EthMessage.Transactions.AsSpan(),
+                            this);
                     HandlePooledTransactions(pooledTransactions.EthMessage);
                 }
                 else
@@ -432,6 +436,8 @@ public class Eth72ProtocolHandler(
         int packetSizeLeft = TransactionsMessage.MaxPacketSize;
         int toRequestCount = 0;
         ArrayPoolList<ValueHash256>? hashesToRequest = null;
+        ArrayPoolList<long>? generationsToRequest = null;
+        bool captureRequestGenerations = _txPool is IRequestGenerationTxPool;
 
         // Resolved on the first type-6 byte, so a batch without one does no head lookup.
         bool? frameTxsEnabled = null;
@@ -469,24 +475,43 @@ public class Eth72ProtocolHandler(
                 }
             }
 
+            long requestGeneration = 0;
             bool shouldRequestTx = !_txPool.IsKnown(hash)
-                && _txPool.NotifyAboutTx(in hash, this) is AnnounceResult.RequestRequired;
+                && NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired;
 
             if (shouldRequestTx
                 && (_blobSupportEnabled || !supportsBlobs))
             {
                 SetTxShape(in hash, (txSize, txType));
                 hashesToRequest ??= [with(Math.Min(hashes.Length - i, 256))];
+                if (captureRequestGenerations) generationsToRequest ??= [with(Math.Min(hashes.Length - i, 256))];
 
                 if ((txSize > packetSizeLeft && toRequestCount > 0) || toRequestCount >= 256)
                 {
-                    SendPooledTransactionsRequest(hashesToRequest);
+                    if (generationsToRequest is null)
+                    {
+                        SendPooledTransactionsRequest(hashesToRequest);
+                    }
+                    else
+                    {
+                        ArrayPoolList<long> sentGenerations = generationsToRequest;
+                        try
+                        {
+                            SendPooledTransactionsRequest(hashesToRequest, requestGenerations: sentGenerations.AsSpan());
+                        }
+                        finally
+                        {
+                            sentGenerations.Dispose();
+                        }
+                    }
                     hashesToRequest = [with(Math.Min(hashes.Length - i, 256))];
+                    generationsToRequest = captureRequestGenerations ? [with(Math.Min(hashes.Length - i, 256))] : null;
                     packetSizeLeft = TransactionsMessage.MaxPacketSize;
                     toRequestCount = 0;
                 }
 
                 hashesToRequest.Add(hash);
+                generationsToRequest?.Add(requestGeneration);
                 packetSizeLeft -= txSize;
                 toRequestCount++;
             }
@@ -503,7 +528,22 @@ public class Eth72ProtocolHandler(
 
         if (hashesToRequest is not null)
         {
-            SendPooledTransactionsRequest(hashesToRequest);
+            if (generationsToRequest is null)
+            {
+                SendPooledTransactionsRequest(hashesToRequest);
+            }
+            else
+            {
+                ArrayPoolList<long> sentGenerations = generationsToRequest;
+                try
+                {
+                    SendPooledTransactionsRequest(hashesToRequest, requestGenerations: sentGenerations.AsSpan());
+                }
+                finally
+                {
+                    sentGenerations.Dispose();
+                }
+            }
         }
     }
 
@@ -524,13 +564,16 @@ public class Eth72ProtocolHandler(
         return new PooledTransactionsMessage66(message.RequestId, pooledTransactions);
     }
 
-    private void SendPooledTransactionsRequest(IOwnedReadOnlyList<ValueHash256> hashes, bool reportUndelivered = true) =>
-        SendPooledTransactionRequest<GetPooledTransactionsMessage66>(hashes, reportUndelivered);
+    private void SendPooledTransactionsRequest(
+        IOwnedReadOnlyList<ValueHash256> hashes,
+        bool reportUndelivered = true,
+        ReadOnlySpan<long> requestGenerations = default) =>
+        SendPooledTransactionRequest<GetPooledTransactionsMessage66>(hashes, reportUndelivered, requestGenerations);
 
-    private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered)
+    private protected override void TrackPooledTransactionRequest(P2PMessage message, bool reportUndelivered, ReadOnlySpan<long> requestGenerations)
     {
         if (message is GetPooledTransactionsMessage66 request)
-            _sentPooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan(), reportUndelivered);
+            _sentPooledTransactionRequests.Add(request.RequestId, request.EthMessage.Hashes.AsSpan(), requestGenerations, reportUndelivered);
     }
 
     private static bool MatchesPooledTransactionRequest(ReadOnlySpan<MempoolTransaction> transactions, ReadOnlySpan<ValueHash256> requestedHashes)
