@@ -16,13 +16,17 @@ Differential test of a Nethermind Arkiv node against the reference (the public R
            head is X too; while the node's head is another block hash (it holds the next block) it is counted as
            skipped. Block hashes (the pairing reads, the node's head before and after the chain-head calls, and the
            rereads at X) are used only when they are block hashes (0x and 64 hex digits), compared in lowercase, so
-           two spellings of one hash are one block. A lookup of the node's head that gives no block hash (a JSON-RPC
-           error, no block, a malformed hash or reply, or no answer after the RPC client's attempts) is retried with
-           the slot, never taken for a held block; if no slot gets past it, the chain-head calls count as failed. A
-           malformed hash at X (or a reference head without a block number) is retried with the slot too, and if no
-           slot gets past it the section fails. A reply member that is not a JSON object is an error for its call;
-           other malformed replies to the other calls, and other calls that get no answer after the RPC client's
-           attempts, can still stop the tool without a report. --no-live skips the section.
+           two spellings of one hash are one block. Every call needs exactly one response for its id, with exactly one
+           of result and error (JSON-RPC 2.0): a reply member that is not a JSON object or whose id is not an integer
+           answers nothing, and a call left without such a response (none, two, or one with both or neither) gets an
+           error. A lookup of the node's head that gives no block hash (an error, no block, a malformed hash, or no
+           answer after the RPC client's attempts) is retried with the slot, never taken for a held block; if no slot
+           gets past it, the chain-head calls count as failed. A pairing read or reread at X that gives an error or a
+           malformed hash (or a reference head without a block number) is retried with the slot too, and if no slot
+           gets past it the section fails. A malformed answer to another call (an error that is not a JSON object, or
+           a result of another type than the call's), and any call but the node's head lookup that gets no answer
+           after the RPC client's attempts (the reference's head read included), can still stop the tool without a
+           report. --no-live skips the section.
   proofs   eth_getProof on the node for at most 30 (block, account) points whose balance the reference gave (the live
            block's and the vectors'), the highest block first, points at one height in the order they were found (a
            vector's block can be above the live block): the balance, and the nonce where the reference gave one,
@@ -38,7 +42,7 @@ node's answer (a node error against a recorded result fails); a query vector the
 its head, as neither client keeps past query state, is counted as skipped. The exit code is 1 when anything
 mismatched or failed, or when a section that ran (history, vectors when given, live unless --no-live) compared nothing.
 """
-import argparse, concurrent.futures, json, random, re, subprocess, sys, time
+import argparse, collections, concurrent.futures, json, random, re, subprocess, sys, time
 
 REFERENCE = "https://rpc.rabdi.db-chain.testnet.arkiv.network"
 ARKIV = "0x4400000000000000000000000000000000000044"
@@ -75,15 +79,31 @@ class Rpc:
                     time.sleep(2 * (attempt + 1))
             else:
                 raise RuntimeError(f"{self.url}: batch failed")
-            # A member that is not a JSON object answers nothing: its call gets the "no response" error below.
+            # A member that is not a JSON object, or whose id is not an integer, answers nothing.
             by_id = {r["id"]: r for r in res if isinstance(r, dict) and type(r.get("id")) is int} if isinstance(res, list) else {}
-            out.extend(by_id.get(b["id"], {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}) for b in body)
+            # by_id keeps the last of two responses for one id; the count tells lone_answer there was more than one.
+            answers = collections.Counter(r["id"] for r in res if isinstance(r, dict) and type(r.get("id")) is int) if isinstance(res, list) else {}
+            out.extend(lone_answer(b["id"], by_id, answers, res) for b in body)
             if self.pace:
                 time.sleep(self.pace)
         return out
 
     def call(self, method, params):
         return self.batch([(method, params)])[0]
+
+
+def lone_answer(rid, by_id, answers, res):
+    """The response to request `rid` when the reply `res` holds exactly one for its id and that one has exactly one of
+    result and error (JSON-RPC 2.0). Otherwise an error saying what was wrong (no response, more than one, or one with
+    both or neither), so no caller takes one of two answers, or a result that came with an error."""
+    r = by_id.get(rid)
+    if r is None:
+        return {"error": {"message": f"no response: {json.dumps(res)[:200]}"}}
+    if answers[rid] > 1:
+        return {"error": {"message": f"{answers[rid]} responses for one request: {json.dumps(res)[:200]}"}}
+    if ("result" in r) == ("error" in r):
+        return {"error": {"message": f"not exactly one of result and error: {json.dumps(r)[:200]}"}}
+    return r
 
 
 def block_hash(block):
@@ -293,17 +313,18 @@ def live(node, ref, report, addresses, entity_keys, accounts):
     executing it over block X; while the node holds the next block it is counted as skipped. Every block hash the
     section reads (the reference's head and the node's block at its number, the node's head before and after the
     chain-head calls, both sides' block at X after the calls) is used only when it is a block hash (0x and 64 hex
-    digits), in lowercase, so a different spelling of X's hash is X. Only such a hash other than X's in the node's head
-    reply is evidence of a head other than X; a lookup that gives anything else (a JSON-RPC error, no block, a hash
-    that is not a block hash, a malformed reply, or no answer after the RPC client's own attempts) is a failed lookup:
+    digits), in lowercase, so a different spelling of X's hash is X, and only from a reply that is the one response for
+    its call's id with exactly one of result and error (Rpc.batch makes anything else an error). Only such a hash other
+    than X's in the node's head reply is evidence of a head other than X; a lookup that gives anything else (an error,
+    no block, a hash that is not a block hash, or no answer after the RPC client's own attempts) is a failed lookup:
     the slot is retried, and if no slot gets past it the chain-head calls are counted as failed and the report is
-    still written. A malformed hash in the other reads retries the slot as well, and is recorded as a failure of the
-    section if no slot gets past it. Adds the balances and nonces the reference gave at X to `accounts`, for the proof
-    check."""
+    still written. An error or a malformed hash in the other reads retries the slot as well, and is recorded as a
+    failure of the section if no slot gets past it. Adds the balances and nonces the reference gave at X to
+    `accounts`, for the proof check."""
     unpaced = Rpc(ref.url)
     moved = lambda rs: any(r.get("error", {}).get("code") == -32006 or "chain head only" in json.dumps(r.get("error", "")) for r in rs)
     lookup_failures = []  # the node's head lookups that gave no block hash
-    unusable = []  # pairing and reread observations whose block hash was malformed
+    unusable = []  # pairing and reread observations that gave an error or a malformed block hash
 
     def observed(block, what):
         """`block`'s hash in lowercase (block_hash); None when there is no block, or when its hash is not a block hash
@@ -314,8 +335,18 @@ def live(node, ref, report, addresses, entity_keys, accounts):
             unusable.append(f"{what}: not a block hash: {json.dumps(got)[:80]}")
         return h
 
+    def block_at(rpc, at, what):
+        """`rpc`'s block `at`, or None. A reply with an error (a JSON-RPC error, or the one Rpc.batch gives a call
+        without exactly one response holding exactly one of result and error) is no observation: it is recorded in
+        `unusable`, and the caller retries the slot, as for a malformed hash."""
+        r = rpc.call("eth_getBlockByNumber", [at, False])
+        if "error" in r:
+            unusable.append(f"{what}: an error: {json.dumps(r['error'])[:120]}")
+            return None
+        return r.get("result")
+
     def hash_at(rpc, at, what):
-        return observed(rpc.call("eth_getBlockByNumber", [at, False]).get("result"), what)
+        return observed(block_at(rpc, at, what), what)
 
     def node_tip():
         """The node's head hash in lowercase, or None when the lookup failed (recorded in `lookup_failures`)."""
@@ -339,13 +370,13 @@ def live(node, ref, report, addresses, entity_keys, accounts):
             return fn.result(), fr.result()
 
     for attempt in range(60):
-        head = unpaced.call("eth_getBlockByNumber", ["latest", False]).get("result")
+        head = block_at(unpaced, "latest", "the reference's head")
         x_hash = observed(head, "the reference's head")
         hx = head.get("number") if x_hash else None
         if x_hash and not (isinstance(hx, str) and re.fullmatch(r"0x[0-9a-fA-F]+", hx)):
             unusable.append(f"the reference's head: not a block number: {json.dumps(hx)[:40]}")
             x_hash = None
-        mine = node.call("eth_getBlockByNumber", [hx, False]).get("result") if x_hash else None
+        mine = block_at(node, hx, "the node's block at the reference's head") if x_hash else None
         if x_hash is None or observed(mine, "the node's block at the reference's head") != x_hash:
             time.sleep(0.2)
             continue
