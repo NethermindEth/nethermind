@@ -98,16 +98,18 @@ public partial class GethStyleTracer(
         // Only the call adapter hands the processor it runs the block execution context, which a wrapped processor needs.
         // It is built when the call starts, from the header of the block being processed, which carries what the
         // preprocessor steps fill in, with the call's own post-merge classification.
-        Action<Block>? prepareCall = blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null || callDecorator.Wraps(RpcCallKind.TraceCall)
-            ? processed =>
+        Action<Block>? prepareCall = null;
+        if (blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null || callDecorator.Wraps(RpcCallKind.TraceCall))
+        {
+            prepareCall = processed =>
             {
                 BlockHeader processedHeader = processed.Header.Clone();
                 processedHeader.IsPostMerge = callHeader.IsPostMerge;
                 IReleaseSpec spec = specProvider.GetSpec(processedHeader);
                 transactionProcessorAdapter.CurrentAdapterFactory = processor =>
                     CreateCallAdapter(processor, processedHeader, spec, options.BlockOverrides, blobBaseFee);
-            }
-            : null;
+            };
+        }
 
         try
         {
