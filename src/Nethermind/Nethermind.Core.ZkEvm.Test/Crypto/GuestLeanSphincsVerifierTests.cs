@@ -7,7 +7,6 @@ using Ethereum.PostQuantum;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
-using Nethermind.Zkvm.Abstractions;
 using NUnit.Framework;
 
 namespace Nethermind.Core.ZkEvm.Test.Crypto;
@@ -76,8 +75,7 @@ public class GuestLeanSphincsVerifierTests
     public void BuildStub()
     {
         _stubDirectory = Directory.CreateTempSubdirectory("keccak-f-stub").FullName;
-        _stub = NativeStub.Load(_stubDirectory, StubSource);
-        NativeLibrary.SetDllImportResolver(typeof(Accelerators).Assembly, (name, _, _) => name == "__Internal" ? _stub : 0);
+        _stub = NativeStub.Bind(_stubDirectory, StubSource);
     }
 
     [OneTimeTearDown]

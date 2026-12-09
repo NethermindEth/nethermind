@@ -37,8 +37,7 @@ public class JumpDestBitmapAcceleratorTests
     public void BuildStub()
     {
         _stubDirectory = Directory.CreateTempSubdirectory("jumpdest-bitmap-stub").FullName;
-        _stub = NativeStub.Load(_stubDirectory, StubSource);
-        NativeLibrary.SetDllImportResolver(typeof(Accelerators).Assembly, (name, _, _) => name == "__Internal" ? _stub : 0);
+        _stub = NativeStub.Bind(_stubDirectory, StubSource);
     }
 
     [OneTimeTearDown]

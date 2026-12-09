@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Crypto;
 using Nethermind.PQ.Ethereum.LeanSphincs;
@@ -24,7 +25,7 @@ internal sealed class ManagedLeanSphincsVerifier : ILeanSphincsVerifier
     /// <summary>One state on the accelerator; the one-state verifier never permutes eight.</summary>
     private readonly struct AcceleratedPermuter : ILeanSphincsPermuter
     {
-        public static void Permute(ref ulong state, int used) => DefaultPermuter.Permute(ref state, used);
+        public static void Permute(ref ulong state, int used) => throw new UnreachableException();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void PermuteOne(ref ulong state) => Accelerators.KeccakF(ref state);
