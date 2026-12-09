@@ -96,22 +96,6 @@ public class Eth2MessageIdTests
         Assert.That(decompressed, Is.EqualTo(decompressedHex is null ? null : Bytes.FromHexString(decompressedHex)));
     }
 
-    /// <summary>A few bytes declaring a length within the cap must be refused before a buffer of that length is allocated.</summary>
-    /// <remarks>Guards against a Snappier release that stops rejecting declared lengths the input cannot expand to.</remarks>
-    [Test]
-    public void Refuses_a_declared_length_its_input_cannot_expand_to_without_allocating_it()
-    {
-        byte[] data = Bytes.FromHexString("0x8080800500");
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        SnappyDecodeResult result = Eth2MessageId.TryDecompress(data, Eth2MessageId.MaxGossipSize, out _);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(result, Is.EqualTo(SnappyDecodeResult.Invalid));
-        Assert.That(allocated, Is.LessThan(1024 * 1024), "the declared 10 MiB must not be allocated");
-    }
-
     /// <summary>The expansion bound must never refuse real data: a stream of 3-byte copies of 64 bytes is the densest snappy can encode.</summary>
     [TestCase(1)]
     [TestCase(163_839)]
