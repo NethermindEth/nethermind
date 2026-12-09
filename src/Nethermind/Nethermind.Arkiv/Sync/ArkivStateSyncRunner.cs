@@ -54,10 +54,12 @@ namespace Nethermind.Arkiv.Sync;
 /// another use of the store. A round replaces the install and the store as its decision found them, and checks both
 /// again, which can reopen the store, before it asks each peer for a manifest: an install that no longer reads as
 /// decided, or a store now told otherwise, is decided again, and with no install left the node's own state is looked
-/// for, as after a later decision in which an install the node waited for or was to replace no longer reads. For a
-/// store the round could not tell, a reopen after that check is seen before the copy is downloaded, as each chunk
-/// arrives and as the copy is installed, which it then is not. A copy of a block below the store's
-/// recorded head is not taken while that head is on that chain
+/// for, as after a later decision in which an install the node waited for or was to replace no longer reads. A reopen
+/// after the last of those checks can let one manifest be asked for. Before the download, as each chunk arrives and as
+/// the copy installs, the copy is refused when a store the round could not tell is now told to be the install's or the
+/// install's record changed, and when a round decided with no install on record finds one reading again; a reopen that
+/// leaves the store not told and the record as it was can still let the copy be installed. A copy of a block below the
+/// store's recorded head is not taken while that head is on that chain
 /// (the store holds later state, executed by the node or installed and finished), unless the head is the block of a
 /// published install and the open store is another store, whose own head is of another block: the head then names that
 /// install, not the store open at the location, which a copy replaces. A store that cannot be told (closed, or at the
@@ -261,7 +263,10 @@ public sealed class ArkivStateSyncRunner(
     /// reads as that install (<see cref="ResumeInstall"/>); or a store the round could not tell has been checked since to
     /// be that install's, or reopened so that the install no longer reads as the round decided (rewound, or hidden by an
     /// acceptance of its block with another root), by the install itself as it starts or by another use of the store,
-    /// and the install is then decided again. Asked before the download, as each chunk arrives, around the local trie
+    /// and the install is then decided again; or the round decided with no install on record, and an install published
+    /// before the node stopped reads again (<see cref="ArkivChain.PublishedInstall"/>), and is decided instead. A
+    /// reopen that leaves a store the round could not tell still not told, and the install's record as it was, does
+    /// not stop the copy. Asked before the download, as each chunk arrives, around the local trie
     /// and, under the chain's execution lock, as the install publishes (<see cref="ArkivChain.InstallStore"/>): a
     /// refusal there rolls the swapped stores back. The round then decides again whether state sync is needed
     /// (<see cref="SyncNoLongerNeeded"/>).
@@ -300,6 +305,14 @@ public sealed class ArkivStateSyncRunner(
             {
                 throw new CopyNotWantedException($"the store installed at block {unknown.Number} ({unknown.Hash}) before the node stopped no longer reads as when the copy was asked for");
             }
+        }
+        // A round decided with no install on record replaces none: an install published before the node stopped that
+        // reads again since (an acceptance of its block with the install's own root lets a hidden record read again) is
+        // decided again, and finished if the open store is its own. During the swap the record reads as decided: no
+        // install record or root is written until the publication's batch.
+        if (basis.Install is null && chain.PublishedInstall is { } reappeared)
+        {
+            throw new CopyNotWantedException($"the store installed at block {reappeared.Number} ({reappeared.Hash}) before the node stopped reads again since the copy was asked for");
         }
     }
 
@@ -428,9 +441,10 @@ public sealed class ArkivStateSyncRunner(
         // oldest block back). Full pruning, which records the block whose state it persisted, is refused on an Arkiv node.
         // The block is checked to be followed before the trie is looked up, again just before the cache is persisted
         // (HoldsTrie), and with the store and the record after that: a block seen to have left the chain is not
-        // persisted for, nor looked for again. Forkchoice can still move after the last check: a persistence under way
-        // then finishes, and the block is not recorded. Shutdown is checked again before the sync store is finalized:
-        // a trie a persistence wrote is left for a later start, and nothing more is written.
+        // persisted for, nor looked for again, and when the check after the persistence sees it off the chain the sync
+        // store is not finalized. A fork after that check can still race the finalization, whose own storage flush and
+        // write of the oldest block the runner does not see into. Shutdown is checked again before the sync store is
+        // finalized: a trie a persistence wrote is left for a later start, and nothing more is written.
         if (stateBoundary is not { OldestStateBlock: null }
             || chain.InstalledPeerStore is not { } installed || installed.Number != found || !chain.KeepsInstallRecord(installed.Hash)
             || blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None) is not { } header || header.Number != installed.Number
@@ -472,10 +486,10 @@ public sealed class ArkivStateSyncRunner(
     /// then the store, the block and the empty oldest block again, and shutdown before the block is recorded. It ends once
     /// the block is recorded, once any check fails, after the last attempt (the node then serves the block's state
     /// without recording it, until a later start finds it again), or at shutdown. State sync has ended meanwhile: nothing
-    /// else waits for this. A fork after the last check before a persistence can still let that persistence run.
-    /// Shutdown cancels the pauses; a persistence already entered can wait for the trie store's pruning lock and persist
-    /// queued sealed commit sets before it sees the cancellation (<see cref="HoldsTrie"/>), and nothing is recorded
-    /// after it.
+    /// else waits for this. A fork after the check before a persistence can still let that persistence run, and one
+    /// after the check that follows it can still race the finalization. Shutdown cancels the pauses; a persistence
+    /// already entered can wait for the trie store's pruning lock and persist queued sealed commit sets before it sees
+    /// the cancellation (<see cref="HoldsTrie"/>), and the sync store is not finalized after it.
     /// </remarks>
     private async Task RecordStateOnceStored(CancellationToken token)
     {
@@ -633,9 +647,10 @@ public sealed class ArkivStateSyncRunner(
     /// wanted. A store that stayed closed through the first decision can be reopened by a later one: an install the
     /// node waited for or was to replace that no longer reads then has the node's own state looked for, as at the first
     /// decision (<see cref="InstallEndsSync"/>). A round keeps the record and the store's identity its decision was taken
-    /// on, and checks both again before each manifest (<see cref="AsDecided"/>) and, for a store it could not tell, before
-    /// the download, as each chunk arrives and as the copy installs (<see cref="ThrowIfCopyNotWanted"/>): a change seen
-    /// there is decided again, with the node's own state looked for once no install reads.
+    /// on, and checks both again before each manifest (<see cref="AsDecided"/>) and, for a store it could not tell or
+    /// with no install on record, before the download, as each chunk arrives and as the copy installs
+    /// (<see cref="ThrowIfCopyNotWanted"/>): a change seen there is decided again, with the node's own state looked for
+    /// once no install reads.
     /// </para>
     /// <para>
     /// A replacement of an install that was the open store when the round decided is abandoned once the install's block

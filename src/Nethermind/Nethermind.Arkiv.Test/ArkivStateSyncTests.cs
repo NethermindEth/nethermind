@@ -2013,14 +2013,16 @@ public class ArkivStateSyncTests
 
     /// <summary>
     /// As above, with three failing reopens: neither of the runner's decisions nor its check before it asks the first
-    /// peer for a manifest can tell the closed store. As that peer is asked (it offers no copy), a registered read on
-    /// another thread reopens the store, which hides the install. The round checks the install again before it asks the
-    /// next peer, which offers a copy of block 20: that peer is not asked, the accepted root is kept, and the runner
-    /// finds the node's own state at block 20.
+    /// peer for a manifest can tell the closed store. As that peer is asked, a registered read on another thread reopens
+    /// the store, which hides the install. When that peer offers no copy, the round checks the install again before it
+    /// asks the next peer, which offers a copy of block 20, and that peer is not asked. When that peer offers a copy of
+    /// block 20, the copy is refused before it is downloaded, and the next peer is not asked either. Either way nothing
+    /// is fetched, the accepted root is kept, and the runner finds the node's own state at block 20.
     /// </summary>
-    [Test]
+    [TestCase(false, TestName = "A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided(the first peer offers none)")]
+    [TestCase(true, TestName = "A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided(the first peer offers one)")]
     [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
-    public async Task A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided()
+    public async Task A_peer_is_not_asked_for_a_copy_once_the_install_no_longer_reads_as_the_round_decided(bool firstOffers)
     {
         using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
         using ArkivChain node = ClosedOlderLayoutInstall(saved, 3, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted);
@@ -2038,7 +2040,9 @@ public class ArkivStateSyncTests
         {
             reopened = Task.Run(() => rpc.arkiv_getEntityCount()).GetAwaiter().GetResult().Result.ResultType == Nethermind.Core.ResultType.Success
                 && node.PublishedInstall is null;
-            return Task.FromException<StoreManifestMessage>(new TimeoutException("no copy offered"));
+            return firstOffers
+                ? Task.FromResult(new StoreManifestMessage { Number = saved.Number, Hash = saved.Hash, Files = saved.Files })
+                : Task.FromException<StoreManifestMessage>(new TimeoutException("no copy offered"));
         });
         IArkivSyncPeer second = Serving(source, saved);
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
@@ -2050,6 +2054,7 @@ public class ArkivStateSyncTests
             Assert.That(reopened, Is.True, "the read reopened the store, and hid the install, as the first peer was asked");
             Assert.That(db.FailingReads, Is.Zero, "every failing reopen tried");
             Assert.That(Calls(first, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "the first peer asked");
+            Assert.That(Calls(first, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched from the first peer");
             Assert.That(Calls(second, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Zero, "the next peer not asked");
             Assert.That(Calls(second, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
             Assert.That(node.PublishedInstall, Is.Null, "the install no longer reads");
@@ -2102,6 +2107,80 @@ public class ArkivStateSyncTests
                 Is.EqualTo(new[] { 20UL }), "the install finished");
             Assert.That(node.PublishedInstall, Is.Null, "the install record dropped");
             Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.Zero, "no manifest asked for");
+            Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
+        }
+    }
+
+    /// <summary>
+    /// A copy of block 20 was installed and published, and not finished: installed by the runner from a peer's copy, or
+    /// with a trie of its own (one account of balance 7, a root no copy builds). An import's root for block 20 that is not
+    /// in the node's trie storage was then accepted, which hides the install, and the node has no state of its own: the
+    /// round decides on no install and has a copy fetched. As the peer is asked for its manifest, an acceptance of block
+    /// 20 with the install's own root lets the install read again. The copy the peer offers is not fetched: the install
+    /// is decided again and finished on the open store, its root kept.
+    /// </summary>
+    [TestCase(true, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(installed from a copy)")]
+    [TestCase(false, TestName = "An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(with a trie of its own)")]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task An_install_that_reads_again_as_a_manifest_is_asked_for_is_not_replaced(bool fromCopy)
+    {
+        using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
+        Hash256 hash = B(20).Hash!;
+        NodeStorage nodes = new(new MemDb());
+        using ArkivChain node = Joiner("node", new MemDb(), () => hash);
+        Hash256 installRoot;
+        if (fromCopy)
+        {
+            // The runner installs the copy and stops as it finishes the install.
+            using CancellationTokenSource installing = new(TimeSpan.FromSeconds(15));
+            ITreeSyncStore interrupted = Substitute.For<ITreeSyncStore>();
+            interrupted.When(static s => s.FinalizeSync(Arg.Any<BlockHeader>())).Do(_ =>
+            {
+                installing.Cancel();
+                throw new OperationCanceledException(installing.Token);
+            });
+            await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, Serving(source, saved))), await Trusting(TestItem.PublicKeyA),
+                RabdiFixture.BlockTreeOver(_tree), interrupted, nodes: nodes).Run(installing.Token);
+            Assert.That(node.PublishedInstall, Is.Not.Null, "the install published, not finished");
+            installRoot = node.PublishedInstall!.Value.TrieRoot;
+        }
+        else
+        {
+            installRoot = TrieWith(nodes, 7);
+            ArkivChain.CopyDirectory(saved.Directory, node.IncomingStoreDirectory);
+            node.InstallStore(B(20).Header, _ => installRoot);
+        }
+        Assert.That(nodes.KeyExists(null, TreePath.Empty, installRoot.ValueHash256), Is.True, "the install's trie in the node's storage");
+        node.StageRoot(hash, Keccak.Compute("an import's root, not in the node's storage"));
+        bool hidden = node.AcceptRoot(hash) && node.PublishedInstall is null;
+        Assert.That(hidden, Is.True, "the import's root accepted, which hides the install");
+        ArkivStateReader reader = new(new StateReader(new RawTrieStore(nodes), new MemDb(), LimboLogs.Instance), new ArkivRoots(node));
+        StateBoundaryStore boundary = new(new MemDb(), new MemDb(), null);
+        using IContainer composed = Composed(node, reader, B(20), boundary);
+        IBlockTree tree = composed.Resolve<IBlockTree>();
+        tree.Head.Returns(B(20));
+        ISyncProgressResolver progress = composed.Resolve<ISyncProgressResolver>();
+        Assert.That(progress.FindBestFullState(), Is.Zero, "no state of the node's own");
+        bool readsAgain = false;
+        IArkivSyncPeer peer = Serving(source, saved);
+        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            node.StageRoot(hash, installRoot);
+            readsAgain = node.AcceptRoot(hash) && node.PublishedInstall?.TrieRoot == installRoot;
+            return new StoreManifestMessage { Number = saved.Number, Hash = saved.Hash, Files = saved.Files };
+        });
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        await Runner(node, Joining(), Pool(SyncPeer(TestItem.PublicKeyA, peer)), await Trusting(TestItem.PublicKeyA), tree,
+            composed.Resolve<ITreeSyncStore>(), progress, nodes: nodes, boundary: boundary).Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readsAgain, Is.True, "the install read again as the manifest was asked for");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1), "one manifest asked for");
+            Assert.That(Calls(peer, nameof(IArkivSyncPeer.GetStoreChunk)), Is.Zero, "nothing fetched");
+            Assert.That(node.TrieRootOf(hash), Is.EqualTo(installRoot), "the install's root kept");
+            Assert.That(node.PublishedInstall, Is.Null, "the install finished");
+            Assert.That(boundary.OldestStateBlock, Is.EqualTo(20UL), "the oldest block with state");
             Assert.That(timeout.IsCancellationRequested, Is.False, "state sync ended");
         }
     }
