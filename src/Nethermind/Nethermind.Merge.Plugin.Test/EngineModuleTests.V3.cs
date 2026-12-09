@@ -321,7 +321,7 @@ public partial class EngineModuleTests
             using (Assert.EnterMultipleScope())
             {
                 AssertInvalidNewPayload(result, expectedValidationErrorPrefix: "Transaction count");
-                // The block hash no longer matches the changed body.
+                // Rejected before the block hash is checked, so no ancestor is named.
                 Assert.That(result.Data.LatestValidHash, Is.Null);
             }
         }

@@ -151,6 +151,9 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         return true;
     }
 
+    /// <summary>Keeps a validated list that is over the item limit undecoded, for the handler to reject after the block hash check.</summary>
+    internal void DeferOverLimitBlockAccessList() => _deferredBlockAccessListSource = BlockAccessList;
+
     internal static bool TryDecodeBlockAccessList(
         byte[] encodedBlockAccessList,
         ulong gasLimit,

@@ -483,8 +483,8 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(response.Data.LatestValidHash, Is.Null);
-            Assert.That(response.Data.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? payload.ParentHash : null));
+            Assert.That(response.Data.ValidationError, matchingHash ? Does.StartWith("BlockAccessListGasLimitExceeded") : Does.StartWith("Invalid block hash"));
         }
     }
 

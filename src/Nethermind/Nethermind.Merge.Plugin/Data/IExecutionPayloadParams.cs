@@ -168,14 +168,23 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                     return ValidationResult.Invalid;
                 }
 
+                bool isOverItemLimit = false;
                 bool decoded = executionPayload is ExecutionPayloadV4 executionPayloadV4
                     ? isParentUnknown
                         ? executionPayloadV4.TryDeferBlockAccessListDecode(out error)
-                        : executionPayloadV4.TryDecodeBlockAccessList(boundedGasLimit, out _, out error, out _, startTransactionWork)
-                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out _);
+                        : executionPayloadV4.TryDecodeBlockAccessList(boundedGasLimit, out _, out error, out isOverItemLimit, startTransactionWork)
+                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out isOverItemLimit);
                 if (!decoded)
                 {
-                    return ValidationResult.Invalid;
+                    // The latest valid hash of an over-limit block is its parent, which can be named only after the block hash
+                    // is checked; the handler rejects the still undecoded list then.
+                    if (!isOverItemLimit || executionPayload is not ExecutionPayloadV4 overLimitPayload)
+                    {
+                        return ValidationResult.Invalid;
+                    }
+
+                    overLimitPayload.DeferOverLimitBlockAccessList();
+                    error = null;
                 }
             }
         }
