@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading;
 using Autofac;
 using Nethermind.Api;
@@ -48,7 +49,7 @@ public class BlockInvalidTxExecutorZkTests
 
     /// <summary>Builds a minimal block containing the given transactions.</summary>
     private static Block MakeBlock(params Transaction[] txs) =>
-        new BlockToProduce(Build.A.BlockHeader.WithNumber(1).TestObject, txs, []);
+        new BlockToProduce(Build.A.BlockHeader.WithNumber(1).TestObject, Array.ConvertAll(txs, static tx => (MempoolTransaction)tx), []);
 
     /// <summary>Builds a valid (non-blob) transaction stub with a given nonce (for uniqueness).</summary>
     private static Transaction MakeTx(ulong nonce = 0) =>
@@ -118,6 +119,7 @@ public class BlockInvalidTxExecutorZkTests
 
     [TestCase(ProcessingOptions.ProducingBlock, false, TestName = "IllFormedTx_WhenProducing_IsDroppedWithoutExecution")]
     [TestCase(ProcessingOptions.None, true, TestName = "IllFormedTx_WhenNotProducing_IsLeftToBlockValidator")]
+    [TestCase(ProcessingOptions.EthereumMerge, true, TestName = "IllFormedTx_WhenValidatingPayload_IsLeftToBlockValidator")]
     public void IllFormedTx_IsDroppedOnlyWhenProducing(ProcessingOptions processingOptions, bool expectKept)
     {
         Transaction anchor = MakeTx(0);
@@ -387,7 +389,7 @@ public class BlockInvalidTxExecutorZkTests
     /// would be set during tx2.
     /// </summary>
     [Test]
-    public void ZkGas_NotEnforced_WhenNotProducingBlock()
+    public void ZkGas_NotEnforced_WhenNotProducingBlock([Values(ProcessingOptions.None, ProcessingOptions.EthereumMerge)] ProcessingOptions options)
     {
         Transaction anchor = MakeTx(0);
         Transaction tx2 = MakeTx(1);
@@ -411,7 +413,7 @@ public class BlockInvalidTxExecutorZkTests
             Substitute.For<ITxPool>(), LimboLogs.Instance, new TestSingleReleaseSpecProvider(London.Instance), Always.Valid, Substitute.For<IEthereumEcdsa>(), holder);
         executor.SetBlockExecutionContext(MakeBlockCtx(block));
 
-        executor.ProcessTransactions(block, ProcessingOptions.None, receiptsTracer, CancellationToken.None);
+        executor.ProcessTransactions(block, options, receiptsTracer, CancellationToken.None);
 
         Assert.That(block.Transactions, Has.Length.EqualTo(2));
         txProcessor.Received(1).Execute(tx2, Arg.Any<ITxTracer>());

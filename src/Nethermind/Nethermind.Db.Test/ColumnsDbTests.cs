@@ -12,6 +12,7 @@ using Nethermind.Api;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
+using Nethermind.Core.Test.Db;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db.Rocks;
@@ -288,6 +289,20 @@ public class ColumnsDbTests
 
         Assert.DoesNotThrow(() => prefetcher.Prefetch(keys, keyLength));
         Assert.That(Metrics.PrefetchedKeys - before, Is.EqualTo(count));
+    }
+
+    [Test]
+    public void Column_prefetch_reads_ahead_on_Linux_only()
+    {
+        const int count = 10;
+        const int keyLength = 8;
+        byte[] keys = new byte[count * keyLength];
+        for (int i = 0; i < count; i++) BinaryPrimitives.WriteInt64BigEndian(keys.AsSpan(i * keyLength, keyLength), i);
+        long before = Metrics.PrefetchedKeys;
+
+        ((IReadPrefetcher)_db.GetColumnDb(ReceiptsColumns.Blocks)).Prefetch(keys, keyLength);
+
+        Assert.That(Metrics.PrefetchedKeys - before, Is.EqualTo(OperatingSystem.IsLinux() ? count : 0));
     }
 
     [Test]

@@ -24,6 +24,7 @@ using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Modules.Net;
 using Nethermind.JsonRpc.Modules.Parity;
 using Nethermind.JsonRpc.Modules.Proof;
+using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
@@ -63,7 +64,7 @@ public class RpcModuleProviderTests
     [Test]
     public void Method_resolution_is_case_sensitive()
     {
-        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(LimboLogs.Instance, Substitute.For<INetBridge>()), true);
+        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(Substitute.For<INetBridge>()), true);
         _moduleProvider.Register(pool);
 
         using (Assert.EnterMultipleScope())
@@ -84,7 +85,7 @@ public class RpcModuleProviderTests
         _fileSystem.File.ReadLines(Arg.Any<string>()).Returns([regex]);
         _moduleProvider = CreateProvider(config, _fileSystem);
 
-        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(LimboLogs.Instance, Substitute.For<INetBridge>()), true);
+        SingletonModulePool<INetRpcModule> pool = new(new NetRpcModule(Substitute.For<INetBridge>()), true);
         _moduleProvider.Register(pool);
 
         ModuleResolution resolution = _moduleProvider.Check("net_version", _context);
@@ -238,6 +239,27 @@ public class RpcModuleProviderTests
             Assert.That(module.AsyncCalls, Is.EqualTo(1));
             Assert.That(module.ParameterCalls, Is.EqualTo(1));
             Assert.That(module.FourParameterCalls, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Trailing_cancellation_token_is_supplied_by_the_dispatcher_not_the_request()
+    {
+        _moduleProvider.Register(new TestModulePool<DirectInvokerRpcModule>(new DirectInvokerRpcModule()));
+        RpcModuleProvider.ResolvedMethodInfo method = _moduleProvider.Resolve(nameof(DirectInvokerRpcModule.direct_with_cancellation_token))!;
+        MethodInfo misplaced = typeof(MisplacedCancellationTokenModule).GetMethod(nameof(MisplacedCancellationTokenModule.misplaced_cancellation_token))!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(method.HasCancellationToken, Is.True);
+            Assert.That(method.ExpectedParameters, Has.Length.EqualTo(1));
+            Assert.That(method.DirectParameterInvoker, Is.Not.Null);
+            Assert.That(() => new RpcModuleProvider.ResolvedMethodInfo(ModuleType.Net, misplaced, true, RpcEndpoint.All), Throws.InvalidOperationException);
+            foreach (string fiveParameterMethod in new[] { nameof(IEthRpcModule.eth_call), nameof(IEthRpcModule.eth_estimateGas), nameof(IEthRpcModule.eth_createAccessList) })
+            {
+                MethodInfo ethMethod = typeof(IEthRpcModule).GetMethod(fiveParameterMethod)!;
+                Assert.That(new RpcModuleProvider.ResolvedMethodInfo(ModuleType.Eth, ethMethod, true, RpcEndpoint.All).DirectParameterInvoker, Is.Not.Null, fiveParameterMethod);
+            }
         }
     }
 
@@ -404,6 +426,31 @@ public class RpcModuleProviderTests
     }
 
     [Test]
+    public void Registers_ordinary_methods_only()
+    {
+        _moduleProvider.Register(new TestModulePool<IAdminRpcModule>(Substitute.For<IAdminRpcModule>()));
+        _moduleProvider.Register(new TestModulePool<ISubscribeRpcModule>(Substitute.For<ISubscribeRpcModule>()));
+        _moduleProvider.Register(new TestModulePool<DirectInvokerRpcModule>(new DirectInvokerRpcModule()));
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Context is inherited through IContextAwareRpcModule; SyncCalls is declared on a class-typed module.
+            foreach (string accessor in new[] { "get_Context", "set_Context", "get_SyncCalls" })
+            {
+                Assert.That(_moduleProvider.Resolve(accessor), Is.Null, accessor);
+            }
+
+            foreach (Type type in new[] { typeof(IAdminRpcModule), typeof(ISubscribeRpcModule), typeof(DirectInvokerRpcModule) })
+            {
+                foreach (MethodInfo method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(static m => !m.IsSpecialName))
+                {
+                    Assert.That(_moduleProvider.Resolve(method.Name), Is.Not.Null, $"{type.Name}.{method.Name}");
+                }
+            }
+        }
+    }
+
+    [Test]
     public void ModuleFactory_FromDI_IsLazy([Values] bool preload)
     {
         IContainer container = new ContainerBuilder()
@@ -415,6 +462,59 @@ public class RpcModuleProviderTests
         _ = container.Resolve<IRpcModuleProvider>();
 
         Assert.That(container.Resolve<TestRpcModuleDependencies>().WasRequested, Is.EqualTo(preload));
+    }
+
+    [TestCase(null)]
+    [TestCase(2)]
+    public async Task Trace_module_pool_uses_default_or_configured_capacity(int? configuredCapacity)
+    {
+        JsonRpcConfig config = new()
+        {
+            EnabledModules = [ModuleType.Trace],
+            Timeout = 0,
+            TraceModuleConcurrentInstances = configuredCapacity,
+        };
+        List<ITraceRpcModule> createdModules = [];
+        IRpcModuleFactory<ITraceRpcModule> factory = Substitute.For<IRpcModuleFactory<ITraceRpcModule>>();
+        factory.Create().Returns(_ =>
+        {
+            ITraceRpcModule module = Substitute.For<ITraceRpcModule>();
+            createdModules.Add(module);
+            return module;
+        });
+
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(config))
+            .AddSingleton(factory)
+            .Build();
+
+        IRpcModuleProvider provider = container.Resolve<IRpcModuleProvider>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(container.Resolve<IRpcModuleFactory<ITraceRpcModule>>(), Is.SameAs(factory));
+            Assert.That(createdModules, Is.Empty);
+        }
+
+        int expectedCapacity = configuredCapacity ?? Environment.ProcessorCount;
+        List<IRpcModule> rentedModules = [];
+        try
+        {
+            for (int i = 0; i < expectedCapacity; i++)
+            {
+                rentedModules.Add(await provider.Rent(nameof(ITraceRpcModule.trace_block), canBeShared: false));
+            }
+
+            await Assert.ThrowsAsync<ModuleRentalTimeoutException>(() =>
+                provider.Rent(nameof(ITraceRpcModule.trace_block), canBeShared: false).AsTask());
+            Assert.That(createdModules, Has.Count.EqualTo(expectedCapacity + 1));
+        }
+        finally
+        {
+            foreach (IRpcModule module in rentedModules)
+            {
+                provider.Return(nameof(ITraceRpcModule.trace_block), module);
+            }
+        }
     }
 
     [Test]
@@ -620,7 +720,11 @@ public class RpcModuleProviderTests
             ParameterInfo[] parameters = method.GetParameters();
             for (int j = 0; j < parameters.Length; j++)
             {
-                AddMissingPayloadType(method, $"parameter {parameters[j].Name}", parameters[j].ParameterType, missing);
+                // The dispatcher supplies a CancellationToken, so it is never read from JSON.
+                if (parameters[j].ParameterType != typeof(CancellationToken))
+                {
+                    AddMissingPayloadType(method, $"parameter {parameters[j].Name}", parameters[j].ParameterType, missing);
+                }
             }
         }
     }
@@ -732,6 +836,9 @@ public class RpcModuleProviderTests
 
         public ResultWrapper<int> direct_required_value_param(int value) => ResultWrapper<int>.Success(value);
 
+        public ResultWrapper<bool> direct_with_cancellation_token(string value, CancellationToken cancellationToken) =>
+            ResultWrapper<bool>.Success(cancellationToken.CanBeCanceled);
+
         public ResultWrapper<int> direct_with_converter(
             [JsonRpcParameter(ConverterType = typeof(SingleIntArrayConverter))] int[] values) =>
             ResultWrapper<int>.Success(values[0]);
@@ -761,6 +868,12 @@ public class RpcModuleProviderTests
 
     [RpcModule(ModuleType.Eth)]
     private interface ITestRpcModule : IRpcModule { }
+
+    private sealed class MisplacedCancellationTokenModule
+    {
+        public ResultWrapper<bool> misplaced_cancellation_token(CancellationToken cancellationToken, string value) =>
+            ResultWrapper<bool>.Success(cancellationToken.CanBeCanceled);
+    }
 
     [RpcModule(ModuleType.Admin)]
     public interface ITestAdminRpcModule : IRpcModule

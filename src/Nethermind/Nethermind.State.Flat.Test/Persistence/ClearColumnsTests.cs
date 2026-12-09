@@ -7,8 +7,10 @@ using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using NUnit.Framework;
@@ -88,6 +90,54 @@ public class ClearColumnsTests
         }
     }
 
+    private static IEnumerable<TestCaseData> PersistenceCases()
+    {
+        foreach ((string name, Func<IColumnsDb<FlatDbColumns>, IPersistence> create) in PersistenceFactories())
+            yield return new TestCaseData(create).SetArgDisplayNames(name);
+    }
+
+    // The format markers are recorded by the first batch a persistence commits, so an aborted first batch must leave
+    // them for the next one, along with the wipe marker and the state pointer.
+    [TestCaseSource(nameof(PersistenceCases))]
+    public void An_aborted_first_batch_records_nothing_and_the_next_batch_records_it_all(Func<IColumnsDb<FlatDbColumns>, IPersistence> create)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        IPersistence persistence = create(db);
+        persistence.Clear();
+        StateId to = new(1, ValueKeccak.EmptyTreeHash);
+        Account account = new(1, 100);
+
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, to))
+        {
+            batch.SetAccount(TestItem.AddressA, account);
+            batch.Abort();
+        }
+
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(StateId.PreGenesis));
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.Null);
+            Assert.That(BasePersistence.ReadLayout(metadata), Is.Null);
+            Assert.That(BasePersistence.ReadSlotEncoding(metadata), Is.Null);
+            Assert.That(BasePersistence.ReadWipedForSync(metadata), Is.True);
+        }
+
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, to))
+            batch.SetAccount(TestItem.AddressA, account);
+
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(to));
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.EqualTo(account));
+            Assert.That(BasePersistence.ReadLayout(metadata), Is.Not.Null);
+            Assert.That(BasePersistence.ReadSlotEncoding(metadata), Is.EqualTo(BasePersistence.SlotEncodingRlp));
+            Assert.That(BasePersistence.ReadWipedForSync(metadata), Is.False);
+        }
+    }
+
     // FlatStateActivationPolicy reads "state pointer and wipe marker both present" as an interrupted wipe, so the
     // marker must be the first write, committed before any data column is touched, and the pointer reset the last.
     [Test]
@@ -97,6 +147,7 @@ public class ClearColumnsTests
         using IColumnsDb<FlatDbColumns> inner = new MemColumnsDb<FlatDbColumns>().CreateReadOnly(true);
         BasePersistence.SetCurrentState(inner.GetColumnDb(FlatDbColumns.Metadata),
             new StateId(123, new ValueHash256("0x1111111111111111111111111111111111111111111111111111111111111111")));
+        BasePersistence.WriteMigrationCursor(inner.GetColumnDb(FlatDbColumns.Metadata), MigrationCursor.Start);
         // More keys than one batch holds, so several chunks are committed before the pointer reset.
         const int keysPerColumn = 6_000;
         foreach (FlatDbColumns column in new[] { FlatDbColumns.Account, FlatDbColumns.Storage })
@@ -114,12 +165,13 @@ public class ClearColumnsTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(db.Events.Count(static e => e == WriteOrderSpyColumnsDb.CommitEvent), Is.GreaterThan(1));
-            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(3), "the wipe marker and the snap checkpoint deletion, then the pointer reset");
+            Assert.That(db.Events.Count(static e => e == nameof(FlatDbColumns.Metadata)), Is.EqualTo(4), "the wipe marker and the snap checkpoint and migration cursor deletions, then the pointer reset");
             Assert.That(db.Events[0], Is.EqualTo(nameof(FlatDbColumns.Metadata)));
             Assert.That(db.Events.IndexOf(WriteOrderSpyColumnsDb.CommitEvent), Is.LessThan(db.Events.LastIndexOf(nameof(FlatDbColumns.Metadata))));
             Assert.That(db.Events.TakeLast(2), Is.EqualTo(new[] { nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent }));
             Assert.That(BasePersistence.ReadCurrentState(inner.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(StateId.PreGenesis));
             Assert.That(BasePersistence.ReadWipedForSync(inner.GetColumnDb(FlatDbColumns.Metadata)), Is.True);
+            Assert.That(BasePersistence.ReadMigrationCursor(inner.GetColumnDb(FlatDbColumns.Metadata)), Is.Null);
         }
     }
 
@@ -148,7 +200,7 @@ public class ClearColumnsTests
 
         string[] expected =
         [
-            nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
+            nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), nameof(FlatDbColumns.Metadata), WriteOrderSpyColumnsDb.CommitEvent,
             .. dataColumns.Select(static c => $"{nameof(IRangeRemovableKeyValueStore.RemoveRange)} {c}"),
             RangeRemovalSpyColumnsDb.SyncWalEvent,
             .. dataColumns.Select(static c => $"{nameof(IRangeRemovableKeyValueStore.ReclaimRange)} {c}"),

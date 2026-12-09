@@ -16,10 +16,9 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// A V8 runtime dedicated to one trace request, with the scripts it compiles cached for the request's engines.
 /// </summary>
 /// <remarks>
-/// Each runtime is a V8 isolate with its own heap: a script that outgrows the soft limit interrupts only the trace
-/// that runs it, traces served concurrently no longer serialise on one isolate lock, and disposing the runtime
-/// with the trace releases everything the trace allocated, so no limit has to be re-armed for the next one.
-/// Every limit below applies to one runtime, not to all the traces served at once.
+/// Each request has its own V8 isolate and heap. A batch re-arms the heap limit before reusing the isolate
+/// because ClearScript blocks further execution after a heap-limit interruption. Disposing the request's runtime
+/// releases its heap and cached scripts.
 /// The soft limit is a sampled, best-effort bound on the V8 heap: ClearScript samples the heap size whenever a hook
 /// enters the script and periodically while it runs, and interrupts the script with its memory-limit error when the
 /// heap is still over the limit after a full collection, so a script can allocate past it between two samples.
@@ -39,13 +38,39 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// </remarks>
 internal sealed partial class TracerRuntime : IDisposable
 {
+    internal sealed class Batch : IDisposable
+    {
+        private TracerRuntime? _runtime;
+
+        public TracerRuntime Get(string tracer)
+        {
+            if (_runtime is null) _runtime = new TracerRuntime();
+            else _runtime.RearmHeapLimit();
+            try
+            {
+                _runtime.GetTracerScript(tracer);
+            }
+            catch (ScriptEngineException e) when (!e.IsFatal)
+            {
+                throw new InvalidDataException(e.Message, e);
+            }
+            return _runtime;
+        }
+
+        public void Dispose() => _runtime?.Dispose();
+    }
+
     private const int MaxOldSpaceMb = 16384;
     private static readonly UIntPtr HeapSoftLimit = new(128 * 1024 * 1024);
 
     private const string TracersPath = "Data/JSTracers/";
     private const string Extension = ".js";
+    private const string LegacySuffix = "_legacy";
+    private const string GethLegacySuffix = "Legacy";
     private const string BigIntegerJavaScript = "_bigInteger.js";
     private const string CreateUint8ArrayCode = "(function (U) {return function (length) {return new U(length);};})(Uint8Array)";
+    // Element assignment coerces like Uint8Array.from without calling anything a tracer script can replace.
+    private const string ToUint8ArrayCode = "(function (U) {return function (values) {var n = values.length, bytes = new U(n); for (var i = 0; i < n; i++) bytes[i] = values[i]; return bytes;};})(Uint8Array)";
 
     // PublicationOnly does not cache a failed load, so a later request retries it instead of rethrowing it for the process lifetime.
     private static readonly Lazy<Dictionary<string, string>> _builtInSources = new(LoadBuiltInSources, LazyThreadSafetyMode.PublicationOnly);
@@ -62,7 +87,7 @@ internal sealed partial class TracerRuntime : IDisposable
 
         try
         {
-            _runtime.MaxHeapSize = HeapSoftLimit;
+            RearmHeapLimit();
         }
         catch
         {
@@ -70,6 +95,8 @@ internal sealed partial class TracerRuntime : IDisposable
             throw;
         }
     }
+
+    private void RearmHeapLimit() => _runtime.MaxHeapSize = HeapSoftLimit;
 
     public V8ScriptEngine CreateScriptEngine(V8ScriptEngineFlags flags) => _runtime.CreateScriptEngine(flags);
 
@@ -85,6 +112,8 @@ internal sealed partial class TracerRuntime : IDisposable
 
     public V8Script CreateUint8Array => GetScript(nameof(CreateUint8ArrayCode), CreateUint8ArrayCode);
 
+    public V8Script ToUint8Array => GetScript(nameof(ToUint8ArrayCode), ToUint8ArrayCode);
+
     /// <summary>
     /// Compiles the tracer given as inline code or as the name of a tracer shipped under <c>Data/JSTracers</c>.
     /// </summary>
@@ -99,6 +128,12 @@ internal sealed partial class TracerRuntime : IDisposable
         fileName = string.Empty;
         if (!BuiltInNameRegex().IsMatch(tracer)) return false;
         fileName = ToTracerFileName(tracer);
+        if (IsBuiltIn(fileName)) return true;
+
+        // Geth names the legacy tracers in camel case, e.g. callTracerLegacy for callTracer_legacy.
+        string name = Path.GetFileNameWithoutExtension(fileName);
+        if (!name.EndsWith(GethLegacySuffix, StringComparison.Ordinal)) return false;
+        fileName = ToTracerFileName(name[..^GethLegacySuffix.Length] + LegacySuffix);
         return IsBuiltIn(fileName);
     }
 
@@ -109,7 +144,8 @@ internal sealed partial class TracerRuntime : IDisposable
     /// Refuses a tracer no engine could load, returning the runtime inline code was compiled in so the tracer can
     /// reuse it and its cached script, or <see langword="null"/> for a shipped tracer, which needs no compile check.
     /// </summary>
-    /// <exception cref="ArgumentException">The tracer is not found or its code does not compile.</exception>
+    /// <exception cref="ArgumentException">The tracer selector is null.</exception>
+    /// <exception cref="InvalidDataException">The tracer code does not compile.</exception>
     public static TracerRuntime? CreateValidated(string? tracer)
     {
         if (tracer is null)
@@ -131,7 +167,7 @@ internal sealed partial class TracerRuntime : IDisposable
         catch (ScriptEngineException e) when (!e.IsFatal)
         {
             runtime.Dispose();
-            throw new ArgumentException($"Tracer code could not be compiled: {e.Message}", e);
+            throw new InvalidDataException(e.Message, e);
         }
         catch
         {

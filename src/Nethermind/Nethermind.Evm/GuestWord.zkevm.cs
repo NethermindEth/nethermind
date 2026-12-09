@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Nethermind.Core;
 using Nethermind.Core.Extensions;
 
 namespace Nethermind.Evm;
@@ -218,9 +219,16 @@ internal static unsafe class GuestWord
     }
 
     /// <summary>Copies the word at <paramref name="source"/> over the one at <paramref name="destination"/>, both in limb layout.</summary>
+    /// <remarks>On ZisK a constant 32-byte block copy compiles to one DMA memcpy step instead of four loads and four stores.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void CopyWord(ref ulong source, ref ulong destination)
     {
+        if (ZiskFlag.IsActive)
+        {
+            Unsafe.CopyBlock(ref Unsafe.As<ulong, byte>(ref destination), ref Unsafe.As<ulong, byte>(ref source), 32);
+            return;
+        }
+
         destination = source;
         Unsafe.Add(ref destination, 1) = Unsafe.Add(ref source, 1);
         Unsafe.Add(ref destination, 2) = Unsafe.Add(ref source, 2);
@@ -254,10 +262,18 @@ internal static unsafe class GuestWord
     /// Where <see cref="StrictAlignmentFlag"/> is on and <paramref name="source"/> is on a word or a half-word boundary,
     /// the limbs are loaded in words or halves and byte-swapped: one alignment test for the word instead of a byte gather
     /// per limb. Call data arguments follow a 4-byte selector, so words on a half-word boundary are common.
+    /// OpenVM takes a misaligned load at the cost of an aligned one, so where <see cref="OpenVmFlag"/> is on the limbs
+    /// are loaded in words at any address.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void LoadBigEndian(ref ulong slot, ref byte source)
     {
+        if (OpenVmFlag.IsActive)
+        {
+            LoadAlignedBigEndian(ref slot, (ulong*)Unsafe.AsPointer(ref source));
+            return;
+        }
+
         if (StrictAlignmentFlag.IsActive)
         {
             nuint misalignment = Misalignment(ref source);
@@ -275,21 +291,28 @@ internal static unsafe class GuestWord
         }
 
         // Each limb is stored as it is read, so a byte gather holds one limb at a time.
-        Unsafe.Add(ref slot, 3) = ZkEvmBitOperations.ReadUInt64BigEndian(ref source);
-        Unsafe.Add(ref slot, 2) = ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref source, 8));
-        Unsafe.Add(ref slot, 1) = ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref source, 16));
-        slot = ZkEvmBitOperations.ReadUInt64BigEndian(ref Unsafe.Add(ref source, 24));
+        Unsafe.Add(ref slot, 3) = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref source);
+        Unsafe.Add(ref slot, 2) = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref source, 8));
+        Unsafe.Add(ref slot, 1) = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref source, 16));
+        slot = ZkEvmBitOperations.ReadUInt64BigEndianGathered(ref Unsafe.Add(ref source, 24));
     }
 
     /// <summary>Stores the stack word that ends at <paramref name="end"/>, in limb layout, big-endian to the 32 bytes at <paramref name="destination"/>.</summary>
     /// <remarks>
-    /// The store counterpart of <see cref="LoadBigEndian"/>. Where <see cref="StrictAlignmentFlag"/> is on, each limb is
-    /// loaded, swapped and stored before the next, so the four limbs are not live at once. The word is addressed from the
-    /// slot above it, which the MSTORE handlers hold, so the JIT folds the limbs' offsets into the loads.
+    /// The store counterpart of <see cref="LoadBigEndian"/>. Where <see cref="StrictAlignmentFlag"/> or
+    /// <see cref="OpenVmFlag"/> is on, each limb is loaded, swapped and stored before the next, so the four limbs are
+    /// not live at once. The word is addressed from the slot above it, which the MSTORE handlers hold, so the JIT folds
+    /// the limbs' offsets into the loads.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void StoreBigEndian(ref byte destination, ref ulong end)
     {
+        if (OpenVmFlag.IsActive)
+        {
+            StoreAlignedBigEndian((ulong*)Unsafe.AsPointer(ref destination), ref end);
+            return;
+        }
+
         if (StrictAlignmentFlag.IsActive)
         {
             nuint misalignment = Misalignment(ref destination);
@@ -312,7 +335,8 @@ internal static unsafe class GuestWord
         ZkEvmBitOperations.WriteUInt64BigEndian(ref Unsafe.Add(ref destination, 24), Unsafe.Add(ref end, -4));
     }
 
-    // Separate from their callers so the IL that SP1 alone runs does not count against their inlining elsewhere.
+    // Separate from their callers so the IL that only SP1 and OpenVM run does not count against their inlining elsewhere.
+    // OpenVM passes them misaligned pointers too, which is sound only while its target emits plain ld/sd for them.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void LoadAlignedBigEndian(ref ulong slot, ulong* words)
     {
@@ -371,6 +395,8 @@ internal static unsafe class GuestWord
     private static ulong ReverseHalves(ulong x, ulong m8, ulong m16)
     {
         if (ZkEvmBitOperations.HasByteReverse) return BitOperations.RotateLeft(BinaryPrimitives.ReverseEndianness(x), 32);
+        if (ZkEvmBitOperations.HasRev8)
+            return ((ulong)BinaryPrimitives.ReverseEndianness((uint)(x >> 32)) << 32) | BinaryPrimitives.ReverseEndianness((uint)x);
 
         x = ((x & m8) << 8) + ((x >> 8) & m8);
         return ((x & m16) << 16) + ((x >> 16) & m16);

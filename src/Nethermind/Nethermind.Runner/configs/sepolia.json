@@ -16,8 +16,8 @@
     "FastSync": true,
     "SnapSync": true,
     "UseGethLimitsInFastBlocks": true,
-    "PivotNumber": 12135000,
-    "PivotHash": "0x5d2c8d3ca0f027b5a8daebf528f7bcb9379201f0e0e7556874f9a87237e7752a",
+    "PivotNumber": 12278000,
+    "PivotHash": "0xb3d643d1dd2906ce1bfc002db7187faa7ba95f8874f9d3ac0215e2aa0d3ee9fe",
     "PivotTotalDifficulty": "17000018015853232",
     "AncientReceiptsBarrier": 1450409,
     "AncientBodiesBarrier": 1450409

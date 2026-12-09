@@ -42,6 +42,29 @@ namespace Nethermind.Evm.Test.Tracing
         }
 
         [Test]
+        public void Forwards_code_deposit_error([Values] bool nested)
+        {
+            Transaction transaction = Build.A.Transaction.TestObject;
+            ITxTracer leaf = Substitute.For<ITxTracer>();
+            IBlockTracer blockTracer = Substitute.For<IBlockTracer>();
+            blockTracer.StartNewTxTrace(transaction).Returns(leaf);
+            using BlockReceiptsTracer? inner = nested ? new() : null;
+            if (inner is not null)
+            {
+                inner.SetOtherTracer(blockTracer);
+                blockTracer = inner;
+            }
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(blockTracer);
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(transaction).TestObject);
+            tracer.StartNewTxTrace(transaction);
+
+            tracer.ReportCodeDepositError("max code size exceeded");
+
+            leaf.Received(1).ReportCodeDepositError("max code size exceeded");
+        }
+
+        [Test]
         public void Forwards_current_transaction_cancellation([Values] bool nested)
         {
             using CancellationTokenSource cancellation = new();
@@ -158,6 +181,24 @@ namespace Nethermind.Evm.Test.Tracing
 
             Assert.That(tracer.IsTracingOutput, Is.EqualTo(wrapsTracer));
         }
+
+        [Test]
+        public void Fee_tracer_skips_output_unless_a_derived_tracer_may_read_it([Values] bool derived)
+        {
+            Transaction tx = Build.A.Transaction.TestObject;
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(derived ? new DerivedFeesTracer() : new FeesTracer());
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(tx).TestObject);
+            tracer.StartNewTxTrace(tx);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tracer.IsTracingOutput, Is.EqualTo(derived));
+                Assert.That(tracer.IsTracingFees, Is.True);
+            }
+        }
+
+        private sealed class DerivedFeesTracer : FeesTracer;
 
         [Test]
         public void Reads_the_transaction_output_for_a_composite_of_block_tracers()

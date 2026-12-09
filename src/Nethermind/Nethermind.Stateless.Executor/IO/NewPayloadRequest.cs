@@ -118,6 +118,10 @@ public partial class NewPayloadRequest<TExecutionPayload>
         if (requestsEnabled)
             payload.ExecutionRequests = GetFlatEncodedRequests();
 
+        // The block's own access list is checked by its hash against the one execution generates, so it needs no decode.
+        if (payload is ExecutionPayloadV4 { BlockAccessList: not null } payloadV4 && !payloadV4.TryDeferBlockAccessListDecode(out string? error))
+            throw new InvalidOperationException(error);
+
         Result<Block> result = payload.TryGetBlock();
 
         return result.Data ?? throw new InvalidOperationException(result.Error);
@@ -125,6 +129,11 @@ public partial class NewPayloadRequest<TExecutionPayload>
 
     private byte[][] GetFlatEncodedRequests()
     {
+        if (ExecutionRequests.Deposits.Length == 0 && ExecutionRequests.Withdrawals.Length == 0
+            && ExecutionRequests.Consolidations.Length == 0 && ExecutionRequests.BuilderDeposits.Length == 0
+            && ExecutionRequests.BuilderExits.Length == 0)
+            return [];
+
         ExecutionRequest[] deposits = new ExecutionRequest[ExecutionRequests.Deposits.Length];
 
         for (int i = 0; i < deposits.Length; i++)

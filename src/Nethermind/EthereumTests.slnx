@@ -31,6 +31,7 @@
     <Project Path="Nethermind.Logging/Nethermind.Logging.csproj" />
     <Project Path="Nethermind.Merge.Plugin/Nethermind.Merge.Plugin.csproj" />
     <Project Path="Nethermind.Network.Contract/Nethermind.Network.Contract.csproj" />
+    <Project Path="Nethermind.Network.Core/Nethermind.Network.Core.csproj" />
     <Project Path="Nethermind.Network.Discovery/Nethermind.Network.Discovery.csproj" />
     <Project Path="Nethermind.Network.Dns/Nethermind.Network.Dns.csproj" />
     <Project Path="Nethermind.Network.Enr/Nethermind.Network.Enr.csproj" />
@@ -52,10 +53,13 @@
     <Project Path="Nethermind.Test.Analyzers.CodeFixes/Nethermind.Test.Analyzers.CodeFixes.csproj" />
     <Project Path="Nethermind.Test.Analyzers/Nethermind.Test.Analyzers.csproj" />
     <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
+    <Project Path="Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
     <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />
     <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />
   </Folder>
   <Project Path="Ethereum.Abi.Test/Ethereum.Abi.Test.csproj" />
+  <Project Path="Ethereum.ConsensusSpec.Test/Ethereum.ConsensusSpec.Test.csproj" />
+  <Project Path="Ethereum.ConsensusSpec.Minimal.Test/Ethereum.ConsensusSpec.Minimal.Test.csproj" />
   <Project Path="Ethereum.Basic.Test/Ethereum.Basic.Test.csproj" />
   <Project Path="Ethereum.Blockchain.Block.Test/Ethereum.Blockchain.Block.Test.csproj" />
   <Project Path="Ethereum.Blockchain.Pyspec.Test/Ethereum.Blockchain.Pyspec.Test.csproj" />

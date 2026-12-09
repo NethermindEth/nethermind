@@ -16,6 +16,7 @@ using Nethermind.Api;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
+using Nethermind.Core.Test.Db;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -441,8 +442,9 @@ namespace Nethermind.Db.Test
         {
             IDbConfig config = new DbConfig();
             config.EnableFileWarmer = true;
+            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             {
-                using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+                using DbOnTheRocks db = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
                 IKeyValueStore asKv = db;
                 for (int i = 0; i < 1000; i++)
                 {
@@ -451,7 +453,7 @@ namespace Nethermind.Db.Test
             }
 
             {
-                using DbOnTheRocks _ = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, _rocksdbConfigFactory, LimboLogs.Instance);
+                using DbOnTheRocks _ = TestRocksDbFactory.OpenDb("testFileWarmer", GetRocksDbSettings("testFileWarmer", "FileWarmerTest"), config, configFactory, LimboLogs.Instance);
             }
         }
 
@@ -862,6 +864,23 @@ namespace Nethermind.Db.Test
                 corruptedDb.Dispose();
                 Assert.That(corruptedDb.NativeCloses, Is.EqualTo(1), "failed reads must not leave a lease deferring native close");
             }
+        }
+
+        [Test]
+        public void Open_with_delete_on_start_fails_when_the_old_files_remain()
+        {
+            IFileSystem fileSystem = Substitute.For<IFileSystem>();
+            TestRocksDbFactory factory = new(_rocksdbConfigFactory, new DbConfig(), LimboLogs.Instance, DbPath, fileSystem);
+            DbSettings settings = GetRocksDbSettings(DbPath, "Blocks");
+            settings.DeleteOnStart = true;
+            string fullPath = factory.GetFullDbPath(settings);
+            Directory.CreateDirectory(fullPath);
+            string table = Path.Join(fullPath, "000001.sst");
+            fileSystem.Directory.Exists(fullPath).Returns(true);
+            fileSystem.Directory.EnumerateFiles(fullPath).Returns([table]);
+            fileSystem.File.When(f => f.Delete(table)).Do(static _ => throw new IOException());
+
+            Assert.That(() => factory.Open(settings, _rocksdbConfigFactory.GetForDatabase("Blocks", null), null), Throws.InstanceOf<IOException>());
         }
 
         // Background readers can outlive the block that queued them; a read after dispose begins must not reach the closed native DB.
@@ -2211,7 +2230,7 @@ namespace Nethermind.Db.Test
         public void GetAll_on_a_prefix_extractor_database_returns_every_key(
             [Values] bool flush,
             [Values] bool ordered,
-            [Values(16, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
+            [Values(0, 16, DbOnTheRocks.FullEnumerationBatchSize, DbOnTheRocks.FullEnumerationBatchSize + 16)] int count)
         {
             using DbOnTheRocks db = CreateFreshDb("Code");
 
@@ -2859,6 +2878,37 @@ namespace Nethermind.Db.Test
             Assert.That(view.SeekTo([6]), Is.False, "the only key at or after 6 is the excluded upper bound itself");
             Assert.That(view.SeekTo([0]), Is.True, "a target below the lower bound is clamped to it");
             Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }), "0 sits outside the view, so the seek lands on the lower bound");
+        }
+
+        [Test]
+        public void SeekBefore_MidIteration_LandsOnTheLastKeyAtOrBeforeTheTargetWithinTheViewBounds()
+        {
+            foreach (byte b in new byte[] { 0, 1, 2, 3, 5, 7 })
+            {
+                _db[[b]] = [b];
+            }
+
+            using IBackwardSeekableSortedView view = (IBackwardSeekableSortedView)((ISortedKeyValueStore)_db).GetViewBetween([1], [7]);
+
+#pragma warning disable NUnit2045 // Positioning and seeking must succeed before CurrentKey is accessed.
+            Assert.That(view.MoveNext(), Is.True, "precondition: the view starts on its first key");
+            Assert.That(view.SeekBefore([4]), Is.True, "3 is the last key at or before 4 within the view");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.MoveNext(), Is.True, "MoveNext continues from the seeked key");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False, "7 is the exclusive upper bound");
+
+            Assert.That(view.SeekBefore([3]), Is.True, "exact match lands on the key itself");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.SeekBefore([7]), Is.True, "target at or above the exclusive upper bound lands on the last key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False);
+            Assert.That(view.SeekBefore([1]), Is.True, "exact lower bound matches");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(view.SeekBefore([0]), Is.False, "no key at or before 0 exists within the view bounds");
+            Assert.That(view.MoveNext(), Is.True, "MoveNext after a below-bound SeekBefore starts at the first key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+#pragma warning restore NUnit2045
         }
 
         [Test]

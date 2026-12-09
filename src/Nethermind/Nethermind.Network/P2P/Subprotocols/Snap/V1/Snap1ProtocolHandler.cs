@@ -76,7 +76,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
 
         public override void Init() => NotifyProtocolInitialized(new ProtocolInitializedEventArgs(this));
 
-        public override void Dispose() => ClearProtocolEvents();
+        public override void Dispose() { }
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {
@@ -107,7 +107,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     return true;
                 case Snap1MessageCode.GetTrieNodes:
                     if (ShouldServeSnap())
-                        HandleInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
+                        HandleLeasingRequestInBackground<GetTrieNodesMessage, TrieNodesMessage>(message, Handle);
                     return true;
                 case Snap1MessageCode.TrieNodes:
                     HandleCorrelatedResponse(_getTrieNodesRequests, message, size, SelectTrieNodes);
@@ -214,7 +214,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             StorageRangeMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetStorageRangeMessage()
                 {
-                    StorageRange = range,
+                    StorageRange = range.Copy(),
                     ResponseBytes = bytesLimit
                 }, _getStorageRangeRequests, token));
 
@@ -237,13 +237,17 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
         {
             RlpPathGroupList groups = GetPathGroups(request);
 
-            return await GetTrieNodes(request.RootHash, groups, token);
+            return await GetTrieNodes(request.RootHash, groups, TransferSpeedType.SnapRanges, token);
         }
 
+        /// <remarks>
+        /// Reports <see cref="TransferSpeedType.NodeData"/>, the speed state sync ranks its peers by. From eth/67 on this is
+        /// how state sync fetches nodes, so a peer whose requests time out has to drop in that ranking or it keeps being chosen.
+        /// </remarks>
         public async Task<IByteArrayList> GetTrieNodes(GetTrieNodesRequest request, CancellationToken token)
-            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, token);
+            => await GetTrieNodes(request.RootHash, request.AccountAndStoragePaths, TransferSpeedType.NodeData, token);
 
-        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, CancellationToken token)
+        private async Task<IByteArrayList> GetTrieNodes(Hash256 rootHash, IOwnedReadOnlyList<PathGroup> groups, TransferSpeedType speedType, CancellationToken token)
         {
             TrieNodesMessage response = await _nodeStats.RunLatencyRequestSizer(RequestType.SnapRanges, bytesLimit =>
                 SendRequest(new GetTrieNodesMessage
@@ -251,7 +255,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
                     RootHash = rootHash,
                     Paths = groups,
                     Bytes = bytesLimit
-                }, _getTrieNodesRequests, token));
+                }, _getTrieNodesRequests, speedType, token));
 
             return response.Nodes;
         }
@@ -275,14 +279,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1
             return new RlpPathGroupList(builder.ToRlpItemList());
         }
 
-        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+        protected Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, CancellationToken token)
+            where TIn : SnapMessageBase
+            where TOut : SnapMessageBase
+            => SendRequest(msg, messageDictionary, TransferSpeedType.SnapRanges, token);
+
+        protected async Task<TOut> SendRequest<TIn, TOut>(TIn msg, MessageDictionary<TIn, TOut> messageDictionary, TransferSpeedType speedType, CancellationToken token)
             where TIn : SnapMessageBase
             where TOut : SnapMessageBase
         {
             Request<TIn, TOut> request = new(msg);
             messageDictionary.Send(request);
 
-            return await HandleResponse(request, TransferSpeedType.SnapRanges, static req => req.ToString(), token);
+            return await HandleResponse(request, speedType, static req => req.ToString(), token);
         }
     }
 }

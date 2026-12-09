@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -119,21 +121,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
         }
 
         [Test]
-        public async Task Receipts_response_is_checked_against_expected_receipt_counts([Values] bool exceedsCount)
+        public async Task Receipts_response_is_checked_against_expected_receipt_counts(
+            [Values] bool exceedsCount, [Values] bool bounded)
         {
             const int count = 3;
-            Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts([Keccak.Zero], new[] { count }, CancellationToken.None);
+            Task<IOwnedReadOnlyList<TxReceipt[]>> task = _ctx.ProtocolHandler.GetReceipts([Keccak.Zero], new[] { bounded ? count : -1 }, CancellationToken.None);
 
-            if (exceedsCount)
+            if (exceedsCount && bounded)
             {
                 UndecodableResponse.AssertReceiptsRejectedBeforeDecoding(_ctx.ProtocolHandler.HandleMessage, UndecodableResponse.CreateReceipts(null, count + 1), Eth63MessageCode.Receipts);
                 return;
             }
 
-            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(1, count));
+            int delivered = count + (exceedsCount ? 1 : 0);
+            _ctx.ProtocolHandler.HandleMessage(ReceiptsPacket(1, delivered));
 
             using IOwnedReadOnlyList<TxReceipt[]> result = await task;
-            Assert.That(result[0], Has.Length.EqualTo(count));
+            Assert.That(result[0], Has.Length.EqualTo(delivered));
         }
 
         private ArrayPoolList<T> RepeatPooled<T>(T txReceipts, int count) =>
@@ -211,6 +215,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
 
             _ctx.SyncServer.Received(2 * NethermindSyncLimits.MaxReceiptFetch)
                 .TryAppendReceipts(Arg.Any<Hash256>(), Arg.Any<IRlpDecoder<TxReceipt>>(), Arg.Any<bool>(), Arg.Any<ArrayPoolList<byte>>());
+        }
+
+        [Test]
+        public void Should_prefetch_receipt_lookups_a_window_at_a_time()
+        {
+            ServeReceipts([]);
+
+            const int lookups = 2 * NethermindSyncLimits.MaxReceiptFetch;
+            _ctx.SyncServer.ReceivedWithAnyArgs((lookups + 15) / 16).PrefetchReceipts(null!, 0, 0);
+            for (int start = 0; start < lookups; start += 16)
+            {
+                _ctx.SyncServer.Received(1).PrefetchReceipts(Arg.Any<IReadOnlyList<Hash256>>(), start, Math.Min(16, lookups - start));
+            }
         }
 
         private ReceiptsMessage ServeReceipts(TxReceipt[] receipts)

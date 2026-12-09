@@ -107,6 +107,246 @@ namespace Nethermind.Db.Test.LogIndex
         }
 
         [Test]
+        public void LogIndexEnumerator_SkipTo_MatchesReferenceAcrossLayoutsAndTargets(
+            [Values("empty", "forward", "backward", "mixed", "compressed", "sizes")] string layout,
+            [Values("backward-seekable", "forward-seekable", "non-seekable")] string viewMode)
+        {
+            using IDb db = _dbFactory.CreateDb(new DbSettings(nameof(LogIndexStorage), "skipto-postings"));
+            int[] blocks = SeedPostingChunks(db, layout);
+            ISortedKeyValueStore store = viewMode switch
+            {
+                "backward-seekable" => (ISortedKeyValueStore)db,
+                "forward-seekable" => new ForwardSeekableSortedStore((ISortedKeyValueStore)db),
+                _ => new NonSeekableSortedStore((ISortedKeyValueStore)db)
+            };
+            CompressionAlgorithm algorithm = CompressionAlgorithm.Supported[testData.Compression!];
+            byte[] key = TestItem.AddressA.Bytes.ToArray();
+
+            (int From, int To)[] ranges = [(-1, int.MaxValue), (0, 20), (3, 18), (6, 350), (100, 401)];
+            int[] initialTargets = [int.MinValue, -1, 0, 1, 2, 3, 4, 5, 10, 11, 16, 17, 18, 19, 120, 201, 315, 400, int.MaxValue];
+
+            foreach ((int from, int to) in ranges)
+            {
+                int clampedFrom = Math.Max(from, 0);
+                int[] inRange = blocks.Where(b => b >= clampedFrom && b <= to).ToArray();
+
+                // 1. SkipTo before first MoveNext, then drain via MoveNext.
+                foreach (int target in initialTargets)
+                {
+                    using LogIndexEnumerator enumerator = new(store, algorithm, key, from, to);
+                    List<int> actual = [];
+                    if (enumerator.SkipTo(target))
+                    {
+                        actual.Add(enumerator.Current);
+                        // Idempotent SkipTo on current or smaller value must keep position.
+                        Assert.That(enumerator.SkipTo(enumerator.Current), Is.True);
+                        if (enumerator.Current > int.MinValue)
+                        {
+                            Assert.That(enumerator.SkipTo(enumerator.Current - 1), Is.True);
+                        }
+                        Assert.That(enumerator.Current, Is.EqualTo(actual[0]));
+
+                        while (enumerator.MoveNext())
+                            actual.Add(enumerator.Current);
+                    }
+
+                    int[] expected = inRange.Where(b => b >= target).ToArray();
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(actual, Is.EqualTo(expected), $"layout={layout} range={from}..{to} initialTarget={target}");
+                        Assert.That(enumerator.SkipTo(0), Is.False, "SkipTo after exhaustion must return false");
+                        Assert.That(enumerator.MoveNext(), Is.False, "MoveNext after exhaustion must return false");
+                    }
+                }
+
+                // 2. Interleaved MoveNext and SkipTo across gaps, exact hits, and chunk boundaries.
+                using (LogIndexEnumerator enumerator = new(store, algorithm, key, from, to))
+                {
+                    int[] stepTargets = [0, 2, 3, 4, 6, 9, 10, 11, 16, 18, 19, 105, 139, 200, 202, 305, 399, 400, int.MaxValue];
+                    int cursor = 0;
+                    foreach (int target in stepTargets)
+                    {
+                        while (cursor < inRange.Length && inRange[cursor] < target)
+                            cursor++;
+
+                        bool hasValue = enumerator.SkipTo(target);
+                        if (cursor < inRange.Length)
+                        {
+                            using (Assert.EnterMultipleScope())
+                            {
+                                Assert.That(hasValue, Is.True, $"layout={layout} range={from}..{to} target={target}");
+                                Assert.That(enumerator.Current, Is.EqualTo(inRange[cursor]), $"layout={layout} range={from}..{to} target={target}");
+                            }
+
+                            // Advance one step sequentially after half of the skips to verify MoveNext after SkipTo.
+                            if ((target & 1) == 0)
+                            {
+                                cursor++;
+                                bool moved = enumerator.MoveNext();
+                                Assert.That(moved, Is.EqualTo(cursor < inRange.Length));
+                                if (moved)
+                                    Assert.That(enumerator.Current, Is.EqualTo(inRange[cursor]));
+                            }
+                        }
+                        else
+                        {
+                            using (Assert.EnterMultipleScope())
+                            {
+                                Assert.That(hasValue, Is.False, $"layout={layout} range={from}..{to} target={target}");
+                                Assert.That(enumerator.Current, Is.EqualTo(-1));
+                            }
+                        }
+                    }
+
+                    enumerator.Dispose();
+                    Assert.That(enumerator.SkipTo(0), Is.False, "SkipTo after Dispose must return false");
+                }
+            }
+        }
+
+        [Test]
+        public void LogIndexEnumerator_SkipTo_SkipsIntermediateChunksWithoutReadingThem()
+        {
+            using IDb db = _dbFactory.CreateDb(new DbSettings(nameof(LogIndexStorage), "skipto-chunks"));
+            WritePostingChunk(db, Postfix.BackwardMerge, [3, 1], compressed: false);
+
+            const int chunkCount = 40;
+            const int chunkStride = 100;
+            const int blocksPerChunk = 20;
+            for (int c = 1; c <= chunkCount; c++)
+            {
+                int first = c * chunkStride;
+                byte[] suffix = new byte[4];
+                BinaryPrimitives.WriteInt32BigEndian(suffix, first + 1);
+                int[] chunk = Enumerable.Range(first, blocksPerChunk).ToArray();
+                WritePostingChunk(db, suffix, chunk, compressed: true);
+            }
+
+            WritePostingChunk(db, Postfix.ForwardMerge, [5000, 5010, 5020], compressed: false);
+
+            CountingSeekableStore countingStore = new((ISortedKeyValueStore)db);
+            CompressionAlgorithm algorithm = CompressionAlgorithm.Supported[testData.Compression!];
+            byte[] key = TestItem.AddressA.Bytes.ToArray();
+
+            using LogIndexEnumerator enumerator = new(countingStore, algorithm, key, 0, int.MaxValue);
+            bool started = enumerator.MoveNext();
+            int firstBlock = enumerator.Current;
+
+            // Jump from BackwardMerge across ~38 finalized chunks into chunk 39 (blocks 3900..3919).
+            bool skippedToChunk39 = enumerator.SkipTo(3910);
+            int chunk39Block = enumerator.Current;
+
+            // Jump within the same already-decompressed chunk (must not read any DB chunk).
+            int readsBeforeIntraChunk = countingStore.ValueReads;
+            bool skippedIntraChunk = enumerator.SkipTo(3918);
+            int intraChunkBlock = enumerator.Current;
+            int readsAfterIntraChunk = countingStore.ValueReads;
+
+            // Jump into ForwardMerge past the last finalized chunk (4000..4019).
+            bool skippedToForward = enumerator.SkipTo(5005);
+            int forwardBlock = enumerator.Current;
+
+            // Jump past ForwardMerge must complete without seeking backwards.
+            bool skippedPastEnd = enumerator.SkipTo(6000);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(started, Is.True);
+                Assert.That(firstBlock, Is.EqualTo(1));
+                Assert.That(skippedToChunk39, Is.True);
+                Assert.That(chunk39Block, Is.EqualTo(3910));
+                Assert.That(skippedIntraChunk, Is.True);
+                Assert.That(intraChunkBlock, Is.EqualTo(3918));
+                Assert.That(readsAfterIntraChunk, Is.EqualTo(readsBeforeIntraChunk));
+                Assert.That(skippedToForward, Is.True);
+                Assert.That(forwardBlock, Is.EqualTo(5010));
+                Assert.That(skippedPastEnd, Is.False);
+                Assert.That(countingStore.SeekBeforeCalls, Is.GreaterThanOrEqualTo(2));
+                Assert.That(countingStore.ValueReads, Is.LessThanOrEqualTo(5), "intermediate chunks must be skipped rather than decompressed");
+            }
+        }
+
+        private sealed class ForwardSeekableSortedStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
+        {
+            public byte[]? FirstKey => inner.FirstKey;
+            public byte[]? LastKey => inner.LastKey;
+            public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
+            public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.GetSpan(key, flags);
+            public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
+            public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
+            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
+                new ForwardSeekableView((ISeekableSortedView)inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
+
+            private sealed class ForwardSeekableView(ISeekableSortedView view) : ISeekableSortedView
+            {
+                public bool StartBefore(ReadOnlySpan<byte> value) => view.StartBefore(value);
+                public bool MoveNext() => view.MoveNext();
+                public bool SeekTo(ReadOnlySpan<byte> key) => view.SeekTo(key);
+                public ReadOnlySpan<byte> CurrentKey => view.CurrentKey;
+                public ReadOnlySpan<byte> CurrentValue => view.CurrentValue;
+                public void Dispose() => view.Dispose();
+            }
+        }
+
+        private sealed class NonSeekableSortedStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
+        {
+            public byte[]? FirstKey => inner.FirstKey;
+            public byte[]? LastKey => inner.LastKey;
+            public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
+            public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.GetSpan(key, flags);
+            public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
+            public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
+            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
+                new NonSeekableView(inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
+
+            private sealed class NonSeekableView(ISortedView view) : ISortedView
+            {
+                public bool StartBefore(ReadOnlySpan<byte> value) => view.StartBefore(value);
+                public bool MoveNext() => view.MoveNext();
+                public ReadOnlySpan<byte> CurrentKey => view.CurrentKey;
+                public ReadOnlySpan<byte> CurrentValue => view.CurrentValue;
+                public void Dispose() => view.Dispose();
+            }
+        }
+
+        private sealed class CountingSeekableStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
+        {
+            public int ValueReads { get; private set; }
+            public int SeekBeforeCalls { get; private set; }
+
+            public byte[]? FirstKey => inner.FirstKey;
+            public byte[]? LastKey => inner.LastKey;
+            public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
+            public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.GetSpan(key, flags);
+            public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
+            public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
+            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
+                new CountingView(this, (IBackwardSeekableSortedView)inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
+
+            private sealed class CountingView(CountingSeekableStore owner, IBackwardSeekableSortedView view) : IBackwardSeekableSortedView
+            {
+                public bool StartBefore(ReadOnlySpan<byte> value) => view.StartBefore(value);
+                public bool MoveNext() => view.MoveNext();
+                public bool SeekTo(ReadOnlySpan<byte> key) => view.SeekTo(key);
+                public bool SeekBefore(ReadOnlySpan<byte> key)
+                {
+                    owner.SeekBeforeCalls++;
+                    return view.SeekBefore(key);
+                }
+                public ReadOnlySpan<byte> CurrentKey => view.CurrentKey;
+                public ReadOnlySpan<byte> CurrentValue
+                {
+                    get
+                    {
+                        owner.ValueReads++;
+                        return view.CurrentValue;
+                    }
+                }
+                public void Dispose() => view.Dispose();
+            }
+        }
+
+        [Test]
         public void Posting_enumerator_retains_one_view_when_chunks_are_replaced(
             [Values("mixed", "compressed", "sizes")] string layout, [Values] bool backwards)
         {
@@ -227,15 +467,19 @@ namespace Nethermind.Db.Test.LogIndex
             {
                 using CancellationTokenSource cancellation = new();
                 Task cancelledWait = compressor.WaitUntilEmptyAsync(TimeSpan.FromSeconds(30), cancellation.Token);
-                Task completedWait = compressor.WaitUntilEmptyAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+                Task<bool> completedWait = compressor.WaitUntilEmptyAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
                 Assert.That(completedWait.IsCompleted, Is.False);
                 cancellation.Cancel();
                 Assert.That(async () => await cancelledWait, Throws.InstanceOf<OperationCanceledException>());
 
-                await compressor.WaitUntilEmptyAsync(TimeSpan.Zero, CancellationToken.None);
-                Assert.That(completedWait.IsCompleted, Is.False, "a timeout or cancellation must not signal queue completion");
+                bool drainedWithinZero = await compressor.WaitUntilEmptyAsync(TimeSpan.Zero, CancellationToken.None);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(drainedWithinZero, Is.False);
+                    Assert.That(completedWait.IsCompleted, Is.False, "a timeout or cancellation must not signal queue completion");
+                }
                 compressor.Start();
-                await completedWait.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(await completedWait.WaitAsync(TimeSpan.FromSeconds(5)), Is.True);
 
                 await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
                 {
@@ -624,6 +868,72 @@ namespace Nethermind.Db.Test.LogIndex
             VerifyReceipts(logIndexStorage, testData, maxBlock: lastBlock - reorgDepth);
         }
 
+        [Test]
+        public async Task Set_ReorgBeyondRevertableDepth_CapsIndexAcrossRestart_Test()
+        {
+            const ulong maxReorgDepth = 4;
+            BlockReceipts reorged = testData.Batches.SelectMany(b => b).ToArray()[^((int)maxReorgDepth + 1)];
+
+            await using (ILogIndexStorage logIndexStorage = CreateLogIndexStorage(maxReorgDepth: maxReorgDepth))
+            {
+                await AddReceiptsAsync(logIndexStorage, testData.Batches);
+                await Assert.ThatAsync(() => logIndexStorage.RemoveReorgedAsync(reorged), Throws.TypeOf<LogIndexStateException>());
+            }
+
+            await using (ILogIndexStorage logIndexStorage = CreateLogIndexStorage(maxReorgDepth: maxReorgDepth))
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(logIndexStorage.MaxBlockNumber, Is.Null, "queries must not use the index once a reorg could not be reverted");
+                    await Assert.ThatAsync(() => logIndexStorage.AddReceiptsAsync([reorged], false), Throws.TypeOf<LogIndexStateException>());
+                }
+            }
+        }
+
+        [Test]
+        public async Task Set_ReorgBelowRevertedMaxBlock_ThrowsBeyondPeakDepth_Test([Values] bool restart)
+        {
+            const ulong maxReorgDepth = 4;
+            BlockReceipts[] blocks = testData.Batches.SelectMany(b => b).ToArray();
+
+            ILogIndexStorage logIndexStorage = CreateLogIndexStorage(maxReorgDepth: maxReorgDepth);
+            await AddReceiptsAsync(logIndexStorage, testData.Batches);
+            await logIndexStorage.RemoveReorgedAsync(blocks[^1]);
+
+            if (restart)
+            {
+                await logIndexStorage.DisposeAsync();
+                logIndexStorage = CreateLogIndexStorage(maxReorgDepth: maxReorgDepth);
+            }
+
+            await Assert.ThatAsync(() => logIndexStorage.RemoveReorgedAsync(blocks[^((int)maxReorgDepth + 1)]), Throws.TypeOf<LogIndexStateException>());
+        }
+
+        [Test]
+        public async Task Set_Compact_ReorgBeyondFirstDepth_AfterDepthRaised_Throws_Test([Values] bool depthRecorded)
+        {
+            const ulong firstDepth = 4;
+            const ulong raisedDepth = firstDepth * 2;
+            BlockReceipts[] blocks = testData.Batches.SelectMany(b => b).ToArray();
+            IDbFactory dbFactory = CreateRecordingDbFactory();
+
+            await using (ILogIndexStorage logIndexStorage = CreateLogIndexStorage(maxReorgDepth: firstDepth, dbFactory: dbFactory))
+            {
+                await AddReceiptsAsync(logIndexStorage, testData.Batches);
+                await CompactAsync(logIndexStorage);
+
+                // As an index written before the depth was recorded
+                if (!depthRecorded)
+                    _root.GetColumnDb(LogIndexColumns.Meta).Remove("mrd"u8);
+            }
+
+            // A second open at the raised depth must not replace the smallest depth the index has run with
+            await CreateLogIndexStorage(maxReorgDepth: raisedDepth, dbFactory: dbFactory).DisposeAsync();
+
+            await using (ILogIndexStorage logIndexStorage = CreateLogIndexStorage(maxReorgDepth: raisedDepth, dbFactory: dbFactory))
+                await Assert.ThatAsync(() => logIndexStorage.RemoveReorgedAsync(blocks[^((int)firstDepth + 1)]), Throws.TypeOf<LogIndexStateException>());
+        }
+
         [Combinatorial]
         public async Task Set_PeriodicReorg_Get_Test(
             [Values(10, 70)] int reorgFrequency,
@@ -660,7 +970,6 @@ namespace Nethermind.Db.Test.LogIndex
             VerifyReceipts(logIndexStorage, testData, excludedBlocks: allReorgBlocks, addedBlocks: allAddedBlocks);
         }
 
-        [Ignore("Not supported, but is probably not needed.")]
         [Combinatorial]
         public async Task Set_ConsecutiveReorgsLast_Get_Test(
             [Values(new[] { 2, 1 }, new[] { 1, 2 })] int[] reorgDepths,

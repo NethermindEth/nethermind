@@ -10,7 +10,7 @@ static partial class StartupProvision
     [GeneratedRegex(@"-part[0-9]")]
     private static partial Regex PartitionRegex();
 
-    internal static async Task<int> Run(string root, Func<string, string[], string?, CancellationToken, Task<CommandResult>> execute, string[] args, CancellationToken token)
+    internal static async Task<int> Run(string root, Func<string, string[], string?, CancellationToken, Task<CommandResult>> execute, Func<TimeSpan, CancellationToken, Task> delay, string[] args, CancellationToken token)
     {
         string PathAt(string path) => Path.Combine(root, path.TrimStart('/'));
         var metadata = "http://metadata.google.internal/computeMetadata/v1/instance";
@@ -33,7 +33,26 @@ static partial class StartupProvision
             Console.WriteLine($"=== stage: {stage} ===");
             await execute("curl", ["-sf", "-X", "PUT", "--data", stage, "-H", "Metadata-Flavor: Google", $"{metadata}/guest-attributes/gh-runner/stage"], null, token);
         }
-        Task<CommandResult> Apt(params string[] arguments) => Run("apt-get", ["-o", "DPkg::Lock::Timeout=900", "-y", .. arguments]);
+        string[] aptOptions = ["-o", "DPkg::Lock::Timeout=900", "-y"];
+        // Without --error-on=any, apt-get update exits 0 after a failed index fetch and keeps the stale lists.
+        string[] aptUpdate = ["update", "--error-on=any"];
+        async Task Apt(params string[] arguments)
+        {
+            const int attempts = 4;
+            for (var attempt = 1; ; attempt++)
+                try
+                {
+                    // Refresh the lists so a retry does not fetch package files a mirror has since replaced.
+                    if (attempt > 1 && arguments[0] != "update") await Run("apt-get", [.. aptOptions, .. aptUpdate]);
+                    await Run("apt-get", [.. aptOptions, .. arguments]);
+                    return;
+                }
+                catch (InvalidOperationException exception) when (attempt < attempts)
+                {
+                    Console.Error.WriteLine($"{exception.Message}; retrying apt-get {arguments[0]} ({attempt + 1}/{attempts})");
+                    await delay(TimeSpan.FromSeconds(10 * attempt), token);
+                }
+        }
         try
         {
             if (args.FirstOrDefault() == "--run-runner")
@@ -62,7 +81,7 @@ static partial class StartupProvision
             foreach (var command in new[] { new[] { "stop", "unattended-upgrades.service" }, ["disable", "--now", "apt-daily.timer", "apt-daily-upgrade.timer"], ["stop", "apt-daily.service", "apt-daily-upgrade.service"] })
                 await execute("systemctl", command, null, token);
             await Stage("disks");
-            await Apt("update");
+            await Apt(aptUpdate);
             var disks = Directory.GetFiles(PathAt("/dev/disk/by-id"), "google-local-nvme-ssd-*").Where(path => File.Exists(path) && !PartitionRegex().IsMatch(path)).Order(StringComparer.Ordinal).ToArray();
             var expected = int.Parse(await Attribute("local-ssd-count", "0"));
             Console.WriteLine($"local NVMe SSDs: found {disks.Length}, expected {expected} -> {string.Join(' ', disks)}");
@@ -93,7 +112,7 @@ static partial class StartupProvision
             var codename = File.ReadLines(PathAt("/etc/os-release")).First(line => line.StartsWith("VERSION_CODENAME=", StringComparison.Ordinal)).Split('=', 2)[1].Trim('"', '\'');
             var arch = (await Run("dpkg", "--print-architecture")).Output.Trim();
             await File.WriteAllTextAsync(PathAt("/etc/apt/sources.list.d/docker.list"), $"deb [arch={arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {codename} stable\n", token);
-            await Apt("update");
+            await Apt(aptUpdate);
             await Apt("install", "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin");
             await Run("systemctl", "enable", "--now", "docker");
             var actual = (await Run("docker", "info", "--format", "{{.DockerRootDir}}")).Output.Trim();
@@ -102,7 +121,7 @@ static partial class StartupProvision
             await Apt("install", "ca-certificates", "curl", "jq", "git", "git-lfs", "unzip", "zip", "tar", "make", "build-essential", "screen", "lshw", "dmidecode", "fio", "python3", "python3-venv");
             await Stage("runner-install");
             Environment.CurrentDirectory = runner;
-            await Run("curl", "-fsSL", "-o", "runner.tar.gz", $"https://github.com/actions/runner/releases/download/v{version}/actions-runner-linux-x64-{version}.tar.gz");
+            await Run("curl", "-fsSL", "-o", "runner.tar.gz", $"https://github.com/actions/runner/releases/download/v{version}/actions-runner-linux-{(arch == "arm64" ? "arm64" : "x64")}-{version}.tar.gz");
             await Run("tar", "xzf", "runner.tar.gz");
             File.Delete("runner.tar.gz");
             await Run("./bin/installdependencies.sh");

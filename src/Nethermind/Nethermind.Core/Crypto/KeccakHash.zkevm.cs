@@ -549,18 +549,38 @@ public sealed partial class KeccakHash
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static nint LoadedWitnessNode() => WitnessNodes.Loaded;
 
+    /// <summary>Computes the Keccak-256 digest of <paramref name="input"/> into <paramref name="output"/>.</summary>
+    /// <remarks>On ZisK the library routine writes the digest to <paramref name="output"/> directly, with no stack temporary.</remarks>
+    [SkipLocalsInit]
+    internal static unsafe void ComputeHash256(ReadOnlySpan<byte> input, out ValueHash256 output)
+    {
+        if (ZiskFlag.IsActive)
+        {
+            Unsafe.SkipInit(out output);
+            fixed (byte* data = input)
+            fixed (ValueHash256* digest = &output)
+            {
+                Accelerators.ZiskKeccak256(data, (nuint)(uint)input.Length, (byte*)digest);
+            }
+            return;
+        }
+
+        output = ValueKeccak.Compute(input);
+    }
+
     /// <summary>Computes the Keccak-256 digest of a node re-encoded from <paramref name="previous"/>.</summary>
     /// <param name="input">The re-encoded node, of a length <see cref="IsResumable"/> accepts.</param>
     /// <param name="previous">The encoding <paramref name="input"/> was re-encoded from.</param>
     /// <param name="tag">What <see cref="LoadedWitnessNode"/> returned when <paramref name="previous"/> was loaded.</param>
     /// <param name="unchanged">How many leading bytes of <paramref name="input"/> the caller knows to equal those of
     /// <paramref name="previous"/>, or a negative value to have the leading blocks compared.</param>
+    /// <param name="output">Receives the digest.</param>
     /// <remarks>Starts after the leading rate blocks <paramref name="input"/> shares with <paramref name="previous"/>,
     /// from the state <see cref="ComputeHash256OfWitnessNodes"/> kept, when <paramref name="previous"/> is the keyed node
     /// <paramref name="tag"/> names. Anything else, a stale tag included, hashes <paramref name="input"/> whole. An RLP
     /// list's first block holds its length, so an encoding of another length shares no block with it.</remarks>
     [SkipLocalsInit]
-    internal static unsafe ValueHash256 ComputeHash256OfEdited(ReadOnlySpan<byte> input, byte[]? previous, nint tag, int unchanged)
+    internal static unsafe void ComputeHash256OfEdited(ReadOnlySpan<byte> input, byte[]? previous, nint tag, int unchanged, out ValueHash256 output)
     {
         byte[][]? nodes = WitnessNodes.Nodes;
         nuint index = (nuint)(tag - 1);
@@ -570,7 +590,8 @@ public sealed partial class KeccakHash
             || !ReferenceEquals(Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(nodes), index), previous)
             || previous!.Length != input.Length || !IsResumable(input.Length))
         {
-            return ValueKeccak.Compute(input);
+            ComputeHash256(input, out output);
+            return;
         }
 
         nuint length = (nuint)input.Length;
@@ -581,7 +602,8 @@ public sealed partial class KeccakHash
             // Airbender reads lanes as two plain words (ReadLane), so the input must be word aligned, as an array's data is.
             if (AirbenderFlag.IsActive && ((nuint)data & 3) != 0)
             {
-                return ValueKeccak.Compute(input);
+                ComputeHash256(input, out output);
+                return;
             }
 
             bool absorbed = StrictAlignmentFlag.IsActive && ((nuint)data & 7) == 0
@@ -589,13 +611,14 @@ public sealed partial class KeccakHash
                 : TryAbsorbEdited(ref lane, data, original, index, length, unchanged);
             if (!absorbed)
             {
-                return ValueKeccak.Compute(input);
+                ComputeHash256(input, out output);
+                return;
             }
         }
 
         Unsafe.Add(ref lane, HASH_DATA_AREA / sizeof(ulong) - 1) = Unsafe.Add(ref lane, HASH_DATA_AREA / sizeof(ulong) - 1) ^ (0x80UL << 56);
         PermuteKept(ref lane);
-        return Unsafe.As<ulong, ValueHash256>(ref lane);
+        output = Unsafe.As<ulong, ValueHash256>(ref lane);
     }
 
     /// <summary>Absorbs all of the <paramref name="length"/>-byte node <paramref name="data"/> but its pad byte into
@@ -1085,7 +1108,9 @@ public sealed partial class KeccakHash
 
     /// <remarks>On ZisK a direct DMA call: the struct copy the JIT emits reaches the same precompile through a wrapper
     /// and corelib's copy routine, which spill registers around it. The refs are not pinned: the guest is single-threaded
-    /// and collects only when it allocates, so no GC can run between taking their addresses and the call returning.</remarks>
+    /// and collects only when it allocates, so no GC can run between taking their addresses and the call returning.
+    /// Without DMA, as on OpenVM, that copy is a call into corelib's <c>Memmove</c> and then the guest's <c>memmove</c>
+    /// and <c>memcpy</c>, dearer than the twenty-five loads and stores written out.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe void CopyState(ref ulong lane, ref ulong source)
     {
@@ -1095,7 +1120,30 @@ public sealed partial class KeccakHash
             return;
         }
 
-        Unsafe.As<ulong, KeccakState>(ref lane) = Unsafe.As<ulong, KeccakState>(ref source);
+        CopyRate(ref lane, ref source);
+        CopyCapacity(ref lane, ref source);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyRate(ref ulong lane, ref ulong source)
+    {
+        Unsafe.Add(ref lane, 0) = Unsafe.Add(ref source, 0);
+        Unsafe.Add(ref lane, 1) = Unsafe.Add(ref source, 1);
+        Unsafe.Add(ref lane, 2) = Unsafe.Add(ref source, 2);
+        Unsafe.Add(ref lane, 3) = Unsafe.Add(ref source, 3);
+        Unsafe.Add(ref lane, 4) = Unsafe.Add(ref source, 4);
+        Unsafe.Add(ref lane, 5) = Unsafe.Add(ref source, 5);
+        Unsafe.Add(ref lane, 6) = Unsafe.Add(ref source, 6);
+        Unsafe.Add(ref lane, 7) = Unsafe.Add(ref source, 7);
+        Unsafe.Add(ref lane, 8) = Unsafe.Add(ref source, 8);
+        Unsafe.Add(ref lane, 9) = Unsafe.Add(ref source, 9);
+        Unsafe.Add(ref lane, 10) = Unsafe.Add(ref source, 10);
+        Unsafe.Add(ref lane, 11) = Unsafe.Add(ref source, 11);
+        Unsafe.Add(ref lane, 12) = Unsafe.Add(ref source, 12);
+        Unsafe.Add(ref lane, 13) = Unsafe.Add(ref source, 13);
+        Unsafe.Add(ref lane, 14) = Unsafe.Add(ref source, 14);
+        Unsafe.Add(ref lane, 15) = Unsafe.Add(ref source, 15);
+        Unsafe.Add(ref lane, 16) = Unsafe.Add(ref source, 16);
     }
 
     /// <summary>Absorbs the first <paramref name="count"/> whole lanes of <paramref name="data"/>, at most sixteen.</summary>

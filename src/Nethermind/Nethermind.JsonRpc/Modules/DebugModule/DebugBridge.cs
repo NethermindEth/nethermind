@@ -37,6 +37,7 @@ public class DebugBridge : IDebugBridge
     private readonly BlockTreeMutationLock _mutationLock;
     private readonly IBlockProcessingPauseControl _pauseControl;
     private readonly IBlockProcessingQueue _processingQueue;
+    private readonly BlockProcessingTracker _processingTracker;
     private readonly ILogger _logger;
     private readonly IConfigProvider _configProvider;
     private readonly IGethStyleTracer _tracer;
@@ -71,6 +72,7 @@ public class DebugBridge : IDebugBridge
         BlockTreeMutationLock mutationLock,
         IBlockProcessingPauseControl pauseControl,
         IBlockProcessingQueue processingQueue,
+        BlockProcessingTracker processingTracker,
         ISyncProgressResolver syncProgressResolver,
         ISyncPointers syncPointers,
         ITxPool txPool)
@@ -80,6 +82,7 @@ public class DebugBridge : IDebugBridge
         _mutationLock = mutationLock;
         _pauseControl = pauseControl;
         _processingQueue = processingQueue;
+        _processingTracker = processingTracker;
         _syncProgressResolver = syncProgressResolver;
         _syncPointers = syncPointers;
         _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
@@ -120,7 +123,10 @@ public class DebugBridge : IDebugBridge
 
     public IEnumerable<Block> GetBadBlocks() => _badBlockStore.GetAll();
 
-    public byte[] GetDbValue(string dbName, byte[] key) => _dbMappings[dbName][key];
+    public byte[] GetDbValue(string dbName, byte[] key) =>
+        _dbMappings.TryGetValue(dbName, out IDb? db)
+            ? db[key]
+            : throw new ArgumentException($"Unknown database, expected one of: {string.Join(", ", _dbMappings.Keys)}");
 
     public ChainLevelInfo GetLevelInfo(ulong number) => _blockTree.FindLevel(number);
 
@@ -293,7 +299,7 @@ public class DebugBridge : IDebugBridge
 
     private bool CanMutateChain()
     {
-        if (_pauseControl.IsPaused && _processingQueue.IsEmpty && !_blockTree.IsProcessingBlock) return true;
+        if (_pauseControl.IsPaused && _processingQueue.IsEmpty && !_processingTracker.IsProcessingBlock) return true;
         if (_logger.IsWarn) _logger.Warn("Cannot mutate the chain: pause block processing and wait for it to drain.");
         return false;
     }
@@ -330,8 +336,8 @@ public class DebugBridge : IDebugBridge
 
     public TxReceipt[] GetReceiptsForBlock(Block block) => _receiptFinder.Get(block);
 
-    public Transaction? GetTransactionFromHash(Hash256 txHash) =>
-        GetMinedTransaction(txHash) ?? (_txPool.TryGetPendingTransaction(txHash, out Transaction? pending) ? pending : null);
+    public MempoolTransaction? GetTransactionFromHash(Hash256 txHash) =>
+        GetMinedTransaction(txHash) is { } mined ? mined : _txPool.TryGetPendingTransaction(txHash, out MempoolTransaction? pending) ? pending : null;
 
     private Transaction? GetMinedTransaction(Hash256 txHash)
     {
@@ -421,18 +427,22 @@ public class DebugBridge : IDebugBridge
 
     public Hash256? GetTransactionBlockHash(Hash256 transactionHash) => _receiptStorage.FindBlockHash(transactionHash);
 
+    public IGethTraceCallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => _tracer.OpenCallBatch(header, options);
+
     public IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null)
     {
         BlockHeader? header = _blockTree.FindHeader(blockParameter);
         // Bundles without their own block overrides run on the header with the trace options' overrides applied.
         IReleaseSpec? spec = header is null ? null : _specProvider.GetSpec(gethTraceOptions?.BlockOverrides?.ApplyTo(header) ?? header);
+        using IGethTraceCallBatch? batch = header is not null && TransactionBundle.HasMultipleCalls(bundles)
+            ? OpenCallBatch(header, gethTraceOptions ?? GethTraceOptions.Default) : null;
         foreach (TransactionBundle bundle in bundles)
         {
-            yield return GetBundleTrace(bundle, blockParameter, gasCap, spec, cancellationToken, gethTraceOptions);
+            yield return GetBundleTrace(bundle, blockParameter, gasCap, spec, cancellationToken, gethTraceOptions, batch);
         }
     }
 
-    private IEnumerable<GethLikeTxTrace> GetBundleTrace(TransactionBundle bundle, BlockParameter blockParameter, ulong? gasCap, IReleaseSpec? spec, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions)
+    private IEnumerable<GethLikeTxTrace> GetBundleTrace(TransactionBundle bundle, BlockParameter blockParameter, ulong? gasCap, IReleaseSpec? spec, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions, IGethTraceCallBatch? batch)
     {
         foreach (TransactionForRpc txForRpc in bundle.Transactions)
         {
@@ -448,11 +458,9 @@ public class DebugBridge : IDebugBridge
 
                 try
                 {
-                    trace = _tracer.Trace(
-                        blockParameter,
-                        tx,
-                        gethTraceOptions ?? GethTraceOptions.Default,
-                        cancellationToken);
+                    trace = batch is null
+                        ? _tracer.Trace(blockParameter, tx, gethTraceOptions ?? GethTraceOptions.Default, cancellationToken)
+                        : batch.Trace(tx, cancellationToken);
                 }
                 catch (Exception)
                 {

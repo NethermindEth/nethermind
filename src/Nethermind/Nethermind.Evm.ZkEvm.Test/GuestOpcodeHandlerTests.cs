@@ -398,9 +398,13 @@ public class GuestOpcodeHandlerTests
 
         yield return Succeeds("CALLDATASIZE", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), Word(input.Length), input);
         yield return Succeeds("RETURNDATASIZE before any call", Code(RETURNDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);
+        // Short of gas, the POP leaves its shortfall untested and the checked CODESIZE after it charges on top of it.
+        yield return Succeeds("CODESIZE after a POP", Code(PUSH1, 0, POP, (byte)Instruction.CODESIZE, PUSH1, 0, MSTORE, STOP), 3 + 2 + 2 + 3 + (3 + 3), Word(8));
         // Run on exactly its gas, GAS leaves what the opcodes after it charge.
         yield return Succeeds("GAS", Code(GAS, PUSH1, 0, MSTORE, JUMPDEST, STOP), 2 + 3 + (3 + 3) + 1, Word(3 + (3 + 3) + 1));
         yield return Succeeds("CALLDATASIZE of no input", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);
+        yield return Succeeds("CODESIZE", Code((byte)Instruction.CODESIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), Word(5));
+        yield return Succeeds("MSIZE after an MLOAD", Code(PUSH1, 0x20, MLOAD, MSIZE, PUSH1, 0, MSTORE, STOP), 3 + (3 + 6) + 2 + 3 + 3, [.. Word(0x40), .. new byte[32]]);
         yield return Succeeds("CALLDATALOAD at 2^32", Code(PUSH5, 1, 0, 0, 0, 0, CALLDATALOAD, PUSH1, 0, MSTORE, STOP), 3 + 3 + (3 + 3 + 3), new byte[32], input);
         yield return Succeeds("CALLDATALOAD of no input", Code(PUSH1, 0, CALLDATALOAD, PUSH1, 0, MSTORE, STOP), 3 + 3 + (3 + 3 + 3), new byte[32]);
 
@@ -505,6 +509,8 @@ public class GuestOpcodeHandlerTests
         yield return Fails("GAS onto a full stack", Code([.. Filled(1024, PUSH0), GAS]), EvmExceptionType.StackOverflow);
         yield return Fails("RETURNDATASIZE onto a full stack", Code([.. Filled(1024, PUSH0), RETURNDATASIZE]), EvmExceptionType.StackOverflow);
         yield return Fails("CALLDATASIZE onto a full stack", Code([.. Filled(1024, PUSH0), CALLDATASIZE]), EvmExceptionType.StackOverflow);
+        yield return Fails("MSIZE onto a full stack", Code([.. Filled(1024, PUSH0), MSIZE]), EvmExceptionType.StackOverflow);
+        yield return Fails("CODESIZE onto a full stack", Code([.. Filled(1024, PUSH0), (byte)Instruction.CODESIZE]), EvmExceptionType.StackOverflow);
         yield return Fails("PUSH1 onto a full stack", Code([.. Filled(1024, PUSH0), PUSH1, 0, STOP]), EvmExceptionType.StackOverflow);
         // The branch's PUSH2 overflows the stack an ISZERO leaves full, so the comparison runs unfused before it faults.
         yield return Fails("ISZERO PUSH2 JUMPI on a full stack", Code([.. Filled(1024, PUSH0), ISZERO, PUSH2, 0, 0x3f, JUMPI, STOP]), EvmExceptionType.StackOverflow);
@@ -556,6 +562,9 @@ public class GuestOpcodeHandlerTests
         yield return Fails("KECCAK256 with one operand", Code(PUSH1, 0, KECCAK256), EvmExceptionType.StackUnderflow);
         yield return Fails("KECCAK256 at 2^32", Code(PUSH1, 1, PUSH5, 1, 0, 0, 0, 0, KECCAK256), EvmExceptionType.OutOfGas);
         yield return Fails("KECCAK256 of 2^32 bytes", Code(PUSH5, 1, 0, 0, 0, 0, PUSH1, 0, KECCAK256), EvmExceptionType.OutOfGas);
+        yield return Fails("POP POP after KECCAK256 of an empty range", Code(PUSH1, 0, PUSH2, 4, 0, KECCAK256, POP, POP), EvmExceptionType.StackUnderflow);
+        yield return Fails("POP POP after KECCAK256 of an empty range at 2^256 - 1",
+            Code([PUSH1, 0, PUSH32, .. Filled(32, 0xff), KECCAK256, POP, POP]), EvmExceptionType.StackUnderflow);
         yield return Fails("SHL with one operand", Code(PUSH1, 1, SHL), EvmExceptionType.StackUnderflow);
         foreach (byte op in (byte[])[ADD, SUB, AND, OR, XOR])
         {
@@ -585,27 +594,80 @@ public class GuestOpcodeHandlerTests
     /// A ZK_EVM test process cannot run the zkVM's keccak, so the range's bytes are memoized with a stand-in digest
     /// first: hashing any other bytes misses the memo and reaches the precompile, which throws. That leaves out the
     /// empty range, whose digest the guest takes from a constant hashed on first use. Memory holds 64 initialized
-    /// bytes, so a range may end on that boundary or run past it, which grows memory through the shared handler.
+    /// bytes, so a range may end on that boundary or run past it, which grows memory through the shared handler. When
+    /// the first hash of a 32- or 64-byte range stays inside those bytes, the second takes its digest from the memo the
+    /// first one filled.
     /// </remarks>
     [Test]
-    public void Keccak256_leaves_the_digest_of_its_range([Values(8, 32, 33, 64)] int length, [Values(0, 5, 32)] int offset)
+    public void Keccak256_leaves_the_digest_of_its_range([Values(8, 32, 33, 64)] int length, [Values(0, 5, 32)] int offset, [Values] bool twice)
     {
         byte[] memory = [.. WordA, .. WordB, .. new byte[32]];
         byte[] digest = Enumerable.Range(0, 32).Select(b => (byte)(0x80 + b + length + offset)).ToArray();
         KeccakCache.WriteMemo(memory.AsSpan(offset, length), new ValueHash256(digest));
         ulong hashGas = GasCostOf.Sha3 + GasCostOf.Sha3Word * (ulong)((length + 31) / 32);
+        // The digests go above the furthest range end, 96, so the second hash reads the bytes the first one did.
+        byte[] hashAgain = twice ? [PUSH1, (byte)length, PUSH1, (byte)offset, KECCAK256, PUSH1, 128, MSTORE] : [];
 
         AssertSucceedsOnExactlyItsGas(
             Code([
                 PUSH32, .. WordA, PUSH1, 0, MSTORE,
                 PUSH32, .. WordB, PUSH1, 32, MSTORE,
                 PUSH1, (byte)length, PUSH1, (byte)offset, KECCAK256,
-                PUSH1, 64, MSTORE,
+                PUSH1, 96, MSTORE,
+                .. hashAgain,
                 STOP]),
-            (3 + 3 + 3) + (3 + 3 + 3) + (3 + 3 + hashGas) + (3 + 3) + MemoryCost(3),
-            [.. WordA, .. WordB, .. digest],
+            (3 + 3 + 3) + (3 + 3 + 3) + (3 + 3 + hashGas) + (3 + 3) +
+            (twice ? (3 + 3 + hashGas) + (3 + 3) + MemoryCost(5) : MemoryCost(4)),
+            [.. WordA, .. WordB, .. new byte[32], .. digest, .. twice ? digest : []],
             []);
     }
+
+    /// <remarks>
+    /// A new stand-in digest for an input that was hashed shows whether a hash took the word memo's digest or
+    /// <see cref="KeccakCache"/>'s. The memo picks an entry from an XOR of the input's outer words, so inputs that swap
+    /// two words share one entry. A hash of an input with no stand-in throws after its entry takes the new key.
+    /// </remarks>
+    [Test]
+    public void Keccak256_word_memo_answers_only_the_input_its_entry_holds([Values(32, 64)] int length)
+    {
+        byte[] first = Enumerable.Range(0x40 + length, length).Select(static b => (byte)b).ToArray();
+        byte[] second = [.. first[8..16], .. first[..8], .. first[16..]];
+        byte[] third = [.. first[..16], .. first[24..32], .. first[16..24], .. first[32..]];
+
+        AssertWordMemoHash(first, 1, 1);
+        AssertWordMemoHash(first, 2, 1);
+        AssertWordMemoHash(second, 3, 3);
+        Assert.That(() => RunHash(third), Throws.Exception);
+        AssertWordMemoHash(third, 4, 4);
+
+        static void AssertWordMemoHash(byte[] input, byte standIn, byte expected)
+        {
+            KeccakCache.WriteMemo(input, new ValueHash256(StandIn(standIn)));
+            Assert.That(RunHash(input), Is.EqualTo(StandIn(expected)), $"stand-in {standIn}");
+        }
+
+        static byte[] StandIn(byte n) => Enumerable.Range(0, 32).Select(b => (byte)(n << 5 | b)).ToArray();
+
+        static byte[] RunHash(byte[] input)
+        {
+            byte[] stores = input.Chunk(32).SelectMany(static (word, i) => (byte[])[PUSH32, .. word, PUSH1, (byte)(i * 32), MSTORE]).ToArray();
+            Outcome outcome = Run(Code([.. stores, PUSH1, (byte)input.Length, PUSH1, 0, KECCAK256, PUSH1, (byte)input.Length, MSTORE, STOP]), AmpleGas);
+            Assert.That(outcome.Exception, Is.AnyOf(EvmExceptionType.None, EvmExceptionType.Stop));
+            return outcome.Memory[input.Length..(input.Length + 32)];
+        }
+    }
+
+    /// <remarks>
+    /// An empty range touches no memory, so an offset past the memory charges no expansion. An offset of -1 pushes
+    /// 2^256 - 1. With a word written first, offsets 0 and 31 lie inside the memory.
+    /// </remarks>
+    [Test]
+    public void Keccak256_of_an_empty_range_leaves_the_empty_digest([Values(0L, 31L, 1024L, 1L << 32, -1L)] long offset, [Values] bool written) =>
+        AssertSucceedsOnExactlyItsGas(
+            Code([.. written ? [PUSH1, 1, PUSH1, 0, MSTORE] : Array.Empty<byte>(), PUSH1, 0, PUSH32, .. Word(offset), KECCAK256, PUSH1, 0, MSTORE, STOP]),
+            (written ? 3 + 3 + 3 : 0UL) + (3 + 3 + GasCostOf.Sha3) + (3 + 3) + MemoryCost(1),
+            ValueKeccak.OfAnEmptyString.Bytes.ToArray(),
+            []);
 
     [TestCaseSource(nameof(Failures))]
     public void Fails_as_the_shared_handlers_do(byte[] code, EvmExceptionType exception) =>
@@ -644,12 +706,13 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>The first run leaves its words in the pooled frame's memory, where the gap of the second run's store lies.</remarks>
     [Test]
-    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset)
+    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset, [Values] bool fused)
     {
         Run(Code([PUSH32, .. WordB, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE, PUSH32, .. WordB, PUSH1, 64, MSTORE, STOP]), 100);
 
         ulong words = (ulong)(offset + 32 + 31) / 32;
-        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, PUSH1, (byte)offset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
+        byte[] pushOffset = fused ? [PUSH1, (byte)offset] : [PUSH2, 0, (byte)offset];
+        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, .. pushOffset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
             [.. new byte[offset], .. WordA, .. new byte[(int)words * 32 - offset - 32]], []);
     }
 

@@ -6,9 +6,14 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Config;
+using Nethermind.Consensus;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -95,8 +100,12 @@ public class PrecompileCachedCodeInfoRepositoryTests
         Address address = Address.FromNumber((UInt256)(ulong)number);
         TestPrecompile precompile = new(supportsCaching: false);
         IPrecompileProvider provider = CreateProvider((address, precompile));
+        IWorldState worldState = Substitute.For<IWorldState>();
 
-        Assert.That(Resolve(BuildRepository(null, provider), address), Is.SameAs(precompile));
+        Assert.That(Resolve(BuildRepository(null, provider, worldState), address), Is.SameAs(precompile));
+        // Off the index array as on it, the lookup records the account as the base repository does.
+        worldState.Received(1).AddAccountRead(address);
+        worldState.Received(1).RecordAccountAccess(address);
     }
 
     [Test]
@@ -179,8 +188,30 @@ public class PrecompileCachedCodeInfoRepositoryTests
         IPrecompile? resolved = repository.GetPrecompile(PrecompileAddress, spec);
 
         worldState.DidNotReceive().AddAccountRead(Arg.Any<Address>());
+        worldState.DidNotReceive().RecordAccountAccess(Arg.Any<Address>());
         Assert.That(resolved, Is.SameAs(repository.GetCachedCodeInfo(PrecompileAddress, false, spec, out _).Precompile),
             "frame-tx signature validation must share the block-cache-decorated instance with EVM calls");
+
+        // A code lookup records the account as the base repository does: in the block access list and in the witness.
+        worldState.Received(1).AddAccountRead(PrecompileAddress);
+        worldState.Received(1).RecordAccountAccess(PrecompileAddress);
+        worldState.DidNotReceive().RecordBytecodeAccess(Arg.Any<Address>());
+    }
+
+    [Test]
+    public void GetCachedCodeInfo_ForNonPrecompileAddress_LeavesRecordingToTheBaseRepository()
+    {
+        IWorldState worldState = Substitute.For<IWorldState>();
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(supportsCaching: true)));
+        ICodeInfoRepository baseRepository = Substitute.For<ICodeInfoRepository>();
+        PrecompileCachedCodeInfoRepository repository = new(worldState, provider, baseRepository, CreateCaches(provider));
+        IReleaseSpec spec = CreateSpecWithPrecompiles(PrecompileAddress);
+        Address account = Address.FromNumber(0x1000);
+
+        repository.GetCachedCodeInfo(account, false, spec, out _);
+
+        baseRepository.Received(1).GetCachedCodeInfo(account, false, spec, out _);
+        Assert.That(worldState.ReceivedCalls(), Is.Empty, "the base repository records what it reads");
     }
 
     [TestCase(true, 1, 1, TestName = "Run_ForRepeatedInputWhenCaching_ComputesOnce")]
@@ -273,6 +304,67 @@ public class PrecompileCachedCodeInfoRepositoryTests
             Assert.That(runCount, Is.EqualTo(2), "invalid-length results must re-run instead of being cached");
             Assert.That(caches.BlockCacheCount, Is.EqualTo(0), "the block tier must remain empty for invalid-length results");
         }
+    }
+
+    [Test]
+    public async Task Producer_factory_shares_precompile_results_only_with_mempool_warming(
+        [Values(PreWarmMode.Block, PreWarmMode.BlockAndMempool)] PreWarmMode mode)
+    {
+        ICodeInfoRepository? producerRepository = null;
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .Intercept<IBlocksConfig>(config => config.PreWarming = mode)
+            .AddDecorator<IBlockProducerEnv>((ctx, env) =>
+            {
+                producerRepository = ctx.Resolve<ICodeInfoRepository>();
+                return env;
+            })
+            .Build();
+
+        await using ScopedBlockProducerEnv env = container.Resolve<IBlockProducerEnvFactory>().CreateTransient();
+        Assert.That(producerRepository, mode == PreWarmMode.BlockAndMempool
+            ? Is.TypeOf<PrecompileCachedCodeInfoRepository>() : Is.TypeOf<CacheCodeInfoRepository>());
+    }
+
+    [Test]
+    public void Producer_uses_the_precompile_map_captured_by_the_repository()
+    {
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(true)));
+        FrozenDictionary<AddressAsKey, CodeInfo> original = provider.GetPrecompiles();
+        CacheCodeInfoRepository repository = new(Substitute.For<IWorldState>(), provider, Substitute.For<ICodeCache>());
+        FrozenDictionary<AddressAsKey, CodeInfo> moved = CreateProvider((Address.FromNumber(42), new TestPrecompile(true))).GetPrecompiles();
+        provider.GetPrecompiles().Returns(moved);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.PrecompileProvider, Is.SameAs(provider));
+            Assert.That(repository.Precompiles, Is.SameAs(original));
+        }
+    }
+
+    [Test]
+    public void Producer_reads_only_surviving_entries_for_its_spec()
+    {
+        int executions = 0;
+        IPrecompileProvider provider = CreateProvider((PrecompileAddress, new TestPrecompile(true, onRun: () => executions++)));
+        PrecompileCaches caches = CreateCaches(provider);
+        IPrecompile producer = Resolve(new PrecompileCachedCodeInfoRepository(Substitute.For<IWorldState>(),
+            provider.GetPrecompiles(), Substitute.For<ICodeInfoRepository>(), caches, survivingOnly: true), PrecompileAddress);
+        IPrecompile canonical = Resolve(BuildRepository(caches, provider), PrecompileAddress);
+
+        byte[] input = [1, 2, 3];
+        producer.Run(input, Prague.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.BlockCacheCount, Is.Zero);
+            Assert.That(caches.SurvivingCacheCount, Is.Zero);
+        }
+
+        canonical.Run(input, Prague.Instance);
+        caches.ClearBlockCache();
+        producer.Run(input, Prague.Instance);
+        Assert.That(executions, Is.EqualTo(2));
+        producer.Run(input, Osaka.Instance);
+        Assert.That(executions, Is.EqualTo(3));
     }
 
     [Test]

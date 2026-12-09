@@ -9,11 +9,15 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Blockchain;
 
-public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree
+public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent =>
+        GetType() == typeof(BlockTreeOverlay) && IStackIndependentBlockhashLookup.Declares(baseTree) && IStackIndependentBlockhashLookup.Declares(overlayTree);
+
     private readonly IBlockTree _baseTree = baseTree ?? throw new ArgumentNullException(nameof(baseTree));
     private readonly IBlockTree _overlayTree = overlayTree ?? throw new ArgumentNullException(nameof(overlayTree));
 
@@ -302,7 +306,6 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         get => _baseTree.SyncPivot;
         set => _baseTree.SyncPivot = value;
     }
-    public bool IsProcessingBlock { get => _baseTree.IsProcessingBlock; set => _baseTree.IsProcessingBlock = value; }
 
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         _overlayTree.FindBlock(blockHash, options, blockNumber) ?? _baseTree.FindBlock(blockHash, options, blockNumber);

@@ -19,7 +19,7 @@ public interface IExecutionPayloadParams
     /// <summary>Validates request parameters and bounds the transaction count before decoding when supported.</summary>
     /// <remarks>The default preserves validation behavior for existing plugin implementations.</remarks>
     /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects the payload; otherwise <c>null</c>.</param>
-    internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash)
+    internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork = null)
     {
         latestValidHash = null;
         ValidationResult result = ValidateParams(spec, version, out error);
@@ -128,7 +128,7 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
         ((IExecutionPayloadParams)this).ValidateParams(spec, version, null, out error, out _);
 
     /// <inheritdoc/>
-    ValidationResult IExecutionPayloadParams.ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash)
+    ValidationResult IExecutionPayloadParams.ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork)
     {
         latestValidHash = null;
         ValidationResult result = ValidateInitialParams(spec, out error);
@@ -149,7 +149,9 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
             return ValidationResult.Fail;
         }
 
-        if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out latestValidHash))
+        bool isParentUnknown = false;
+        ulong boundedGasLimit = executionPayload.GasLimit;
+        if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out latestValidHash, out isParentUnknown, out boundedGasLimit))
         {
             return ValidationResult.Invalid;
         }
@@ -169,11 +171,15 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                     return ValidationResult.Invalid;
                 }
 
+                bool isOverItemLimit = false;
                 bool decoded = executionPayload is ExecutionPayloadV4 executionPayloadV4
-                    ? executionPayloadV4.TryDecodeBlockAccessList(out _, out error)
-                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, out _, out error);
+                    ? isParentUnknown
+                        ? executionPayloadV4.TryDeferBlockAccessListDecode(out error)
+                        : executionPayloadV4.TryDecodeBlockAccessList(boundedGasLimit, out _, out error, out isOverItemLimit, startTransactionWork)
+                    : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out isOverItemLimit);
                 if (!decoded)
                 {
+                    if (isOverItemLimit) latestValidHash = transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash);
                     return ValidationResult.Invalid;
                 }
             }

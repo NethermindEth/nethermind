@@ -2,13 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.IO.Pipelines;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -18,7 +15,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using HealthChecks.UI.Client;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
@@ -33,12 +29,14 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Extensions;
 using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Hosting;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Runner.Monitoring;
@@ -58,22 +56,26 @@ public class Startup : IStartup
     // Kestrel's own 408 names MinRequestBodyDataRate. AddServerHeader is false for the same reason, so the server
     // stack must not be re-advertised through an error this endpoint serves unauthenticated.
     private const string RequestBodyTimeoutMessage = "Request body read timed out.";
+    private const string UnsupportedContentEncodingMessage = "Unsupported request body content encoding. Supported: gzip, deflate, br.";
+    private const string RequestDecompressionSizeLimitRequiredMessage = "Compressed request bodies require a configured size limit.";
 
-    private JsonRpcProcessor _jsonRpcProcessor = null!;
+    private IJsonRpcProcessor _jsonRpcProcessor = null!;
     private IJsonRpcService _jsonRpcService = null!;
     private IJsonRpcLocalStats _jsonRpcLocalStats = null!;
     private EthereumJsonSerializer _jsonSerializer = null!;
     private IJsonRpcConfig _jsonRpcConfig = null!;
+    private RequestDelegate? _jsonRpcRequestPipeline;
     private MinDataRate? _minResponseDataRate;
     private IRpcAuthentication? _rpcAuthentication;
     private ILogger _logger = default;
     private static readonly TimeSpan MinResponseDataRateGracePeriod = TimeSpan.FromSeconds(10);
-    private readonly UnsentResponseCounter _unsentResponses = new();
+    private UnsentResponseCounter _unsentResponses = null!;
+    private ClientAddressResolver _clientAddressResolver = null!;
 
     public Startup() { }
 
     internal Startup(
-        JsonRpcProcessor jsonRpcProcessor,
+        IJsonRpcProcessor jsonRpcProcessor,
         IJsonRpcService jsonRpcService,
         IJsonRpcLocalStats jsonRpcLocalStats,
         EthereumJsonSerializer jsonSerializer,
@@ -90,6 +92,8 @@ public class Startup : IStartup
         _minResponseDataRate = CreateMinResponseDataRate(jsonRpcConfig);
         _logger = logger;
         _rpcAuthentication = rpcAuthentication;
+        _clientAddressResolver = CreateClientAddressResolver(jsonRpcConfig, logger);
+        _unsentResponses = new UnsentResponseCounter(_clientAddressResolver);
     }
 
     IServiceProvider IStartup.ConfigureServices(IServiceCollection services) => Build(services);
@@ -108,7 +112,7 @@ public class Startup : IStartup
                 .Select(static u => u.Port)
                 .ToHashSet();
 
-        services.AddSingleton<IMemoryPoolFactory<byte>, TransportMemoryPoolFactory>();
+        services.AddJsonRpcTransportMemoryPool();
         services.Configure<KestrelServerOptions>(options =>
         {
             options.AddServerHeader = false;
@@ -136,6 +140,11 @@ public class Startup : IStartup
         });
         Bootstrap.Instance.RegisterJsonRpcServices(services);
 
+        if (jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            AddJsonRpcRequestDecompression(services);
+        }
+
         services.AddSingleton<MatcherPolicy, LocalPortMatcherPolicy>();
 
         services.AddCors(options => options.AddDefaultPolicy(CreateCorsPolicy(jsonRpcConfig)));
@@ -148,6 +157,13 @@ public class Startup : IStartup
             options.EnableForHttps = true;
         });
     }
+
+    internal static void AddJsonRpcRequestDecompression(IServiceCollection services) =>
+        services.AddRequestDecompression(options =>
+        {
+            options.DecompressionProviders.Remove("zstd");
+            options.DecompressionProviders["x-gzip"] = options.DecompressionProviders["gzip"];
+        });
 
     private static ServiceProvider Build(IServiceCollection services) => services.BuildServiceProvider();
 
@@ -163,14 +179,14 @@ public class Startup : IStartup
         Configure(
             app,
             services.GetRequiredService<IWebHostEnvironment>(),
-            services.GetRequiredService<JsonRpcProcessor>(),
+            services.GetRequiredService<IJsonRpcProcessor>(),
             services.GetRequiredService<IJsonRpcService>(),
             services.GetRequiredService<IJsonRpcLocalStats>(),
             services.GetRequiredService<EthereumJsonSerializer>(),
             services.GetRequiredService<ApplicationLifetime>());
     }
 
-    public void Configure(IApplicationBuilder app, IWebHostEnvironment env, JsonRpcProcessor jsonRpcProcessor, IJsonRpcService jsonRpcService, IJsonRpcLocalStats jsonRpcLocalStats, EthereumJsonSerializer jsonSerializer, ApplicationLifetime lifetime)
+    public void Configure(IApplicationBuilder app, IWebHostEnvironment env, IJsonRpcProcessor jsonRpcProcessor, IJsonRpcService jsonRpcService, IJsonRpcLocalStats jsonRpcLocalStats, EthereumJsonSerializer jsonSerializer, ApplicationLifetime lifetime)
     {
 
         EthereumJsonSerializer.WarmupSerializer(
@@ -205,15 +221,21 @@ public class Startup : IStartup
         _minResponseDataRate = CreateMinResponseDataRate(jsonRpcConfig);
         _rpcAuthentication = rpcAuthentication;
         _logger = logger;
+        _clientAddressResolver = CreateClientAddressResolver(jsonRpcConfig, logger);
+        _unsentResponses = new UnsentResponseCounter(_clientAddressResolver);
 
-        TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, logger);
+        ConfigureRequestDecompression(app);
+
+        TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, nameof(IJsonRpcConfig.AdditionalTrustedNetworks), logger);
+
+        bool compressTrustedResponses = jsonRpcConfig.CompressTrustedResponses;
 
         // Trusted non-browser JSON-RPC HTTP POSTs dispatch directly, skipping routing,
         // CORS, compression, and WebSocket middleware. Authentication is still enforced
         // inside the handler for authenticated endpoints.
         app.Use((ctx, next) =>
         {
-            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl))
+            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl, compressTrustedResponses))
             {
                 return next(ctx);
             }
@@ -224,11 +246,8 @@ public class Startup : IStartup
         app.UseRouting();
         app.UseCors();
 
-        // Skip response compression for localhost (low benefit, high allocation cost)
-        // and for Engine API requests (latency-sensitive consensus path)
-        app.UseWhen(ctx =>
-            !IsLocalhost(ctx.Connection.RemoteIpAddress!) &&
-            !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated),
+        app.UseWhen(
+            ctx => ShouldCompressResponse(ctx, jsonRpcUrlCollection, compressTrustedResponses),
             builder => builder.UseResponseCompression());
 
         app.Use((ctx, next) => HandleJsonRpcHttpRequestAsync(ctx, next, jsonRpcUrlCollection));
@@ -282,6 +301,29 @@ public class Startup : IStartup
         }
     }
 
+    internal void ConfigureRequestDecompression(IApplicationBuilder app)
+    {
+        if (!_jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            return;
+        }
+
+        IApplicationBuilder jsonRpcRequestPipeline = app.New();
+        jsonRpcRequestPipeline.UseRequestDecompression();
+        jsonRpcRequestPipeline.Run(ctx =>
+        {
+            JsonRpcRequestFeature request = ctx.Features.Get<JsonRpcRequestFeature>()
+                ?? throw new InvalidOperationException("JSON-RPC request state was not initialized.");
+            if (!StringValues.IsNullOrEmpty(ctx.Request.Headers.ContentEncoding))
+            {
+                return PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
+            }
+
+            return ProcessJsonRpcRequestBodyAsync(ctx, request.JsonRpcUrl, request.StartTime, isDecompressed: true, isBrotli: request.IsBrotli);
+        });
+        _jsonRpcRequestPipeline = jsonRpcRequestPipeline.Build();
+    }
+
     /// <summary>
     /// Serves WebSockets on the ports that enable them. Clients that send an <c>Origin</c> that
     /// <see cref="IJsonRpcConfig.CorsOrigins"/> does not allow are turned away before a socket is accepted.
@@ -304,25 +346,65 @@ public class Startup : IStartup
     private static bool IsLocalhost(IPAddress remoteIp)
         => IPAddress.IsLoopback(remoteIp);
 
+    /// <summary>
+    /// Skips response compression for localhost (low benefit, high allocation cost) unless
+    /// <see cref="IJsonRpcConfig.CompressTrustedResponses"/> is set, and always for authenticated
+    /// URLs such as the Engine API (latency-sensitive consensus path).
+    /// </summary>
+    internal static bool ShouldCompressResponse(HttpContext ctx, IJsonRpcUrlCollection jsonRpcUrlCollection, bool compressTrustedResponses) =>
+        (compressTrustedResponses || !IsLocalhost(ctx.Connection.RemoteIpAddress!)) &&
+        !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated);
+
     internal static bool TryGetTrustedHttpJsonRpcUrl(
         HttpContext ctx,
         IJsonRpcUrlCollection jsonRpcUrlCollection,
         TrustedCidr[] additionalTrustedNetworks,
-        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl)
+        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl,
+        bool compressTrustedResponses = false)
     {
         // Browser requests carry an Origin header and must take the regular pipeline
         // so the CORS middleware can emit Access-Control-Allow-Origin on the response.
+        // So must a request whose response is to be compressed, as compression is middleware too.
         if (ctx.Request.Method == "POST" &&
             jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out jsonRpcUrl) &&
             jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Http) &&
             StringValues.IsNullOrEmpty(ctx.Request.Headers.Origin) &&
-            IsTrustedSource(ctx, additionalTrustedNetworks) &&
-            IsJsonContentType(ctx.Request.ContentType))
+            IsTrustedSource(ctx.Connection.RemoteIpAddress, additionalTrustedNetworks) &&
+            IsJsonContentType(ctx.Request.ContentType) &&
+            !(compressTrustedResponses && !jsonRpcUrl.IsAuthenticated && AcceptsCompressedResponse(ctx.Request.Headers.AcceptEncoding)))
         {
             return true;
         }
 
         jsonRpcUrl = null;
+        return false;
+    }
+
+    /// <summary>Whether <c>Accept-Encoding</c> allows a coding the response compression middleware provides.</summary>
+    internal static bool AcceptsCompressedResponse(StringValues acceptEncoding)
+    {
+        if (StringValues.IsNullOrEmpty(acceptEncoding) ||
+            !StringWithQualityHeaderValue.TryParseList(acceptEncoding, out IList<StringWithQualityHeaderValue>? codings))
+        {
+            return false;
+        }
+
+        foreach (StringWithQualityHeaderValue coding in codings)
+        {
+            if (coding.Quality is 0)
+            {
+                continue;
+            }
+
+            StringSegment value = coding.Value;
+            if (value.Equals("gzip", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("br", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("*", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -366,19 +448,6 @@ public class Startup : IStartup
         (contentType.Length == ApplicationJsonContentType.Length ||
          contentType[ApplicationJsonContentType.Length] == ';');
 
-    internal static bool IsTrustedSource(HttpContext ctx, TrustedCidr[] additionalTrustedNetworks)
-    {
-        TrustedSourceFeature? trustedSourceFeature = ctx.Features.Get<TrustedSourceFeature>();
-        if (trustedSourceFeature is not null)
-        {
-            return trustedSourceFeature.IsTrusted;
-        }
-
-        bool isTrusted = IsTrustedSource(ctx.Connection.RemoteIpAddress, additionalTrustedNetworks);
-        ctx.Features.Set(new TrustedSourceFeature(isTrusted));
-        return isTrusted;
-    }
-
     internal static bool IsTrustedSource(IPAddress? remoteIp, TrustedCidr[] additionalTrustedNetworks)
     {
         if (remoteIp is null) return false;
@@ -404,7 +473,7 @@ public class Startup : IStartup
         return false;
     }
 
-    internal static TrustedCidr[] ParseTrustedNetworks(string[]? cidrs, ILogger logger)
+    internal static TrustedCidr[] ParseTrustedNetworks(string[]? cidrs, string configName, ILogger logger)
     {
         if (cidrs is null || cidrs.Length == 0) return [];
 
@@ -418,54 +487,11 @@ public class Startup : IStartup
             }
             else if (logger.IsWarn)
             {
-                logger.Warn($"Ignoring invalid CIDR in {nameof(IJsonRpcConfig.AdditionalTrustedNetworks)}: '{cidr}'");
+                logger.Warn($"Ignoring invalid CIDR in {configName}: '{cidr}'");
             }
         }
 
         return parsed.ToArray();
-    }
-
-    private sealed class TrustedSourceFeature(bool isTrusted) { public bool IsTrusted { get; } = isTrusted; }
-
-    internal readonly struct TrustedCidr
-    {
-        private readonly uint _network;
-        private readonly uint _mask;
-
-        private TrustedCidr(uint network, uint mask)
-        {
-            _network = network & mask;
-            _mask = mask;
-        }
-
-        public bool Contains(IPAddress address)
-        {
-            IPAddress ipv4 = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
-            if (ipv4.AddressFamily != AddressFamily.InterNetwork) return false;
-
-            Span<byte> bytes = stackalloc byte[4];
-            if (!ipv4.TryWriteBytes(bytes, out _)) return false;
-            uint ip = BinaryPrimitives.ReadUInt32BigEndian(bytes);
-            return (ip & _mask) == _network;
-        }
-
-        public static bool TryParse(string cidr, out TrustedCidr network)
-        {
-            network = default;
-            int slash = cidr.IndexOf('/');
-            if (slash < 1 || slash == cidr.Length - 1) return false;
-
-            if (!IPAddress.TryParse(cidr.AsSpan(0, slash), out IPAddress? addr)) return false;
-            if (addr.AddressFamily != AddressFamily.InterNetwork) return false;
-            if (!int.TryParse(cidr.AsSpan(slash + 1), out int prefix) || prefix < 0 || prefix > 32) return false;
-
-            Span<byte> bytes = stackalloc byte[4];
-            if (!addr.TryWriteBytes(bytes, out _)) return false;
-            uint ip = BinaryPrimitives.ReadUInt32BigEndian(bytes);
-            uint mask = prefix == 0 ? 0u : ~0u << (32 - prefix);
-            network = new TrustedCidr(ip, mask);
-            return true;
-        }
     }
 
     private async Task PushErrorResponseAsync(HttpContext ctx, int statusCode, int errorCode, string message)
@@ -484,6 +510,9 @@ public class Startup : IStartup
             dataRate.MinDataRate = _minResponseDataRate;
         }
     }
+
+    internal static ClientAddressResolver CreateClientAddressResolver(IJsonRpcConfig jsonRpcConfig, ILogger logger) =>
+        new(ParseTrustedNetworks(jsonRpcConfig.TrustedProxyNetworks, nameof(IJsonRpcConfig.TrustedProxyNetworks), logger));
 
     private static MinDataRate? CreateMinResponseDataRate(IJsonRpcConfig jsonRpcConfig) =>
         jsonRpcConfig.MinResponseDataRate > 0 ? new MinDataRate(jsonRpcConfig.MinResponseDataRate, MinResponseDataRateGracePeriod) : null;
@@ -513,16 +542,70 @@ public class Startup : IStartup
             }
         }
 
-        long? contentLength = ctx.Request.ContentLength;
+        if (_jsonRpcRequestPipeline is not null)
+        {
+            StringValues contentEncoding = ctx.Request.Headers.ContentEncoding;
+            if (contentEncoding.Count == 1)
+            {
+                ReadOnlySpan<char> originalContentEncoding = contentEncoding[0].AsSpan();
+                ReadOnlySpan<char> trimmedContentEncoding = originalContentEncoding.Trim();
+                if (trimmedContentEncoding.Length != originalContentEncoding.Length)
+                {
+                    string normalizedContentEncoding = trimmedContentEncoding.ToString();
+                    ctx.Request.Headers.ContentEncoding = normalizedContentEncoding;
+                    contentEncoding = normalizedContentEncoding;
+                }
+            }
+
+            if (!IsIdentityContentEncoding(contentEncoding))
+            {
+                if (jsonRpcUrl.MaxRequestBodySize is null && _jsonRpcConfig.MaxRequestBodySize is null)
+                {
+                    await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, RequestDecompressionSizeLimitRequiredMessage);
+                    return;
+                }
+
+                JsonRpcRequestFeature request = new(jsonRpcUrl, startTime, IsBrotliContentEncoding(contentEncoding));
+                ctx.Features.Set(request);
+                try
+                {
+                    await _jsonRpcRequestPipeline(ctx);
+                }
+                finally
+                {
+                    ctx.Features.Set<JsonRpcRequestFeature>(null!);
+                }
+
+                return;
+            }
+        }
+
+        await ProcessJsonRpcRequestBodyAsync(ctx, jsonRpcUrl, startTime, isDecompressed: false, isBrotli: false);
+    }
+
+    private async Task ProcessJsonRpcRequestBodyAsync(HttpContext ctx, JsonRpcUrl jsonRpcUrl, long startTime, bool isDecompressed, bool isBrotli)
+    {
+        long? contentLength = isDecompressed ? null : ctx.Request.ContentLength;
         long? effectiveMaxRequestBodySize = jsonRpcUrl.MaxRequestBodySize ?? _jsonRpcConfig.MaxRequestBodySize;
-        CollectedHttpBody collectedBody = new();
+        JsonRpcRequestBody collectedBody = new();
         HttpJsonRpcResponseSink? responseSink = null;
         try
         {
-            await CollectHttpRequestBodyAsync(ctx, contentLength, effectiveMaxRequestBodySize, collectedBody, ctx.RequestAborted);
+            try
+            {
+                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            }
+            catch (Exception e) when (isDecompressed &&
+                                      (e is InvalidDataException ||
+                                       (e is InvalidOperationException && isBrotli)))
+            {
+                throw new Microsoft.AspNetCore.Http.BadHttpRequestException(MalformedRequestBodyMessage, StatusCodes.Status400BadRequest, e);
+            }
+
             JsonRpcContext jsonRpcContext = new(RpcEndpoint.Http, url: jsonRpcUrl)
             {
                 RemoteAddress = ctx.Connection.RemoteIpAddress,
+                ClientResolver = _clientAddressResolver,
                 ForwardedFor = ctx.Request.Headers["X-Forwarded-For"]
             };
             if (!jsonRpcUrl.IsAuthenticated) LimitUnauthenticatedResponse(ctx);
@@ -592,179 +675,25 @@ public class Startup : IStartup
         }
     }
 
-    private static async ValueTask CollectHttpRequestBodyAsync(
-        HttpContext context,
-        long? contentLength,
-        long? maxRequestBodySize,
-        CollectedHttpBody collectedBody,
-        CancellationToken cancellationToken)
+    private static bool IsBrotliContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 1 && string.Equals(contentEncoding[0], "br", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIdentityContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 0 ||
+        (contentEncoding.Count == 1 &&
+         (contentEncoding[0].AsSpan().Trim().IsEmpty ||
+          contentEncoding[0].AsSpan().Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)));
+
+    private sealed class JsonRpcRequestFeature(JsonRpcUrl jsonRpcUrl, long startTime, bool isBrotli)
     {
-        const int MissingContentLengthInitialCapacity = 4096;
-
-        if (contentLength is > 0 &&
-            maxRequestBodySize is not null &&
-            contentLength.Value > maxRequestBodySize.Value)
-        {
-            ThrowRequestBodyTooLarge(maxRequestBodySize.Value);
-        }
-
-        if (contentLength is > 0 and <= int.MaxValue)
-        {
-            collectedBody.EnsureExactCapacity((int)contentLength.Value);
-        }
-        else if (contentLength is null or > int.MaxValue)
-        {
-            collectedBody.SetInitialCapacity(MissingContentLengthInitialCapacity);
-        }
-
-        PipeReader bodyReader = context.Request.BodyReader;
-        try
-        {
-            while (true)
-            {
-                ReadResult readResult;
-                try
-                {
-                    readResult = await bodyReader.ReadAsync(cancellationToken);
-                }
-                catch (IOException e) when (e.GetType() == typeof(IOException))
-                {
-                    // Kestrel reports some malformed bodies (e.g. a chunk-size line overflowing Int32) as a *bare*
-                    // IOException; without this it escapes as an unhandled 500 instead of a framed 400.
-                    //
-                    // The exact-type test is deliberate. Everything Kestrel surfaces from the body pipe derives from
-                    // IOException, including BadHttpRequestException (already handled below) and the genuine
-                    // transport failures - ConnectionResetException, a mid-body TLS or stream error, an IOException
-                    // wrapping a socket error. Reframing those as a client error would blame the caller for a
-                    // dropped connection and, because the handler below logs at Debug, would leave a real I/O
-                    // failure with no trace at default log level. They keep propagating instead.
-                    //
-                    // The message is a constant on purpose, even though the handler below no longer echoes an
-                    // arbitrary one: the real transport-layer message stays on the inner exception, which
-                    // LogBadRequest writes at Debug.
-                    throw new Microsoft.AspNetCore.Http.BadHttpRequestException(MalformedRequestBodyMessage, StatusCodes.Status400BadRequest, e);
-                }
-
-                ReadOnlySequence<byte> buffer = readResult.Buffer;
-
-                long newBytesRead = collectedBody.BytesRead + buffer.Length;
-                if (maxRequestBodySize is not null && newBytesRead > maxRequestBodySize)
-                {
-                    ThrowRequestBodyTooLarge(maxRequestBodySize.Value);
-                }
-
-                if (newBytesRead > int.MaxValue)
-                {
-                    ThrowRequestBodyTooLarge(maxRequestBodySize ?? int.MaxValue);
-                }
-
-                collectedBody.Append(buffer);
-                bodyReader.AdvanceTo(buffer.End);
-
-                if (readResult.IsCompleted || readResult.IsCanceled)
-                {
-                    break;
-                }
-            }
-        }
-        finally
-        {
-            await bodyReader.CompleteAsync();
-        }
-
-        [DoesNotReturn, StackTraceHidden]
-        static void ThrowRequestBodyTooLarge(long maxRequestBodySize) =>
-            throw new Microsoft.AspNetCore.Http.BadHttpRequestException(
-                $"Request body too large. The max request body size is {maxRequestBodySize} bytes.",
-                StatusCodes.Status413PayloadTooLarge);
+        public JsonRpcUrl JsonRpcUrl { get; } = jsonRpcUrl;
+        public long StartTime { get; } = startTime;
+        public bool IsBrotli { get; } = isBrotli;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void LogBadRequest(ILogger logger, Exception e) =>
         logger.Debug($"Couldn't read request.{Environment.NewLine}{e}");
 
-    private sealed class CollectedHttpBody : IDisposable
-    {
-        private const int DefaultInitialCapacity = 256;
 
-        private byte[]? _buffer;
-        private int _initialCapacity = DefaultInitialCapacity;
-
-        public int BytesRead { get; private set; }
-
-        public ReadOnlyMemory<byte> Memory =>
-            _buffer is null ? ReadOnlyMemory<byte>.Empty : _buffer.AsMemory(0, BytesRead);
-
-        public void SetInitialCapacity(int initialCapacity)
-        {
-            if (_buffer is null && initialCapacity > _initialCapacity)
-            {
-                _initialCapacity = initialCapacity;
-            }
-        }
-
-        public void EnsureExactCapacity(int capacity)
-        {
-            if (capacity <= 0 || _buffer?.Length >= capacity)
-            {
-                return;
-            }
-
-            RentCapacity(capacity);
-        }
-
-        public void EnsureCapacity(int minCapacity)
-        {
-            if (minCapacity <= 0 || _buffer?.Length >= minCapacity)
-            {
-                return;
-            }
-
-            int newCapacity = _buffer is null ? _initialCapacity : _buffer.Length;
-            while (newCapacity < minCapacity)
-            {
-                newCapacity = newCapacity <= Array.MaxLength / 2 ? newCapacity * 2 : minCapacity;
-            }
-
-            RentCapacity(newCapacity);
-        }
-
-        private void RentCapacity(int newCapacity)
-        {
-            byte[] newBuffer = ArrayPool<byte>.Shared.Rent(newCapacity);
-            if (_buffer is not null)
-            {
-                _buffer.AsSpan(0, BytesRead).CopyTo(newBuffer);
-                ArrayPool<byte>.Shared.Return(_buffer);
-            }
-
-            _buffer = newBuffer;
-        }
-
-        public void Append(ReadOnlySequence<byte> sequence)
-        {
-            int sequenceLength = (int)sequence.Length;
-            if (sequenceLength == 0)
-            {
-                return;
-            }
-
-            int newLength = BytesRead + sequenceLength;
-            EnsureCapacity(newLength);
-            sequence.CopyTo(_buffer!.AsSpan(BytesRead, sequenceLength));
-            BytesRead = newLength;
-        }
-
-        public void Dispose()
-        {
-            if (_buffer is null)
-            {
-                return;
-            }
-
-            ArrayPool<byte>.Shared.Return(_buffer);
-            _buffer = null;
-            BytesRead = 0;
-        }
-    }
 }

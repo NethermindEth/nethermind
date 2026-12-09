@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Linq;
@@ -2263,6 +2264,63 @@ public class TraceRpcModuleTests
     }
 
     [Test]
+    public async Task Trace_call_and_rawTransaction_ignore_the_rewards_trace_type(
+        [Values("trace_call", "trace_rawTransaction")] string method,
+        [Values("trace,rewards", "stateDiff,rewards", "rewards", "all")] string traceTypes,
+        [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build();
+        TestRpcBlockchain blockchain = context.Blockchain;
+        blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+
+        // The head pays a block reward on this chain, so tracing rewards adds a reward trace to the block.
+        string blockTraces = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_block", "latest");
+        Assert.That(JToken.Parse(blockTraces)["result"]!.Select(static t => (string?)t["type"]), Does.Contain("reward"), blockTraces);
+
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressC, value = "0x1", gas = "0x186a0" };
+        Transaction transaction = Build.A.Transaction
+            .WithNonce(blockchain.ReadOnlyState.GetNonce(TestItem.AddressA))
+            .WithTo(TestItem.AddressC)
+            .WithValue(1)
+            .WithGasLimit(100_000)
+            .WithMaxFeePerGas(0)
+            .WithMaxPriorityFeePerGas(0)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject;
+        Task<string> Trace(string[] types) => method == "trace_call"
+            ? RpcTest.TestSerializedRequest(context.TraceRpcModule, method, call, types, "latest")
+            : RpcTest.TestSerializedRequest(context.TraceRpcModule, method, TxDecoder.Instance.Encode(transaction), types);
+
+        string response = await Trace(traceTypes.Split(','));
+        string withoutRewards = await Trace(traceTypes == "all" ? ["vmTrace", "stateDiff", "trace"] : traceTypes.Split(',')[..^1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(response)["result"]?.Type, Is.EqualTo(JTokenType.Object), response);
+            Assert.That(response, Is.EqualTo(withoutRewards));
+        }
+    }
+
+    [Test]
+    public async Task Trace_call_streams_its_own_trace_with_rewards_on_a_block_without_reward()
+    {
+        using Context context = new();
+        await context.Build();
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = true;
+
+        // Genesis stands in for a block that pays no reward, as no block after the merge does.
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressC, value = "0x0", gas = "0x186a0" };
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff", "rewards" }, "earliest");
+        string withoutRewards = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff" }, "earliest");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Is.EqualTo(withoutRewards));
+            Assert.That(JToken.Parse(response)["result"]?["stateDiff"]?.Type, Is.EqualTo(JTokenType.Object), response);
+        }
+    }
+
+    [Test]
     public async Task Trace_rawTransaction_returns_invalid_rlp_for_empty_list()
     {
         using Context context = new();
@@ -3374,6 +3432,122 @@ public class TraceRpcModuleTests
         }
     }
 
+    /// <summary>One module instance, so the block access list worker built by the first call serves the later ones.</summary>
+    [Test]
+    public async Task Trace_call_applies_precompile_overrides_on_bal_path()
+    {
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider());
+        ITraceRpcModule module = context.TraceRpcModule;
+        (string Overrides, string To, string Expected)[] sequence =
+        [
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+            ("move", BalPrecompileOverrideCases.Destination, BalPrecompileOverrideCases.Input),
+            ("move", BalPrecompileOverrideCases.Origin, "0x"),
+            ("code", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Word42),
+            ("none", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Input),
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+        ];
+
+        List<string?> outputs = [];
+        foreach ((string overrides, string to, _) in sequence)
+        {
+            JToken json = JToken.Parse(await TraceCall(module, to, overrides));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, json.ToString());
+                // An empty output is an expected value, and a failed call can return one too.
+                Assert.That(json["result"]?["trace"]?[0], Is.Not.Null, json.ToString());
+                Assert.That((string?)json["result"]?["trace"]?[0]?["error"], Is.Null, json.ToString());
+            }
+
+            outputs.Add((string?)json["result"]?["output"]);
+        }
+
+        Assert.That(outputs, Is.EqualTo(sequence.Select(static step => step.Expected)));
+    }
+
+    /// <summary>Only the call scope wraps its workers' repositories, which makes them overridable; the workers of the
+    /// transaction replay (the replay scope) and of the block replays on the shared parallel tracers of both namespaces
+    /// keep theirs, and with it their eligibility for the simple-transfer path.</summary>
+    /// <remarks>Each environment builds its workers at its first block access list use, so the transaction replay runs
+    /// first. A budget of two workers lets the block replays of the seeded block reach the shared tracers on any
+    /// machine.</remarks>
+    [Test]
+    public async Task Bal_workers_are_overridable_only_where_calls_run()
+    {
+        ConcurrentQueue<RecordedWorker> recorded = new();
+        using ParallelTraceBudget budget = new(2);
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider(), configurer: builder => builder
+            .AddSingleton(budget)
+            .AddDecorator<ITransactionProcessorFactory>((_, inner) => new RecordingTransactionProcessorFactory(inner, recorded)));
+        TestRpcBlockchain chain = context.Blockchain;
+        ulong nonce = chain.StateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(Transfer(nonce), Transfer(nonce + 1), Transfer(nonce + 2));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        ITraceRpcModule trace = context.TraceRpcModule;
+        Nethermind.JsonRpc.Modules.DebugModule.IDebugRpcModule debug = chain.DebugRpcModule;
+
+        (string replayTx, RecordedWorker[] replayTxWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayTransaction", block.Transactions[0].Hash!, new[] { "trace" }));
+        (string replay, RecordedWorker[] replayWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayBlockTransactions", block.Number, new[] { "trace" }));
+        (string debugReplay, RecordedWorker[] debugReplayWorkers) = await Record(() => RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", block.Number, new { tracer = "callTracer" }));
+        (string call, RecordedWorker[] callWorkers) = await Record(() => TraceCall(trace, BalPrecompileOverrideCases.Destination, "none"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(replayTx)["error"], Is.Null, replayTx);
+            Assert.That(replayTxWorkers, Is.Not.Empty, "transaction replay workers");
+            Assert.That(replayTxWorkers.Select(static w => w.Overridable), Has.None.True, "transaction replay workers stay plain");
+            Assert.That(JToken.Parse(replay)["error"], Is.Null, replay);
+            Assert.That(replayWorkers, Is.Not.Empty, "block replay workers");
+            Assert.That(replayWorkers.Select(static w => w.Overridable), Has.None.True, "block replay workers stay plain");
+            Assert.That(JToken.Parse(debugReplay)["error"], Is.Null, debugReplay);
+            Assert.That(debugReplayWorkers, Is.Not.Empty, "debug block replay workers");
+            Assert.That(debugReplayWorkers.Select(static w => w.Overridable), Has.None.True, "debug block replay workers stay plain");
+            Assert.That(JToken.Parse(call)["error"], Is.Null, call);
+            Assert.That(callWorkers, Is.Not.Empty, "call workers");
+            Assert.That(callWorkers.Select(static w => w.Repository), Has.All.InstanceOf<MovedPrecompileCodeInfoRepository>(), "call workers apply precompile overrides");
+            Assert.That(callWorkers.Select(static w => w.Overridable), Has.All.True, "call workers are overridable when built");
+        }
+
+        static Transaction Transfer(ulong n) => Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(n)
+            .WithGasPrice(1_000_000_000).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+
+        async Task<(string Response, RecordedWorker[] Workers)> Record(Func<Task<string>> request)
+        {
+            recorded.Clear();
+            string response = await request();
+            return (response, [.. recorded]);
+        }
+    }
+
+    private static Task<string> TraceCall(ITraceRpcModule module, string to, string overrides)
+    {
+        Dictionary<string, object>? stateOverrides = BalPrecompileOverrideCases.Overrides(overrides);
+        object call = BalPrecompileOverrideCases.Call(to);
+        return stateOverrides is null
+            ? RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest")
+            : RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest", stateOverrides);
+    }
+
+    /// <summary>A worker's code repository, with the capability it reported when the worker's processor was built.</summary>
+    private readonly record struct RecordedWorker(ICodeInfoRepository Repository, bool Overridable);
+
+    /// <summary>Records each worker's code repository and the capability it reports when the worker's processor is built.</summary>
+    /// <remarks>The processor latches <see cref="ICodeInfoRepository.IsCodeOverridable"/> in its constructor, so the
+    /// capability is read before <c>inner</c> builds it.</remarks>
+    private sealed class RecordingTransactionProcessorFactory(ITransactionProcessorFactory inner, ConcurrentQueue<RecordedWorker> recorded)
+        : ITransactionProcessorFactory
+    {
+        public ITransactionProcessor Create(ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator, ISpecProvider specProvider,
+            IWorldState worldState, IVirtualMachine virtualMachine, ICodeInfoRepository codeInfoRepository, ILogManager logManager, bool parallel)
+        {
+            recorded.Enqueue(new RecordedWorker(codeInfoRepository, codeInfoRepository.IsCodeOverridable));
+            return inner.Create(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel);
+        }
+    }
+
     [TestCase("latest", false, "trace")]
     [TestCase("latest", true, "trace")]
     [TestCase("latest", false, "bogus")]
@@ -3482,6 +3656,20 @@ public class TraceRpcModuleTests
         Assert.That(() => TraceCallMany(context, gas: 0).Data.Single(),
             Throws.InstanceOf<InvalidTransactionException>()
                 .With.Message.Contains("intrinsic gas too low"));
+    }
+
+    [TestCase("[null]")]
+    [TestCase("""[[null,["trace"]]]""")]
+    public async Task TraceCallMany_rejects_null_entries(string json)
+    {
+        using Context context = new();
+        await context.Build();
+        using JsonDocument calls = JsonDocument.Parse(json);
+
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_callMany", calls.RootElement, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.That(document.RootElement.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
     private static ResultWrapper<IEnumerable<ParityTxTraceFromReplay>> TraceCallMany(Context context, ulong? gas = null) =>
@@ -3845,6 +4033,51 @@ public class TraceRpcModuleTests
         else
         {
             Assert.That(JToken.Parse(streamed), Is.EqualTo(JToken.Parse(buffered)).Using(JToken.EqualityComparer));
+        }
+    }
+
+    [TestCase("all")]
+    [TestCase("trace,rewards")]
+    public async Task Streaming_replayBlockTransactions_with_rewards_matches_buffered(string typesCsv)
+    {
+        using Context context = new();
+        await context.Build();
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        string[] types = typesCsv.Split(',');
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedToken["result"]!.Children().Any(static t => t["trace"]?[0]?["type"]?.Value<string>() == "reward"), Is.True, buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
+        }
+    }
+
+    [Test]
+    public async Task Streaming_replayTransaction_with_rewards_matches_buffered()
+    {
+        using Context context = new();
+        await context.Build();
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        Hash256 txHash = context.Blockchain.BlockTree.Head!.Transactions[0].Hash!;
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedToken["result"]?["trace"]?[0]?["type"]?.Value<string>(), Is.EqualTo("reward"), buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
         }
     }
 

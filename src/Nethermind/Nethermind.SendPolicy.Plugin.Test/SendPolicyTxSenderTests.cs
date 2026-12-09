@@ -139,8 +139,7 @@ public class SendPolicyTxSenderTests
             .AddSingleton<ISpecProvider>(new TestSpecProvider(new OverridableReleaseSpec(SpuriousDragon.Instance) { ValidateChainId = chainIdsValidated }))
             .AddSingleton<ISendPolicyConfig>(new SendPolicyConfig { Enabled = true, RulesPath = RulesFile(rules) })
             .AddSingleton<IFileSystem>(FileSystem)
-            // The cases run in parallel and DevWallet's constructor mutates a static key seed; a signed raw
-            // transaction needs no wallet.
+            // A signed raw transaction needs no wallet.
             .AddSingleton<IWallet>(NullWallet.Instance)
             .AddModule(new SendPolicyModule()));
         ulong chainId = chain.SpecProvider.ChainId;
@@ -292,7 +291,7 @@ public class SendPolicyTxSenderTests
         ulong nextNonce = 0;
         inner.SendTransaction(default!, default).ReturnsForAnyArgs(call =>
         {
-            call.Arg<Transaction>().Nonce = nextNonce++;
+            call.Arg<MempoolTransaction>().Transaction.Nonce = nextNonce++;
             return new ValueTask<(Hash256, AcceptTxResult?)>((Keccak.Zero, AcceptTxResult.Accepted));
         });
         SendPolicyTxSender sender = CreateSender(inner, RulesFile(rules));
@@ -424,8 +423,8 @@ public class SendPolicyTxSenderTests
     private static ITxSender AcceptingSender()
     {
         ITxSender sender = Substitute.For<ITxSender>();
-        sender.SendTransaction(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>())
-            .Returns(ci => new ValueTask<(Hash256, AcceptTxResult?)>((ci.Arg<Transaction>().Hash!, AcceptTxResult.Accepted)));
+        sender.SendTransaction(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>())
+            .Returns(ci => new ValueTask<(Hash256, AcceptTxResult?)>((ci.Arg<MempoolTransaction>().Hash!, AcceptTxResult.Accepted)));
         return sender;
     }
 

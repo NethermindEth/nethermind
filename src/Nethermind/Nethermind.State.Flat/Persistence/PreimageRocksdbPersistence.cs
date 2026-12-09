@@ -155,9 +155,13 @@ public class PreimageRocksdbPersistence(IColumnsDb<FlatDbColumns> db, ILogManage
 
         StateId fromCopy = from;
         StateId toCopy = to;
-        return new BasePersistence.WriteBatch<FakeHashWriter<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch>(
+
+        // Read by the disposer below, which runs only after the assignment.
+        BasePersistence.WriteBatch<FakeHashWriter<BaseFlatPersistence.WriteBatch>, BaseTriePersistence.WriteBatch> writeBatch = null!;
+        writeBatch = new(
             flatWriter,
             trieWriteBatch,
+            batch.GetColumnBatch(FlatDbColumns.Metadata),
             new Reactive.AnonymousDisposable(() =>
             {
                 // The log is made durable and its version put into this batch's metadata before RocksDB commits, and
@@ -165,6 +169,10 @@ public class PreimageRocksdbPersistence(IColumnsDb<FlatDbColumns> db, ILogManage
                 bool batchWritten = false;
                 try
                 {
+                    // Before anything is committed or recorded: the finally clears the RocksDB batch, and the log batch,
+                    // disposed without a commit, truncates what it appended.
+                    if (writeBatch.IsAborted) return;
+
                     logBatch.Commit();
                     if (fromCopy != StateId.Sync && toCopy != StateId.Sync)
                         BasePersistence.SetCurrentState(batch.GetColumnBatch(FlatDbColumns.Metadata), toCopy);
@@ -185,7 +193,7 @@ public class PreimageRocksdbPersistence(IColumnsDb<FlatDbColumns> db, ILogManage
                 {
                     if (!batchWritten)
                     {
-                        // The log side failed, so nothing of this batch may reach RocksDB.
+                        // Aborted, or the log side failed, so nothing of this batch may reach RocksDB.
                         batch.Clear();
                         batch.Dispose();
                     }
@@ -195,6 +203,7 @@ public class PreimageRocksdbPersistence(IColumnsDb<FlatDbColumns> db, ILogManage
                 }
             })
         );
+        return writeBatch;
     }
 
     private struct FakeHashWriter<TWriteBatch>(
@@ -247,7 +256,7 @@ public class PreimageRocksdbPersistence(IColumnsDb<FlatDbColumns> db, ILogManage
         public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue) =>
             throw new InvalidOperationException("Raw operations not available in preimage mode");
 
-        public void SetAccountRaw(in ValueHash256 addrHash, Account account) =>
+        public void SetAccountRaw(in ValueHash256 addrHash, in AccountStruct account) =>
             throw new InvalidOperationException("Raw operations not available in preimage mode");
 
         public void DeleteAccountRange(in ValueHash256 fromPath, in ValueHash256 toPath) =>

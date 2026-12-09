@@ -53,6 +53,7 @@ namespace Nethermind.Mcp.Plugin.Test;
 public class McpTransactionToolsTests
 {
     private const int BatchIds = 20;
+    private const TxType OpStackDepositTransactionType = (TxType)0x7e;
     private static readonly string UnknownHash = Keccak.Compute("unknown transaction").ToString();
 
     private McpTestNode _node = null!;
@@ -638,7 +639,7 @@ public class McpTransactionToolsTests
         eth.eth_getTransactionReceipt(Arg.Any<Hash256>()).Returns(ResultWrapper<ReceiptForRpc?>.Success(
             new ReceiptForRpc { Status = status, GasUsed = 50_000, EffectiveGasPrice = 1, Logs = movements.Select(MovementLog).ToArray() }));
         eth.eth_getCode(Arg.Any<Address>(), Arg.Any<BlockParameter?>()).Returns(ResultWrapper<byte[]>.Success([0x60]));
-        eth.eth_call(Arg.Any<SignableTransactionForRpc>(), Arg.Any<BlockParameter?>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), Arg.Any<BlockOverride?>())
+        eth.eth_call(Arg.Any<SignableTransactionForRpc>(), Arg.Any<BlockParameter?>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), Arg.Any<BlockOverride?>(), Arg.Any<CancellationToken>())
             .Returns(info =>
             {
                 LegacyTransactionForRpc call = (LegacyTransactionForRpc)info.ArgAt<SignableTransactionForRpc>(0);
@@ -671,14 +672,14 @@ public class McpTransactionToolsTests
                     }).ToArray()
                 }]
             };
-            eth.eth_simulateV1(Arg.Any<SimulatePayload<TransactionForRpc>>(), Arg.Any<BlockParameter?>())
+            eth.eth_simulateV1(Arg.Any<SimulatePayload<TransactionForRpc>>(), Arg.Any<BlockParameter?>(), Arg.Any<CancellationToken>())
                 .Returns(ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>>.Success([simulated]));
             provider.Override(nameof(IEthRpcModule.eth_simulateV1), eth);
         }
         if (nativeTransfers is not null)
         {
             IDebugRpcModule debug = Substitute.For<IDebugRpcModule>();
-            debug.debug_traceTransaction(Arg.Any<Hash256>(), Arg.Any<GethTraceOptions>()).Returns(_ =>
+            debug.debug_traceTransaction(Arg.Any<Hash256>(), Arg.Any<GethTraceOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
                 NativeCallTracerCallFrame root = new() { Type = Instruction.CALL, From = SwapAccount(1), To = SwapAccount(4), Value = value };
                 foreach (McpValueTransfer transfer in nativeTransfers)
@@ -766,7 +767,7 @@ public class McpTransactionToolsTests
         eth.eth_chainId().Returns(ResultWrapper<ulong>.Success(1));
         eth.eth_getCode(Arg.Any<Address>(), Arg.Any<BlockParameter?>()).Returns(static _ => ResultWrapper<byte[]>.Success([0x60]));
         string symbol = "OLD";
-        eth.eth_call(Arg.Any<SignableTransactionForRpc>(), Arg.Any<BlockParameter?>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), Arg.Any<BlockOverride?>())
+        eth.eth_call(Arg.Any<SignableTransactionForRpc>(), Arg.Any<BlockParameter?>(), Arg.Any<Dictionary<Address, AccountOverride>?>(), Arg.Any<BlockOverride?>(), Arg.Any<CancellationToken>())
             .Returns(_ => ResultWrapper<HexBytes>.Success(new HexBytes(TestContracts.AbiString(symbol))));
         TimeProvider time = Substitute.For<TimeProvider>();
         DateTimeOffset now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -1048,12 +1049,12 @@ public class McpTransactionToolsTests
     private static async Task<McpTestNode> DiagnosisPoolNode(Transaction[] transactions, ulong latest = 5, Transaction? lookup = null, Action<IEthRpcModule>? configureEth = null)
     {
         ITxPool pool = Substitute.For<ITxPool>();
-        Transaction[] standard = transactions.Where(static tx => tx.Type != TxType.Blob).ToArray();
-        Transaction[] blobs = transactions.Where(static tx => tx.Type == TxType.Blob).ToArray();
+        MempoolTransaction[] standard = [.. transactions.Where(static tx => tx.Type != TxType.Blob)];
+        MempoolTransaction[] blobs = [.. transactions.Where(static tx => tx.Type == TxType.Blob)];
         pool.GetPendingTransactionsBySender(Arg.Any<Address>()).Returns(standard);
         pool.GetPendingLightBlobTransactionsBySender(Arg.Any<Address>()).Returns(blobs);
-        pool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [TestItem.AddressB] = standard });
-        pool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [TestItem.AddressB] = blobs });
+        pool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [TestItem.AddressB] = standard });
+        pool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [TestItem.AddressB] = blobs });
         pool.GetPendingTransactions().Returns(standard);
         McpTestNode node = await McpTestNode.Create(configureContainer: builder => builder.AddSingleton(pool)
             .AddDecorator<IRpcModuleProvider>(static (_, inner) => new FaultInjectingRpcModuleProvider(inner)));
@@ -1463,10 +1464,10 @@ public class McpTransactionToolsTests
 
     private sealed class DepositRpc : TransactionForRpc
     {
-        public override TxType? Type => TxType.DepositTx;
+        public override TxType? Type => OpStackDepositTransactionType;
         public override bool ShouldSetBaseFee() => false;
         public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null) =>
-            new Transaction { Type = TxType.DepositTx, SenderAddress = TestItem.AddressB, To = TestItem.AddressD, GasLimit = 21_000 };
+            new Transaction { Type = OpStackDepositTransactionType, SenderAddress = TestItem.AddressB, To = TestItem.AddressD, GasLimit = 21_000 };
     }
 
     [Test]
