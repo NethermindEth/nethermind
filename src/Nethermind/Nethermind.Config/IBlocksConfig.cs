@@ -68,6 +68,9 @@ public interface IBlocksConfig : IConfig
     [ConfigItem(Description = "Concurrency for speculative mempool pre-warming (runs in the idle gap between blocks). Default (0) is half of PreWarmStateConcurrency, to leave cores for RPC.", DefaultValue = "0", HiddenFromDocs = true)]
     int MempoolPreWarmConcurrency { get; set; }
 
+    [ConfigItem(Description = "Stop speculative mempool pre-warming this many milliseconds before the next slot boundary (parent timestamp + `SecondsPerSlot`), so the cores are idle when the next payload arrives. Negative values never stop it early.", DefaultValue = "-1", HiddenFromDocs = true)]
+    int MempoolPreWarmStopBeforeSlotMs { get; set; }
+
     [ConfigItem(Description = "Read the code of the contracts a block access list names on background threads ahead of execution. Requires PreWarming.", DefaultValue = "false", HiddenFromDocs = true)]
     bool PrefetchBlockAccessListCode { get; set; }
 

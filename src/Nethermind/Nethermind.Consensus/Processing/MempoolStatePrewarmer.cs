@@ -57,6 +57,7 @@ public sealed class MempoolStatePrewarmer : IDisposable
     // Monotonic: a queued pass runs only while it still reflects the latest head.
     private long _generation;
     private readonly ulong _secondsPerSlot;
+    private readonly int _stopBeforeSlotMs;
 
     public MempoolStatePrewarmer(
         IBlockCachePreWarmer preWarmer,
@@ -77,6 +78,7 @@ public sealed class MempoolStatePrewarmer : IDisposable
         _logger = logManager.GetClassLogger<MempoolStatePrewarmer>();
         _secondsPerSlot = Math.Max(1UL, blocksConfig.SecondsPerSlot);
         _maxHeadAgeSeconds = _secondsPerSlot * 4;
+        _stopBeforeSlotMs = blocksConfig.MempoolPreWarmStopBeforeSlotMs;
         _enabled = blocksConfig.PreWarming == PreWarmMode.BlockAndMempool;
 
         if (_enabled)
@@ -155,7 +157,8 @@ public sealed class MempoolStatePrewarmer : IDisposable
             Dictionary<AddressAsKey, SenderSelection> selectedBySender = [];
             ulong sessionGasRemaining = BlocksOfGas(next.Header.GasLimit, SessionGasBudgetBlocks);
 
-            // Not linked or disposed: it only carries this session's cancellation, and holds no registration or timer.
+            // Not linked or disposed: it only carries this session's cancellation, and holds no registration; its only timer is
+            // the slot stop below, which fires within one slot.
             CancellationTokenSource session = new();
             CancellationTokenSource? replaced;
             using (_sessionLock.EnterScope())
@@ -168,6 +171,20 @@ public sealed class MempoolStatePrewarmer : IDisposable
             }
             // Starting the new session joins the replaced one only when the new head's spec warms at all.
             replaced?.Cancel();
+
+            // Leave the cores idle ahead of the next slot: the session ends at the deadline even mid-pass, so the payload
+            // finds neither a pass to join nor warming workers competing with it.
+            if (_stopBeforeSlotMs >= 0)
+            {
+                long deadlineMs = checked((long)(headHeader.Timestamp + _secondsPerSlot) * 1000) - _stopBeforeSlotMs;
+                long leftMs = deadlineMs - _timestamper.UnixTime.MillisecondsLong;
+                if (leftMs <= 0)
+                {
+                    session.Cancel();
+                    return;
+                }
+                session.CancelAfter(TimeSpan.FromMilliseconds(leftMs));
+            }
 
             _preWarmer.StartSpeculativePreWarm(
                 headHeader,
