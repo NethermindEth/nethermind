@@ -116,24 +116,27 @@ def apply(config_path, yq, raw, out):
     scenario = next(iter(scenarios.values()))
     backend = env.get("EXPB_PK64_SNAPSHOT_BACKEND")
     if backend is not None:
-        if backend != "copy":
-            raise ValueError("PK64 snapshot override supports only the nonvolatile copy backend")
+        if backend not in {"copy", "overlay"}:
+            raise ValueError("PK64 snapshot override supports copy or explicitly nonvolatile overlay")
+        if backend == "overlay" and env.get("EXPB_OVERLAY_VOLATILE") != "0":
+            raise ValueError("PK64 overlay requires EXPB_OVERLAY_VOLATILE=0 and a supporting pinned EXPB revision")
         source = Path(scenario["snapshot_source"]).resolve(strict=True)
         source_bytes = 0
-        for entry in source.rglob("*"):
-            if entry.is_symlink():
-                raise ValueError("Copy snapshot guard refuses linked source entries")
-            if entry.is_file():
-                source_bytes += entry.stat().st_size
+        if backend == "copy":
+            for entry in source.rglob("*"):
+                if entry.is_symlink():
+                    raise ValueError("Copy snapshot guard refuses linked source entries")
+                if entry.is_file():
+                    source_bytes += entry.stat().st_size
         destination = Path(scenario.get("snapshot_path") or Path(config.get("paths", {}).get("work", "work")) / "snapshot").resolve()
         while not destination.exists():
             destination = destination.parent
         free = shutil.disk_usage(destination).free
-        reserve = max(256 * 1024 ** 3, source_bytes // 4)
+        reserve = max(256 * 1024 ** 3, source_bytes // 4) if backend == "copy" else 128 * 1024 ** 3
         if free < source_bytes + reserve:
-            raise ValueError(f"Insufficient copy snapshot space: source={source_bytes}, free={free}, reserve={reserve}")
+            raise ValueError(f"Insufficient {backend} snapshot space: source={source_bytes}, free={free}, reserve={reserve}")
         scenario["snapshot_backend"] = backend
-        print(f"PK64_COPY_SPACE source={source}, sourceBytes={source_bytes}, destinationFilesystem={destination}, freeBytes={free}, reserveBytes={reserve}")
+        print(f"PK64_SNAPSHOT_SPACE backend={backend}, source={source}, copiedSourceBytes={source_bytes}, destinationFilesystem={destination}, freeBytes={free}, reserveBytes={reserve}")
     skip = positive(env.get("EXPB_SKIP_OVERRIDE", scenario.get("skip", 0)), "skip", True)
     warmup = positive(env.get("EXPB_WARMUP_OVERRIDE", scenario.get("warmup", 0)), "warmup")
     amount = positive(scenario["amount"], "amount")
@@ -143,6 +146,7 @@ def apply(config_path, yq, raw, out):
     scenario["fcus"] = str(out / "fcus.jsonl")
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     proof["snapshotBackend"] = scenario.get("snapshot_backend", "overlay(default; volatile in pinned EXPB)")
+    proof["overlayVolatileRequested"] = env.get("EXPB_OVERLAY_VOLATILE", "1") != "0" if proof["snapshotBackend"] == "overlay" else None
     proof["temporaryConfigSHA256"] = hashlib.sha256(config_path.read_bytes()).hexdigest()
     (out / "proof.json").write_text(json.dumps(proof, indent=2) + "\n")
     print("PK64_FINALITY_MODEL " + json.dumps(proof))

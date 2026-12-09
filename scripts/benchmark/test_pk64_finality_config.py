@@ -72,6 +72,25 @@ class FinalityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Insufficient copy snapshot space'):
                     finality.apply(config, root / 'yq', 'EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=copy', root / 'refused')
 
+    def test_overlay_override_requires_nonvolatile_policy_and_space(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            blocks, choices = self.fixture(root)
+            original = {"paths": {"work": str(root)}, "scenarios": {"test": {
+                "payloads": str(blocks), "fcus": str(choices), "warmup": 2, "amount": 6,
+                "snapshot_source": str(root)}}}
+            config = root / "temporary.yaml"
+            config.write_text("owned temporary config")
+            with mock.patch.object(finality.subprocess, "check_output", return_value=json.dumps(original)), \
+                    mock.patch.object(finality.shutil, "disk_usage", return_value=mock.Mock(free=2 ** 60)), \
+                    mock.patch("sys.stdout", new=io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "requires EXPB_OVERLAY_VOLATILE=0"):
+                    finality.apply(config, root / "yq", "EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=overlay", root / "refused")
+                self.assertTrue(finality.apply(config, root / "yq", "EXPB_PK64_FINALITY_STEP=2,EXPB_PK64_SNAPSHOT_BACKEND=overlay,EXPB_OVERLAY_VOLATILE=0", root / "model"))
+            proof = json.loads((root / "model/proof.json").read_text())
+            self.assertEqual(proof["snapshotBackend"], "overlay")
+            self.assertFalse(proof["overlayVolatileRequested"])
+
     def test_refuses_source_overwrite_and_short_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
