@@ -110,7 +110,9 @@ public class DiscoveryModule(IInitConfig initConfig, INetworkConfig networkConfi
         // Needed regardless if used or not because of StopAsync in runner.
         // The DiscV4/5 is in CompositeDiscoveryApp.
         if (!initConfig.DiscoveryEnabled)
-            builder.AddSingleton<IDiscoveryApp, NullDiscoveryApp>();
+            builder
+                .AddSingleton<IDiscoveryApp, NullDiscoveryApp>()
+                .AddSingleton<INodeRecordProvider>(NullNodeRecordProvider.Instance);
         else
         {
             builder
