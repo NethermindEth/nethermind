@@ -8,6 +8,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Nethermind.PQ.Hashing;
@@ -22,8 +23,9 @@ namespace Nethermind.PQ.Hashing;
 /// With AVX-512 each row is one 512-bit register (lanes 5 to 7 kept zero); pi takes each output row from the
 /// five input rows with three permutations, theta is added to each output row by two permutations of the
 /// column parity (so theta and pi run side by side), rho is one variable rotation per output row, and chi is
-/// two lane rotations and one TernaryLogic per row. Without AVX-512 the state is permuted in general registers,
-/// each round reading its lanes from memory and writing its rows to a second buffer.
+/// two lane rotations and one TernaryLogic per row. On Arm64 with the SHA3 extension (.NET 11) each lane is kept
+/// in one 128-bit register. Otherwise the state is permuted in general registers, each round reading its lanes
+/// from memory and writing its rows to a second buffer.
 /// No branch or memory index depends on the state, so the time does not depend on the data.
 /// </remarks>
 internal static class KeccakF1600Single
@@ -31,8 +33,12 @@ internal static class KeccakF1600Single
     /// <summary>The number of lanes that <see cref="Absorb17"/> takes per block: the rate of SHA3-256 and Keccak-256.</summary>
     public const int Rate17 = 17;
 
-    /// <summary>True when this class uses AVX-512 on this machine; otherwise it uses general registers.</summary>
-    public static bool IsAccelerated => Avx512F.IsSupported;
+    /// <summary>True when this class uses vector instructions here: AVX-512, or Arm64 SHA3 on .NET 11.</summary>
+    public static bool IsAccelerated =>
+#if NET11_0_OR_GREATER
+        Sha3.IsSupported ||
+#endif
+        Avx512F.IsSupported;
 
     private static ReadOnlySpan<ulong> RoundConstants =>
     [
@@ -49,6 +55,9 @@ internal static class KeccakF1600Single
     public static void Permute(ref ulong state)
     {
         if (Avx512F.IsSupported) PermuteAvx512FusedLateRho(ref state);
+#if NET11_0_OR_GREATER
+        else if (Sha3.IsSupported) PermuteLanesSha3(ref state);
+#endif
         else PermuteFallback(ref state);
     }
 
@@ -60,6 +69,9 @@ internal static class KeccakF1600Single
     public static void PermuteFirst4(ref ulong state)
     {
         if (Avx512F.IsSupported) PermuteFirst4Avx512(ref state);
+#if NET11_0_OR_GREATER
+        else if (Sha3.IsSupported) PermuteFirst4LanesSha3(ref state);
+#endif
         else PermuteFirst4Fallback(ref state);
     }
 
@@ -73,13 +85,16 @@ internal static class KeccakF1600Single
     {
         if (count <= 0) return;
         if (Avx512F.IsSupported) Absorb17Avx512(ref state, ref lanes, count);
+#if NET11_0_OR_GREATER
+        else if (Sha3.IsSupported) Absorb17LanesSha3(ref state, ref lanes, count);
+#endif
         else Absorb17Fallback(ref state, ref lanes, count);
     }
 
-    /// <summary>The path of <see cref="PermuteFirst4"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="PermuteFirst4"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void PermuteFirst4Fallback(ref ulong state) => KeccakF1600.PermuteFirst4Plain(ref state);
 
-    /// <summary>The path of <see cref="Absorb17"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="Absorb17"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void Absorb17Fallback(ref ulong state, ref ulong lanes, int count)
     {
         for (int block = 0; block < count; block++)
@@ -90,7 +105,7 @@ internal static class KeccakF1600Single
         }
     }
 
-    /// <summary>The path of <see cref="Permute"/> for machines without AVX-512.</summary>
+    /// <summary>The path of <see cref="Permute"/> for machines without AVX-512 or Arm64 SHA3.</summary>
     internal static void PermuteFallback(ref ulong state) => PermuteScalarMemory(ref state);
 
     /// <summary>One state in five 512-bit registers, one row each: pi gathers each output row from the unrotated input rows (three permutations), theta is added to it by two permutations of the column parity, rho is one variable rotation of the output row, chi two lane rotations and one TernaryLogic (the design of Permute).</summary>
@@ -899,6 +914,441 @@ internal static class KeccakF1600Single
         Unsafe.Add(ref state, 23) = a23.ToScalar();
         Unsafe.Add(ref state, 24) = a24.ToScalar();
     }
+
+#if NET11_0_OR_GREATER
+    /// <summary>One lane per 128-bit register with the Arm64 SHA3 extension, a loop of two rounds.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void PermuteLanesSha3(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 0));
+        Vector128<ulong> a1 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 1));
+        Vector128<ulong> a2 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 2));
+        Vector128<ulong> a3 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 3));
+        Vector128<ulong> a4 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 4));
+        Vector128<ulong> a5 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 5));
+        Vector128<ulong> a6 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 6));
+        Vector128<ulong> a7 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 7));
+        Vector128<ulong> a8 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 8));
+        Vector128<ulong> a9 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 9));
+        Vector128<ulong> a10 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 10));
+        Vector128<ulong> a11 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 11));
+        Vector128<ulong> a12 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 12));
+        Vector128<ulong> a13 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 13));
+        Vector128<ulong> a14 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 14));
+        Vector128<ulong> a15 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 15));
+        Vector128<ulong> a16 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 16));
+        Vector128<ulong> a17 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 17));
+        Vector128<ulong> a18 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 18));
+        Vector128<ulong> a19 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 19));
+        Vector128<ulong> a20 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 20));
+        Vector128<ulong> a21 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 21));
+        Vector128<ulong> a22 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 22));
+        Vector128<ulong> a23 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 23));
+        Vector128<ulong> a24 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 24));
+        Vector128<ulong> e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, e16, e17, e18, e19, e20, e21, e22, e23, e24;
+        Vector128<ulong> c0, c1, c2, c3, c4, d0, d1, d2, d3, d4, b0, b1, b2, b3, b4;
+        for (nint round = 0; round < 24; round += 2)
+        {
+            c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+            c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+            c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+            c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+            c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+            d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            b0 = a0 ^ d0;
+            b1 = Sha3.XorRotateRight(a6, d1, 20);
+            b2 = Sha3.XorRotateRight(a12, d2, 21);
+            b3 = Sha3.XorRotateRight(a18, d3, 43);
+            b4 = Sha3.XorRotateRight(a24, d4, 50);
+            e0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, round + 0));
+            e1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a3, d3, 36);
+            b1 = Sha3.XorRotateRight(a9, d4, 44);
+            b2 = Sha3.XorRotateRight(a10, d0, 61);
+            b3 = Sha3.XorRotateRight(a16, d1, 19);
+            b4 = Sha3.XorRotateRight(a22, d2, 3);
+            e5 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e6 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e7 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e8 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e9 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a1, d1, 63);
+            b1 = Sha3.XorRotateRight(a7, d2, 58);
+            b2 = Sha3.XorRotateRight(a13, d3, 39);
+            b3 = Sha3.XorRotateRight(a19, d4, 56);
+            b4 = Sha3.XorRotateRight(a20, d0, 46);
+            e10 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e11 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e12 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e13 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e14 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a4, d4, 37);
+            b1 = Sha3.XorRotateRight(a5, d0, 28);
+            b2 = Sha3.XorRotateRight(a11, d1, 54);
+            b3 = Sha3.XorRotateRight(a17, d2, 49);
+            b4 = Sha3.XorRotateRight(a23, d3, 8);
+            e15 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e16 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e17 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e18 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e19 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a2, d2, 2);
+            b1 = Sha3.XorRotateRight(a8, d3, 9);
+            b2 = Sha3.XorRotateRight(a14, d4, 25);
+            b3 = Sha3.XorRotateRight(a15, d0, 23);
+            b4 = Sha3.XorRotateRight(a21, d1, 62);
+            e20 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e21 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e22 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e23 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e24 = Sha3.BitwiseClearXor(b4, b1, b0);
+            c0 = Sha3.Xor(Sha3.Xor(e0, e5, e10), e15, e20);
+            c1 = Sha3.Xor(Sha3.Xor(e1, e6, e11), e16, e21);
+            c2 = Sha3.Xor(Sha3.Xor(e2, e7, e12), e17, e22);
+            c3 = Sha3.Xor(Sha3.Xor(e3, e8, e13), e18, e23);
+            c4 = Sha3.Xor(Sha3.Xor(e4, e9, e14), e19, e24);
+            d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            b0 = e0 ^ d0;
+            b1 = Sha3.XorRotateRight(e6, d1, 20);
+            b2 = Sha3.XorRotateRight(e12, d2, 21);
+            b3 = Sha3.XorRotateRight(e18, d3, 43);
+            b4 = Sha3.XorRotateRight(e24, d4, 50);
+            a0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, round + 1));
+            a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e3, d3, 36);
+            b1 = Sha3.XorRotateRight(e9, d4, 44);
+            b2 = Sha3.XorRotateRight(e10, d0, 61);
+            b3 = Sha3.XorRotateRight(e16, d1, 19);
+            b4 = Sha3.XorRotateRight(e22, d2, 3);
+            a5 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a6 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a7 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a8 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a9 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e1, d1, 63);
+            b1 = Sha3.XorRotateRight(e7, d2, 58);
+            b2 = Sha3.XorRotateRight(e13, d3, 39);
+            b3 = Sha3.XorRotateRight(e19, d4, 56);
+            b4 = Sha3.XorRotateRight(e20, d0, 46);
+            a10 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a11 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a12 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a13 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a14 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e4, d4, 37);
+            b1 = Sha3.XorRotateRight(e5, d0, 28);
+            b2 = Sha3.XorRotateRight(e11, d1, 54);
+            b3 = Sha3.XorRotateRight(e17, d2, 49);
+            b4 = Sha3.XorRotateRight(e23, d3, 8);
+            a15 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a16 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a17 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a18 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a19 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e2, d2, 2);
+            b1 = Sha3.XorRotateRight(e8, d3, 9);
+            b2 = Sha3.XorRotateRight(e14, d4, 25);
+            b3 = Sha3.XorRotateRight(e15, d0, 23);
+            b4 = Sha3.XorRotateRight(e21, d1, 62);
+            a20 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a21 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a22 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a23 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a24 = Sha3.BitwiseClearXor(b4, b1, b0);
+        }
+        Unsafe.Add(ref state, 0) = a0.ToScalar();
+        Unsafe.Add(ref state, 1) = a1.ToScalar();
+        Unsafe.Add(ref state, 2) = a2.ToScalar();
+        Unsafe.Add(ref state, 3) = a3.ToScalar();
+        Unsafe.Add(ref state, 4) = a4.ToScalar();
+        Unsafe.Add(ref state, 5) = a5.ToScalar();
+        Unsafe.Add(ref state, 6) = a6.ToScalar();
+        Unsafe.Add(ref state, 7) = a7.ToScalar();
+        Unsafe.Add(ref state, 8) = a8.ToScalar();
+        Unsafe.Add(ref state, 9) = a9.ToScalar();
+        Unsafe.Add(ref state, 10) = a10.ToScalar();
+        Unsafe.Add(ref state, 11) = a11.ToScalar();
+        Unsafe.Add(ref state, 12) = a12.ToScalar();
+        Unsafe.Add(ref state, 13) = a13.ToScalar();
+        Unsafe.Add(ref state, 14) = a14.ToScalar();
+        Unsafe.Add(ref state, 15) = a15.ToScalar();
+        Unsafe.Add(ref state, 16) = a16.ToScalar();
+        Unsafe.Add(ref state, 17) = a17.ToScalar();
+        Unsafe.Add(ref state, 18) = a18.ToScalar();
+        Unsafe.Add(ref state, 19) = a19.ToScalar();
+        Unsafe.Add(ref state, 20) = a20.ToScalar();
+        Unsafe.Add(ref state, 21) = a21.ToScalar();
+        Unsafe.Add(ref state, 22) = a22.ToScalar();
+        Unsafe.Add(ref state, 23) = a23.ToScalar();
+        Unsafe.Add(ref state, 24) = a24.ToScalar();
+    }
+
+    /// <summary><see cref="PermuteLanesSha3"/>, but only lanes 0 to 3 of the result are made and written.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal static void PermuteFirst4LanesSha3(ref ulong state)
+    {
+        ref ulong constants = ref MemoryMarshal.GetReference(RoundConstants);
+        Vector128<ulong> a0 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 0));
+        Vector128<ulong> a1 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 1));
+        Vector128<ulong> a2 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 2));
+        Vector128<ulong> a3 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 3));
+        Vector128<ulong> a4 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 4));
+        Vector128<ulong> a5 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 5));
+        Vector128<ulong> a6 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 6));
+        Vector128<ulong> a7 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 7));
+        Vector128<ulong> a8 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 8));
+        Vector128<ulong> a9 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 9));
+        Vector128<ulong> a10 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 10));
+        Vector128<ulong> a11 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 11));
+        Vector128<ulong> a12 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 12));
+        Vector128<ulong> a13 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 13));
+        Vector128<ulong> a14 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 14));
+        Vector128<ulong> a15 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 15));
+        Vector128<ulong> a16 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 16));
+        Vector128<ulong> a17 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 17));
+        Vector128<ulong> a18 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 18));
+        Vector128<ulong> a19 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 19));
+        Vector128<ulong> a20 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 20));
+        Vector128<ulong> a21 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 21));
+        Vector128<ulong> a22 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 22));
+        Vector128<ulong> a23 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 23));
+        Vector128<ulong> a24 = Vector128.CreateScalarUnsafe(Unsafe.Add(ref state, 24));
+        Vector128<ulong> e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15, e16, e17, e18, e19, e20, e21, e22, e23, e24;
+        Vector128<ulong> c0, c1, c2, c3, c4, d0, d1, d2, d3, d4, b0, b1, b2, b3, b4;
+        for (nint round = 0; round < 22; round += 2)
+        {
+            c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+            c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+            c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+            c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+            c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+            d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            b0 = a0 ^ d0;
+            b1 = Sha3.XorRotateRight(a6, d1, 20);
+            b2 = Sha3.XorRotateRight(a12, d2, 21);
+            b3 = Sha3.XorRotateRight(a18, d3, 43);
+            b4 = Sha3.XorRotateRight(a24, d4, 50);
+            e0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, round + 0));
+            e1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a3, d3, 36);
+            b1 = Sha3.XorRotateRight(a9, d4, 44);
+            b2 = Sha3.XorRotateRight(a10, d0, 61);
+            b3 = Sha3.XorRotateRight(a16, d1, 19);
+            b4 = Sha3.XorRotateRight(a22, d2, 3);
+            e5 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e6 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e7 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e8 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e9 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a1, d1, 63);
+            b1 = Sha3.XorRotateRight(a7, d2, 58);
+            b2 = Sha3.XorRotateRight(a13, d3, 39);
+            b3 = Sha3.XorRotateRight(a19, d4, 56);
+            b4 = Sha3.XorRotateRight(a20, d0, 46);
+            e10 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e11 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e12 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e13 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e14 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a4, d4, 37);
+            b1 = Sha3.XorRotateRight(a5, d0, 28);
+            b2 = Sha3.XorRotateRight(a11, d1, 54);
+            b3 = Sha3.XorRotateRight(a17, d2, 49);
+            b4 = Sha3.XorRotateRight(a23, d3, 8);
+            e15 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e16 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e17 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e18 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e19 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(a2, d2, 2);
+            b1 = Sha3.XorRotateRight(a8, d3, 9);
+            b2 = Sha3.XorRotateRight(a14, d4, 25);
+            b3 = Sha3.XorRotateRight(a15, d0, 23);
+            b4 = Sha3.XorRotateRight(a21, d1, 62);
+            e20 = Sha3.BitwiseClearXor(b0, b2, b1);
+            e21 = Sha3.BitwiseClearXor(b1, b3, b2);
+            e22 = Sha3.BitwiseClearXor(b2, b4, b3);
+            e23 = Sha3.BitwiseClearXor(b3, b0, b4);
+            e24 = Sha3.BitwiseClearXor(b4, b1, b0);
+            c0 = Sha3.Xor(Sha3.Xor(e0, e5, e10), e15, e20);
+            c1 = Sha3.Xor(Sha3.Xor(e1, e6, e11), e16, e21);
+            c2 = Sha3.Xor(Sha3.Xor(e2, e7, e12), e17, e22);
+            c3 = Sha3.Xor(Sha3.Xor(e3, e8, e13), e18, e23);
+            c4 = Sha3.Xor(Sha3.Xor(e4, e9, e14), e19, e24);
+            d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+            d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+            d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+            d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+            d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+            b0 = e0 ^ d0;
+            b1 = Sha3.XorRotateRight(e6, d1, 20);
+            b2 = Sha3.XorRotateRight(e12, d2, 21);
+            b3 = Sha3.XorRotateRight(e18, d3, 43);
+            b4 = Sha3.XorRotateRight(e24, d4, 50);
+            a0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, round + 1));
+            a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a4 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e3, d3, 36);
+            b1 = Sha3.XorRotateRight(e9, d4, 44);
+            b2 = Sha3.XorRotateRight(e10, d0, 61);
+            b3 = Sha3.XorRotateRight(e16, d1, 19);
+            b4 = Sha3.XorRotateRight(e22, d2, 3);
+            a5 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a6 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a7 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a8 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a9 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e1, d1, 63);
+            b1 = Sha3.XorRotateRight(e7, d2, 58);
+            b2 = Sha3.XorRotateRight(e13, d3, 39);
+            b3 = Sha3.XorRotateRight(e19, d4, 56);
+            b4 = Sha3.XorRotateRight(e20, d0, 46);
+            a10 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a11 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a12 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a13 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a14 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e4, d4, 37);
+            b1 = Sha3.XorRotateRight(e5, d0, 28);
+            b2 = Sha3.XorRotateRight(e11, d1, 54);
+            b3 = Sha3.XorRotateRight(e17, d2, 49);
+            b4 = Sha3.XorRotateRight(e23, d3, 8);
+            a15 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a16 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a17 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a18 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a19 = Sha3.BitwiseClearXor(b4, b1, b0);
+            b0 = Sha3.XorRotateRight(e2, d2, 2);
+            b1 = Sha3.XorRotateRight(e8, d3, 9);
+            b2 = Sha3.XorRotateRight(e14, d4, 25);
+            b3 = Sha3.XorRotateRight(e15, d0, 23);
+            b4 = Sha3.XorRotateRight(e21, d1, 62);
+            a20 = Sha3.BitwiseClearXor(b0, b2, b1);
+            a21 = Sha3.BitwiseClearXor(b1, b3, b2);
+            a22 = Sha3.BitwiseClearXor(b2, b4, b3);
+            a23 = Sha3.BitwiseClearXor(b3, b0, b4);
+            a24 = Sha3.BitwiseClearXor(b4, b1, b0);
+        }
+        c0 = Sha3.Xor(Sha3.Xor(a0, a5, a10), a15, a20);
+        c1 = Sha3.Xor(Sha3.Xor(a1, a6, a11), a16, a21);
+        c2 = Sha3.Xor(Sha3.Xor(a2, a7, a12), a17, a22);
+        c3 = Sha3.Xor(Sha3.Xor(a3, a8, a13), a18, a23);
+        c4 = Sha3.Xor(Sha3.Xor(a4, a9, a14), a19, a24);
+        d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+        d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+        d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+        d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+        d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+        b0 = a0 ^ d0;
+        b1 = Sha3.XorRotateRight(a6, d1, 20);
+        b2 = Sha3.XorRotateRight(a12, d2, 21);
+        b3 = Sha3.XorRotateRight(a18, d3, 43);
+        b4 = Sha3.XorRotateRight(a24, d4, 50);
+        e0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, 22));
+        e1 = Sha3.BitwiseClearXor(b1, b3, b2);
+        e2 = Sha3.BitwiseClearXor(b2, b4, b3);
+        e3 = Sha3.BitwiseClearXor(b3, b0, b4);
+        e4 = Sha3.BitwiseClearXor(b4, b1, b0);
+        b0 = Sha3.XorRotateRight(a3, d3, 36);
+        b1 = Sha3.XorRotateRight(a9, d4, 44);
+        b2 = Sha3.XorRotateRight(a10, d0, 61);
+        b3 = Sha3.XorRotateRight(a16, d1, 19);
+        b4 = Sha3.XorRotateRight(a22, d2, 3);
+        e5 = Sha3.BitwiseClearXor(b0, b2, b1);
+        e6 = Sha3.BitwiseClearXor(b1, b3, b2);
+        e7 = Sha3.BitwiseClearXor(b2, b4, b3);
+        e8 = Sha3.BitwiseClearXor(b3, b0, b4);
+        e9 = Sha3.BitwiseClearXor(b4, b1, b0);
+        b0 = Sha3.XorRotateRight(a1, d1, 63);
+        b1 = Sha3.XorRotateRight(a7, d2, 58);
+        b2 = Sha3.XorRotateRight(a13, d3, 39);
+        b3 = Sha3.XorRotateRight(a19, d4, 56);
+        b4 = Sha3.XorRotateRight(a20, d0, 46);
+        e10 = Sha3.BitwiseClearXor(b0, b2, b1);
+        e11 = Sha3.BitwiseClearXor(b1, b3, b2);
+        e12 = Sha3.BitwiseClearXor(b2, b4, b3);
+        e13 = Sha3.BitwiseClearXor(b3, b0, b4);
+        e14 = Sha3.BitwiseClearXor(b4, b1, b0);
+        b0 = Sha3.XorRotateRight(a4, d4, 37);
+        b1 = Sha3.XorRotateRight(a5, d0, 28);
+        b2 = Sha3.XorRotateRight(a11, d1, 54);
+        b3 = Sha3.XorRotateRight(a17, d2, 49);
+        b4 = Sha3.XorRotateRight(a23, d3, 8);
+        e15 = Sha3.BitwiseClearXor(b0, b2, b1);
+        e16 = Sha3.BitwiseClearXor(b1, b3, b2);
+        e17 = Sha3.BitwiseClearXor(b2, b4, b3);
+        e18 = Sha3.BitwiseClearXor(b3, b0, b4);
+        e19 = Sha3.BitwiseClearXor(b4, b1, b0);
+        b0 = Sha3.XorRotateRight(a2, d2, 2);
+        b1 = Sha3.XorRotateRight(a8, d3, 9);
+        b2 = Sha3.XorRotateRight(a14, d4, 25);
+        b3 = Sha3.XorRotateRight(a15, d0, 23);
+        b4 = Sha3.XorRotateRight(a21, d1, 62);
+        e20 = Sha3.BitwiseClearXor(b0, b2, b1);
+        e21 = Sha3.BitwiseClearXor(b1, b3, b2);
+        e22 = Sha3.BitwiseClearXor(b2, b4, b3);
+        e23 = Sha3.BitwiseClearXor(b3, b0, b4);
+        e24 = Sha3.BitwiseClearXor(b4, b1, b0);
+        c0 = Sha3.Xor(Sha3.Xor(e0, e5, e10), e15, e20);
+        c1 = Sha3.Xor(Sha3.Xor(e1, e6, e11), e16, e21);
+        c2 = Sha3.Xor(Sha3.Xor(e2, e7, e12), e17, e22);
+        c3 = Sha3.Xor(Sha3.Xor(e3, e8, e13), e18, e23);
+        c4 = Sha3.Xor(Sha3.Xor(e4, e9, e14), e19, e24);
+        d0 = Sha3.BitwiseRotateLeftBy1AndXor(c4, c1);
+        d1 = Sha3.BitwiseRotateLeftBy1AndXor(c0, c2);
+        d2 = Sha3.BitwiseRotateLeftBy1AndXor(c1, c3);
+        d3 = Sha3.BitwiseRotateLeftBy1AndXor(c2, c4);
+        d4 = Sha3.BitwiseRotateLeftBy1AndXor(c3, c0);
+        b0 = e0 ^ d0;
+        b1 = Sha3.XorRotateRight(e6, d1, 20);
+        b2 = Sha3.XorRotateRight(e12, d2, 21);
+        b3 = Sha3.XorRotateRight(e18, d3, 43);
+        b4 = Sha3.XorRotateRight(e24, d4, 50);
+        a0 = Sha3.BitwiseClearXor(b0, b2, b1) ^ Vector128.CreateScalarUnsafe(Unsafe.Add(ref constants, 23));
+        a1 = Sha3.BitwiseClearXor(b1, b3, b2);
+        a2 = Sha3.BitwiseClearXor(b2, b4, b3);
+        a3 = Sha3.BitwiseClearXor(b3, b0, b4);
+        Unsafe.Add(ref state, 0) = a0.ToScalar();
+        Unsafe.Add(ref state, 1) = a1.ToScalar();
+        Unsafe.Add(ref state, 2) = a2.ToScalar();
+        Unsafe.Add(ref state, 3) = a3.ToScalar();
+    }
+
+    /// <summary><see cref="Absorb17"/> with <see cref="PermuteLanesSha3"/>.</summary>
+    internal static void Absorb17LanesSha3(ref ulong state, ref ulong lanes, int count)
+    {
+        for (int block = 0; block < count; block++)
+        {
+            ref ulong input = ref Unsafe.Add(ref lanes, Rate17 * block);
+            for (int i = 0; i < Rate17; i++) Unsafe.Add(ref state, i) ^= Unsafe.Add(ref input, i);
+            PermuteLanesSha3(ref state);
+        }
+    }
+#endif
 
     /// <summary>One state in general registers: a loop of two rounds, A into E and E back into A.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
