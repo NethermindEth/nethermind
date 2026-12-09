@@ -11,7 +11,6 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Consensus")]
 [assembly: InternalsVisibleTo("Nethermind.Consensus.Test")]
-[assembly: InternalsVisibleTo("Nethermind.Crypto")]
 [assembly: InternalsVisibleTo("Nethermind.Merge.Plugin")]
 [assembly: InternalsVisibleTo("Nethermind.Merge.Plugin.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Stateless.Executor")]

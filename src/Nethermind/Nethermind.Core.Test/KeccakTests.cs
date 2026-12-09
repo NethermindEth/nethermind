@@ -252,7 +252,7 @@ namespace Nethermind.Core.Test
         public enum InterleavedPath { Dispatch, EachState, Avx512, ArmSha3 }
 
         [Test]
-        public void Interleaved_permutation_matches_scalar([Values] InterleavedPath path, [Range(1, KeccakHash.InterleavedStates)] int count)
+        public void Interleaved_permutation_matches_scalar([Values] InterleavedPath path, [Range(1, KeccakPermutation.InterleavedStates)] int count)
         {
             if (path == InterleavedPath.Avx512 && !Avx512F.IsSupported || path == InterleavedPath.ArmSha3 && !Sha3.IsSupported)
             {
@@ -278,7 +278,7 @@ namespace Nethermind.Core.Test
 
                 switch (path)
                 {
-                    case InterleavedPath.Dispatch: KeccakHash.PermuteInterleaved(ref actual[0], count); break;
+                    case InterleavedPath.Dispatch: KeccakPermutation.PermuteInterleaved(actual, count); break;
                     case InterleavedPath.EachState: KeccakHash.PermuteInterleavedEach(ref actual[0], count); break;
                     case InterleavedPath.Avx512: KeccakHash.PermuteInterleaved8Avx512(ref actual[0], count); break;
                     case InterleavedPath.ArmSha3: KeccakHash.PermuteInterleavedPairsArmSha3(ref actual[0], count); break;
@@ -287,6 +287,17 @@ namespace Nethermind.Core.Test
                 Assert.That(actual, Is.EqualTo(expected), $"Permutation mismatch for test case {testCase}.");
             }
         }
+
+        [TestCase(0, 200)]
+        [TestCase(9, 200)]
+        [TestCase(8, 199)]
+        public void Interleaved_permutation_rejects_invalid_arguments(int count, int length) =>
+            Assert.Throws<ArgumentOutOfRangeException>(() => KeccakPermutation.PermuteInterleaved(new ulong[length], count));
+
+        [TestCase(24)]
+        [TestCase(26)]
+        public void Permutation_rejects_wrong_state_length(int length) =>
+            Assert.Throws<ArgumentOutOfRangeException>(() => KeccakPermutation.Permute(new ulong[length]));
 
         [Test]
         public void Scalar_absorb_matches_per_block_permutation([Values(1, 2, 7, 30)] int blocks)
