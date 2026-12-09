@@ -423,12 +423,13 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         if (maxBlobs <= 0) return 0;
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Loading more than the cache holds would evict what was just loaded.
-        using ArrayPoolList<ValueHash256> misses = new(Math.Min(maxBlobs, _blobTxCacheSize));
+        // Starts empty so an all-hit pass rents nothing.
+        using ArrayPoolListRef<ValueHash256> misses = new(0);
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             EnhancedSortedSet<MempoolTransaction> firsts = GetFirstsNonLocked(maxBlobs, IsFullBlobTransaction);
             int blobs = 0;
+            // Loading more than the cache holds would evict what was just loaded.
             int cacheCandidates = 0;
             foreach (MempoolTransaction first in firsts)
             {
