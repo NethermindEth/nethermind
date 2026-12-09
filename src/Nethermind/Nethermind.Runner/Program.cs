@@ -206,6 +206,12 @@ async Task<int> RunAsync(ParseResult parseResult, PluginLoader pluginLoader, Can
     IInitConfig initConfig = configProvider.GetConfig<IInitConfig>();
     SensitiveLogMasking.Enabled = initConfig.MaskSensitiveData;
     Volatile.Write(ref maskingConfigLoaded, 1);
+    if (EezRunnerRole.FindConflict(configProvider) is { } conflict)
+    {
+        logger.Error(conflict);
+        return ExitCodes.ConflictingConfigurations;
+    }
+
     pluginLoader.LogDiagnostics();
     if (configFile is not null) logger.Info($"Loading configuration from {configFile:hide}");
     IKeyStoreConfig keyStoreConfig = configProvider.GetConfig<IKeyStoreConfig>();
