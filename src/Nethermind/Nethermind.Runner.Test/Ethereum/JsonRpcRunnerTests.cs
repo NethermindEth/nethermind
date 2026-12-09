@@ -4,8 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Threading;
@@ -13,6 +15,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
+using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
@@ -24,6 +27,7 @@ using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
+using Nethermind.Network;
 using Nethermind.Runner.Ethereum;
 using Nethermind.Runner.JsonRpc;
 using Nethermind.Runner.Test.JsonRpc;
@@ -215,6 +219,75 @@ public class JsonRpcRunnerTests
             IJsonRpcUrlCollection engineUrls = configurer.UrlCollections.Single(static collection => collection.Values.All(static url => url.IsAuthenticated));
             Assert.That(publicUrls.Values.Select(static url => url.Port), Is.EqualTo(new[] { port }));
             Assert.That(engineUrls.Values.Select(static url => url.Port), Is.EqualTo(new[] { enginePort }));
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Start_maps_health_ui_only_on_additional_health_listener()
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        int primaryPort = FreePort();
+        int healthPort = FreePort();
+        string host = IPAddress.Loopback.ToString();
+        JsonRpcConfig rpcConfig = new()
+        {
+            Enabled = true,
+            Host = host,
+            Port = primaryPort,
+            EnabledModules = [ModuleType.Eth],
+            AdditionalRpcUrls = [$"http://{host}:{healthPort}|http|health"]
+        };
+        HealthChecksConfig healthChecksConfig = new() { Enabled = true, UIEnabled = true, PollingInterval = 60 };
+        INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+        nodeHealthService.CheckHealth().Returns(new CheckHealthResult { Healthy = true, Errors = [], Messages = [] });
+        Bootstrap.Instance.JsonRpcService = Substitute.For<IJsonRpcService>();
+        Bootstrap.Instance.LogManager = LimboLogs.Instance;
+        Bootstrap.Instance.JsonSerializer = new EthereumJsonSerializer();
+        Bootstrap.Instance.JsonRpcLocalStats = Substitute.For<IJsonRpcLocalStats>();
+        Bootstrap.Instance.JsonRpcAuthentication = Substitute.For<IRpcAuthentication>();
+        HealthCheckJsonRpcConfigurer configurer = new(
+            nodeHealthService,
+            healthChecksConfig,
+            Substitute.For<IIPResolver>(),
+            new MetricsConfig(),
+            rpcConfig,
+            LimboLogs.Instance);
+        string stylesheetPath = Path.Combine(AppContext.BaseDirectory, "nethermind.css");
+        bool stylesheetCreated = !File.Exists(stylesheetPath);
+        if (stylesheetCreated) File.WriteAllText(stylesheetPath, string.Empty);
+
+        try
+        {
+            await using JsonRpcRunner runner = new(
+                Substitute.For<IJsonRpcProcessor>(),
+                new JsonRpcUrlCollection(LimboLogs.Instance, rpcConfig, includeWebSockets: false),
+                StartupTests.JsonRpcWebSocketsManager(),
+                new ConfigProvider(rpcConfig, new InitConfig(), healthChecksConfig),
+                Substitute.For<IRpcAuthentication>(),
+                LimboLogs.Instance,
+                [configurer],
+                Substitute.For<ITxPool>(),
+                Substitute.For<ISpecProvider>(),
+                Substitute.For<IReceiptFinder>(),
+                Substitute.For<IBlockTree>(),
+                Substitute.For<ISyncPeerPool>(),
+                Substitute.For<IMainProcessingContext>());
+
+            await runner.Start(deadline.Token);
+            using HttpClient client = new() { Timeout = TimeSpan.FromSeconds(10) };
+            using HttpResponseMessage extraResponse = await client.GetAsync($"http://{host}:{healthPort}/healthchecks-ui", deadline.Token);
+            using HttpResponseMessage primaryResponse = await client.GetAsync($"http://{host}:{primaryPort}/healthchecks-ui", deadline.Token);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(extraResponse.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(primaryResponse.StatusCode, Is.Not.EqualTo(HttpStatusCode.OK));
+            }
+        }
+        finally
+        {
+            if (stylesheetCreated) File.Delete(stylesheetPath);
         }
     }
 

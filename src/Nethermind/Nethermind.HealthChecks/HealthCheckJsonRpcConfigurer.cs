@@ -4,9 +4,13 @@
 using System;
 using System.Linq;
 using System.Net;
+using System.Threading;
 using HealthChecks.UI.Core.HostedService;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
@@ -25,18 +29,23 @@ public class HealthCheckJsonRpcConfigurer(
     ILogManager logManager
 ) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
+    private const string UiDatabaseName = "HealthChecksUI";
 
-    public void Configure(IServiceCollection service) => ConfigureCore(service, hasConfiguredUiEndpoint: true);
+    private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
+    private readonly InMemoryDatabaseRoot _uiDatabaseRoot = new();
+    private int _uiHostConfigured;
+
+    public void Configure(IServiceCollection service) => ConfigureCore(service, uiEndpoint: null);
 
     public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
     {
-        if (!HasHealthEndpoint(urlCollection)) return;
+        JsonRpcUrl? uiEndpoint = GetHealthEndpoint(urlCollection);
+        if (uiEndpoint is null) return;
 
-        ConfigureCore(service, HasConfiguredUiEndpoint(urlCollection));
+        ConfigureCore(service, uiEndpoint);
     }
 
-    private void ConfigureCore(IServiceCollection service, bool hasConfiguredUiEndpoint)
+    private void ConfigureCore(IServiceCollection service, JsonRpcUrl? uiEndpoint)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -50,10 +59,10 @@ public class HealthCheckJsonRpcConfigurer(
                 return;
             }
 
-            if (!hasConfiguredUiEndpoint) return;
+            string endpoint = uiEndpoint is null ? BuildEndpointForUi() : BuildEndpointForUi(uiEndpoint);
 
-            string endpoint = BuildEndpointForUi();
-            service.AddHealthChecksUI(setup =>
+            int serviceCount = service.Count;
+            HealthChecksUIBuilder uiBuilder = service.AddHealthChecksUI(setup =>
                 {
                     setup.AddHealthCheckEndpoint(NodeHealthReportCollector.EndpointName, endpoint);
                     setup.SetEvaluationTimeInSeconds(healthChecksConfig.PollingInterval);
@@ -75,8 +84,26 @@ public class HealthCheckJsonRpcConfigurer(
                             }
                         );
                     }
-                })
-                .AddInMemoryStorage();
+                });
+            if (uiEndpoint is null)
+            {
+                uiBuilder.AddInMemoryStorage();
+            }
+            else
+            {
+                uiBuilder.AddInMemoryStorage(options => options.UseInMemoryDatabase(UiDatabaseName, _uiDatabaseRoot));
+            }
+
+            if (uiEndpoint is not null && Interlocked.CompareExchange(ref _uiHostConfigured, 1, 0) != 0)
+            {
+                for (int i = service.Count - 1; i >= serviceCount; i--)
+                {
+                    if (service[i].ServiceType == typeof(IHostedService))
+                    {
+                        service.RemoveAt(i);
+                    }
+                }
+            }
 
             for (int i = 0; i < service.Count; i++)
             {
@@ -93,16 +120,25 @@ public class HealthCheckJsonRpcConfigurer(
         }
     }
 
-    private bool HasHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
-        urlCollection.Values.Any(static url => url.IsModuleEnabled(ModuleType.Health));
+    private JsonRpcUrl? GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
+        urlCollection.Values.FirstOrDefault(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health))
+        ?? urlCollection.Values.FirstOrDefault(static url => url.IsModuleEnabled(ModuleType.Health));
 
-    private bool HasConfiguredUiEndpoint(IJsonRpcUrlCollection urlCollection) =>
-        urlCollection.Values.Any(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health));
+    private string BuildEndpointForUi() => BuildEndpointForUi(jsonRpcConfig.Host, jsonRpcConfig.Port, Uri.UriSchemeHttp);
 
-    private string BuildEndpointForUi()
+    private string BuildEndpointForUi(JsonRpcUrl url) => BuildEndpointForUi(url.Host, url.Port, url.Scheme);
+
+    private string BuildEndpointForUi(string configuredHost, int port, string scheme)
     {
-        string host = jsonRpcConfig.Host.Replace("0.0.0.0", "localhost");
-        host = host.Replace("[::]", "localhost");
-        return new UriBuilder("http", host, jsonRpcConfig.Port, healthChecksConfig.Slug).ToString();
+        string host = configuredHost;
+        if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
+        if (host is "*" or "+" ||
+            IPAddress.TryParse(host, out IPAddress? address) &&
+            (IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address)))
+        {
+            host = "localhost";
+        }
+
+        return new UriBuilder(scheme, host, port, healthChecksConfig.Slug).ToString();
     }
 }

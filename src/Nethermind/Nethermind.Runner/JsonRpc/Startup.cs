@@ -295,7 +295,7 @@ public class Startup : IStartup
                     if (logger.IsError) logger.Error("Unable to initialize health checks. Check if you have Nethermind.HealthChecks.dll in your plugins folder.", e);
                 }
 
-                if (healthChecksConfig.UIEnabled && healthPorts.Contains(jsonRpcConfig.Port))
+                if (healthChecksConfig.UIEnabled)
                 {
                     try
                     {
