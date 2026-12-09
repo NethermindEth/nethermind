@@ -89,8 +89,17 @@ def inventory(root, out, limit):
             report["failures"].append({"config": str(config), "error": str(error)})
         report["configs"].append(entry)
     (out / "inventory.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"configs": len(report["configs"]), "uniqueFiles": len(report["files"]),
-                      "failures": report["failures"], "output": str(out / "inventory.json")}, indent=2))
+    summary = {"configs": len(report["configs"]), "uniqueFiles": len(report["files"]),
+               "failures": report["failures"], "output": str(out / "inventory.json"), "files": {}}
+    for name, entry in report["files"].items():
+        rows = entry.get("rows", [])
+        summary["files"][name] = {key: value for key, value in entry.items() if key != "rows"}
+        if rows:
+            summary["files"][name].update(first=rows[0], last=rows[-1],
+                                          transactions=sum(row.get("transactions", 0) for row in rows),
+                                          gasUsed=sum(row.get("gasUsed", 0) for row in rows))
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print("PK64_FIXTURE_SUMMARY " + json.dumps(summary, separators=(",", ":")))
     if not report["configs"]:
         raise ValueError("No mainnet EXPB configs found")
     return report
