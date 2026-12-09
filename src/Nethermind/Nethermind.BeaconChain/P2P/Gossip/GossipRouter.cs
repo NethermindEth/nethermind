@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -64,6 +65,15 @@ public enum GossipDropReason
 
     /// <summary>A payload attestation from a peer that sent a vote for its slot that fork choice rejected.</summary>
     PayloadAttestationPeerRejected,
+
+    /// <summary>An attestation whose signature does not verify.</summary>
+    InvalidSignature,
+
+    /// <summary>A vote the published head cannot check, as before its state is captured or for an epoch outside its shuffling lookahead.</summary>
+    Unverifiable,
+
+    /// <summary>An attestation on a subnet this node has not joined.</summary>
+    UnjoinedSubnet,
 }
 
 /// <summary>
@@ -77,6 +87,8 @@ public enum GossipDropReason
 /// rules of each topic. Proposer signature and shuffling, parent-block checks and the aggregator's selection proof and
 /// signatures need the head state and run in the import pipeline consuming these events.
 /// A block or aggregate for the next slot that arrives early is held and raised once its slot starts.
+/// An attestation on a joined <c>beacon_attestation_{subnet_id}</c> subnet is the exception: <see cref="SingleAttestationValidator"/>
+/// checks every rule against the published head here, so it is accepted or refused before <see cref="AttestationReceived"/>.
 /// </remarks>
 /// <param name="store">Where a block's parent and an execution payload envelope's block and bid are read from; <c>null</c> holds no block, so every envelope passing the stateless rules is consumed unchecked.</param>
 /// <param name="status">Where the finalized checkpoint is read from; <c>null</c> applies no finalized-slot rule.</param>
@@ -85,8 +97,12 @@ public enum GossipDropReason
 /// Checks a Fulu block's header against the published fork-choice snapshot, lookahead and key cache, so the block is accepted, and forwarded,
 /// before its data and execution payload are; <c>null</c> leaves the verdict to the import pipeline.
 /// </param>
+/// <param name="attestations">
+/// Checks every <c>beacon_attestation_{subnet_id}</c> rule of an attestation on a joined subnet, so it is accepted or refused here;
+/// <c>null</c> ignores attestations.
+/// </param>
 public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILogManager logManager, BeaconChainStore? store = null, IBeaconChainStatusSource? status = null,
-    FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null)
+    FailedBlockRoots? failedBlocks = null, ColumnGossipRouter? headers = null, SingleAttestationValidator? attestations = null)
 {
     /// <summary>The spec <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c>.</summary>
     public const long MaximumGossipClockDisparityMs = 500;
@@ -97,6 +113,9 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Fixed-size SSZ: validator_index (8), PayloadAttestationData (32 + 8 + 1 + 1) and the BLS signature (96).
     private const int PayloadAttestationMessageSize = 146;
+
+    // Fixed-size SSZ: committee_index and attester_index (8 + 8), AttestationData (8 + 8 + 32 + 40 + 40) and the BLS signature (96).
+    private const int SingleAttestationSize = 240;
 
     internal const int SeenCacheSize = 2048;
     private const int SeenProposalCacheSize = 1024;
@@ -152,9 +171,16 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
     // Apart from _seenMessages, so a flood of cheap distinct votes cannot evict the message ids of the other topics.
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
+    private readonly LruKeyCache<ValueHash256> _seenAttestationMessages = new(SeenCacheSize, "beacon gossip seen attestation messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<string, List<ITopic>> _subscriptions = [];
+    private readonly Dictionary<uint, List<ITopic>> _subscriptions = [];
+
+    // The beacon_attestation_{subnet_id} topics of each subscribed pre-Gloas digest, indexed by subnet; null where not joined.
+    private readonly Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> _attestationTopics = [];
+
+    // The attestation subnets to join; written under _subscriptionLock, read on the network thread.
+    private Attnets _attestationSubnets = Attnets.None;
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -208,6 +234,9 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     public event Action<AttesterSlashingGloas, GossipVerdict>? GloasAttesterSlashingReceived;
     public event Action<SignedExecutionPayloadEnvelope, GossipVerdict>? ExecutionPayloadEnvelopeReceived;
     public event Action<PayloadAttestationMessage, GossipVerdict>? PayloadAttestationMessageReceived;
+
+    /// <summary>Raised with an attestation on a joined subnet that passed every gossip rule, already accepted, in the form fork choice takes.</summary>
+    public event Action<Attestation>? AttestationReceived;
 
     public long GetDropCount(GossipDropReason reason) => Interlocked.Read(ref _dropCounts[(int)reason]);
     /// <summary>Whether a block with a valid proposer signature has been seen for <paramref name="slot"/> and <paramref name="proposerIndex"/>.</summary>
@@ -459,7 +488,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 throw new InvalidOperationException($"{nameof(GossipRouter)} is not started");
             }
 
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
                 return;
@@ -476,7 +505,14 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             }
 
             _subscriptions[key] = subscriptions;
-            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{key}");
+            if (!IsGloasDigest(forkDigest))
+            {
+                ITopic?[] attestationTopics = new ITopic?[GossipTopics.AttestationSubnetCount];
+                _attestationTopics[key] = (forkDigest, attestationTopics);
+                JoinAttestationSubnets(forkDigest, attestationTopics);
+            }
+
+            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
@@ -485,7 +521,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         lock (_subscriptionLock)
         {
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (!_subscriptions.Remove(key, out List<ITopic>? subscriptions))
             {
                 return;
@@ -496,7 +532,52 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 topic.Unsubscribe();
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{key}");
+            if (_attestationTopics.Remove(key, out (byte[] Digest, ITopic?[] Topics) attestationTopics))
+            {
+                foreach (ITopic? topic in attestationTopics.Topics)
+                {
+                    topic?.Unsubscribe();
+                }
+            }
+
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
+        }
+    }
+
+    /// <summary>Whether <paramref name="subnet"/> is set in the last <see cref="SetAttestationSubnets"/>.</summary>
+    internal bool IsAttestationSubnetJoined(ulong subnet) => Volatile.Read(ref _attestationSubnets).Contains(subnet);
+
+    /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
+    /// <remarks>Digests subscribed later join the same subnets; before <see cref="Start"/> nothing is joined until then.</remarks>
+    internal void SetAttestationSubnets(Attnets subnets)
+    {
+        lock (_subscriptionLock)
+        {
+            Volatile.Write(ref _attestationSubnets, subnets);
+            foreach ((byte[] digest, ITopic?[] topics) in _attestationTopics.Values)
+            {
+                JoinAttestationSubnets(digest, topics);
+            }
+        }
+    }
+
+    // Callers hold _subscriptionLock.
+    private void JoinAttestationSubnets(byte[] forkDigest, ITopic?[] topics)
+    {
+        for (int subnet = 0; subnet < topics.Length; subnet++)
+        {
+            bool wanted = _attestationSubnets.Contains((ulong)subnet);
+            if (wanted && topics[subnet] is null)
+            {
+                ITopic topic = _getTopic!(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));
+                topic.Subscribe();
+                topics[subnet] = topic;
+            }
+            else if (!wanted && topics[subnet] is { } joined)
+            {
+                joined.Unsubscribe();
+                topics[subnet] = null;
+            }
         }
     }
 
@@ -529,6 +610,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         GossipTopics.AttesterSlashing => gloasTopic ? HandleGloasAttesterSlashing(message, verdict) : HandleFuluAttesterSlashing(message, verdict),
         GossipTopics.ExecutionPayload => HandleExecutionPayloadEnvelope(message, verdict),
         GossipTopics.PayloadAttestationMessage => HandlePayloadAttestationMessage(message, verdict, source),
+        _ when GossipTopics.TryParseBeaconAttestationTopicName(name, out ulong subnet) && subnet < GossipTopics.AttestationSubnetCount => HandleAttestation(subnet, gloasTopic, message, verdict),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown gossip topic name"),
     };
 
@@ -618,6 +700,34 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             PayloadAttestationMessageSize,
             _seenPayloadAttestationMessages,
             vote => ReleasePayloadAttestationAttempt(vote, source));
+    }
+
+    // Every rule runs in SingleAttestationValidator, so an attestation is accepted or refused here and its vote raised already accepted.
+    private MessageValidity HandleAttestation(ulong subnet, bool gloasTopic, ReadOnlySpan<byte> message, GossipVerdict verdict)
+    {
+        string name = GossipTopics.BeaconAttestationTopicNames[subnet];
+        if (attestations is not { } validator || gloasTopic || !IsAttestationSubnetJoined(subnet))
+        {
+            return Drop(name, GossipDropReason.UnjoinedSubnet, MessageValidity.Ignored);
+        }
+
+        Attestation? vote = null;
+        return Handle(name, message, verdict,
+            static payload => { SingleAttestation.Decode(payload, out SingleAttestation attestation); return attestation; },
+            attestation =>
+            {
+                AttestationCheck check = validator.Check(attestation, subnet, verifySignature: true);
+                vote = check.Vote;
+                return check.Validity switch
+                {
+                    MessageValidity.Accepted => Verdict.Settle(MessageValidity.Accepted),
+                    MessageValidity.Rejected => Verdict.Reject(check.Reason),
+                    _ => Verdict.Ignore(check.Reason),
+                };
+            },
+            (_, _) => AttestationReceived?.Invoke(vote!),
+            SingleAttestationSize,
+            _seenAttestationMessages);
     }
 
     private MessageValidity Handle<T>(string name, ReadOnlySpan<byte> message, GossipVerdict pendingVerdict, Func<byte[], T> decode, Func<T, Verdict?> validate, Action<T, GossipVerdict> raise,
@@ -753,7 +863,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Verdict.Ignore(GossipDropReason.BeforeFinalized);
         }
 
-        if (SignedBeaconBlockCodec.IsGloasSlot(slot, spec) != gloasTopic)
+        if (spec.IsGloasSlot(slot) != gloasTopic)
         {
             return Verdict.Ignore(GossipDropReason.InvalidField);
         }
@@ -1013,7 +1123,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             // [IGNORE] the block is unseen (MAY queue): the envelope still imports, but is never accepted as its block rules did not run. A pre-Gloas
             // payload slot is dropped instead; a held Gloas block reaches the slot-match REJECT.
             case EnvelopeBlockLookup.NotHeld:
-                return SignedBeaconBlockCodec.IsGloasSlot(payload.SlotNumber, spec)
+                return spec.IsGloasSlot(payload.SlotNumber)
                     && payload.SlotNumber >= slotClock.CurrentSlot && payload.SlotNumber - slotClock.CurrentSlot <= 1
                     ? Verdict.Settle(MessageValidity.Ignored) with { UnseenBlock = true } : Verdict.Ignore(GossipDropReason.InvalidField);
             case EnvelopeBlockLookup.BudgetSpent:
@@ -1031,21 +1141,37 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         }
 
         if (block.Slot != payload.SlotNumber
+            || message.ParentBeaconBlockRoot != block.ParentRoot
             || message.BuilderIndex != block.BuilderIndex
+            || payload.PrevRandao != block.PrevRandao
+            || payload.GasLimit != block.GasLimit
             || payload.BlockHash != block.BlockHash
             || SszRoots.HashTreeRoot(requests) != block.ExecutionRequestsRoot)
         {
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
 
-        return (payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload ? Verdict.Reject(GossipDropReason.LimitExceeded) : null;
+        if ((payload.Withdrawals?.Length ?? 0) > Presets.MaxWithdrawalsPerPayload)
+        {
+            return Verdict.Reject(GossipDropReason.LimitExceeded);
+        }
+
+        foreach (TransactionGloas transaction in payload.Transactions ?? [])
+        {
+            if (transaction.Bytes is not { Length: > 0 })
+            {
+                return Verdict.Reject(GossipDropReason.InvalidField);
+            }
+        }
+
+        return null;
     }
 
     // gloas/p2p-interface.md validate_payload_attestation_message_gossip: known invalid blocks reject after the prior IGNOREs.
     private Verdict? ValidatePayloadAttestation(PayloadAttestationMessage vote, PeerId? source)
     {
         PayloadAttestationData data = vote.Data!;
-        if (spec.GetEpoch(data.Slot) < spec.GloasForkEpoch)
+        if (!spec.IsGloasSlot(data.Slot))
         {
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
@@ -1183,7 +1309,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             if (stored.IsGloas)
             {
                 ExecutionPayloadBid.RefReader bid = stored.Bid;
-                block = new EnvelopeBlock(true, stored.Slot, bid.BuilderIndex, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
+                block = new EnvelopeBlock(true, stored.Slot, stored.ParentRoot, bid.BuilderIndex, bid.PrevRandao.ToHash256(), bid.GasLimit, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
             }
         }
         catch (Exception e) when (e is BeaconStateException or InvalidDataException)
@@ -1362,10 +1488,10 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
         BudgetSpent,
     }
 
-    /// <summary>The bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
-    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, ulong BuilderIndex, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
+    /// <summary>The parent root and bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
+    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, Hash256? ParentRoot, ulong BuilderIndex, Hash256? PrevRandao, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
     {
-        public static readonly EnvelopeBlock NotGloas = new(false, 0, 0, null, null);
+        public static readonly EnvelopeBlock NotGloas = new(false, 0, null, 0, null, 0, null, null);
     }
 
     /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>

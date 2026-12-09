@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -29,17 +28,31 @@ internal sealed class HttpJsonRpcResponseSink(
 {
     private const string JsonContentType = "application/json";
     private const int BufferedResponseInitialCapacity = 16 * 1024;
+    // Bounded Engine responses can still be tens of MiB, so cap both live forced buffers and retained pool memory.
+    private const int ForcedBufferSlotCount = 2;
+    private const long ForcedBufferMaximumSmallPoolFreeBytes = 8 * 1024 * 1024;
+    private const long ForcedBufferMaximumLargePoolFreeBytes = 1 * 1024 * 1024;
+    private static readonly SemaphoreSlim ForcedBufferSlots = new(ForcedBufferSlotCount, ForcedBufferSlotCount);
+    private static readonly RecyclableMemoryStreamManager ForcedBufferStreamManager = new(new RecyclableMemoryStreamManager.Options
+    {
+        MaximumSmallPoolFreeBytes = ForcedBufferMaximumSmallPoolFreeBytes,
+        MaximumLargePoolFreeBytes = ForcedBufferMaximumLargePoolFreeBytes
+    });
     private static readonly StringValues JsonContentTypeHeader = new(JsonContentType);
 
     private readonly bool _reportCalls = jsonRpcLocalStats.IsEnabled;
     private CountingWriter? _writer;
     private RecyclableMemoryStream? _bufferedStream;
+    private int _forcedBufferSlotHeld;
     private bool _isFirstBatchItem = true;
     private bool _completed;
     private long _accountedBytes;
     private long _reservedBytes;
     private bool _responseCounted;
-    private string? _caller;
+    private UnsentResponseCounter.CallerKey _caller;
+    private bool _callerResolved;
+    private IPAddress? _clientAddress;
+    private bool _forwarded;
     private bool _overLimit;
 
     public long BytesWritten => _writer?.WrittenCount ?? 0;
@@ -69,7 +82,7 @@ internal sealed class HttpJsonRpcResponseSink(
         if (writeTask.IsCompletedSuccessfully)
         {
             writeTask.GetAwaiter().GetResult();
-            ReserveWrittenBytes(keepsBytes, isBatch);
+            ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
             CompleteWrite(response, report, isBatch);
             return ValueTask.CompletedTask;
         }
@@ -92,7 +105,7 @@ internal sealed class HttpJsonRpcResponseSink(
             ReportWrite(report with { Success = false }, isBatch);
             throw;
         }
-        ReserveWrittenBytes(keepsBytes, isBatch);
+        ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
         ReportWrite(report, isBatch);
     }
 
@@ -107,11 +120,11 @@ internal sealed class HttpJsonRpcResponseSink(
             ReportWrite(report with { Success = false }, isBatch);
             throw;
         }
-        ReserveWrittenBytes(keepsBytes, isBatch);
+        ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
         CompleteWrite(response, report, isBatch);
     }
 
-    private void ReserveWrittenBytes(bool keepsBytes, bool isBatch)
+    private void ReserveWrittenBytes(bool keepsBytes, bool isBatch, string method)
     {
         long written = BytesWritten;
         long bytes = written - _accountedBytes;
@@ -121,7 +134,7 @@ internal sealed class HttpJsonRpcResponseSink(
             return;
         }
 
-        if (keepsBytes && bytes > 0 && !TryReserve(bytes, written, isBatch))
+        if (keepsBytes && bytes > 0 && !TryReserve(bytes, written, isBatch, method))
         {
             return;
         }
@@ -129,22 +142,58 @@ internal sealed class HttpJsonRpcResponseSink(
         ReleaseFlushedBytes();
     }
 
-    private bool TryReserve(long bytes, long written, bool isBatch)
+    private bool TryReserve(long bytes, long written, bool isBatch, string method)
     {
-        _caller ??= GetCallerKey(context.Connection);
+        if (!_callerResolved)
+        {
+            _caller = unsentResponses!.ResolveCaller(context, out _clientAddress, out _forwarded);
+            _callerResolved = true;
+        }
+
         long limit = jsonRpcConfig.MaxUnsentResponsesSize;
-        if (unsentResponses!.TryReserve(_caller, _reservedBytes, bytes, _responseCounted, limit, jsonRpcConfig.MaxUnsentResponsesPerAddress, GetBatchLimitAllowance(isBatch, limit)))
+        UnsentResponseLimit hitLimit = unsentResponses!.TryReserve(_caller, _reservedBytes, bytes, _responseCounted, limit, jsonRpcConfig.MaxUnsentResponsesPerAddress, GetBatchLimitAllowance(isBatch, limit));
+        if (hitLimit == UnsentResponseLimit.None)
         {
             _reservedBytes += bytes;
             _responseCounted |= UnsentResponseCounter.IsCounted(_reservedBytes);
             return true;
         }
 
-        if (logger.IsWarn) logger.Warn($"Aborted a JSON-RPC response of {written} bytes to {_caller}, its unsent responses or those of the node are above JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesSize)} = {jsonRpcConfig.MaxUnsentResponsesSize} or JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesPerAddress)} = {jsonRpcConfig.MaxUnsentResponsesPerAddress}");
+        ReportLimitExceeded(hitLimit, written, method, isBatch, limit);
         _overLimit = true;
         StopRequested = true;
         return false;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReportLimitExceeded(UnsentResponseLimit hitLimit, long written, string method, bool isBatch, long nodeLimit)
+    {
+        Metrics.JsonRpcHttpUnsentLimitAborts.AddOrUpdate(GetMetricLabel(hitLimit), 1, static (_, count) => count + 1);
+        if (!logger.IsWarn || !unsentResponses!.TryStartWarning(out long suppressed)) return;
+
+        long batchAllowance = GetBatchLimitAllowance(isBatch, nodeLimit);
+        string limit = hitLimit switch
+        {
+            UnsentResponseLimit.Node => $"the node limit JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesSize)} = {nodeLimit} bytes",
+            UnsentResponseLimit.AddressSize when batchAllowance > 0 => $"the share of one address for a batch, {UnsentResponseCounter.CallerLimit(nodeLimit) + batchAllowance} bytes (1/{UnsentResponseCounter.CallerShareDivisor} of JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesSize)} = {nodeLimit} plus JsonRpc.{nameof(jsonRpcConfig.MaxBatchResponseBodySize)} = {batchAllowance})",
+            UnsentResponseLimit.AddressSize => $"the share of one address, {UnsentResponseCounter.CallerLimit(nodeLimit)} bytes (1/{UnsentResponseCounter.CallerShareDivisor} of JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesSize)} = {nodeLimit})",
+            _ => $"JsonRpc.{nameof(jsonRpcConfig.MaxUnsentResponsesPerAddress)} = {jsonRpcConfig.MaxUnsentResponsesPerAddress} responses over 1 MiB"
+        };
+        string caller = _clientAddress is null ? $"connection {context.Connection.Id}"
+            : _forwarded ? $"{_clientAddress} via {context.Connection.RemoteIpAddress}"
+            : _clientAddress.ToString();
+        string methodText = JsonRpcRequest.EncodeLogText(method);
+        string response = isBatch ? $"the batch response of {written} bytes, last method {methodText}," : $"the response to {methodText} of {written} bytes";
+        string skipped = suppressed > 0 ? $" {suppressed} more were closed since the last warning." : string.Empty;
+        logger.Warn($"Closed the HTTP JSON-RPC connection of {caller:hide} because {response} would take its unsent responses above {limit}.{skipped}");
+    }
+
+    private static string GetMetricLabel(UnsentResponseLimit hitLimit) => hitLimit switch
+    {
+        UnsentResponseLimit.Node => "node",
+        UnsentResponseLimit.AddressSize => "address_size",
+        _ => "address_responses"
+    };
 
     private void ReleaseFlushedBytes()
     {
@@ -161,7 +210,7 @@ internal sealed class HttpJsonRpcResponseSink(
 
         _reservedBytes -= flushed;
         bool uncounted = _responseCounted && !UnsentResponseCounter.IsCounted(_reservedBytes);
-        unsentResponses!.Release(_caller!, flushed, uncounted);
+        unsentResponses!.Release(_caller, flushed, uncounted);
         _responseCounted &= !uncounted;
     }
 
@@ -173,30 +222,6 @@ internal sealed class HttpJsonRpcResponseSink(
             ? batchLimit
             : 0;
 
-    private static string GetCallerKey(ConnectionInfo connection)
-    {
-        IPAddress? address = connection.RemoteIpAddress;
-        if (address is null)
-        {
-            return connection.Id ?? string.Empty;
-        }
-
-        if (address.IsIPv4MappedToIPv6)
-        {
-            return address.MapToIPv4().ToString();
-        }
-
-        if (address.AddressFamily != AddressFamily.InterNetworkV6)
-        {
-            return address.ToString();
-        }
-
-        Span<byte> bytes = stackalloc byte[16];
-        address.TryWriteBytes(bytes, out _);
-        bytes[8..].Clear();
-        return new IPAddress(bytes).ToString();
-    }
-
     private void ReleaseReservedBytes()
     {
         if (_reservedBytes == 0)
@@ -204,7 +229,7 @@ internal sealed class HttpJsonRpcResponseSink(
             return;
         }
 
-        unsentResponses!.Release(_caller!, _reservedBytes, _responseCounted);
+        unsentResponses!.Release(_caller, _reservedBytes, _responseCounted);
         _reservedBytes = 0;
         _responseCounted = false;
     }
@@ -349,8 +374,7 @@ internal sealed class HttpJsonRpcResponseSink(
             }
             finally
             {
-                _bufferedStream.Dispose();
-                _bufferedStream = null;
+                DisposeBufferedStream();
             }
         }
     }
@@ -378,7 +402,6 @@ internal sealed class HttpJsonRpcResponseSink(
     private async ValueTask CompleteBufferedResponseAsync(CancellationToken cancellationToken)
     {
         Stream bufferedStream = _bufferedStream!;
-        _bufferedStream = null;
 
         try
         {
@@ -388,7 +411,7 @@ internal sealed class HttpJsonRpcResponseSink(
         }
         finally
         {
-            await bufferedStream.DisposeAsync();
+            DisposeBufferedStream();
         }
 
         Interlocked.Add(ref Metrics.JsonRpcBytesSentHttp, BytesWritten);
@@ -403,13 +426,61 @@ internal sealed class HttpJsonRpcResponseSink(
         }
 
         bool bufferResponse = jsonRpcConfig.BufferResponses && !(jsonRpcUrl.IsAuthenticated && !isCollection);
-        _bufferedStream = bufferResponse ? RecyclableStream.GetStream("http", BufferedResponseInitialCapacity) : null;
-        _writer = _bufferedStream is not null ? new RewindableStreamPipeWriter(_bufferedStream) : new CountingPipeWriter(context.Response.BodyWriter);
+        bool forceBufferResponse = jsonRpcUrl.IsAuthenticated
+            && !bufferResponse
+            && response is not null
+            && response.TryGetStreamableResult(out IStreamableResult? streamable)
+            && streamable is IBoundedStreamableResult
+            && ForcedBufferSlots.Wait(0);
+        _forcedBufferSlotHeld = forceBufferResponse ? 1 : 0;
 
-        context.Response.Headers.ContentType = JsonContentTypeHeader;
-        context.Response.StatusCode = isCollection
-            ? StatusCodes.Status200OK
-            : GetStatusCode(response);
+        try
+        {
+            _bufferedStream = bufferResponse
+                ? RecyclableStream.GetStream("http", BufferedResponseInitialCapacity)
+                : forceBufferResponse
+                    ? ForcedBufferStreamManager.GetStream("http", BufferedResponseInitialCapacity)
+                    : null;
+            _writer = _bufferedStream is not null ? new RewindableStreamPipeWriter(_bufferedStream) : new CountingPipeWriter(context.Response.BodyWriter);
+
+            context.Response.Headers.ContentType = JsonContentTypeHeader;
+            context.Response.StatusCode = isCollection
+                ? StatusCodes.Status200OK
+                : GetStatusCode(response);
+        }
+        catch
+        {
+            if (Volatile.Read(ref _forcedBufferSlotHeld) != 0)
+            {
+                _writer = null;
+                DisposeBufferedStream();
+            }
+
+            throw;
+        }
+    }
+
+    private void ReleaseForcedBufferSlot()
+    {
+        if (Interlocked.Exchange(ref _forcedBufferSlotHeld, 0) == 0)
+        {
+            return;
+        }
+
+        ForcedBufferSlots.Release();
+    }
+
+    private void DisposeBufferedStream()
+    {
+        try
+        {
+            _bufferedStream?.Dispose();
+        }
+        finally
+        {
+            _bufferedStream = null;
+            ReleaseForcedBufferSlot();
+        }
     }
 
     private static int GetStatusCode(JsonRpcResponse? response) =>

@@ -13,41 +13,103 @@ using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core.Crypto;
 
-// The client's cache: 64 MB of native memory holding 512k entries. Everything is aligned both to
-// cache lines and to its own boundaries, so there are no misaligned or torn reads. Reads are
-// lock-free through a seqlock — read the sequence, speculatively read the entry, then verify the
-// sequence has not moved — and a write takes a single CAS to lock plus a Volatile.Write to unlock.
+// The native cache holds 512k entries (64 MiB) by default, 32k (4 MiB) in compact hosts,
+// or 64k to 64M when configured (8 MiB to 8 GiB). Every bucket is 128 bytes, so sizing the cache
+// also reserves and eagerly clears that native memory at startup.
+// Everything is aligned both to cache lines and to its own boundaries, so there are no misaligned
+// or torn reads. Reads are lock-free through a seqlock: read the sequence, speculatively read the
+// entry, then verify the sequence has not moved. A write takes a single CAS to lock plus a
+// Volatile.Write to unlock.
 // A failed CAS just moves on rather than waiting: a skipped cache write costs one keccak, nothing
 // more. Everything sizing or indexing this cache lives here rather than in the shared partial,
 // which compiles into the zkEVM guest image too.
 public static unsafe partial class KeccakCache
 {
     /// <summary>
-    /// Count is defined as a +1 over bucket mask. In the future, just change the mask as the main parameter.
+    /// The number of entries in the host's cache.
     /// </summary>
-    public const nuint Count = BucketMask + 1;
+    internal static nuint Count => BucketMask + 1;
 
-    private const int BucketMask = 0x0007_FFFF;
-    private const uint HashMask = unchecked((uint)~BucketMask);
+    internal const string CompactCacheSwitch = "Nethermind.Core.KeccakCache.Compact";
+
+    /// <summary>Provides the one-time host cache sizing handoff.</summary>
+    public static class Configuration
+    {
+        /// <summary>The minimum supported bucket index width.</summary>
+        public const int MinBucketBits = 16;
+
+        /// <summary>The maximum supported bucket index width.</summary>
+        public const int MaxBucketBits = 26;
+
+        private static int _bucketBits;
+
+        /// <summary>Attempts to set the bucket index width before the cache is initialized.</summary>
+        /// <returns><see langword="true"/> when the setting was accepted; otherwise, the cache was already initialized or configured.</returns>
+        /// <param name="bits">The bucket index width, from <see cref="MinBucketBits"/> to <see cref="MaxBucketBits"/>.</param>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="bits"/> is outside the supported range.</exception>
+        public static bool TrySetBucketBits(int bits)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(bits, MinBucketBits);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(bits, MaxBucketBits);
+            return Interlocked.CompareExchange(ref _bucketBits, bits, 0) == 0;
+        }
+
+        internal static int ConsumeBucketBits() => Interlocked.Exchange(ref _bucketBits, -1);
+    }
+
+    private const int DefaultBucketBits = 19;
+    private const int CompactBucketBits = 15;
+    private const uint DefaultBucketMask = (1u << DefaultBucketBits) - 1;
+    // The hash tag must stay outside the length and sequence fields at either capacity.
+    private const uint HashMask = ~DefaultBucketMask;
     private const uint LockMarker = 0x0000_8000;
     private const uint VersionMask = 0x0000_7F80;       // Bits 7-14: 8-bit version counter (0-255)
     private const uint VersionIncrement = 0x0000_0080;  // Bit 7: increment step for version
-    private const uint HashLengthMask = HashMask | 0x7F;  // Hash (bits 17-31) + Length (bits 0-6)
+    private const uint HashLengthMask = HashMask | 0x7F;  // Hash (bits 19-31) + Length (bits 0-6)
 
     private const int InputLengthOfKeccak = ValueHash256.MemorySize;
     private const int InputLengthOfAddress = Address.Size;
     private const int CacheLineSizeBytes = 64;
 
+    private static readonly uint BucketMask;
     private static readonly Entry* Memory;
 
     static KeccakCache()
     {
-        const nuint size = Count * Entry.Size;
+        int configuredBits = Configuration.ConsumeBucketBits();
+        bool hasConfiguredBits = configuredBits is >= Configuration.MinBucketBits and <= Configuration.MaxBucketBits;
+        bool compact = AppContext.TryGetSwitch(CompactCacheSwitch, out bool compactValue) && compactValue;
+        int selectedBits = compact
+            ? CompactBucketBits
+            : hasConfiguredBits ? configuredBits : DefaultBucketBits;
+        BucketMask = (1u << selectedBits) - 1;
+        nuint size = Count * Entry.Size;
+
+        if (hasConfiguredBits)
+            WriteConfigurationDiagnostic(compact, selectedBits, size);
 
         // Aligned, so that no torn reads if fields of Entry are properly aligned.
         Memory = (Entry*)NativeMemory.AlignedAlloc(size, BitOperations.RoundUpToPowerOf2(Entry.Size));
         NativeMemory.Clear(Memory, size);
         GC.AddMemoryPressure((long)size);
+    }
+
+    private static void WriteConfigurationDiagnostic(bool compact, int selectedBits, nuint size)
+    {
+        ulong sizeMiB = (ulong)size / (1024UL * 1024UL);
+        string diagnostic = compact
+            ? $"Keccak cache: compact mode takes precedence; using {selectedBits}-bit ({sizeMiB} MiB) native cache."
+            : $"Keccak cache: using {selectedBits}-bit ({sizeMiB} MiB) native cache.";
+
+        try
+        {
+            Console.Error.WriteLine(diagnostic);
+        }
+        catch (Exception exception)
+        {
+            // A diagnostic stream can be unavailable in an embedded host; cache initialization must still succeed.
+            Debug.WriteLine(exception);
+        }
     }
 
     [SkipLocalsInit]
@@ -108,8 +170,7 @@ public static unsafe partial class KeccakCache
             Sse.PrefetchNonTemporal((byte*)Unsafe.AsPointer(ref e) + CacheLineSizeBytes);
         }
 
-        // Half the hash is encoded in the bucket so we only need half of it and can use other half for length.
-        // This allows to create a combined value that represents a part of the hash, the input's length and the lock marker.
+        // The bucket index and tag reject most misses before comparing the complete input.
         combined = (HashMask & (uint)hashCode) | (uint)input.Length;
 
         return ref e;
@@ -265,7 +326,7 @@ public static unsafe partial class KeccakCache
     private struct Entry
     {
         /// <summary>
-        /// The size will make it 2 CPU cache entries.
+        /// The size of one cache bucket in bytes. Every bucket is eagerly cleared and counted as native memory pressure.
         /// </summary>
         public const int Size = 128;
 

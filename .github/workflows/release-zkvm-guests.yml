@@ -8,23 +8,60 @@ permissions:
 
 env:
   PACKAGE_DIR: guests
-  # Provers use ere-server, so the verification keys come from it. Bump together with the
-  # ere_digests
+  # Provers use ere-server, so the verification keys come from it. Bump together with
+  # ERE_OPENVM_DIGEST and the ere_digests, and check the OpenVM moduli order in the
+  # OpenVM guest's Makefile again
   ERE_VERSION: 0.20.1
+  ERE_OPENVM_DIGEST: sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
 
 jobs:
   # The tested binaries are what gets released, so nothing unexecuted is ever signed
   test:
     name: Test
-    uses: ./.github/workflows/stateless-tests.yml
+    uses: ./.github/workflows/stateless-fixture-tests.yml
     permissions:
       contents: read
       id-token: write
 
+  # Keygen does not run a guest, and ere-server's OpenVM compiles it with rvr, which the tests' runner does not use,
+  # so each OpenVM ELF to be signed first runs on that ere-server (scripts/ci/run-ere-server.cs).
+  ere-execute:
+    name: Execute ${{ matrix.guest }} on ere-server
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        include:
+          - guest: nethermind-openvm
+            format: Ssz
+          - guest: nethermind-openvm-trusted
+            format: Trusted
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download the guest
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.guest }}
+          path: ${{ runner.temp }}/guest
+
+      - name: Execute
+        run: |
+          set -euo pipefail
+          dotnet run --file .github/zkvm-ab/inputs.cs -- . "$RUNNER_TEMP/inputs" ${{ matrix.format }}
+          read -r _ _ input _ digest < <(awk -F '\t' '$1 == "${{ matrix.format }}" && $2 == "25526356.ssz"' "$RUNNER_TEMP/inputs/expected.tsv")
+          dotnet run --file scripts/ci/run-ere-server.cs -- "ghcr.io/eth-act/ere/ere-server-openvm:$ERE_VERSION@$ERE_OPENVM_DIGEST" \
+            "$(find "$RUNNER_TEMP/guest" -type f -name 'nethermind*')" "$RUNNER_TEMP/inputs/$input" "$digest"
+
   release:
     name: Draft release on GitHub
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, ere-execute]
     permissions:
       attestations: write
       contents: read
@@ -72,7 +109,10 @@ jobs:
           declare -A ere_digests=(
             [zisk]=sha256:61b04979791314d6918743d96a3ec5f60dc825f9395447ecacd4430da320e009
             [sp1]=sha256:955279c0632fd2a33f3d6d1a33aac1ace70587fdde7180956836193360ed015e
+            [openvm]=$ERE_OPENVM_DIGEST
           )
+          # The OpenVM of ere-server, which proves the guest; the runner it is tested on is a newer one
+          declare -A ere_zkvm_versions=([openvm]=2.1.0-preview)
           assets=()
           digests=
 
@@ -85,26 +125,21 @@ jobs:
             # Packaged under the stateless guest's file name, which the OpenVM archive layout expects
             [ -z "$variant" ] || mv "$dir/nethermind$variant" "$dir/nethermind"
             # The zkVM version is the tag of the image the guest is run with
-            zkvm_version=$(sed -n 's/^[A-Z0-9]*_IMAGE ?= [^:]*:v\{0,1\}\([^@]*\)@.*/\1/p' \
-              "../src/Nethermind/Nethermind.Stateless.${guests[$vm]}Guest/Makefile")
+            zkvm_version=${ere_zkvm_versions[$vm]:-$(sed -n 's/^[A-Z0-9]*_IMAGE ?= [^:]*:v\{0,1\}\([^@]*\)@.*/\1/p' \
+              "../src/Nethermind/Nethermind.Stateless.${guests[$vm]}Guest/Makefile")}
             name=stateless-validator-nethermind$variant-$vm-v${zkvm_version:?}
             digests+="- **${names[$vm]} $zkvm_version${variant:+, trusted input}**"$'\n'"  - ELF: \`$(sha256sum "$dir/nethermind" | cut -d ' ' -f 1)\`"$'\n'
 
             mv "$dir/nethermind" "$name.elf"
-            # ere-server's OpenVM rejects the guest's entrypoint, so that guest gets no VK
-            if [[ "$vm" == openvm ]]; then
-              files=("$name.elf")
-            else
-              # The container sees only a read-only ELF, so it cannot alter what gets signed
-              out=$(mktemp -d)
-              docker run --rm -v "$PWD/$name.elf:/input/$name.elf:ro" -v "$out:/output" \
-                "ghcr.io/eth-act/ere/ere-server-$vm:$ERE_VERSION@${ere_digests[$vm]}" \
-                --elf-path "/input/$name.elf" keygen --program-vk-path "/output/$name.vk"
-              mv "$out/$name.vk" .
-              files=("$name.elf" "$name.vk")
-              # A proof verifies against the VK, which commits to the ELF
-              digests+="  - VK: \`$(sha256sum "$name.vk" | cut -d ' ' -f 1)\`"$'\n'
-            fi
+            # The container sees only a read-only ELF, so it cannot alter what gets signed
+            out=$(mktemp -d)
+            docker run --rm -v "$PWD/$name.elf:/input/$name.elf:ro" -v "$out:/output" \
+              "ghcr.io/eth-act/ere/ere-server-$vm:$ERE_VERSION@${ere_digests[$vm]}" \
+              --elf-path "/input/$name.elf" keygen --program-vk-path "/output/$name.vk"
+            mv "$out/$name.vk" .
+            files=("$name.elf" "$name.vk")
+            # A proof verifies against the VK, which commits to the ELF
+            digests+="  - VK: \`$(sha256sum "$name.vk" | cut -d ' ' -f 1)\`"$'\n'
 
             assets+=("${files[@]}")
           done

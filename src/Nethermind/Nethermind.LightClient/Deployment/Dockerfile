@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:65f3c7c6a25a239ab3e6719f2896147e7b68242ff2d8818dd70498bde6ef8bea AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS build
 
 ARG BUILD_CONFIG=release
 ARG CI=true
@@ -24,7 +24,7 @@ RUN arch=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
     -p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false -warnaserror && \
   sh src/Nethermind/Nethermind.LightClient/Deployment/trim-publish.sh /publish
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute@sha256:bc0d6653979efba491ab3d6f589d691f96c309c3c3ef81325efa6978e7b7f242 AS native-deps
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 AS native-deps
 
 RUN apt-get update && \
   apt-get install -y --no-install-recommends curl && \
@@ -38,7 +38,7 @@ RUN apt-get update && \
   cp -a /usr/lib/*/libmsquic.so.* /usr/lib/*/libnuma.so.1* /rootfs/usr/lib/ && \
   cp /usr/share/doc/libnuma1/copyright /rootfs/usr/share/doc/libnuma1/
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled@sha256:fc0ee12f9ea79bde6cda88c7a34e5467fe383dbb62276be0ec13e5e9cc1654ac
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled@sha256:c0ae9f8e4c8d69cee1d66dbed6b0fcc9fbbe460ac20315ea4abd1fc11fc8adf6
 
 ARG COMMIT_HASH=unknown
 ARG VERSION=1.0.1

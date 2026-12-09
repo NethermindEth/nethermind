@@ -14,7 +14,13 @@ namespace Nethermind.Synchronization.FastSync;
 public class PatriciaTreeSyncStore(INodeStorage nodeStorage, IStateBoundaryWriter stateBoundary, ILogManager logManager) : ITreeSyncStore
 {
     public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) =>
-        nodeStorage.KeyExists(address, path, hash);
+        NodeExists(address, in path, in hash, out _);
+
+    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+    {
+        mayHaveMismatchedNode = false;
+        return nodeStorage.KeyExists(address, path, hash);
+    }
 
     // Nodes are keyed by hash too, so the node of another root never takes the place of one at the same path.
     public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) { }

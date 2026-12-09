@@ -15,7 +15,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 {
     public class NewHeadSubscription : Subscription
     {
-        private readonly IBlockTree _blockTree;
+        private readonly BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs> _hub;
         private readonly bool _includeTransactions;
         private readonly NewHeadPayloadCache _payloads;
         private readonly Func<Block, Task> _send;
@@ -38,20 +38,28 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             IBlockTree? blockTree,
             ILogManager? logManager,
             NewHeadPayloadCache payloads,
-            TransactionsOption? options = null)
+            TransactionsOption? options = null,
+            BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs>? hub = null)
             : base(jsonRpcDuplexClient, MaxQueuedBlocks)
         {
-            _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
+            ArgumentNullException.ThrowIfNull(blockTree);
+            _hub = hub ?? CreateHub(blockTree);
             _logger = logManager?.GetClassLogger<NewHeadSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
             _includeTransactions = options?.IncludeTransactions ?? false;
             _payloads = payloads;
             _send = Send;
 
-            _blockTree.BlockAddedToMain += OnBlockAddedToMain;
+            _hub.Add(this);
             if (_logger.IsTrace) _logger.Trace($"NewHeads subscription {Id} will track BlockAddedToMain");
         }
 
-        private void OnBlockAddedToMain(object? sender, BlockReplacementEventArgs e) => ScheduleAction(_send, e.Block);
+        internal static BroadcastHub<NewHeadSubscription, BlockReplacementEventArgs> CreateHub(IBlockTree? blockTree) => new(
+            handler => blockTree!.BlockAddedToMain += handler,
+            handler => blockTree!.BlockAddedToMain -= handler,
+            static (subscribers, e) =>
+            {
+                foreach (NewHeadSubscription sub in subscribers) sub.ScheduleAction(sub._send, e.Block);
+            });
 
         private async Task Send(Block block)
         {
@@ -64,7 +72,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         public override void Dispose()
         {
-            _blockTree.BlockAddedToMain -= OnBlockAddedToMain;
+            if (!_hub.Remove(this)) return;
             base.Dispose();
             if (_logger.IsTrace) _logger.Trace($"NewHeads subscription {Id} will no longer track BlockAddedToMain");
         }

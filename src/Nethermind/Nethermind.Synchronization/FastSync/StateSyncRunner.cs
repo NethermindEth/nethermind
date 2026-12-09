@@ -143,14 +143,38 @@ public class StateSyncRunner(
 
     private async Task RunSnapSync(CancellationToken token)
     {
+        await WaitForSnapSyncDispatch(token);
+        token.ThrowIfCancellationRequested();
         if (_logger.IsInfo) _logger.Info("Starting snap sync.");
         await snapSyncRunner.Run(token);
         if (_logger.IsInfo) _logger.Info("Snap sync completed.");
     }
 
+    private async Task WaitForSnapSyncDispatch(CancellationToken token)
+    {
+        // Static pivots intentionally keep the existing dispatch behavior and do not require a live StateNodes mode.
+        if (syncConfig.StaticSnapPivot)
+        {
+            token.ThrowIfCancellationRequested();
+            return;
+        }
+
+        await StateSyncPrecursorWait(token);
+        token.ThrowIfCancellationRequested();
+
+        // The mode can drop after the lag window was satisfied. Wait for the next actual StateNodes mode before
+        // handing control to the snap runner, including on BAL-healing retries that enter here directly.
+        while ((syncModeSelector.Current & SyncMode.StateNodes) == 0)
+        {
+            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            token.ThrowIfCancellationRequested();
+        }
+    }
+
     /// <remarks>
-    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot, as is the state
-    /// of a resumed sync that healing fails on.
+    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot. So is state that
+    /// healing fails on, but only once: a sync started over that fails again throws rather than downloading the state
+    /// for ever.
     /// <para>
     /// Healing writes are not durable until they are flushed, so the checkpoint of the finished state ranges is deleted
     /// before healing starts, and a crash during healing starts the sync over. A graceful shutdown flushes them and saves
@@ -159,7 +183,7 @@ public class StateSyncRunner(
     /// </remarks>
     public async Task RunSnapSyncWithBalHealing(BlockHeader pivot, CancellationToken token)
     {
-        bool resumed = syncConfig.SnapResume && snapTrieFactory.LoadCheckpoint() is not null;
+        bool startedOver = false;
         while (true)
         {
             await RunSnapSync(token);
@@ -179,12 +203,12 @@ public class StateSyncRunner(
             {
                 if (_logger.IsWarn) _logger.Warn($"{e.Message} Discarding the synced state and starting over.");
             }
-            catch (Exception e) when (resumed && !token.IsCancellationRequested)
+            catch (InvalidHealingStateException e) when (!startedOver && !token.IsCancellationRequested)
             {
-                if (_logger.IsWarn) _logger.Warn($"BAL healing of the resumed snap sync failed. Discarding the synced state and starting over: {e}");
+                if (_logger.IsWarn) _logger.Warn($"BAL healing failed. Discarding the synced state and starting over: {e}");
             }
 
-            resumed = false;
+            startedOver = true;
             pivot = await WaitForStateSyncPivot(token);
             while (!blockTree.IsMainChain(pivot))
             {
@@ -231,7 +255,7 @@ public class StateSyncRunner(
         if (_logger.IsInfo) _logger.Info($"Starting BAL healing from block {firstPivot.Number}.");
 
         Hash256 root = balHealing.Reassemble(stateSyncPivot.UpdatedStorages, token)
-            ?? throw new InvalidOperationException("BAL healing failed - trie reassembly produced no base state root.");
+            ?? throw new InvalidHealingStateException("BAL healing failed - trie reassembly produced no base state root.");
 
         BlockHeader currentPivot = firstPivot;
         BlockHeader? finalPivot = null;
@@ -276,7 +300,7 @@ public class StateSyncRunner(
             if (newRoot is null)
             {
                 if (!baseRootIntact)
-                    throw new InvalidOperationException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
+                    throw new InvalidHealingStateException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
 
                 if (_logger.IsDebug) _logger.Debug($"BAL healing stalled - BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number} went missing, retrying.");
                 await Task.Delay(1000, token);
@@ -300,7 +324,7 @@ public class StateSyncRunner(
 
         if (root != finalPivot.StateRoot)
         {
-            throw new InvalidOperationException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
+            throw new InvalidHealingStateException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
         }
 
         if (_logger.IsInfo) _logger.Info($"BAL healing finished at block {finalPivot.Number}");
@@ -334,6 +358,11 @@ public class StateSyncRunner(
                 continue;
             }
 
+            // The mode may have changed while polling the pivot. Static pivots deliberately keep the historical
+            // behavior and do not require a live StateNodes mode here.
+            if (!syncConfig.StaticSnapPivot && (syncModeSelector.Current & SyncMode.StateNodes) == 0)
+                continue;
+
             await stateSyncDispatcher.Run(token);
 
             // If sync completed in this round, the pivot it committed against is roundPivot.
@@ -362,6 +391,8 @@ public class StateSyncRunner(
         codeDb?.Tune(tuneType);
     }
 
+    private sealed class InvalidHealingStateException(string message) : InvalidOperationException(message);
+
     private sealed class PivotReorgedException(BlockHeader pivot)
         : Exception($"State sync pivot {pivot.Number} ({pivot.Hash}) was reorged out.");
 
@@ -371,7 +402,11 @@ public class StateSyncRunner(
 
         if (syncConfig.StaticSnapPivot) return;
 
-        ulong totalSyncLag = syncConfig.StateMinDistanceFromHead + syncConfig.HeaderStateDistance;
+        // The header download pauses `StateMinDistanceFromHead` behind the target and resumes once the target moves
+        // on, so with fast blocks the header is rarely that close; accept the union of the header-distance and sticky
+        // StateNodes windows.
+        ulong headerStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(syncConfig.HeaderStateDistance);
+        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(MultiSyncModeSelector.StickyStateNodesDelta);
 
         while (!token.IsCancellationRequested)
         {
@@ -384,8 +419,12 @@ public class StateSyncRunner(
             }
             ulong targetBlock = beaconSyncStrategy.GetTargetBlockHeight() ?? peerBlock;
 
-            if (targetBlock >= header && (targetBlock - header) <= totalSyncLag)
-                return;
+            if (targetBlock >= header)
+            {
+                ulong lag = targetBlock - header;
+                if (lag <= headerStateWindow || lag < stickyStateWindow)
+                    return;
+            }
 
             await Task.Delay(1000, token);
         }

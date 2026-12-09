@@ -16,10 +16,9 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// A V8 runtime dedicated to one trace request, with the scripts it compiles cached for the request's engines.
 /// </summary>
 /// <remarks>
-/// Each runtime is a V8 isolate with its own heap: a script that outgrows the soft limit interrupts only the trace
-/// that runs it, traces served concurrently no longer serialise on one isolate lock, and disposing the runtime
-/// with the trace releases everything the trace allocated, so no limit has to be re-armed for the next one.
-/// Every limit below applies to one runtime, not to all the traces served at once.
+/// Each request has its own V8 isolate and heap. A batch re-arms the heap limit before reusing the isolate
+/// because ClearScript blocks further execution after a heap-limit interruption. Disposing the request's runtime
+/// releases its heap and cached scripts.
 /// The soft limit is a sampled, best-effort bound on the V8 heap: ClearScript samples the heap size whenever a hook
 /// enters the script and periodically while it runs, and interrupts the script with its memory-limit error when the
 /// heap is still over the limit after a full collection, so a script can allocate past it between two samples.
@@ -39,6 +38,28 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// </remarks>
 internal sealed partial class TracerRuntime : IDisposable
 {
+    internal sealed class Batch : IDisposable
+    {
+        private TracerRuntime? _runtime;
+
+        public TracerRuntime Get(string tracer)
+        {
+            if (_runtime is null) _runtime = new TracerRuntime();
+            else _runtime.RearmHeapLimit();
+            try
+            {
+                _runtime.GetTracerScript(tracer);
+            }
+            catch (ScriptEngineException e) when (!e.IsFatal)
+            {
+                throw new InvalidDataException(e.Message, e);
+            }
+            return _runtime;
+        }
+
+        public void Dispose() => _runtime?.Dispose();
+    }
+
     private const int MaxOldSpaceMb = 16384;
     private static readonly UIntPtr HeapSoftLimit = new(128 * 1024 * 1024);
 
@@ -66,7 +87,7 @@ internal sealed partial class TracerRuntime : IDisposable
 
         try
         {
-            _runtime.MaxHeapSize = HeapSoftLimit;
+            RearmHeapLimit();
         }
         catch
         {
@@ -74,6 +95,8 @@ internal sealed partial class TracerRuntime : IDisposable
             throw;
         }
     }
+
+    private void RearmHeapLimit() => _runtime.MaxHeapSize = HeapSoftLimit;
 
     public V8ScriptEngine CreateScriptEngine(V8ScriptEngineFlags flags) => _runtime.CreateScriptEngine(flags);
 

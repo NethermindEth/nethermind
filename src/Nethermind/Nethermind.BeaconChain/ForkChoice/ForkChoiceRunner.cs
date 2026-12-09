@@ -112,8 +112,7 @@ public sealed class ForkChoiceRunner
     private readonly Dictionary<Hash256, BlockProposer> _blockProposers = [];
     private readonly Dictionary<BlockProposer, (int Total, int PtcTimely)> _proposalCounts = [];
 
-    /// <summary>Committee shufflings only; safe to share across forks (keyed by decision root). The balance memo is never used through this instance.</summary>
-    private readonly EpochCache _committees = new();
+    private readonly CommitteeCacheLru _committees;
 
     /// <summary>Makes the hasher of one checkpoint state advance, which serves every <c>process_slot</c> state root of that advance.</summary>
     /// <remarks>An incremental hasher pays one full merkleization per advance instead of one per skipped slot.</remarks>
@@ -181,8 +180,9 @@ public sealed class ForkChoiceRunner
         IForkChoiceStateProvider stateProvider,
         PubkeyCache pubkeys,
         IGloasBlockStateProvider? gloasStateProvider = null,
-        ILogManager? logManager = null)
-        : this(spec, stateProvider, pubkeys, gloasStateProvider, FuluAnchor(spec, anchorState, anchorBlock), logManager)
+        ILogManager? logManager = null,
+        CommitteeCacheLru? committees = null)
+        : this(spec, stateProvider, pubkeys, gloasStateProvider, FuluAnchor(spec, anchorState, anchorBlock), logManager, committees)
     {
     }
 
@@ -209,8 +209,9 @@ public sealed class ForkChoiceRunner
         IForkChoiceStateProvider stateProvider,
         PubkeyCache pubkeys,
         IGloasBlockStateProvider gloasStateProvider,
-        ILogManager? logManager = null)
-        : this(spec, stateProvider, pubkeys, gloasStateProvider, GloasAnchor(spec, anchorState, anchorBlock), logManager)
+        ILogManager? logManager = null,
+        CommitteeCacheLru? committees = null)
+        : this(spec, stateProvider, pubkeys, gloasStateProvider, GloasAnchor(spec, anchorState, anchorBlock), logManager, committees)
     {
         _parentBlockHashes[_bootstrapCheckpoint.Root] = anchorBlock.Body!.SignedExecutionPayloadBid!.Message!.ParentBlockHash!;
         IndexValidPayloadAncestors(_bootstrapCheckpoint.Root);
@@ -222,8 +223,10 @@ public sealed class ForkChoiceRunner
         PubkeyCache pubkeys,
         IGloasBlockStateProvider? gloasStateProvider,
         AnchorNode anchor,
-        ILogManager? logManager)
+        ILogManager? logManager,
+        CommitteeCacheLru? committees)
     {
+        _committees = committees ?? new CommitteeCacheLru();
         _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<ForkChoiceRunner>();
         _spec = spec;
         _stateProvider = stateProvider;
@@ -268,7 +271,7 @@ public sealed class ForkChoiceRunner
         if (anchorBlock.StateRoot != SszRoots.HashTreeRoot(anchorState))
             throw new ForkChoiceException("Anchor block state root does not match the anchor state");
         // Every block state lookup picks the provider by slot, so a Gloas-epoch root must never be a Fulu node.
-        if (SignedBeaconBlockCodec.IsGloasSlot(anchorBlock.Slot, spec))
+        if (spec.IsGloasSlot(anchorBlock.Slot))
             throw new ForkChoiceException($"Anchor block at slot {anchorBlock.Slot} is in a Gloas epoch; it must be a {nameof(BeaconBlockGloas)}");
 
         return new AnchorNode(
@@ -288,7 +291,7 @@ public sealed class ForkChoiceRunner
         // specs/gloas/fork-choice.md get_forkchoice_store: assert anchor_block.state_root == hash_tree_root(anchor_state).
         if (anchorBlock.StateRoot != SszRoots.HashTreeRoot(anchorState))
             throw new ForkChoiceException("Anchor block state root does not match the anchor state");
-        if (!SignedBeaconBlockCodec.IsGloasSlot(anchorBlock.Slot, spec))
+        if (!spec.IsGloasSlot(anchorBlock.Slot))
             throw new ForkChoiceException($"Anchor block at slot {anchorBlock.Slot} is before the Gloas fork; it must be a {nameof(BeaconBlock)}");
 
         return new AnchorNode(
@@ -393,7 +396,10 @@ public sealed class ForkChoiceRunner
                 node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid);
         }
 
-        return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy);
+        return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy)
+        {
+            BootstrapCheckpoint = _bootstrapCheckpoint,
+        };
     }
 
     /// <summary>Rebuilds the hashes of Gloas payloads known VALID from the retained blocks and their own payload verdicts.</summary>
@@ -587,7 +593,7 @@ public sealed class ForkChoiceRunner
     public void OnBlock(SignedBeaconBlock signedBlock, BeaconStateFulu postState, ExecutionStatus executionStatus, IDataAvailabilityRule availability)
     {
         BeaconBlock block = signedBlock.Message!;
-        if (IsGloasSlot(block.Slot))
+        if (_spec.IsGloasSlot(block.Slot))
             throw new ForkChoiceException($"Block at slot {block.Slot} is in a Gloas epoch; it must be a {nameof(SignedBeaconBlockGloas)}");
         Hash256 blockRoot = SszRoots.HashTreeRoot(block);
         // specs/phase0/fork-choice.md on_block: return early if the block is already known.
@@ -608,7 +614,7 @@ public sealed class ForkChoiceRunner
             block.StateRoot!,
             CheckpointRef.From(postState.CurrentJustifiedCheckpoint!),
             CheckpointRef.From(postState.FinalizedCheckpoint!),
-            EpochProcessing.ComputeJustificationAndFinalization(postState, new EpochCache()),
+            EpochProcessing.ComputeJustificationAndFinalization(postState, new EpochCache(_committees)),
             executionStatus,
             block.Body?.ExecutionPayload?.BlockHash);
         _lastBlock = (blockRoot, new ForkedBeaconState.OfFulu(postState));
@@ -644,7 +650,7 @@ public sealed class ForkChoiceRunner
     public void OnBlock(SignedBeaconBlockGloas signedBlock, BeaconStateGloas postState)
     {
         BeaconBlockGloas block = signedBlock.Message!;
-        if (!IsGloasSlot(block.Slot))
+        if (!_spec.IsGloasSlot(block.Slot))
             throw new ForkChoiceException($"Block at slot {block.Slot} is before the Gloas fork; it must be a {nameof(SignedBeaconBlock)}");
         if (_gloasStateProvider is null)
             throw new ForkChoiceException($"Block at slot {block.Slot} is a Gloas block, but no {nameof(IGloasBlockStateProvider)} was supplied to resolve its checkpoint states");
@@ -677,7 +683,7 @@ public sealed class ForkChoiceRunner
             block.StateRoot!,
             CheckpointRef.From(postState.CurrentJustifiedCheckpoint!),
             CheckpointRef.From(postState.FinalizedCheckpoint!),
-            GloasEpochProcessing.ComputeJustificationAndFinalization(postState, new EpochCache()),
+            GloasEpochProcessing.ComputeJustificationAndFinalization(postState, new EpochCache(_committees)),
             ExecutionStatus.Optimistic,
             bid.BlockHash!,
             isGloas: true,
@@ -784,7 +790,7 @@ public sealed class ForkChoiceRunner
     /// <see cref="OnExecutionPayloadVerified"/> recorded it, and an unknown block never does.
     /// </remarks>
     public bool IsPayloadVerified(Hash256 blockRoot) =>
-        _protoArray.GetBlockSlot(blockRoot) is ulong slot && (!IsGloasSlot(slot) || _payloads.Contains(blockRoot));
+        _protoArray.GetBlockSlot(blockRoot) is ulong slot && (!_spec.IsGloasSlot(slot) || _payloads.Contains(blockRoot));
 
     /// <summary>
     /// The spec's <c>is_parent_node_full</c>: whether <paramref name="block"/>'s bid builds on its parent's
@@ -806,7 +812,7 @@ public sealed class ForkChoiceRunner
     public void OnExecutionPayloadVerified(Hash256 blockRoot)
     {
         ulong slot = _protoArray.GetBlockSlot(blockRoot) ?? throw new ForkChoiceException($"Block {blockRoot} is unknown to fork choice");
-        if (!IsGloasSlot(slot))
+        if (!_spec.IsGloasSlot(slot))
             throw new ForkChoiceException($"Block {blockRoot} at slot {slot} is before the Gloas fork; its payload has no envelope");
         if (!_invalidPayloads.Contains(blockRoot))
             _payloads.Add(blockRoot);
@@ -866,7 +872,7 @@ public sealed class ForkChoiceRunner
         // (specs/phase0/fork-choice.md and specs/gloas/fork-choice.md record_block_timeliness).
         ulong slotDurationMs = _spec.SecondsPerSlot * 1000;
         ulong timeIntoSlotMs = (TimeMilliseconds - GenesisTime * 1000) % slotDurationMs;
-        ulong attestationDueMs = (IsGloasSlot(slot) ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) * slotDurationMs / Presets.BasisPoints;
+        ulong attestationDueMs = (_spec.IsGloasSlot(slot) ? GloasTiming.AttestationDueBpsGloas : GloasTiming.AttestationDueBps) * slotDurationMs / Presets.BasisPoints;
         ulong ptcDueMs = GloasTiming.PayloadAttestationDueBps * slotDurationMs / Presets.BasisPoints;
         bool isCurrentSlot = slot == _store.CurrentSlot;
         BlockTimeliness timeliness = new(isCurrentSlot && timeIntoSlotMs < attestationDueMs, isCurrentSlot && timeIntoSlotMs < ptcDueMs);
@@ -915,8 +921,6 @@ public sealed class ForkChoiceRunner
         ulong dependentSlot = lookaheadStartSlot > 0 ? lookaheadStartSlot - 1 : 0;
         return _protoArray.GetAncestor(GetHead(), dependentSlot) == _protoArray.GetAncestor(parentRoot, dependentSlot);
     }
-
-    private bool IsGloasSlot(ulong slot) => _spec.GetEpoch(slot) >= _spec.GloasForkEpoch;
 
     /// <summary>
     /// The spec's <c>on_attestation</c>: validates the attestation against the store, indexes and
@@ -1030,7 +1034,7 @@ public sealed class ForkChoiceRunner
         if (aggregator is not null && !_protoArray.IsFinalizedCheckpointOrDescendant(beaconBlockRoot, _store.FinalizedCheckpoint))
             throw new ForkChoiceException($"Aggregate head block {beaconBlockRoot} does not descend from the finalized checkpoint {_store.FinalizedCheckpoint}");
 
-        if (gloasContainer || IsGloasSlot(data.Slot))
+        if (gloasContainer || _spec.IsGloasSlot(data.Slot))
             ValidatePayloadStatusVote(data, blockSlot, aggregator is not null);
 
         bool fromIncludingBlock = false;
@@ -1062,7 +1066,7 @@ public sealed class ForkChoiceRunner
             RegisterVoteState(key, targetState);
 
         // specs/gloas/fork-choice.md update_latest_messages: payload_present = data.index == 1; a pre-Gloas slot has no payload vote.
-        bool? payloadPresent = IsGloasSlot(data.Slot) ? data.Index == 1 : null;
+        bool? payloadPresent = _spec.IsGloasSlot(data.Slot) ? data.Index == 1 : null;
 
         // Attestations can only affect the fork choice of subsequent slots; current-slot
         // attestations wait in the queue until the next tick.
@@ -1088,7 +1092,7 @@ public sealed class ForkChoiceRunner
     private ForkedBeaconState GetHeldBlockState(Hash256 blockRoot)
     {
         ulong slot = _protoArray.GetBlockSlot(blockRoot) ?? throw new ForkChoiceException($"Block {blockRoot} is unknown to fork choice");
-        if (IsGloasSlot(slot))
+        if (_spec.IsGloasSlot(slot))
         {
             if (_gloasStateProvider?.GetGloasBlockState(blockRoot) is { } gloas)
                 return new ForkedBeaconState.OfGloas(gloas);
@@ -1165,8 +1169,8 @@ public sealed class ForkChoiceRunner
 
         CommitteeCache committees = state switch
         {
-            ForkedBeaconState.OfFulu fulu => _committees.GetCommitteeCache(fulu.State, targetEpoch),
-            ForkedBeaconState.OfGloas gloas => _committees.GetCommitteeCache(gloas.State, targetEpoch),
+            ForkedBeaconState.OfFulu fulu => _committees.GetOrBuild(fulu.State, targetEpoch),
+            ForkedBeaconState.OfGloas gloas => _committees.GetOrBuild(gloas.State, targetEpoch),
             _ => throw new NotSupportedException($"Unhandled state {state.GetType().Name}"),
         };
         ReadOnlySpan<int> committee = committees.GetBeaconCommittee(slot, committeeIndex);
@@ -1379,7 +1383,7 @@ public sealed class ForkChoiceRunner
         JustifiedBalances balances = GetJustifiedBalances(_store.JustifiedCheckpoint);
         _protoArray.SetProposerBoostRoot(_store.ProposerBoostRoot);
         Hash256 head = _protoArray.GetHead(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, balances, _equivocatingIndices, _store.CurrentSlot);
-        ForkChoiceNode node = IsGloasSlot(_store.CurrentSlot) ? FindGloasHead(balances) : new ForkChoiceNode(head, ForkChoicePayloadStatus.Empty);
+        ForkChoiceNode node = _spec.IsGloasSlot(_store.CurrentSlot) ? FindGloasHead(balances) : new ForkChoiceNode(head, ForkChoicePayloadStatus.Empty);
         _lastHeadRoot = node.Root;
         return node;
     }
@@ -1825,8 +1829,8 @@ public sealed class ForkChoiceRunner
             ulong headEpoch = BeaconStateAccessors.ComputeEpochAtSlot(headSlot);
             CommitteeCache committees = GetBlockState(headRoot) switch
             {
-                ForkedBeaconState.OfFulu fulu => _committees.GetCommitteeCache(fulu.State, headEpoch),
-                ForkedBeaconState.OfGloas gloas => _committees.GetCommitteeCache(gloas.State, headEpoch),
+                ForkedBeaconState.OfFulu fulu => _committees.GetOrBuild(fulu.State, headEpoch),
+                ForkedBeaconState.OfGloas gloas => _committees.GetOrBuild(gloas.State, headEpoch),
                 ForkedBeaconState state => throw new NotSupportedException($"Unhandled block state {state.GetType().Name}"),
             };
 
@@ -1950,7 +1954,7 @@ public sealed class ForkChoiceRunner
     private ForkedBeaconState GetBlockState(Hash256 blockRoot)
     {
         ulong slot = _protoArray.GetBlockSlot(blockRoot) ?? throw new ForkChoiceException($"Block {blockRoot} is unknown to fork choice");
-        if (!IsGloasSlot(slot))
+        if (!_spec.IsGloasSlot(slot))
         {
             return new ForkedBeaconState.OfFulu(_stateProvider.GetBlockState(blockRoot)
                 ?? throw new ForkChoiceException($"No state for the block {blockRoot}"));
@@ -2039,8 +2043,8 @@ public sealed class ForkChoiceRunner
     {
         CommitteeCache committees = state switch
         {
-            ForkedBeaconState.OfFulu fulu => _committees.GetCommitteeCache(fulu.State, targetEpoch),
-            ForkedBeaconState.OfGloas gloas => _committees.GetCommitteeCache(gloas.State, targetEpoch),
+            ForkedBeaconState.OfFulu fulu => _committees.GetOrBuild(fulu.State, targetEpoch),
+            ForkedBeaconState.OfGloas gloas => _committees.GetOrBuild(gloas.State, targetEpoch),
             _ => throw new NotSupportedException($"Unhandled checkpoint state {state.GetType().Name}"),
         };
         try
@@ -2240,8 +2244,8 @@ public sealed class ForkChoiceRunner
     private ForkedBeaconState AdvanceCopy(Hash256 blockRoot, ulong blockSlot, ulong targetSlot, BeaconFork targetFork, bool requireHeld = false)
     {
         Hash256 blockStateRoot = _protoArray.Nodes[_protoArray.IndexOf(blockRoot) ?? throw new ForkChoiceException($"Block {blockRoot} is unknown to fork choice")].StateRoot;
-        EpochCache cache = new() { Hasher = new KnownSlotRoots(blockSlot, KnownAdvanceRoots(blockRoot, blockStateRoot, blockSlot, targetSlot), CheckpointStateHasher()) };
-        ForkedBeaconState state = IsGloasSlot(blockSlot)
+        EpochCache cache = new(_committees) { Hasher = new KnownSlotRoots(blockSlot, KnownAdvanceRoots(blockRoot, blockStateRoot, blockSlot, targetSlot), CheckpointStateHasher()) };
+        ForkedBeaconState state = _spec.IsGloasSlot(blockSlot)
             ? new ForkedBeaconState.OfGloas(((ForkedBeaconState.OfGloas)GetBlockState(blockRoot)).State.Clone())
             : new ForkedBeaconState.OfFulu(requireHeld
                 ? ((ForkedBeaconState.OfFulu)GetHeldBlockState(blockRoot)).State.Clone()

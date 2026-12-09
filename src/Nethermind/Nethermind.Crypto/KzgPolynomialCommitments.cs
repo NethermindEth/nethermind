@@ -7,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using CkzgLib;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
+using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.Logging;
 
@@ -18,6 +20,19 @@ public static partial class KzgPolynomialCommitments
     /// <see href="https://eips.ethereum.org/EIPS/eip-4844#parameters"/>
     /// </summary>
     public static readonly UInt256 BlsModulus = new(18446744069414584321ul, 6034159408538082302ul, 3691218898639771653ul, 8353516859464449352ul);
+
+    /// <summary><see cref="BlsModulus"/> as big-endian bytes, which unlike the field need no static initializer.</summary>
+    internal static ReadOnlySpan<byte> BlsModulusBigEndian =>
+    [
+        0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05,
+        0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01
+    ];
+
+    // Bounded to half the logical cores so peer-triggered KZG work does not starve block processing.
+    // Property rather than const expression so zkEVM builds fold away parallel branches without CS0162.
+    internal static bool CanParallelizePeerKzg => RuntimeInformation.ProcessorCount >= 4;
+    internal static ParallelOptions PeerParallelOptions =>
+        field ??= new() { MaxDegreeOfParallelism = Math.Max(1, RuntimeInformation.ProcessorCount / 2) };
 
     public const byte KzgBlobHashVersionV1 = 1;
 
@@ -88,17 +103,32 @@ public static partial class KzgPolynomialCommitments
 
         try
         {
-            Volatile.Write(ref _ckzgSetup, Ckzg.LoadTrustedSetup(trustedSetupTextFileLocation, 8));
+            nint setup = Ckzg.LoadTrustedSetup(trustedSetupTextFileLocation, 8);
 
-            if (_ckzgSetup == nint.Zero)
+            if (setup == nint.Zero)
                 throw new InvalidOperationException("Failed to load trusted setup");
+
+            try
+            {
+                LoadPointEvaluationLines(setup);
+            }
+            catch
+            {
+                Ckzg.FreeTrustedSetup(setup);
+                throw;
+            }
+
+            Volatile.Write(ref _ckzgSetup, setup);
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException or IOException or UnauthorizedAccessException)
         {
             throw new KzgSetupUnavailableException(
                 $"Unable to load KZG trusted setup from '{trustedSetupTextFileLocation}'. The file may be missing, unreadable, or invalid.", e);
         }
     }
+
+    /// <summary>Prepares the trusted setup data that <see cref="VerifyProof"/> needs besides the c-kzg setup.</summary>
+    static partial void LoadPointEvaluationLines(nint setup);
 
     /// <param name="commitment">Hash256 to calculate hash from.</param>
     /// <param name="hashBuffer">Holds the output, can safely contain any data before the call.</param>
@@ -156,4 +186,94 @@ public static partial class KzgPolynomialCommitments
     /// <param name="count">The number of held cells.</param>
     public static void RecoverCellsAndProofs(Span<byte> recoveredCells, Span<byte> recoveredProofs, ReadOnlySpan<ulong> cellIndices, ReadOnlySpan<byte> cells, int count) =>
         Ckzg.RecoverCellsAndKzgProofs(recoveredCells, recoveredProofs, cellIndices, cells, count, CkzgSetup);
+
+    /// <summary>
+    /// Returns whether <paramref name="blob"/> has length <c>BYTES_PER_BLOB</c> and every 32-byte field element
+    /// is canonical (strictly less than <see cref="BlsModulus"/>).
+    /// </summary>
+    public static bool IsCanonicalBlob(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length != Ckzg.BytesPerBlob)
+        {
+            return false;
+        }
+
+        const byte modulusFirstByte = 0x73;
+        for (int offset = 0; offset < Ckzg.BytesPerBlob; offset += Ckzg.BytesPerFieldElement)
+        {
+            byte firstByte = blob[offset];
+            if (firstByte < modulusFirstByte)
+            {
+                continue;
+            }
+
+            if (firstByte > modulusFirstByte
+                || blob.Slice(offset, Ckzg.BytesPerFieldElement).SequenceCompareTo(BlsModulusBigEndian) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal delegate bool ChunkVerifier(int start, int length, ref int failed);
+
+    /// <summary>
+    /// Splits <paramref name="itemCount"/> items into balanced chunks bounded by
+    /// [<paramref name="minItemsPerChunk"/>, <paramref name="maxItemsPerChunk"/>] and runs
+    /// <paramref name="verifyChunk"/> across workers with early exit on the first failure.
+    /// </summary>
+    internal static bool VerifyInChunks(
+        int itemCount,
+        int minItemsPerChunk,
+        int maxItemsPerChunk,
+        ParallelOptions parallelOptions,
+        ChunkVerifier verifyChunk)
+    {
+        if (itemCount <= 0)
+        {
+            return true;
+        }
+
+        int failed = 0;
+        int maxChunks = itemCount / minItemsPerChunk;
+        if (maxChunks <= 1)
+        {
+            return verifyChunk(0, itemCount, ref failed);
+        }
+
+        int maxWorkers = parallelOptions.MaxDegreeOfParallelism > 0
+            ? parallelOptions.MaxDegreeOfParallelism
+            : RuntimeInformation.ProcessorCount;
+        int minChunksForMemoryCap = (itemCount + maxItemsPerChunk - 1) / maxItemsPerChunk;
+        int targetChunks = maxWorkers > 1
+            ? Math.Max(minChunksForMemoryCap, maxWorkers)
+            : minChunksForMemoryCap;
+        int chunkCount = Math.Min(maxChunks, targetChunks);
+        if (chunkCount <= 1)
+        {
+            return verifyChunk(0, itemCount, ref failed);
+        }
+
+        int baseItems = itemCount / chunkCount;
+        int remainder = itemCount % chunkCount;
+
+        ParallelUnbalancedWork.For(0, chunkCount, parallelOptions, chunkIndex =>
+        {
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return;
+            }
+
+            int start = chunkIndex * baseItems + Math.Min(chunkIndex, remainder);
+            int length = baseItems + (chunkIndex < remainder ? 1 : 0);
+            if (!verifyChunk(start, length, ref failed))
+            {
+                Volatile.Write(ref failed, 1);
+            }
+        });
+
+        return Volatile.Read(ref failed) == 0;
+    }
 }
