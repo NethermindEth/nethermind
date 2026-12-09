@@ -7,6 +7,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Nethermind.Core.Crypto;
 using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincs;
 using static Nethermind.PQ.Ethereum.LeanSphincs.LeanSphincsLanes;
 
@@ -92,27 +93,10 @@ internal static partial class LeanSphincsEngine<TP> where TP : struct, ILeanSphi
         hi = state[1];
     }
 
-    /// <summary>
-    /// Keccak-256 of up to eight messages of the same length, shorter than one block, in one permutation; the
-    /// 32-byte results one after another.
-    /// </summary>
+    /// <summary>Keccak-256 of <paramref name="count"/> messages of the same length; the 32-byte results one after another.</summary>
     internal static void HashBlocks(ReadOnlySpan<byte> inputs, int length, int count, Span<byte> outputs)
     {
-        Span<ulong> state = stackalloc ulong[StateSize];
-        Span<byte> block = stackalloc byte[8 * RateLanes];
-        ref ulong s = ref MemoryMarshal.GetReference(state);
-        for (int k = 0; k < count; k++)
-        {
-            block.Clear();
-            inputs.Slice(k * length, length).CopyTo(block);
-            block[length] ^= 0x01;
-            block[^1] ^= 0x80;
-            for (int lane = 0; lane < RateLanes; lane++) state[8 * lane + k] = BinaryPrimitives.ReadUInt64LittleEndian(block[(8 * lane)..]);
-        }
-        for (int lane = RateLanes; lane < KeccakLanes; lane++) Broadcast(ref s, lane, 0);
-        TP.Permute(ref s, count);
-        for (int k = 0; k < count; k++)
-            for (int j = 0; j < 4; j++) BinaryPrimitives.WriteUInt64LittleEndian(outputs[(32 * k + 8 * j)..], state[8 * j + k]);
+        for (int k = 0; k < count; k++) KeccakHash.ComputeHash(inputs.Slice(k * length, length), outputs.Slice(32 * k, 32));
     }
 
     // ---------------------------------------------------------------- keys, randomizer, digest

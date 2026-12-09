@@ -66,6 +66,9 @@ public class GuestLeanSphincsVerifierTests
         __attribute__((visibility("default"))) long keccak_f_call_count(void) { return calls; }
         """;
 
+    /// <summary>One per hash of a verification, none for idle states.</summary>
+    private const long PermutationsPerVerify = 515;
+
     private nint _stub;
     private string? _stubDirectory;
 
@@ -99,7 +102,7 @@ public class GuestLeanSphincsVerifierTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(verified, Is.EqualTo(!changed));
-            Assert.That(CallCount(), Is.GreaterThan(callsBefore), "Keccak-f calls on the accelerator");
+            Assert.That(CallCount() - callsBefore, Is.EqualTo(PermutationsPerVerify), "Keccak-f calls on the accelerator");
         }
     }
 

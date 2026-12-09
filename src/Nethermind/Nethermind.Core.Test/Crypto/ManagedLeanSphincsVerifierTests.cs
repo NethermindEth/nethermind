@@ -13,7 +13,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Crypto;
 
-/// <summary>The managed verifier against leanVM's native one, which it replaces as the default.</summary>
+/// <summary>The managed verifier, and the zkEVM guest's one-state path, against leanVM's native one.</summary>
 [Parallelizable(ParallelScope.All)]
 public class ManagedLeanSphincsVerifierTests
 {
@@ -156,6 +156,7 @@ public class ManagedLeanSphincsVerifierTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ManagedLeanSphincsVerifier.Instance.Verify(in key, in text, signature), Is.EqualTo(expected), "managed");
+            Assert.That(LeanSphincsOneStateVerifier<DefaultPermuter>.Verify(publicKey, message, signature), Is.EqualTo(expected), "one state");
             Assert.That(NativeLeanSphincsVerifier.Instance.Verify(in key, in text, signature), Is.EqualTo(expected), "native");
         }
     }
