@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -20,15 +19,25 @@ namespace Nethermind.Evm.Precompiles;
 public static class FrameTxProofVerifier
 {
     /// <summary>The EIP-8141 protocol verifiers by address: the one list the node and its precompile provider build on.</summary>
-    public static FrozenDictionary<AddressAsKey, IPrecompile> ProtocolVerifiers { get; } = new Dictionary<AddressAsKey, IPrecompile>
-    {
-        [Secp256k1ProtocolVerifier.Address] = Secp256k1ProtocolVerifier.Instance,
-        [P256ProtocolVerifier.Address] = P256ProtocolVerifier.Instance,
-        [LeanSphincsProtocolVerifier.Address] = LeanSphincsProtocolVerifier.Instance,
-    }.ToFrozenDictionary();
+    /// <remarks>A plain array scanned linearly, as it keeps the zkVM guest images small.</remarks>
+    public static ReadOnlySpan<KeyValuePair<AddressAsKey, IPrecompile>> ProtocolVerifiers => _protocolVerifiers;
+
+    private static readonly KeyValuePair<AddressAsKey, IPrecompile>[] _protocolVerifiers =
+    [
+        new(Secp256k1ProtocolVerifier.Address, Secp256k1ProtocolVerifier.Instance),
+        new(P256ProtocolVerifier.Address, P256ProtocolVerifier.Instance),
+        new(LeanSphincsProtocolVerifier.Address, LeanSphincsProtocolVerifier.Instance),
+    ];
 
     /// <summary>The protocol verifier at <paramref name="verifier"/>, or <see langword="null"/> when it names none.</summary>
-    public static IPrecompile? GetProtocolVerifier(Address verifier) => ProtocolVerifiers.GetValueOrDefault(verifier);
+    public static IPrecompile? GetProtocolVerifier(Address verifier)
+    {
+        foreach (KeyValuePair<AddressAsKey, IPrecompile> protocolVerifier in _protocolVerifiers)
+        {
+            if (protocolVerifier.Key.Value == verifier) return protocolVerifier.Value;
+        }
+        return null;
+    }
 
     /// <summary>Evaluates, in frame order, the claims of <paramref name="tx"/>'s proof frames whose verifier is a protocol
     /// verifier, stopping at the first that does not hold.</summary>

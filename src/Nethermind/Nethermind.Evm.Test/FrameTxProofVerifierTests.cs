@@ -84,12 +84,12 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a2), Address.FromNumber(0x81a3)];
         List<Address> registered = [];
-        foreach (AddressAsKey address in FrameTxProofVerifier.ProtocolVerifiers.Keys) registered.Add(address);
+        foreach (KeyValuePair<AddressAsKey, IPrecompile> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(registered, Is.EquivalentTo(expected));
-            Assert.That(Eip8141Constants.ProtocolVerifierAddresses, Is.EquivalentTo(expected));
+            Assert.That(Eip8141Constants.ProtocolVerifierAddresses.ToArray(), Is.EquivalentTo(expected));
         }
     }
 
