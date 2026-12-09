@@ -59,6 +59,13 @@ try
     await Bump("conflicting declarations", "release/2.3.0", Project(element + bumped), null, null, "2.4.0", error: "conflicting <VersionPrefix>");
     await Bump("matching conditional declarations are a no-op", "release/2.3.0",
         $"<Project>{equalGroups}</Project>\n", "2.4.0", $"<Project>{equalGroups}</Project>\n", "2.4.0");
+    foreach (var tool in new[] { "2.3.0", "9.0.0" })
+        await Bump($"ProjectExtensions prefix {tool} is not a declaration", "release/2.3.0",
+            $"<Project><PropertyGroup>{element}</PropertyGroup>{Extension(tool)}</Project>\n", "2.3.0",
+            $"<Project><PropertyGroup>{bumped}</PropertyGroup>{Extension(tool)}</Project>\n", "2.4.0");
+    await Bump("nested Choose prefix is bumped", "release/2.3.0",
+        $"<Project><PropertyGroup>{element}</PropertyGroup>{NestedChoose(element)}</Project>\n", "2.3.0",
+        $"<Project><PropertyGroup>{bumped}</PropertyGroup>{NestedChoose(bumped)}</Project>\n", "2.4.0");
     await Bump("prefix cannot introduce extra output lines", "release/2.3.0",
         Project("<VersionPrefix>2.3.0&#10;new_version=other</VersionPrefix>"), null, null, "2.4.0", error: "unusable");
     await Bump("single-line prefix need not be a Docker tag", "release/2.3.0",
@@ -98,7 +105,10 @@ try
         ("conditional prefix matching an unconditional one",
             Project(element + "<VersionPrefix Condition=\"false\">2.3.0</VersionPrefix><VersionSuffix>preview</VersionSuffix>"), "2.3.0-preview"),
         ("target properties are not evaluated", $"<Project><PropertyGroup>{element}</PropertyGroup>" +
-            "<Target Name=\"Example\"><PropertyGroup><VersionSuffix>old</VersionSuffix></PropertyGroup></Target></Project>", "2.3.0")
+            "<Target Name=\"Example\"><PropertyGroup><VersionSuffix>old</VersionSuffix></PropertyGroup></Target></Project>", "2.3.0"),
+        ("ProjectExtensions properties are not evaluated", $"<Project><PropertyGroup>{element}</PropertyGroup>{Extension("9.0.0")}</Project>", "2.3.0"),
+        ("suffix only in a nested Choose branch",
+            $"<Project><PropertyGroup>{element}</PropertyGroup>{NestedChoose("<VersionSuffix>preview</VersionSuffix>")}</Project>", null)
     })
     {
         File.WriteAllText(props, project);
@@ -116,6 +126,11 @@ finally
 }
 
 static string Project(string declaration) => $"<Project>\n  <PropertyGroup>\n    {declaration}\n  </PropertyGroup>\n</Project>\n";
+// MSBuild does not evaluate tool data in ProjectExtensions, even when it looks like project XML.
+static string Extension(string version) => "<ProjectExtensions><Choose><When Condition=\"true\"><PropertyGroup>" +
+    $"<VersionPrefix>{version}</VersionPrefix></PropertyGroup></When></Choose></ProjectExtensions>";
+static string NestedChoose(string declaration) =>
+    $"<Choose><When Condition=\"true\"><Choose><Otherwise><PropertyGroup>{declaration}</PropertyGroup></Otherwise></Choose></When></Choose>";
 
 async Task Bump(string name, string branch, string contents, string? current, string? expectedContents, string expected,
     Encoding? encoding = null, string? error = null)

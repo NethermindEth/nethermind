@@ -50,9 +50,14 @@ static partial class ScriptVersion
         var property = ns + name;
         foreach (var group in project.Descendants(ns + "PropertyGroup"))
         {
-            // Evaluation-time groups sit under the project or a Choose branch; target groups run later.
-            var inChoose = group.Parent!.Name == ns + "When" || group.Parent.Name == ns + "Otherwise";
-            if (group.Parent != project && !inChoose) continue;
+            // Evaluation-time groups sit under the project or a (nested) Choose branch of it. Target groups run
+            // later, and ProjectExtensions holds tool data that MSBuild does not evaluate.
+            var parent = group.Parent;
+            var inChoose = parent != project;
+            while (parent is not null && (parent.Name == ns + "When" || parent.Name == ns + "Otherwise") &&
+                parent.Parent is { } choose && choose.Name == ns + "Choose")
+                parent = choose.Parent;
+            if (parent != project) continue;
             var conditional = inChoose || group.Attribute("Condition") is not null;
             foreach (var element in group.Elements(property))
                 yield return (element, conditional || element.Attribute("Condition") is not null);
