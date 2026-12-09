@@ -103,7 +103,7 @@ dotnet run --project tests/Nethermind.PQ.Tests -c Release -p:NethermindPQTestTar
 dotnet pack Nethermind.PQ.slnx -c Release -o artifacts/packages
 ```
 
-`--filter` selects test groups by name; `--quick` shortens the long ones. To run the code paths of other machines on a machine with AVX-512, set `DOTNET_EnableAVX512=0` (the AVX2 paths) or `DOTNET_EnableAVX2=0` (no vectors) before the run, and on Arm64 `DOTNET_EnableArm64Sha3=0` (Neon without SHA3) or `DOTNET_EnableHWIntrinsic=0` (no vectors); the tests also call each path directly where the module exposes it.
+`--filter` selects test groups by name; `--quick` shortens the long ones. To run the code paths of other machines on a machine with AVX-512, set `DOTNET_EnableAVX512=0` (the AVX2 paths) or `DOTNET_EnableAVX2=0` (no vectors) before the run, and on Arm64 `DOTNET_EnableArm64Sha3=0` (Neon without SHA3) or `DOTNET_EnableHWIntrinsic=0` (no vectors); the tests also call each path directly where the module exposes it. Which one-state kernel the scalar fallback takes is chosen when the JIT compiles it, so no test can see it: run the benchmarks with `DOTNET_JitDisasm=Absorb17Fallback` (with `DOTNET_EnableArm64Sha3=0` or `DOTNET_EnableHWIntrinsic=0`) and check that it calls `PermuteScalarTwoRound` on Arm64 and `PermuteScalarMemory` on x64.
 
 ## Benchmarks
 
