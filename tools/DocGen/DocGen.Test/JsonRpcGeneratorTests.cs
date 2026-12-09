@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -293,7 +294,7 @@ public class JsonRpcGeneratorTests
     {
         GethLikeTxTrace trace = CreateTraceWithStructLog();
         using JsonDocument wire = JsonDocument.Parse(new EthereumJsonSerializer().Serialize(
-            isBlockTrace ? new GethLikeTxTraceStreamingResult([trace]) : (object)trace));
+            isBlockTrace ? CreateBlockTraceWithFailure(trace) : (object)trace));
         string response = ReadResponse("debug", method);
         JsonElement traceElement = isBlockTrace ? wire.RootElement[0].GetProperty("result") : wire.RootElement;
         int indentation = isBlockTrace ? 4 : 2;
@@ -302,13 +303,34 @@ public class JsonRpcGeneratorTests
         using (Assert.EnterMultipleScope())
         {
             if (isBlockTrace)
-                AssertDocumentedPropertiesMatch(wire.RootElement[0], response, 2);
+            {
+                // A failed trace writes `error` beside a null `result`, so the entry documents both forms
+                JsonElement failed = wire.RootElement[1];
+                Assert.That(failed.GetProperty("result").ValueKind, Is.EqualTo(JsonValueKind.Null));
+                AssertDocumentedProperties(failed, response, 2);
+
+                JsonObject entry = JsonNode.Parse(wire.RootElement[0].GetRawText())!.AsObject();
+                entry["error"] = failed.GetProperty("error").GetString();
+                using JsonDocument union = JsonDocument.Parse(entry.ToJsonString());
+                AssertDocumentedPropertiesMatch(union.RootElement, response, 2);
+            }
 
             AssertDocumentedPropertiesMatch(traceElement, traceResponse, indentation);
             AssertDocumentedPropertiesMatch(traceElement.GetProperty("structLogs")[0],
                 ReadPropertyBlock(traceResponse, "structLogs", indentation), indentation + 2);
             Assert.That(traceResponse.Split('\n'), Has.Some.EqualTo($"{new string(' ', indentation)}- `gas`: _integer_"));
         }
+    }
+
+    // A successful trace and a failed one, with the failure written beside a null result
+    private static GethLikeTxTraceStreamingResult CreateBlockTraceWithFailure(GethLikeTxTrace trace)
+    {
+        GethLikeTxTrace failed = new() { TxHash = Keccak.Zero };
+        typeof(GethLikeTxTrace).GetProperty("TraceError", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(failed, "execution reverted");
+        GethLikeTxTraceStreamingResult result = new([trace, failed]);
+        typeof(GethLikeTxTraceStreamingResult).GetProperty("IncludeErrorResult", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(result, true);
+
+        return result;
     }
 
     private static GethLikeTxTrace CreateTraceWithStructLog() => new()

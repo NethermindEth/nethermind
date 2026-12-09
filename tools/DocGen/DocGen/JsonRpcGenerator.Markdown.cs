@@ -115,11 +115,8 @@ internal static partial class JsonRpcGenerator
         else if (rpcMethod.Chain is not null)
             notes.Add($"Available on {rpcMethod.Chain} networks only.");
 
-        // JsonRpcContext authenticates IPC and JWT URLs: the engine URL serves EngineEnabledModules, JsonRpcUrl.Parse leaves
-        // a `no-auth` entry unauthenticated, and JsonRpcUrlCollection skips an engine entry while the engine URL is set
         if (attr.RequiresAuthentication)
-            notes.Add($"Requires an authenticated connection: the Engine API port with `{rpcMethod.Module}` added to `JsonRpc.EngineEnabledModules` and a [JWT](../engine-api.md#jwt), or IPC with `{rpcMethod.Module}` enabled. " +
-                $"An `AdditionalRpcUrls` entry listing both `engine` and `{rpcMethod.Module}` also works with a JWT, unless it ends in `no-auth`; such an entry is skipped while `JsonRpc.EnginePort` is set and `JsonRpc.EngineHost` is not blank.");
+            notes.Add(AuthenticationNote(rpcMethod.Module, "[JWT](../engine-api.md#jwt)"));
 
         if (attr.Availability != RpcEndpoint.All)
             notes.Add($"Available over {DescribeEndpoints(attr.Availability)} only.");

@@ -138,10 +138,16 @@ public class OpenRpcGeneratorTests
                 JsonObject node = documented[method.Name];
 
                 bool isEngine = method.Module == "engine";
+                bool isAuthenticated = isEngine || method.Attribute.RequiresAuthentication;
+                bool isHttp = method.Attribute.Availability.HasFlag(RpcEndpoint.Http);
 
-                // The Engine API port authenticates every request with a JWT
-                Assert.That((bool?)node["x-nethermind-requires-authentication"] ?? false, Is.EqualTo(isEngine || method.Attribute.RequiresAuthentication), method.Name);
-                Assert.That((string?)node["servers"]?[0]?["url"], isEngine ? Is.EqualTo("http://localhost:8551") : Is.Null, method.Name);
+                // The Engine API port authenticates every request with a JWT; a method without HTTP is called over WebSocket
+                Assert.That((bool?)node["x-nethermind-requires-authentication"] ?? false, Is.EqualTo(isAuthenticated), method.Name);
+                // The Engine API port serves a module other than engine only when JsonRpc.EngineEnabledModules lists it
+                if (method.Attribute.RequiresAuthentication)
+                    Assert.That((string?)node["description"], Does.Contain($"`{method.Module}` added to `JsonRpc.EngineEnabledModules`"), method.Name);
+                Assert.That((string?)node["servers"]?[0]?["url"],
+                    isAuthenticated || !isHttp ? Is.EqualTo($"{(isHttp ? "http" : "ws")}://localhost:{(isAuthenticated ? 8551 : 8545)}") : Is.Null, method.Name);
                 Assert.That((bool?)node["x-nethermind-implemented"] ?? true, Is.EqualTo(method.Attribute.IsImplemented), method.Name);
                 Assert.That(node.ContainsKey("x-nethermind-transports"), Is.EqualTo(method.Attribute.Availability != RpcEndpoint.All), method.Name);
             }
@@ -177,6 +183,23 @@ public class OpenRpcGeneratorTests
         yield return Result("debug_traceTransaction", "[]", true);
         yield return Result("debug_traceCall", "7", true);
         yield return Result("debug_traceBlockByNumber", $$"""[{"result":[],"txHash":"{{ZeroHash}}"}]""", true);
+
+        // A failed trace writes `error`, beside `result: null` when the collection includes error results
+        yield return Result("debug_traceBlockByNumber", $$"""[{"error":"execution reverted","txHash":"{{ZeroHash}}"}]""", true);
+        yield return Result("debug_traceBlockByNumber", $$"""[{"error":"execution reverted","result":null,"txHash":"{{ZeroHash}}"}]""", true);
+        yield return Result("debug_traceBlockByNumber", $$"""[{"error":1,"txHash":"{{ZeroHash}}"}]""", false);
+
+        // A batch or transaction the node has no record of is a successful null
+        foreach (string method in new[]
+        {
+            "taikoAuth_lastL1OriginByBatchID", "taikoAuth_lastCertainL1OriginByBatchID", "taikoAuth_lastBlockIDByBatchID",
+            "taikoAuth_lastCertainBlockIDByBatchID", "eth_getTransactionAndReceiptProof",
+        })
+            yield return Result(method, "null", true);
+
+        // `false` when not syncing, never `true`
+        yield return Result("eth_syncing", "false", true);
+        yield return Result("eth_syncing", "true", false);
 
         // The readers accept null for members the writers never write as null
         yield return Param("eth_call", "stateOverride", $$$"""{"{{{ZeroAddress}}}":{"nonce":null}}""", true);
@@ -358,8 +381,12 @@ public class OpenRpcGeneratorTests
             .SetArgDisplayNames("block with transaction hashes");
         yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, true, MainnetSpecProvider.Instance))
             .SetArgDisplayNames("block with transactions");
+        yield return new TestCaseData("eth_getBlockByNumber", new BlockForRpc(block, false, MainnetSpecProvider.Instance) { Step = 1 })
+            .SetArgDisplayNames("block with step");
         yield return new TestCaseData("eth_getLogs", new[] { new FilterLog(0, 1, 1, Keccak.Zero, 0, Keccak.Zero, Address.Zero, [1], [Keccak.Zero]) })
             .SetArgDisplayNames("log");
+        yield return new TestCaseData("eth_syncing", new SyncingResult { IsSyncing = true, StartingBlock = 0, CurrentBlock = 1, HighestBlock = 2 })
+            .SetArgDisplayNames("syncing");
     }
 
     [TestCaseSource(nameof(SerializedResults))]
@@ -368,6 +395,33 @@ public class OpenRpcGeneratorTests
         string json = new EthereumJsonSerializer().Serialize(result);
 
         Assert.That(Validate(ResultSchema(method), json), Is.Empty, json);
+    }
+
+    // The block holds either the hashes or the transactions, never both
+    [Test]
+    public void Block_result_schema_rejects_hashes_mixed_with_transactions()
+    {
+        object block = SerializedResults().Single(c => c.ArgDisplayNames?[0] == "block with transactions").Arguments[1]!;
+        JsonObject json = JsonNode.Parse(new EthereumJsonSerializer().Serialize(block))!.AsObject();
+        json["transactions"]!.AsArray().Add(ZeroHash);
+
+        Assert.That(Validate(ResultSchema("eth_getBlockByNumber"), json.ToJsonString()), Is.Not.Empty);
+    }
+
+    // ByteConverter writes the frame mode, flags and signature scheme as quantities
+    private static IEnumerable<TestCaseData> SerializedComponents()
+    {
+        yield return new TestCaseData("FrameForRpc", new FrameForRpc { Mode = 2, Flags = 1, Data = new byte[] { 1 } }).SetArgDisplayNames("frame");
+        yield return new TestCaseData("FrameSignatureForRpc", new FrameSignatureForRpc { Scheme = 1, Msg = new byte[32], Signature = new byte[65] })
+            .SetArgDisplayNames("frame signature");
+    }
+
+    [TestCaseSource(nameof(SerializedComponents))]
+    public void Component_schema_admits_the_serialized_object(string component, object value)
+    {
+        string json = new EthereumJsonSerializer().Serialize(value);
+
+        Assert.That(Validate(new JsonObject { ["$ref"] = $"#/components/schemas/{component}" }, json), Is.Empty, json);
     }
 
     // An odd-length hash among the hashes, or odd-length input in a full transaction

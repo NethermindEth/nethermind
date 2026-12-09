@@ -68,7 +68,9 @@ internal static partial class JsonRpcGenerator
                     : new JsonObject { ["name"] = primary.Module }),
             };
 
-            string description = string.Join("\n\n", new[] { GetMethodDescription(primary.Attribute), _methodRequirements.GetValueOrDefault(primary.Name), GetVersionNote(primary) }
+            // The authentication note of the Markdown reference, as the Engine API port serves only JsonRpc.EngineEnabledModules
+            string? authenticationNote = primary.Attribute.RequiresAuthentication ? AuthenticationNote(primary.Module, "JWT") : null;
+            string description = string.Join("\n\n", new[] { GetMethodDescription(primary.Attribute), _methodRequirements.GetValueOrDefault(primary.Name), authenticationNote, GetVersionNote(primary) }
                 .Where(s => !string.IsNullOrWhiteSpace(s)));
 
             if (description.Length != 0)
@@ -79,12 +81,21 @@ internal static partial class JsonRpcGenerator
             if (!primary.Attribute.IsImplemented)
                 node["x-nethermind-implemented"] = false;
 
-            // The Engine API port of the preset configurations, which authenticates every request with a JWT
-            bool isEngine = primary.Module.Equals("engine", StringComparison.Ordinal);
-            if (isEngine)
-                node["servers"] = new JsonArray(new JsonObject { ["name"] = "Engine API", ["url"] = "http://localhost:8551" });
+            // The Engine API port of the preset configurations authenticates every request with a JWT; a method that HTTP
+            // does not serve is called over WebSocket, on JsonRpc.WebSocketsPort
+            bool requiresAuthentication = primary.Module.Equals("engine", StringComparison.Ordinal) || primary.Attribute.RequiresAuthentication;
+            bool isHttp = primary.Attribute.Availability.HasFlag(RpcEndpoint.Http);
 
-            if (isEngine || primary.Attribute.RequiresAuthentication)
+            if (requiresAuthentication || !isHttp)
+            {
+                node["servers"] = new JsonArray(new JsonObject
+                {
+                    ["name"] = requiresAuthentication ? "Engine API" : "JSON-RPC WebSocket",
+                    ["url"] = $"{(isHttp ? "http" : "ws")}://localhost:{(requiresAuthentication ? 8551 : 8545)}",
+                });
+            }
+
+            if (requiresAuthentication)
                 node["x-nethermind-requires-authentication"] = true;
 
             if (primary.Attribute.Availability != RpcEndpoint.All)
@@ -288,8 +299,9 @@ internal static partial class JsonRpcGenerator
             if (objectName.StartsWith("array of", StringComparison.Ordinal))
                 return new JsonObject { ["type"] = "array", ["items"] = reference };
 
+            // A one-value enum rather than const, which draft-04 validators ignore
             if (objectName.StartsWith("`false`", StringComparison.Ordinal))
-                return new JsonObject { ["oneOf"] = new JsonArray(new JsonObject { ["const"] = false }, reference) };
+                return new JsonObject { ["oneOf"] = new JsonArray(new JsonObject { ["enum"] = new JsonArray(false) }, reference) };
 
             if (GetShapeConverter(type, converterType) is { } shapeConverter && _anyValueConverters.Contains(shapeConverter))
                 return new JsonObject { ["anyOf"] = new JsonArray(reference, new JsonObject()), ["description"] = PlainLabel(objectName) };

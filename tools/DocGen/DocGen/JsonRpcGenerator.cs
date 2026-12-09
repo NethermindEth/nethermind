@@ -201,7 +201,7 @@ internal static partial class JsonRpcGenerator
             .Where(t => t.IsInterface && typeof(Nethermind.Config.IConfig).IsAssignableFrom(t) && t.Name.EndsWith("Config", StringComparison.Ordinal))
             .ToDictionary(t => t.Name[1..^"Config".Length], StringComparer.Ordinal);
         IEnumerable<string> notes = [
-            EngineEndpointNote, _blockNumberIfNotStrict, OtsStoredTraces(string.Empty),
+            EngineEndpointNote, _blockNumberIfNotStrict, OtsStoredTraces(string.Empty), AuthenticationNote(string.Empty, string.Empty),
             .. _namespaceRequirements.Values.Select(r => r.Text), .. _methodRequirements.Values, .. _engineVersionNotes.Values];
 
         foreach (System.Text.RegularExpressions.Match option in notes.SelectMany(n => ConfigOptionPattern().Matches(n)))

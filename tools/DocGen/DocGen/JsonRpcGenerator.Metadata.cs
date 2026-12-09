@@ -23,6 +23,7 @@ using Nethermind.Merge.Plugin;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Proofs;
 using Nethermind.Stats.Model;
+using Nethermind.Taiko.Rpc;
 using Nethermind.Xdc.RPC;
 using System.Net;
 using System.Numerics;
@@ -95,6 +96,8 @@ internal static partial class JsonRpcGenerator
     private static readonly Dictionary<Type, string> _knownConverterTypeNames = new()
     {
         [typeof(BlockNonceConverter)] = "_string_ (8-byte hex data)",
+        // Writes the byte as a quantity, as the frame mode, flags and signature scheme
+        [typeof(ByteConverter)] = "_string_ (hex integer)",
         // Internal to Nethermind.Merge.Plugin, so reached through a parameter it converts
         [typeof(IEngineRpcModule).GetMethod(nameof(IEngineRpcModule.engine_getBlobsV4))!.GetParameters()[1].GetCustomAttribute<JsonRpcParameterAttribute>()!.ConverterType!] =
             BlobCellBitsLabel,
@@ -137,7 +140,10 @@ internal static partial class JsonRpcGenerator
             ("blockOverrides", typeof(BlockOverride), null), ("calls", typeof(TransactionForRpc[]), null),
             ("stateOverrides", typeof(Dictionary<Address, AccountOverride>), null),
         ],
-        [typeof(GethLikeTxTraceCollectionConverter)] = [("result", typeof(GethLikeTxTrace), null), ("txHash", typeof(Hash256), null)],
+        [typeof(GethLikeTxTraceCollectionConverter)] =
+        [
+            ("error", typeof(string), null), ("result", typeof(GethLikeTxTrace), null), ("txHash", typeof(Hash256), null),
+        ],
         // Forced raw number conversion writes gas as a JSON number
         [typeof(GethLikeTxTraceConverter)] =
         [
@@ -232,6 +238,8 @@ internal static partial class JsonRpcGenerator
     // The members of _knownConverterMembers, under the same key, that their converter leaves out in some cases
     private static readonly Dictionary<Type, string[]> _knownConverterOmittedMembers = new()
     {
+        // A failed trace writes error in place of result, or beside a null result when the collection includes error results
+        [typeof(GethLikeTxTraceCollectionConverter)] = ["error", "result"],
         [typeof(ParityTraceActionFromReplayJsonConverter)] = ["error"],
         [typeof(ParityTraceResultConverter)] = ["address", "code", "output"],
         // trace_call and trace_callMany build the trace without the hash
@@ -415,6 +423,19 @@ internal static partial class JsonRpcGenerator
         [nameof(IEngineRpcModule.engine_getBlobsV4)] = "`result` is `null` while the node is syncing.",
         // DebugRpcModule.debug_getBadBlocks moves the written file into place and answers null
         [nameof(IDebugRpcModule.debug_getBadBlocks)] = "`result` is `null` when `file` is given and the list is written to it.",
+        // TaikoEngineRpcModule answers L1OriginByBatchIdNullResult and BlockIdBatchLookupNullResult; the threshold is the
+        // network's last Pacaya block
+        [nameof(ITaikoEngineRpcModule.taikoAuth_lastL1OriginByBatchID)] =
+            "`result` is `null` when no block of the batch is found, when its last block is below the network's batch lookup threshold, or when that block has no L1 origin.",
+        [nameof(ITaikoEngineRpcModule.taikoAuth_lastCertainL1OriginByBatchID)] =
+            "`result` is `null` when the database has no last block for the batch, when that block is below the network's batch lookup threshold, or when it has no L1 origin.",
+        [nameof(ITaikoEngineRpcModule.taikoAuth_lastBlockIDByBatchID)] =
+            "`result` is `null` when the batch's last block is below the network's batch lookup threshold.",
+        [nameof(ITaikoEngineRpcModule.taikoAuth_lastCertainBlockIDByBatchID)] =
+            "`result` is `null` when the database has no last block for the batch, or when that block is below the network's batch lookup threshold.",
+        // XdcExtendedEthModule answers null for a transaction it cannot prove
+        [nameof(IXdcExtendedEthRpcModule.eth_getTransactionAndReceiptProof)] =
+            "`result` is `null` when the transaction, its block, or its receipt is not found.",
     };
 
     // Results whose array items can be null: GetBlobsHandler adds null for a missing blob, BlobsV2DirectResponse writes
@@ -447,4 +468,10 @@ internal static partial class JsonRpcGenerator
     ];
 
     private static bool ResultCanBeNull(string method, JsonRpcMethodAttribute attr) => attr.ResultCanBeNull || _nullResults.ContainsKey(method);
+
+    // JsonRpcContext authenticates IPC and JWT URLs: the engine URL serves EngineEnabledModules, JsonRpcUrl.Parse leaves
+    // a `no-auth` entry unauthenticated, and JsonRpcUrlCollection skips an engine entry while the engine URL is set
+    private static string AuthenticationNote(string module, string jwt) =>
+        $"Requires an authenticated connection: the Engine API port with `{module}` added to `JsonRpc.EngineEnabledModules` and a {jwt}, or IPC with `{module}` enabled. " +
+        $"An `AdditionalRpcUrls` entry listing both `engine` and `{module}` also works with a JWT, unless it ends in `no-auth`; such an entry is skipped while `JsonRpc.EnginePort` is set and `JsonRpc.EngineHost` is not blank.";
 }
