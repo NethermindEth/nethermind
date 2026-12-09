@@ -1,0 +1,344 @@
+name: Cutoff platform smoke
+
+# Builds the release packages of one commit exactly as release.yml does, then runs each package on its own
+# platform: --version, a dev chain with RPC checks, a graceful stop, a reopen of the same database, and the
+# WinGet (Windows) and Homebrew (macOS) packaging paths. Every job writes a relab.platform-smoke/1 result.json;
+# the summary job merges them into platform-smoke-summary/summary.json, filling missing results as nodata.
+# Pull requests that change the workflow or its script smoke their own head commit.
+
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('Cutoff platform smoke PR #{0}', github.event.pull_request.number)
+  || format('Cutoff platform smoke {0}{1}', inputs.sha,
+  inputs.wrong_rid && inputs.wrong_rid != 'none' && format(' (planted {0})', inputs.wrong_rid) || '') }}
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cutoff-platform-smoke.yml
+      - scripts/platform-smoke.cs
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA to build and smoke
+        required: true
+        type: string
+      wrong_rid:
+        description: >-
+          Known-bad drill: publish every package for this runtime instead of its own, so every other runtime must fail.
+          Keep none for a real run.
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
+          - linux-x64
+          - linux-arm64
+          - win-x64
+          - win-arm64
+          - osx-x64
+          - osx-arm64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref
+    || format('{0}-{1}', inputs.sha, inputs.wrong_rid) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+  SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
+  WRONG_RID: ${{ inputs.wrong_rid != 'none' && inputs.wrong_rid || '' }}
+
+jobs:
+  build:
+    name: Build packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      packaged: ${{ steps.archive.outcome == 'success' }}
+      checked-out: ${{ steps.checked-out.outputs.sha }}
+      chain-id: ${{ steps.version.outputs.chain-id }}
+    steps:
+      - name: Validate inputs
+        run: |
+          if [[ ! $SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character lowercase commit SHA"
+            exit 1
+          fi
+
+      # The harness comes from the workflow ref, so older commits that predate it can be smoked too
+      - name: Check out harness
+        uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Check out tested commit
+        id: checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SHA }}
+          path: tested
+          persist-credentials: false
+
+      - name: Resolve checked-out commit
+        id: checked-out
+        run: echo "sha=$(git -C tested rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: ./harness/.github/actions/setup-dotnet
+        with:
+          global-json-file: harness/global.json
+
+      - name: Detect version
+        id: version
+        run: |
+          version=$(dotnet run --file harness/scripts/version.cs -- tested/src/Nethermind/Directory.Build.props)
+          echo "Detected version $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package-prefix=nethermind-$version-${SHA:0:8}" >> "$GITHUB_OUTPUT"
+          # The packages embed their chainspecs, so the dev chain's expected ID comes from the tested tree; empty records nodata
+          chain_id=$(jq -r '.params.chainID // empty' tested/src/Nethermind/Chains/spaceneth.json) || chain_id=
+          echo "Spaceneth chain ID ${chain_id:-unknown}"
+          echo "chain-id=$chain_id" >> "$GITHUB_OUTPUT"
+
+      - name: Plant wrong runtime
+        if: env.WRONG_RID != ''
+        run: |
+          if ! grep -q ' -r [$]rid ' tested/scripts/build/build.sh; then
+            echo "::error::scripts/build/build.sh no longer publishes with '-r \$rid'; the planted fault cannot be applied"
+            exit 1
+          fi
+          sed -i "s/ -r [\$]rid / -r $WRONG_RID /" tested/scripts/build/build.sh
+          grep -n ' -r ' tested/scripts/build/build.sh
+
+      - name: Build packages
+        id: build
+        working-directory: tested
+        run: |
+          mkdir pub
+          docker build . -t nethermind-build -f scripts/build/Dockerfile \
+            --build-arg COMMIT_HASH="$SHA" \
+            --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          docker run --rm --mount type=bind,source=./pub,target=/output nethermind-build
+
+      - name: Archive packages
+        id: archive
+        working-directory: tested
+        env:
+          PACKAGE_PREFIX: ${{ steps.version.outputs.package-prefix }}
+        run: GITHUB_WORKSPACE="$PWD" PUB_DIR=pub PACKAGE_DIR=pkg scripts/build/archive.sh
+
+      - name: Upload linux-x64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-linux-x64
+          path: tested/pkg/*-linux-x64.zip
+          retention-days: 3
+
+      - name: Upload linux-arm64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-linux-arm64
+          path: tested/pkg/*-linux-arm64.zip
+          retention-days: 3
+
+      - name: Upload win-x64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-win-x64
+          path: tested/pkg/*-windows-x64.zip
+          retention-days: 3
+
+      - name: Upload win-arm64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-win-arm64
+          path: tested/pkg/*-windows-arm64.zip
+          retention-days: 3
+
+      - name: Upload osx-x64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-osx-x64
+          path: tested/pkg/*-macos-x64.zip
+          retention-days: 3
+
+      - name: Upload osx-arm64 package
+        if: steps.archive.outcome == 'success'
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-package-osx-arm64
+          path: tested/pkg/*-macos-arm64.zip
+          retention-days: 3
+
+      - name: Record build
+        if: always() && steps.checkout.outcome == 'success'
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          smoke() { dotnet run --file harness/scripts/platform-smoke.cs -- "$@" --result results/result.json --rid build --sha "$SHA"; }
+          smoke record --tree tested --version "$VERSION" --planted "$WRONG_RID" --runner-label ubuntu-latest \
+            --step build.release --outcome "$BUILD_OUTCOME"
+          smoke record --tree tested --step build.archive --outcome "$ARCHIVE_OUTCOME"
+          smoke winget-compat --tree tested
+
+      - name: Upload result
+        if: always()
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-build
+          path: results
+          retention-days: 30
+
+      - name: Verdict
+        if: always() && steps.checkout.outcome == 'success'
+        run: dotnet run --file harness/scripts/platform-smoke.cs -- verdict --result results/result.json
+
+  smoke:
+    name: Smoke (${{ matrix.rid }})
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.packaged == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            runner: ubuntu-latest
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
+          - rid: win-x64
+            runner: windows-latest
+          - rid: win-arm64
+            runner: windows-11-arm
+          - rid: osx-x64
+            runner: macos-15-intel
+          - rid: osx-arm64
+            runner: macos-latest
+    env:
+      RID: ${{ matrix.rid }}
+      RUNNER_LABEL: ${{ matrix.runner }}
+      VERSION: ${{ needs.build.outputs.version }}
+      CHECKED_OUT: ${{ needs.build.outputs.checked-out }}
+      CHAIN_ID: ${{ needs.build.outputs.chain-id }}
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: ./harness/.github/actions/setup-dotnet
+        with:
+          global-json-file: harness/global.json
+
+      # A missing package is recorded by the run step as nodata
+      - name: Download package
+        continue-on-error: true
+        uses: ./harness/.github/actions/download-artifact
+        with:
+          name: platform-smoke-package-${{ matrix.rid }}
+          path: package
+
+      # Some images ship without WinGet; the winget steps record nodata when it is still missing
+      - name: Install WinGet
+        if: startsWith(matrix.rid, 'win-')
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-PSResource Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -TrustRepository
+            Repair-WinGetPackageManager -AllUsers -Latest
+          }
+          winget --version
+
+      - name: Run node
+        run: |
+          dotnet run --file harness/scripts/platform-smoke.cs -- run --result results/result.json --rid "$RID" --sha "$SHA" \
+            --version "$VERSION" --checked-out-sha "$CHECKED_OUT" --chain-id "$CHAIN_ID" \
+            --package-dir package --work work --runner-label "$RUNNER_LABEL" --planted "$WRONG_RID"
+
+      - name: WinGet
+        if: ${{ !cancelled() && startsWith(matrix.rid, 'win-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dotnet run --file harness/scripts/platform-smoke.cs -- winget --result results/result.json --rid "$RID" --sha "$SHA" \
+            --version "$VERSION" --checked-out-sha "$CHECKED_OUT" --chain-id "$CHAIN_ID" \
+            --package-dir package --work work --runner-label "$RUNNER_LABEL" --planted "$WRONG_RID"
+
+      - name: Homebrew
+        if: ${{ !cancelled() && startsWith(matrix.rid, 'osx-') }}
+        run: |
+          dotnet run --file harness/scripts/platform-smoke.cs -- brew --result results/result.json --rid "$RID" --sha "$SHA" \
+            --version "$VERSION" --checked-out-sha "$CHECKED_OUT" --chain-id "$CHAIN_ID" \
+            --package-dir package --work work --runner-label "$RUNNER_LABEL" --planted "$WRONG_RID"
+
+      - name: Upload result
+        if: always()
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-${{ matrix.rid }}
+          path: results
+          retention-days: 30
+
+      - name: Verdict
+        if: ${{ !cancelled() }}
+        run: dotnet run --file harness/scripts/platform-smoke.cs -- verdict --result results/result.json
+
+  summary:
+    name: Summary
+    needs: [build, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: ./harness/.github/actions/setup-dotnet
+        with:
+          global-json-file: harness/global.json
+
+      # Direct download: a job that never uploaded must not stall the summary in retries.
+      # The pattern matches the results (platform-smoke-build, -linux-*, -win-*, -osx-*), not the packages.
+      - name: Download results
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: platform-smoke-[bwlo]*
+          path: results
+
+      - name: Merge results
+        run: dotnet run --file harness/scripts/platform-smoke.cs -- merge --sha "$SHA" --in results --out summary/summary.json
+
+      - name: Upload summary
+        if: always()
+        uses: ./harness/.github/actions/upload-artifact
+        with:
+          name: platform-smoke-summary
+          path: summary
+          retention-days: 30
