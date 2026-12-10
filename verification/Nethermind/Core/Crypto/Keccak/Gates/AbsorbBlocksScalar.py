@@ -282,7 +282,7 @@ theorem snapshots_set_root {{memory : Memory}} {{slots : List LocalSlot}}
 
 {LANES}""" + FOOTER
 HERE = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Block.lean'), 'w') as f:
+with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Block.lean'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(G.SPDX + out)
 
 def chain_lemma():
@@ -749,5 +749,5 @@ import Nethermind.Core.Crypto.Keccak.Sponge
 open KeccakProof.Round (Lanes)
 open KeccakProof.Sponge (xorBlock absorbLanes wordsOf)
 """ + HELPERS + "\n" + SWAP + "\n" + chain_lemma() + "\n" + one_block() + "\n" + from_top() + CONTRACT + "\n" + entry_proof() + FOOTER
-with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Absorb.lean'), 'w') as f:
+with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Absorb.lean'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(G.SPDX + out)
