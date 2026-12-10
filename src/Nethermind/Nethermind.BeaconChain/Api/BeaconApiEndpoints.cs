@@ -134,11 +134,12 @@ internal static class BeaconApiEndpoints
             return;
         }
 
-        if (metadata.GetMetadata<IAcceptsMetadata>() is not null && c.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
+        if (metadata.GetMetadata<IAcceptsMetadata>() is not null && c.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true
+            && !(negotiated.SszBody && ContentNegotiation.HasContentType(c, ContentNegotiation.OctetStream)))
         {
-            if (!ContentNegotiation.IsJsonContentType(c))
+            if (!ContentNegotiation.HasContentType(c, ContentNegotiation.Json))
             {
-                await ContentNegotiation.WriteUnsupportedMediaType(c);
+                await ContentNegotiation.WriteUnsupportedMediaType(c, negotiated.SszBody);
                 return;
             }
 

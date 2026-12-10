@@ -61,25 +61,38 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
             json: () => ApiResults.Data(ToDto(data)));
     }
 
-    /// <summary>beacon-APIs <c>submitPoolAttestationsV2</c>: from Electra the body is a list of <c>SingleAttestation</c>.</summary>
-    [HttpPost("/eth/v2/beacon/pool/attestations"), Negotiated]
+    /// <summary>beacon-APIs <c>submitPoolAttestationsV2</c>: from Electra the body is a list of <c>SingleAttestation</c>, as JSON or SSZ.</summary>
+    [HttpPost("/eth/v2/beacon/pool/attestations"), Negotiated(SszBody = true)]
     public async Task<IResult> SubmitAttestations([FromHeader(Name = ResponseEnvelope.ConsensusVersionHeader)] string? consensusVersion,
-        [FromBody] SingleAttestationDto[] items, CancellationToken cancellationToken)
+        SszOrJsonBody<SingleAttestationDto[]> requestBody, CancellationToken cancellationToken)
     {
         if (consensusVersion is not ("electra" or "fulu" or "gloas"))
         {
             return Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name electra or a later fork.");
         }
 
-        if (items.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest)
-            return Invalid($"At most {BeaconNodeValidatorApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
+        SingleAttestation?[] items;
+        if (requestBody.Json is { } json)
+        {
+            if (json.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest) return TooManyAttestations();
+            items = Array.ConvertAll(json, FromDto);
+        }
+        else if (requestBody.TryDecodeSsz(out SingleAttestation[]? decoded))
+        {
+            if (decoded.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest) return TooManyAttestations();
+            items = decoded;
+        }
+        else
+        {
+            return Invalid($"The request body is not an SSZ list of {nameof(SingleAttestation)}.");
+        }
 
         List<SingleAttestation> attestations = [with(items.Length)];
         List<int> originalIndices = [with(items.Length)];
         List<FailureDto> failures = [];
         for (int i = 0; i < items.Length; i++)
         {
-            if (FromDto(items[i]) is { } attestation)
+            if (items[i] is { } attestation)
             {
                 attestations.Add(attestation);
                 originalIndices.Add(i);
@@ -126,6 +139,9 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
     }
 
     private static IResult Invalid(string message) => ApiResults.Error(StatusCodes.Status400BadRequest, message);
+
+    private static IResult TooManyAttestations() =>
+        Invalid($"At most {BeaconNodeValidatorApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
 
     private static bool TryParseUInt(string? value, out ulong result) => ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out result);
 

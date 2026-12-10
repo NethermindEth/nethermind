@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
@@ -68,16 +69,19 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     }
 
     [Test]
-    public async Task Pool_attestations_are_decoded_and_the_refused_ones_reported_by_index([Values] bool refused)
+    public async Task Pool_attestations_are_decoded_and_the_refused_ones_reported_by_index([Values] bool refused, [Values] bool ssz)
     {
         IReadOnlyList<SingleAttestation> submitted = [];
         _api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = attestations), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []));
-        string attestation = AttestationJson();
+        SingleAttestation attestation = new() { CommitteeIndex = 3, AttesterIndex = 9, Data = Data(), Signature = Signature };
+        string attestationJson = AttestationJson();
 
-        using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", $"[{attestation},{attestation}]", consensusVersion: "fulu");
+        using HttpResponseMessage response = ssz
+            ? await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", BytesContent(SingleAttestation.Encode([attestation, attestation]), ContentNegotiation.OctetStream), consensusVersion: "fulu")
+            : await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", $"[{attestationJson},{attestationJson}]", consensusVersion: "fulu");
 
-        byte[] expected = SingleAttestation.Encode(new SingleAttestation { CommitteeIndex = 3, AttesterIndex = 9, Data = Data(), Signature = Signature });
+        byte[] expected = SingleAttestation.Encode(attestation);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo(refused
             ? (HttpStatusCode.BadRequest, """{"code":400,"message":"Some attestations were not published.","failures":[{"index":1,"message":"The signature is invalid."}]}""")
@@ -179,6 +183,20 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Assert.That(_api.ReceivedCalls(), Is.Empty);
     }
 
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 0, HttpStatusCode.OK, TestName = "An empty SSZ list of attestations")]
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 239, HttpStatusCode.BadRequest, TestName = "SSZ that is not a whole number of attestations")]
+    [TestCase("/eth/v2/beacon/pool/attestations", ContentNegotiation.OctetStream, 129 * 240, HttpStatusCode.BadRequest, TestName = "More SSZ attestations than a request may carry")]
+    [TestCase("/eth/v2/beacon/pool/attestations", "text/plain", 240, HttpStatusCode.UnsupportedMediaType, TestName = "Attestations neither as JSON nor as SSZ")]
+    [TestCase("/eth/v1/validator/duties/attester/5", ContentNegotiation.OctetStream, 8, HttpStatusCode.UnsupportedMediaType, TestName = "SSZ to a route whose body is JSON only")]
+    public async Task Request_bodies_with_nothing_to_submit_are_answered_without_calling_the_api(string path, string contentType, int length, HttpStatusCode expected)
+    {
+        using HttpResponseMessage response = await Send(HttpMethod.Post, path, BytesContent(new byte[length], contentType), consensusVersion: "fulu");
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(response.StatusCode, Is.EqualTo(expected));
+        Assert.That(_api.ReceivedCalls(), Is.Empty);
+    }
+
     [TestCase(BeaconNodeApiError.InvalidRequest, HttpStatusCode.BadRequest)]
     [TestCase(BeaconNodeApiError.NotFound, HttpStatusCode.NotFound)]
     [TestCase(BeaconNodeApiError.NotSupported, HttpStatusCode.NotImplemented)]
@@ -203,9 +221,14 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Target = new Checkpoint { Epoch = 2, Root = OtherRoot },
     };
 
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body, string? consensusVersion)
+    private static ByteArrayContent BytesContent(byte[] body, string contentType) => new(body) { Headers = { ContentType = new MediaTypeHeaderValue(contentType) } };
+
+    private Task<HttpResponseMessage> Send(HttpMethod method, string path, string? body, string? consensusVersion) =>
+        Send(method, path, body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"), consensusVersion);
+
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent? content, string? consensusVersion)
     {
-        using HttpRequestMessage request = new(method, path) { Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json") };
+        using HttpRequestMessage request = new(method, path) { Content = content };
         if (consensusVersion is not null) request.Headers.Add("Eth-Consensus-Version", consensusVersion);
         return await _host.Client.SendAsync(request);
     }
