@@ -11,7 +11,6 @@ namespace Nethermind.Merge.Plugin.Data
     ///
     /// <seealso cref="https://github.com/ethereum/execution-apis/blob/main/src/engine/specification.md#PayloadStatusV1"/>
     /// </summary>
-    [JsonDerivedType(typeof(PayloadStatusV2))]
     public class PayloadStatusV1
     {
         public static readonly PayloadStatusV1 Syncing = new() { Status = PayloadStatus.Syncing };

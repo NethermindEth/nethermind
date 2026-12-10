@@ -47,7 +47,7 @@ public class GethGenesisParityTests
     /// <summary>Named forks no geth label schedules on their own, with the reason.</summary>
     private static readonly Dictionary<string, string> ForksWithoutGethLabel = new()
     {
-        [nameof(Eip8369Prototype)] = "bogotaTime already schedules every EIP it adds on top of Bogota",
+        [nameof(Eip8369Prototype)] = "eip8369PrototypeTime must equal bogotaTime, which already schedules the frame EIPs it adds on top of Bogota",
     };
 
     /// <summary>Devnet forks a fork's geth label schedules along with it, keyed by fork class name.</summary>
@@ -181,7 +181,8 @@ public class GethGenesisParityTests
 
     public static IEnumerable<TestCaseData> BlobForkCases() =>
         MainnetForks.Value
-            .Where(static f => IsTimestampFork(f) && f.IsEip4844Enabled && GethTimeKeysByFork.Value.ContainsKey(f.GetType().Name))
+            .Where(static f => IsTimestampFork(f) && f.IsEip4844Enabled && GethTimeKeysByFork.Value.ContainsKey(f.GetType().Name)
+                && !ForksWithoutGethLabel.ContainsKey(f.GetType().Name))
             .Select(static f => new TestCaseData(f, !ForksWithoutBlobScheduleKey.Contains(f.GetType().Name)).SetArgDisplayNames(f.GetType().Name));
 
     /// <summary>

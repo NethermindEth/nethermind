@@ -5,7 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using Nethermind.Api;
-using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -27,7 +27,6 @@ public partial class EngineRpcModule(
     IAsyncHandler<byte[], GetPayloadV4Result?> getPayloadHandlerV4,
     IAsyncHandler<byte[], GetPayloadV5Result?> getPayloadHandlerV5,
     IAsyncHandler<byte[], GetPayloadV6Result?> getPayloadHandlerV6,
-    IAsyncHandler<byte[], GetPayloadV7Result?> getPayloadHandlerV7,
     IAsyncHandler<ExecutionPayload, PayloadStatusV1> newPayloadV1Handler,
     IForkchoiceUpdatedHandler forkchoiceUpdatedV1Handler,
     IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>> executionGetPayloadBodiesByHashV1Handler,
@@ -41,8 +40,7 @@ public partial class EngineRpcModule(
     IGetPayloadBodiesByRangeV2Handler getPayloadBodiesByRangeV2Handler,
     IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
     IInclusionListTxSource inclusionListTxSource,
-    IInclusionChecks inclusionChecks,
-    IBlockFinder blockFinder,
+    IInclusionListComplianceEvaluator inclusionListComplianceEvaluator,
     IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
     IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
     IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -52,6 +50,7 @@ public partial class EngineRpcModule(
     GCKeeper gcKeeper,
     IBlockProcessingQueue processingQueue,
     ILogManager logManager,
+    IBlockTree blockTree,
     PayloadTransactionCountGuard? transactionCountGuard) : IEngineRpcModule
 {
     /// <summary>Initializes the module without a <see cref="PayloadTransactionCountGuard"/>.</summary>
@@ -62,7 +61,6 @@ public partial class EngineRpcModule(
         IAsyncHandler<byte[], GetPayloadV4Result?> getPayloadHandlerV4,
         IAsyncHandler<byte[], GetPayloadV5Result?> getPayloadHandlerV5,
         IAsyncHandler<byte[], GetPayloadV6Result?> getPayloadHandlerV6,
-        IAsyncHandler<byte[], GetPayloadV7Result?> getPayloadHandlerV7,
         IAsyncHandler<ExecutionPayload, PayloadStatusV1> newPayloadV1Handler,
         IForkchoiceUpdatedHandler forkchoiceUpdatedV1Handler,
         IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>> executionGetPayloadBodiesByHashV1Handler,
@@ -76,8 +74,7 @@ public partial class EngineRpcModule(
         IGetPayloadBodiesByRangeV2Handler getPayloadBodiesByRangeV2Handler,
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
-        IInclusionChecks inclusionChecks,
-        IBlockFinder blockFinder,
+        IInclusionListComplianceEvaluator inclusionListComplianceEvaluator,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -86,7 +83,8 @@ public partial class EngineRpcModule(
         ISpecProvider specProvider,
         GCKeeper gcKeeper,
         IBlockProcessingQueue processingQueue,
-        ILogManager logManager)
+        ILogManager logManager,
+        IBlockTree blockTree)
         : this(
             getPayloadHandlerV1,
             getPayloadHandlerV2,
@@ -94,7 +92,6 @@ public partial class EngineRpcModule(
             getPayloadHandlerV4,
             getPayloadHandlerV5,
             getPayloadHandlerV6,
-            getPayloadHandlerV7,
             newPayloadV1Handler,
             forkchoiceUpdatedV1Handler,
             executionGetPayloadBodiesByHashV1Handler,
@@ -108,8 +105,7 @@ public partial class EngineRpcModule(
             getPayloadBodiesByRangeV2Handler,
             getInclusionListTransactionsHandler,
             inclusionListTxSource,
-            inclusionChecks,
-            blockFinder,
+            inclusionListComplianceEvaluator,
             newPayloadWithWitnessHandlerV4,
             newPayloadWithWitnessHandlerV5,
             newPayloadWithWitnessHandlerV6,
@@ -119,6 +115,7 @@ public partial class EngineRpcModule(
             gcKeeper,
             processingQueue,
             logManager,
+            blockTree,
             null)
     {
     }
@@ -132,7 +129,6 @@ public partial class EngineRpcModule(
         IAsyncHandler<byte[], GetPayloadV4Result?> getPayloadHandlerV4,
         IAsyncHandler<byte[], GetPayloadV5Result?> getPayloadHandlerV5,
         IAsyncHandler<byte[], GetPayloadV6Result?> getPayloadHandlerV6,
-        IAsyncHandler<byte[], GetPayloadV7Result?> getPayloadHandlerV7,
         IAsyncHandler<ExecutionPayload, PayloadStatusV1> newPayloadV1Handler,
         IForkchoiceUpdatedHandler forkchoiceUpdatedV1Handler,
         IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>> executionGetPayloadBodiesByHashV1Handler,
@@ -146,8 +142,7 @@ public partial class EngineRpcModule(
         IGetPayloadBodiesByRangeV2Handler getPayloadBodiesByRangeV2Handler,
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
-        IInclusionChecks inclusionChecks,
-        IBlockFinder blockFinder,
+        IInclusionListComplianceEvaluator inclusionListComplianceEvaluator,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -155,7 +150,8 @@ public partial class EngineRpcModule(
         ISpecProvider specProvider,
         GCKeeper gcKeeper,
         IBlockProcessingQueue processingQueue,
-        ILogManager logManager)
+        ILogManager logManager,
+        IBlockTree blockTree)
         : this(
             getPayloadHandlerV1,
             getPayloadHandlerV2,
@@ -163,7 +159,6 @@ public partial class EngineRpcModule(
             getPayloadHandlerV4,
             getPayloadHandlerV5,
             getPayloadHandlerV6,
-            getPayloadHandlerV7,
             newPayloadV1Handler,
             forkchoiceUpdatedV1Handler,
             executionGetPayloadBodiesByHashV1Handler,
@@ -177,8 +172,7 @@ public partial class EngineRpcModule(
             getPayloadBodiesByRangeV2Handler,
             getInclusionListTransactionsHandler,
             inclusionListTxSource,
-            inclusionChecks,
-            blockFinder,
+            inclusionListComplianceEvaluator,
             newPayloadWithWitnessHandlerV4,
             newPayloadWithWitnessHandlerV5,
             newPayloadWithWitnessHandlerV6,
@@ -187,14 +181,14 @@ public partial class EngineRpcModule(
             specProvider,
             gcKeeper,
             processingQueue,
-            logManager)
+            logManager,
+            blockTree)
     {
     }
 
     private readonly IHandler<HashSet<string>, IReadOnlyList<string>> _capabilitiesHandler = capabilitiesHandler ?? throw new ArgumentNullException(nameof(capabilitiesHandler));
     private readonly IBlobCustodyTracker _blobCustodyTracker = blobCustodyTracker ?? throw new ArgumentNullException(nameof(blobCustodyTracker));
     protected readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
-    protected readonly IBlockFinder _blockFinder = blockFinder;
     protected readonly ILogger _logger = logManager.GetClassLogger<EngineRpcModule>();
 
     public ResultWrapper<IReadOnlyList<string>> engine_exchangeCapabilities(IEnumerable<string> methods)

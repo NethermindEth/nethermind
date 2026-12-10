@@ -82,6 +82,8 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Eip8272PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-7906 transaction outcome assertions, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
     public ulong? Eip7906PrototypeTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Activation time for EIP-8369 Profile 2 enforcement with the separate inclusion lists Engine API, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
+    public ulong? Eip8369PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for EIP-4758 SENDALL, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>
     public ulong? Eip4758PrototypeTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Activation time for the bogota-devnet-2 EIP set, in Unix timestamp seconds; <c>null</c> leaves it unscheduled.</summary>

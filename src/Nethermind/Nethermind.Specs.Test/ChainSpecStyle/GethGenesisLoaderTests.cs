@@ -54,8 +54,7 @@ public class GethGenesisLoaderTests
     ];
 
     // Fork classes that are not real Geth fork names and therefore have no genesis config property
-    // FramesDevnet1 and Eip8369Prototype exist for fixture runs only and are scheduled on no network.
-    private static readonly HashSet<string> ForkClassesWithoutConfigProp = [nameof(FramesDevnet1), nameof(Eip8369Prototype)];
+    private static readonly HashSet<string> ForkClassesWithoutConfigProp = [nameof(FramesDevnet1)];
 
     private const string ForksThroughShanghaiAtGenesis =
         "\"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 0";
@@ -1326,7 +1325,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or Bogota);
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or Bogota or Eip8369Prototype);
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 

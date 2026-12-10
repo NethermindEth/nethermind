@@ -41,13 +41,13 @@ public enum Profile2Exclusion : byte
 /// </remarks>
 public static class Eip8369Profile2
 {
-    /// <summary>Whether EIP-7805's Profile 2 is active: it needs EIP-8141, EIP-8250 and EIP-8272 beside inclusion lists.</summary>
+    /// <summary>Whether EIP-7805's Profile 2 is active: it needs EIP-8369 scheduled, with EIP-8141, EIP-8250 and EIP-8272 beside inclusion lists.</summary>
     /// <remarks>EIP-7805 activates both profiles with FOCIL and requires these EIPs for that activation, so the
     /// conjunction only matters for a chain that schedules inclusion lists without frames, which keeps the original
     /// Profile 1 rule. Once Profile 2 is active, an omitted transaction outside both profiles, a blob transaction among
     /// them, is excused.</remarks>
     public static bool IsActive(IReleaseSpec spec) =>
-        spec.InclusionListsEnabled && spec.IsEip8141Enabled && spec.IsEip8250Enabled && spec.IsEip8272Enabled;
+        spec.IsEip8369Enabled && spec.InclusionListsEnabled && spec.IsEip8141Enabled && spec.IsEip8250Enabled && spec.IsEip8272Enabled;
 
     /// <summary>Classifies <paramref name="transaction"/> against the EIP-8369 Profile 2 candidate conditions.</summary>
     /// <remarks>

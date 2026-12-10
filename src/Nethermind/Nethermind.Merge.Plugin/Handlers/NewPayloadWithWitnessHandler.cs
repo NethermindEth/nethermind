@@ -59,13 +59,22 @@ public sealed class NewPayloadWithWitnessHandler(
                 payload.ParentBeaconBlockRoot,
                 payload.ExecutionRequests));
 
-    /// <remarks>Inclusion is not part of the witness contract, so the V5 response shape is kept and the inclusion
-    /// check, whose verdict it cannot carry, is not run.</remarks>
+    /// <remarks>Inclusion-list compliance is not part of the witness contract, so the V5 response shape is
+    /// kept and callers read compliance for this head off <c>engine_forkchoiceUpdatedV5</c>.</remarks>
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync(InclusionListExecutionPayloadParams request) =>
         HandleAsync(
             request,
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6),
-            static (module, payload) => module.NewPayloadV6WithoutInclusionCheck(payload));
+            static async (module, payload) =>
+            {
+                ResultWrapper<PayloadStatusV2> result = await module.engine_newPayloadV6(
+                    payload.ExecutionPayload,
+                    payload.BlobVersionedHashes!,
+                    payload.ParentBeaconBlockRoot,
+                    payload.ExecutionRequests,
+                    payload.InclusionListTransactions);
+                return ResultWrapper<PayloadStatusV1>.From(result);
+            });
 
     private async Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync<TExecutionPayload>(
         ExecutionPayloadParams<TExecutionPayload> request,

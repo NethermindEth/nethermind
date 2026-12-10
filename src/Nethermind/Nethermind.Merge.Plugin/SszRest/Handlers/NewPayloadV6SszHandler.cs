@@ -29,8 +29,7 @@ public sealed class NewPayloadV6SszHandler(IEngineRpcModule engineModule) : SszE
             SszCodec.GetBlobVersionedHashes(ep),
             wire.ParentBeaconBlockRoot,
             wire.ExecutionRequests.ToExecutionRequests(),
-            wire.InclusionLists.ToInclusionLists(),
-            wire.OmissionClaims.ToClaims());
+            wire.InclusionListTransactions.ToExecutionRequests());
         await WriteSszResultAsync(ctx, result, SszCodec.EncodePayloadStatusV2);
     }
 }
