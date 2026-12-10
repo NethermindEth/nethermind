@@ -137,6 +137,13 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
+    private Hash256? _proofDigest;
+
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
+    /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
+    public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);
+
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 
