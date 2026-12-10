@@ -26,6 +26,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| RLP | `Nethermind.Serialization.FluentRlp` | [Nethermind/Serialization/FluentRlp](Nethermind/Serialization/FluentRlp/README.md) |
 
 ## Pins
 
@@ -35,7 +36,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
   `Specs/EthLib/LICENSE`): one shared copy of the modules the targets use, vendored verbatim except
   for one marked patch. `EthLib/Execution/Trie/Root.lean` adds the `Ord ByteArray` instance, which
   is in Lean 4.36 core but missing from LeanCIL's 4.35.0; drop the patch when `lean-toolchain` moves
-  to 4.36. The BLS12-381, EIP-8037, BLAKE2f and ModExp targets state their specs against it.
+  to 4.36. The BLS12-381, EIP-8037, BLAKE2f, ModExp and RLP targets state their specs against it.
 
 ## Run
 
