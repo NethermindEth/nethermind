@@ -421,11 +421,11 @@ namespace Nethermind.Evm.TransactionProcessing
         }
 
         /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
-        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts.</remarks>
+        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts, whatever code its account holds.</remarks>
         private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress)
         {
             CodeInfo codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
-            return delegationAddress is null && ProtocolVerifiers.IsActive(recipient, spec) ? ProtocolVerifiers.HaltingCode : codeInfo;
+            return ProtocolVerifiers.IsActive(recipient, spec) ? ProtocolVerifiers.HaltingCode : codeInfo;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1528,7 +1528,10 @@ namespace Nethermind.Evm.TransactionProcessing
                             // EIP-7928: decorator fast-path skips world-state reads; record explicitly.
                             WorldState.AddAccountRead(delegationAddress);
 
-                            codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
+                            if (!ProtocolVerifiers.IsActive(recipient, spec))
+                            {
+                                codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
+                            }
                         }
                     }
                     else
