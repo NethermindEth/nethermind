@@ -303,8 +303,13 @@ public class NodeHealthTrackerTests
     public async Task RefreshAsync_ShouldNotEvictOnCompletion_WhenASecondRegistrationReplacedTheFirst(CancellationToken token)
     {
         TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // No RunContinuationsAsynchronously on the releases: completing one resumes the parked refresh inline, so
+        // this test can assert on its outcome before releasing the other probe instead of racing the two.
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource firstPingRelease = new();
+#pragma warning restore NETH006
         TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int pingCount = 0;
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
@@ -314,13 +319,21 @@ public class NodeHealthTrackerTests
             {
                 firstPingStarted.SetResult();
                 await firstPingRelease.Task;
-            }
-            else
-            {
-                secondPingStarted.SetResult();
-                await secondPingRelease.Task;
+                return false;
             }
 
+            secondPingStarted.SetResult();
+            try
+            {
+                // Only a disposal that still tracks this registration cancels the refresh token.
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+            }
+            catch (OperationCanceledException)
+            {
+                secondPingCancelled.SetResult();
+            }
+
+            await secondPingRelease.Task;
             return false;
         });
 
@@ -343,41 +356,15 @@ public class NodeHealthTrackerTests
         await secondPingStarted.Task.WaitAsync(token);
 
         // The superseded refresh completes. It must not consume the newer registration's marker and evict the node
-        // that the newer refresh is still validating.
+        // that the newer refresh is still validating. The inline release has run its completion path by now.
         firstPingRelease.SetResult();
-        bool evictedBySupersededRefresh = false;
-        for (int i = 0; i < 10; i++)
-        {
-            lock (routing.RemoveCalls)
-            {
-                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
-            }
-
-            if (evictedBySupersededRefresh) break;
-            await Task.Delay(50, token);
-        }
-
-        if (evictedBySupersededRefresh)
-        {
-            secondPingRelease.SetResult();
-            Assert.Fail("A superseded refresh evicted a node that a newer registration was still validating.");
-        }
+        Assert.That(routing.RemoveCalls, Is.Empty,
+            "A superseded refresh evicted a node that a newer registration was still validating.");
 
         // The newer refresh must still be tracked: disposal has to wait for it rather than return early.
         Task disposeTask = Task.Run(tracker.Dispose, token);
-        bool disposalSkippedTheNewerRefresh = false;
-        for (int i = 0; i < 10; i++)
-        {
-            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
-            if (disposalSkippedTheNewerRefresh) break;
-            await Task.Delay(50, token);
-        }
-
-        if (disposalSkippedTheNewerRefresh)
-        {
-            secondPingRelease.SetResult();
-            Assert.Fail("Disposal did not wait for the newer refresh; the superseded refresh untracked it.");
-        }
+        Assert.That(await Task.WhenAny(secondPingCancelled.Task, disposeTask), Is.SameAs(secondPingCancelled.Task),
+            "Disposal did not wait for the newer refresh; the superseded refresh untracked it.");
 
         // The active registration's completion evicts exactly once.
         secondPingRelease.SetResult();
@@ -395,9 +382,15 @@ public class NodeHealthTrackerTests
     public async Task RefreshAsync_ShouldNotDisarmNewerMarker_WhenSupersededPingSucceedsAfterReplacement(CancellationToken token)
     {
         TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // No RunContinuationsAsynchronously on the releases: completing one resumes the parked refresh inline, so
+        // the superseded refresh's completion cannot race the newer probe's completion.
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource firstPingRelease = new();
+#pragma warning restore NETH006
         TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource secondPingRelease = new();
+#pragma warning restore NETH006
         int pingCount = 0;
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
         sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
@@ -433,20 +426,23 @@ public class NodeHealthTrackerTests
         await secondPingStarted.Task.WaitAsync(token);
 
         // The superseded refresh's ping succeeds. It must not replay receipt-time liveness and strip
-        // the newer registration's marker: the newer refresh is still validating the node.
+        // the newer registration's marker: the newer refresh is still validating the node. The inline
+        // release has run its completion path by now.
         firstPingRelease.SetResult();
+        Assert.That(routing.RemoveCalls, Is.Empty,
+            "A superseded refresh success disarmed the newer registration's marker.");
 
         // The newer registration survived: its own completion evicts exactly once for the stale node.
         // A superseded success that disarmed the marker by hash would leave this at zero.
         secondPingRelease.SetResult();
-        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
-        tracker.Dispose();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
             Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
         }
+
+        tracker.Dispose();
     }
 
     [Test]
@@ -454,9 +450,15 @@ public class NodeHealthTrackerTests
     public async Task RefreshAsync_ShouldNotChargeFailure_WhenSupersededPingThrowsAfterReplacement(CancellationToken token)
     {
         TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // No RunContinuationsAsynchronously on the releases: completing one resumes the parked refresh inline, so
+        // the superseded refresh's completion cannot race the newer probe's completion.
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource firstPingRelease = new();
+#pragma warning restore NETH006
         TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource secondPingRelease = new();
+#pragma warning restore NETH006
         int pingCount = 0;
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
         sender.PingForRefresh(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
@@ -497,35 +499,21 @@ public class NodeHealthTrackerTests
 
         // The superseded refresh's ping throws. It must not charge the failure to the revalidated identity,
         // strip the newer registration's marker, or evict the node the newer refresh is still validating.
+        // The inline release has run its completion path by now.
         firstPingRelease.SetResult();
-        bool evictedBySupersededRefresh = false;
-        for (int i = 0; i < 10; i++)
-        {
-            lock (routing.RemoveCalls)
-            {
-                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
-            }
-
-            if (evictedBySupersededRefresh) break;
-            await Task.Delay(50, token);
-        }
-
-        if (evictedBySupersededRefresh)
-        {
-            secondPingRelease.SetResult();
-            Assert.Fail("A superseded refresh's failed ping charged a failure that evicted a node a newer registration was still validating.");
-        }
+        Assert.That(routing.RemoveCalls, Is.Empty,
+            "A superseded refresh's failed ping charged a failure that evicted a node a newer registration was still validating.");
 
         // The newer registration survived: its own completion evicts exactly once.
         secondPingRelease.SetResult();
-        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
-        tracker.Dispose();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
             Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
         }
+
+        tracker.Dispose();
     }
 
     [Test]
@@ -556,9 +544,15 @@ public class NodeHealthTrackerTests
     public async Task RefreshAsync_ShouldNotChargeFailure_WhenSupersededPingTimesOutAfterReplacement(CancellationToken token)
     {
         TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // No RunContinuationsAsynchronously on the releases: completing one resumes the parked refresh inline, so
+        // the superseded refresh's completion cannot race the newer probe's completion.
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource firstPingRelease = new();
+#pragma warning restore NETH006
         TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+#pragma warning disable NETH006 // Inline continuations order the superseded refresh's completion before the newer probe.
+        TaskCompletionSource secondPingRelease = new();
+#pragma warning restore NETH006
         NodeHealthTracker<int, int, int>? tracker = null;
         int pingCount = 0;
         AdapterFaithfulSender sender = new(
@@ -620,35 +614,21 @@ public class NodeHealthTrackerTests
 
         // The superseded refresh's ping times out. It must not charge the failure to the revalidated identity,
         // strip the newer registration's marker, or evict the node the newer refresh is still validating.
+        // The inline release has run its completion path by now.
         firstPingRelease.SetResult();
-        bool evictedBySupersededRefresh = false;
-        for (int i = 0; i < 10; i++)
-        {
-            lock (routing.RemoveCalls)
-            {
-                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
-            }
-
-            if (evictedBySupersededRefresh) break;
-            await Task.Delay(50, token);
-        }
-
-        if (evictedBySupersededRefresh)
-        {
-            secondPingRelease.SetResult();
-            Assert.Fail("A superseded refresh's timed-out ping charged a failure that evicted a node a newer registration was still validating.");
-        }
+        Assert.That(routing.RemoveCalls, Is.Empty,
+            "A superseded refresh's timed-out ping charged a failure that evicted a node a newer registration was still validating.");
 
         // The newer registration survived: its own completion evicts exactly once.
         secondPingRelease.SetResult();
-        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
-        tracker.Dispose();
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
             Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
         }
+
+        tracker.Dispose();
     }
 
     [Test]
@@ -687,6 +667,7 @@ public class NodeHealthTrackerTests
         TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource firstPingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int pingCount = 0;
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
@@ -709,6 +690,16 @@ public class NodeHealthTrackerTests
             }
 
             secondPingStarted.SetResult();
+            try
+            {
+                // Only a disposal that still tracks this registration cancels the refresh token.
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+            }
+            catch (OperationCanceledException)
+            {
+                secondPingCancelled.SetResult();
+            }
+
             await secondPingRelease.Task;
             return false;
         });
@@ -737,19 +728,8 @@ public class NodeHealthTrackerTests
         await firstPingCancelled.Task.WaitAsync(token);
 
         // The newer refresh must remain tracked and awaited by disposal.
-        bool disposalSkippedTheNewerRefresh = false;
-        for (int i = 0; i < 10; i++)
-        {
-            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
-            if (disposalSkippedTheNewerRefresh) break;
-            await Task.Delay(50, token);
-        }
-
-        if (disposalSkippedTheNewerRefresh)
-        {
-            secondPingRelease.SetResult();
-            Assert.Fail("Disposal did not wait for the newer refresh after the superseded refresh was cancelled.");
-        }
+        Assert.That(await Task.WhenAny(secondPingCancelled.Task, disposeTask), Is.SameAs(secondPingCancelled.Task),
+            "Disposal did not wait for the newer refresh after the superseded refresh was cancelled.");
 
         // The newer registration still owns its marker, so its failed validation must evict exactly once.
         // A superseded refresh that removed the marker by hash on its cancellation path would leave this at zero.
