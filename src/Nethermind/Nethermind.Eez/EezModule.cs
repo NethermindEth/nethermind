@@ -75,7 +75,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
                 if (syncConfig is { FastSync: true, SnapSync: true } &&
                     string.IsNullOrWhiteSpace(context.Resolve<IConfigProvider>()
                         .GetRawValue("Sync", nameof(ISyncConfig.StateMinDistanceFromHead)) as string))
-                    syncConfig.StateMinDistanceFromHead = 0;
+                    syncConfig.StateMinDistanceFromHead = 1;
 
                 return syncConfig;
             });

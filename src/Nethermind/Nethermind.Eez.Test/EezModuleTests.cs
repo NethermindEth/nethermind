@@ -131,7 +131,7 @@ public class EezModuleTests
         await l1.Received(snapSync ? 1 : 0).GetFinalizedBlock(Arg.Any<CancellationToken>());
     }
 
-    [TestCase(true, null, 0UL)]
+    [TestCase(true, null, 1UL)]
     [TestCase(true, "32", 32UL)]
     [TestCase(false, null, 32UL)]
     public void Resolve_Follower_UsesSnapSyncDistanceOnlyWhenUnset(bool snapSync, string? configuredDistance, ulong expectedDistance)
