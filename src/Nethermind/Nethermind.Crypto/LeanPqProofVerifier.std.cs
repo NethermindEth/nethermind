@@ -14,16 +14,16 @@ namespace Nethermind.Crypto;
 
 /// <summary>Verifies and proves EIP-8288 aggregates with leanVM's generic signature aggregation, from the
 /// <c>Ethereum.LeanPq</c> package.</summary>
-/// <remarks>A missing library, a protocol mismatch or an unsupported CPU throws <see cref="NativeLeanBackendException"/>
+/// <remarks>A missing library, a protocol mismatch or an unsupported CPU throws <see cref="LeanBackendException"/>
 /// instead of returning a verdict: reporting it as a rejection would mark a valid block invalid.</remarks>
-public sealed class NativeLeanProofVerifier : ILeanProofVerifier
+public sealed class LeanPqProofVerifier : ILeanProofVerifier
 {
-    public static readonly NativeLeanProofVerifier Instance = new();
+    public static readonly LeanPqProofVerifier Instance = new();
 
     private static readonly Lazy<Exception?> Backend = new(StartBackend, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<bool> WarmedUp = new(WarmUp, LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private NativeLeanProofVerifier() { }
+    private LeanPqProofVerifier() { }
 
     /// <inheritdoc/>
     /// <remarks>Starts leanVM's prover once per process, then proves one aggregate: the first proof compiles the aggregation
@@ -46,7 +46,7 @@ public sealed class NativeLeanProofVerifier : ILeanProofVerifier
         }
         catch (Exception e) when (IsUnavailable(e))
         {
-            throw new NativeLeanBackendException("leanVM's aggregate verifier is unavailable", e);
+            throw new LeanBackendException("leanVM's aggregate verifier is unavailable", e);
         }
     }
 
@@ -80,7 +80,7 @@ public sealed class NativeLeanProofVerifier : ILeanProofVerifier
         }
         catch (Exception e) when (IsUnavailable(e))
         {
-            throw new NativeLeanBackendException("leanVM's prover is unavailable", e);
+            throw new LeanBackendException("leanVM's prover is unavailable", e);
         }
         finally
         {
@@ -102,7 +102,7 @@ public sealed class NativeLeanProofVerifier : ILeanProofVerifier
     private static void EnsureStarted()
     {
         if (Backend.Value is { } fault)
-            throw new NativeLeanBackendException("EIP-8288 requires leanVM's native backend from the Ethereum.LeanPq package.", fault);
+            throw new LeanBackendException("EIP-8288 requires leanVM's native backend from the Ethereum.LeanPq package.", fault);
     }
 
     /// <returns>Why the backend cannot run, or <see langword="null"/> once its prover has started.</returns>

@@ -15,8 +15,8 @@ namespace Nethermind.Consensus.ProofAggregation;
 public sealed class Eip8288Module : Module
 {
     protected override void Load(ContainerBuilder builder) => builder
-        .AddSingleton(NativeLeanProofVerifier.Instance)
-        .AddSingleton<DependencyProofCache, NativeLeanProofVerifier, ILogManager>(static (native, logManager) => new DependencyProofCache(native, logManager))
+        .AddSingleton(LeanPqProofVerifier.Instance)
+        .AddSingleton<DependencyProofCache, LeanPqProofVerifier, ILogManager>(static (native, logManager) => new DependencyProofCache(native, logManager))
         .Bind<ILeanProofVerifier, DependencyProofCache>()
         .AddSingleton<IDependencyProofHandler, AggregatedDependencyProofHandler>()
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()

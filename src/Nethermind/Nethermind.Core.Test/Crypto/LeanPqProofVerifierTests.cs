@@ -9,14 +9,14 @@ using NUnit.Framework;
 namespace Nethermind.Core.Test.Crypto;
 
 /// <summary>EIP-8288 aggregates through leanVM's <c>Ethereum.LeanPq</c>: exact claim sets only, and bare proofs.</summary>
-public class NativeLeanProofVerifierTests
+public class LeanPqProofVerifierTests
 {
     [Test]
     public void Aggregate_VerifiesOnlyAgainstItsExactClaims()
     {
         (AggregatedDependency first, byte[] firstSignature) = Signed(1);
         (AggregatedDependency second, byte[] secondSignature) = Signed(2);
-        NativeLeanProofVerifier verifier = NativeLeanProofVerifier.Instance;
+        LeanPqProofVerifier verifier = LeanPqProofVerifier.Instance;
         verifier.EnsureAvailable();
 
         byte[] both = verifier.ProveAggregate(new AggregationInput
