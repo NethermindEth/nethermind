@@ -277,14 +277,14 @@ public class FlatDbManagerTests
         StateId head = CreateStateId(10);
         IPersistence.IPersistenceReader firstReader = Substitute.For<IPersistence.IPersistenceReader>();
         IPersistence.IPersistenceReader secondReader = Substitute.For<IPersistence.IPersistenceReader>();
-        firstReader.CurrentState.Returns(head);
-        secondReader.CurrentState.Returns(head);
+        StateId persisted = CreateStateId(8);
+        firstReader.CurrentState.Returns(persisted);
+        secondReader.CurrentState.Returns(persisted);
         _persistenceManager.LeaseReader().Returns(firstReader, secondReader);
-        _config.InMemorySnapshotBloomBitsPerKey = 8;
         ResourcePool pool = new(_config);
         await using FlatDbManager manager = CreateManager();
         bool publishDuringAssembly = true;
-        _snapshotRepository.AssembleSnapshots(head, head, Arg.Any<int>()).Returns(_ =>
+        _snapshotRepository.AssembleSnapshots(head, persisted, Arg.Any<int>()).Returns(_ =>
         {
             if (publishDuringAssembly)
             {
@@ -294,7 +294,7 @@ public class FlatDbManagerTests
             SnapshotPooledList layers =
             [
                 with(2),
-                pool.CreateSnapshot(CreateStateId(8), CreateStateId(9), ResourcePool.Usage.MainBlockProcessing),
+                pool.CreateSnapshot(persisted, CreateStateId(9), ResourcePool.Usage.MainBlockProcessing),
                 pool.CreateSnapshot(CreateStateId(9), head, ResourcePool.Usage.MainBlockProcessing)
             ];
             return new AssembledSnapshotResult(layers, PersistedSnapshotList.Empty());
