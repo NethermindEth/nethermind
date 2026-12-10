@@ -8,12 +8,14 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -90,6 +92,37 @@ public partial class FrameTxProcessorTests
             Assert.That(first, Is.EqualTo(accepted));
             Assert.That(second, Is.EqualTo(accepted));
             Assert.That(backend.Calls, Is.EqualTo(accepted ? 1 : 2), "only an accepted input is remembered");
+        }
+    }
+
+    /// <summary>A verdict reached on a sig-hash claim's parts, as pool admission and import pass them, is the one
+    /// <see cref="IPrecompile.Run"/> finds for the resolved input; a change to the key, the msg or a proof byte misses it.</summary>
+    [TestCase(-1, true, 0, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_HitByTheResolvedInput")]
+    [TestCase(0, false, 0, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherKey")]
+    [TestCase(Hash256.Size, true, 1, TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherMsg")]
+    [TestCase(TxFrame.ClaimLength + Eip8141Constants.LeanSphincsPublicKeySize, true, 1,
+        TestName = "LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_MissedByAnotherProofByte")]
+    public void LeanSphincsVerifier_SigHashClaimVerifiedOnItsParts_IsHitOnlyByTheSameClaim(int changedByte, bool holds, int verifications)
+    {
+        CountingLeanSphincsVerifier backend = new();
+        LeanSphincsProtocolVerifier lean = new(backend);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.LeanSphincsProof(default), SelfVerifyFrame());
+        TxFrame frame = tx.Frames![0];
+        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
+        Assert.That(frame.ProvesSigHash, Is.True);
+        Assert.That(lean.Verify(frame.GetProofKey(), sigHash.Bytes, frame.Proof.Span, in frame.ProofDigest.ValueHash256, Spec), Is.True);
+
+        byte[] input = frame.Data.ToArray();
+        sigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
+        if (changedByte >= 0) input[changedByte] ^= 1;
+        int calls = backend.Calls;
+
+        bool result = lean.Run(input, Spec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(holds));
+            Assert.That(backend.Calls - calls, Is.EqualTo(verifications));
         }
     }
 
