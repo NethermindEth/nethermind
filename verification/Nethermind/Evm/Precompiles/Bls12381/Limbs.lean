@@ -144,31 +144,33 @@ theorem negate_limb (x : W64) (hx : -2 ^ 63 + 4 ≤ x.toInt ∧ x.toInt ≤ 2 ^ 
     split <;> omega
   exact ⟨negated, by omega, by omega⟩
 
+/-- Negating bounded limbs negates their value. -/
+theorem signedValue_map_neg : ∀ {limbs : List W64}, Bounded limbs →
+    signedValue (limbs.map fun limb => -limb) = -signedValue limbs
+  | [], _ => by simp [signedValue]
+  | limb :: rest, bounded => by
+    have negated := negate_limb limb (bounded limb List.mem_cons_self)
+    have tail := signedValue_map_neg (limbs := rest) fun x mem => bounded x (List.mem_cons_of_mem _ mem)
+    simp only [signedValue, List.map_cons, List.foldr_cons] at tail ⊢
+    rw [tail, negated.1]
+    omega
+
+/-- Negating bounded limbs keeps them bounded. -/
+theorem Bounded.map_neg {limbs : List W64} (bounded : Bounded limbs) :
+    Bounded (limbs.map fun limb => -limb) := by
+  intro x mapped
+  obtain ⟨limb, mem, rfl⟩ := List.mem_map.1 mapped
+  exact (negate_limb limb (bounded limb mem)).2
+
 /-- `Negate` negates the value of bounded limbs and normalizes the six low ones. -/
 theorem negate_spec {limbs : List W64} (seven : limbs.length = 7) (bounded : Bounded limbs) :
     signedValue (negate limbs) = -signedValue limbs ∧ Normalized (negate limbs) := by
-  match limbs, seven with
-  | [l0, l1, l2, l3, l4, l5, l6], _ =>
-  simp only [Bounded, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
-    forall_eq] at bounded
-  obtain ⟨b0, b1, b2, b3, b4, b5, b6⟩ := bounded
-  obtain ⟨v0, n0⟩ := negate_limb l0 b0
-  obtain ⟨v1, n1⟩ := negate_limb l1 b1
-  obtain ⟨v2, n2⟩ := negate_limb l2 b2
-  obtain ⟨v3, n3⟩ := negate_limb l3 b3
-  obtain ⟨v4, n4⟩ := negate_limb l4 b4
-  obtain ⟨v5, n5⟩ := negate_limb l5 b5
-  obtain ⟨v6, n6⟩ := negate_limb l6 b6
-  have negated : negateUpTo [l0, l1, l2, l3, l4, l5, l6] 7 = [-l0, -l1, -l2, -l3, -l4, -l5, -l6] :=
-    rfl
-  have spec := carry_spec (limbs := [-l0, -l1, -l2, -l3, -l4, -l5, -l6]) rfl (by
-    simp only [Bounded, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
-    exact ⟨n0, n1, n2, n3, n4, n5, n6⟩)
+  have negated : negateUpTo limbs 7 = limbs.map fun limb => -limb := by
+    simp [negateUpTo, List.take_of_length_le (Nat.le_of_eq seven),
+      List.drop_of_length_le (Nat.le_of_eq seven)]
+  have spec := carry_spec (by simp [seven]) bounded.map_neg
   rw [negate, negated]
-  refine ⟨?_, spec.2⟩
-  rw [spec.1]
-  simp only [signedValue, List.foldr]
-  omega
+  exact ⟨spec.1.trans (signedValue_map_neg bounded), spec.2⟩
 
 /-- The byte offset `8 i` the compiled `d + i` forms for element `i` of a `long*`. -/
 theorem scaled (idx : W32) (small : idx.toNat < 2 ^ 31) :
