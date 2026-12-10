@@ -51,9 +51,8 @@ The rest of the precompile is checked against the specification only (`Vectors.l
 
 ## Specification
 
-`Specs/EthLib/` is the part of [ethereum/EthLib](https://github.com/ethereum/EthLib) at
-`c30c67f837a0c6f3d042b68d432ff3afec8b9efd` that `EthLib.Execution.Evm.Precompiles.Blake2f` imports,
-copied verbatim under its CC0 licence (`Specs/EthLib/LICENSE`).
+The spec is `EthLib.Execution.Evm.Precompiles.Blake2f` and its imports, from the shared EthLib copy
+pinned in [verification/README.md](../../../README.md); none of them is patched.
 
 `Vectors.lean` checks it with `#guard` on 80 inputs from
 [ethereum/execution-specs](https://github.com/ethereum/execution-specs) at
