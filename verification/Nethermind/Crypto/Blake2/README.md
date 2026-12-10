@@ -69,8 +69,13 @@ contract claiming `compress (rounds + 1)` fails the gate's last rewrite.
 
 ## Cost
 
-With LeanCIL's library cached, on a 12-core, 32 GB Mac:
+On a 12-core, 32 GB Mac under load from other builds, with LeanCIL#765 pinned:
 
-| Gate | Wall time | Peak RSS |
+| Step | Wall time | Peak RSS |
 | --- | --- | --- |
-| `ComputeScalar-scalar` | TBD | TBD |
+| Certified library build | 444 s | |
+| Extraction certificate | 401 s | |
+| Consumer proof build (largest module `Finish.lean`) | 158 s (550 s) | 2.2 GB |
+| Joint kernel replay | not finished after 2.9 h | |
+
+The kernel replay ran starved of CPU and was stopped; the CI gate job is the reference timing.
