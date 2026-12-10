@@ -57,7 +57,8 @@ try
         processID = Environment.ProcessId, indexed, plugin, sha256 = hash,
         runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
         Environment.ProcessorCount, GCSettings.IsServerGC,
-        scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, 1024 blocks/density4/advancing finality every32 blocks. NOT the 49152-block mainnet campaign. No RSS-cause or performance extrapolation.",
+        scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, density4/advancing finality every32 blocks. NOT the49152-blockmainnetcampaign. No RSS-cause or performance extrapolation.",
+        blocks = Environment.GetEnvironmentVariable("NETHERMIND_PK64_BLOCKS"),
         stateCoordinated = Environment.GetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED"),
         bufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB")
     }, new JsonSerializerOptions { WriteIndented = true }));

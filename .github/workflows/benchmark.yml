@@ -203,7 +203,7 @@ jobs:
           from pathlib import Path
           p=Path('src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs')
           s=p.read_text()
-          edits=[('if (path is not null) builder.AddSingleton<IDbFactory, RocksDbFactory>();','if (path is not null) { builder.AddSingleton<IDbFactory, RocksDbFactory>(); builder.AddSingleton<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>(ctx => ctx.Resolve<IDbFactory>().CreateColumnsDb<Nethermind.State.Flat.FlatDbColumns>(new(DbNames.Flat, DbNames.Flat))); }'),('private const string CoreRevision = "3f59e0c12f0cab46f8102f70dfb6812a942ae050";','private const string CoreRevision = "8a7042541c437bf00e9dbfc8e2d032f1936110e1";'),('_blockCount is < 1 or > 256','_blockCount is < 1 or > 1024'),('NETHERMIND_PK64_BLOCKS must be in [1,256].','NETHERMIND_PK64_BLOCKS must be in [1,1024].'),('new FlatDbConfig { Enabled = false }','new FlatDbConfig { Enabled = true, HistoryEnabled = true, HistoryRetention = HistoryRetentionMode.None }'),('new[] { DbNames.State, DbNames.Blocks, DbNames.Receipts }','new[] { DbNames.Flat, DbNames.Blocks, DbNames.Receipts }'),('path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj", "Unagreed core change: " + path','path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj" || path == "src/Nethermind/Nethermind.Runner/packages.lock.json", "Unagreed core change: " + path')]
+          edits=[('if (path is not null) builder.AddSingleton<IDbFactory, RocksDbFactory>();','if (path is not null) { builder.AddSingleton<IDbFactory, RocksDbFactory>(); builder.AddSingleton<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>(ctx => ctx.Resolve<IDbFactory>().CreateColumnsDb<Nethermind.State.Flat.FlatDbColumns>(new(DbNames.Flat, DbNames.Flat))); }'),('private const string CoreRevision = "3f59e0c12f0cab46f8102f70dfb6812a942ae050";','private const string CoreRevision = "8a7042541c437bf00e9dbfc8e2d032f1936110e1";'),('_blockCount is < 1 or > 256','_blockCount is < 1 or > 4096'),('NETHERMIND_PK64_BLOCKS must be in [1,256].','NETHERMIND_PK64_BLOCKS must be in [1,4096].'),('new FlatDbConfig { Enabled = false }','new FlatDbConfig { Enabled = true, HistoryEnabled = true, HistoryRetention = HistoryRetentionMode.None }'),('new[] { DbNames.State, DbNames.Blocks, DbNames.Receipts }','new[] { DbNames.Flat, DbNames.Blocks, DbNames.Receipts }'),('path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj", "Unagreed core change: " + path','path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj" || path == "src/Nethermind/Nethermind.Runner/packages.lock.json", "Unagreed core change: " + path')]
           for old,new in edits:
               assert s.count(old)==1, old
               s=s.replace(old,new)
@@ -224,7 +224,7 @@ jobs:
         env:
           ARM: ${{ matrix.arm }}
           INDEXED: ${{ matrix.indexed }}
-          NETHERMIND_PK64_BLOCKS: '1024'
+          NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks || '1024' }}
           NETHERMIND_PK64_TRANSACTION_SCALE: '4'
           NETHERMIND_PK64_SCHEDULING: serial
           NETHERMIND_PK64_FINALITY_STEP: '32'
@@ -233,7 +233,8 @@ jobs:
         run: |
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
-          echo 'DIAGNOSTIC ONLY: synthetic 1024-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison.' | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
+          [[ "${NETHERMIND_PK64_BLOCKS}" =~ ^[0-9]+$ ]] && (( NETHERMIND_PK64_BLOCKS > 0 && NETHERMIND_PK64_BLOCKS <= 4096 ))
+          echo "DIAGNOSTIC ONLY: synthetic ${NETHERMIND_PK64_BLOCKS}-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison." | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
           timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect \
             --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1 \
             --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace" \
