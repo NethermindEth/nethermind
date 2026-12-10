@@ -72,7 +72,7 @@ internal sealed class SignaturePool
         }
         SignaturePool pool = new(key, records);
         // A pool from another seed or package version would fail inside the timed run; check one claim up front.
-        if (!NativeLeanSphincsVerifier.Instance.Verify(key, Eip8288Dependencies.Map(key, pool.Records[0].Message).SignedMessage, pool.Records[0].Signature))
+        if (!LeanPqSphincsVerifier.Instance.Verify(key, Eip8288Dependencies.Map(key, pool.Records[0].Message).SignedMessage, pool.Records[0].Signature))
             throw new InvalidDataException($"{path} does not verify under the benchmark's leanSPHINCS key; delete it to regenerate");
         return pool;
     }

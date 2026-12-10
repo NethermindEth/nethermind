@@ -959,7 +959,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 return RetainedProofs.Failed;
             }
         }
-        catch (NativeLeanBackendException exception)
+        catch (LeanBackendException exception)
         {
             if (_logger.IsDebug) _logger.Debug($"Proof wrapper {hash} left to another announcer, its retained proofs cannot be verified here: {exception.Message}");
             return RetainedProofs.Refused;

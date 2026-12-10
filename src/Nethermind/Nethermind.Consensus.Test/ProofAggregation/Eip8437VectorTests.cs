@@ -149,17 +149,17 @@ public class Eip8437VectorTests
 
         try
         {
-            NativeLeanProofVerifier.Instance.EnsureAvailable();
+            LeanPqProofVerifier.Instance.EnsureAvailable();
         }
-        catch (NativeLeanBackendException exception)
+        catch (LeanBackendException exception)
         {
             Assume.That(false, exception.Message);
         }
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ProofWrapperCodec.VerifyProof(wrapper, NativeLeanProofVerifier.Instance), Is.True);
-            Assert.That(ProofWrapperCodec.VerifyProof(corrupted, NativeLeanProofVerifier.Instance), Is.False);
+            Assert.That(ProofWrapperCodec.VerifyProof(wrapper, LeanPqProofVerifier.Instance), Is.True);
+            Assert.That(ProofWrapperCodec.VerifyProof(corrupted, LeanPqProofVerifier.Instance), Is.False);
         }
     }
 

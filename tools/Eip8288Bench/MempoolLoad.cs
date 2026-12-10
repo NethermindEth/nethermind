@@ -113,7 +113,7 @@ internal static class MempoolLoad
         string outDir = options.Path("out", "eip8288-mempool-results");
         Directory.CreateDirectory(outDir);
 
-        NativeLeanProofVerifier.Instance.EnsureAvailable();
+        LeanPqProofVerifier.Instance.EnsureAvailable();
         Random random = new(seed);
         List<(double AtMs, int Deps)> plan = [];
         int freshNeeded = hotSet;
