@@ -62,7 +62,7 @@ theorem lengthOfLength_eq (x : BitVec 32) (nonzero : x.toNat ≠ 0) :
 
 /-- A word has at most as many leading zeros as bits. -/
 theorem leadingZeros_le {w : Nat} (x : BitVec w) : CIL.leadingZeros x ≤ w :=
-  (List.takeWhile_sublist _).length_le.trans (by simp)
+  Nat.le_trans (List.takeWhile_sublist _).length_le (by simp)
 
 /-- The signed `div` by 8 of a small nonnegative word is the natural-number quotient. -/
 theorem divideValues_eight (n : Nat) (small : n < 2 ^ 31) :
