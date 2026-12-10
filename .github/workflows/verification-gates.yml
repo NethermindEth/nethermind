@@ -418,8 +418,8 @@ jobs:
 
       # The gates audit only the axioms of their own theorems, so a refinement or spec lemma outside a
       # gate's dependencies would otherwise go unaudited. This kernel-replays the `Nethermind` library
-      # and audits every theorem it declares. An assumed contract stated as an axiom must be listed in
-      # APPROVED_AXIOMS by name.
+      # and the EthLib modules `Specs.EthLib` imports, and audits every theorem they declare. An assumed
+      # contract stated as an axiom must be listed in APPROVED_AXIOMS by name.
       - name: Audit library axioms
         working-directory: verification
         env:
@@ -429,7 +429,11 @@ jobs:
           LEANCIL_CERTIFIED_LIBRARY_SHA256: ${{ needs.library.outputs.manifest-sha256 }}
         run: |
           modules=$(cd .lake/build/lib/lean && find Nethermind -name '*.olean' | sed 's/\.olean$//; s|/|.|g' | sort)
-          prefixes=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/theorem-namespaces.lean" $modules)
+          # Read from the closure, not the dependency's build directory, which a restored cache may widen.
+          ethlib=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/module-closure.lean" Specs.EthLib |
+            grep '^EthLib\.')
+          modules="$modules Specs.EthLib"
+          prefixes=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/theorem-namespaces.lean" $modules $ethlib)
           echo "Auditing theorems under: $(xargs <<< "$prefixes")"
           args=()
           for module in $modules; do args+=(--module "$module"); done

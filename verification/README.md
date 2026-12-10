@@ -18,7 +18,8 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 - A gate proof split into modules keeps them in a folder named after the gate, listed in the
   `GateSupport` library of `lakefile.toml` (not a default target, for the same reason).
 - External specifications are vendored verbatim under `Specs/<Source>/`, with their licences beside
-  them.
+  them, or required as a pinned Lake dependency (EthLib). `Specs/EthLib.lean` imports the EthLib
+  modules the proofs use; a proof that needs another one adds its import there.
 - `artifacts/gates/<gate>` is LeanCIL's output, keyed by gate name.
 
 ## Verified targets
@@ -31,11 +32,15 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 
 - LeanCIL `244bba01d9490a05c71732f3bd94f7793bacf60b` (Lean 4.35.0, .NET SDK 11.0.100): the `integration/nethermind-proofs` branch,
   LeanCIL main with the open LeanCIL pull requests the proofs need merged in.
-- [EthLib](https://github.com/ethereum/EthLib) `c30c67f837a0c6f3d042b68d432ff3afec8b9efd` (CC0,
-  `Specs/EthLib/LICENSE`): one shared copy of the modules the targets use, vendored verbatim except
-  for one marked patch. `EthLib/Execution/Trie/Root.lean` adds the `Ord ByteArray` instance, which
-  is in Lean 4.36 core but missing from LeanCIL's 4.35.0; drop the patch when `lean-toolchain` moves
-  to 4.36. The BLS12-381, EIP-8037, BLAKE2f and ModExp targets state their specs against it.
+- [EthLib](https://github.com/ethereum/EthLib) (CC0), a Lake dependency pinned in `lakefile.toml`
+  and `lake-manifest.json` to
+  [`2310d949ab9dd76a0ae4c6500843a1a6d90c4624`](https://github.com/NethermindEth/EthLib/commit/2310d949ab9dd76a0ae4c6500843a1a6d90c4624)
+  on the `nethermind/lean-4.35` branch of the NethermindEth/EthLib fork: upstream
+  `c30c67f837a0c6f3d042b68d432ff3afec8b9efd` plus one commit. That commit adds the `Ord ByteArray`
+  instance to `EthLib/Execution/Trie/Root.lean`, which is in Lean 4.36 core but missing from
+  LeanCIL's 4.35.0, and drops the Mathlib and VCVio requirements, which no module the proofs import
+  uses. The fork is temporary: when LeanCIL moves to Lean 4.36, which EthLib targets, pin upstream
+  EthLib directly. Lake builds only the modules `Specs/EthLib.lean` imports, with their imports.
 
 ## Run
 
@@ -54,12 +59,13 @@ package and audits its axioms. A cold run first builds LeanCIL's certified libra
 minutes).
 
 `leancil gates` audits only each gate theorem's axioms. CI also fails on any `sorry` in `lake build`
-and runs `leancil audit-library` over the `Nethermind` library, so a refinement or lemma no gate
-imports must still use only `propext`, `Quot.sound` and `Classical.choice`.
+and runs `leancil audit-library` over the `Nethermind` library and the EthLib modules it builds, so a
+refinement, lemma or imported EthLib proof that no gate uses must still use only `propext`,
+`Quot.sound` and `Classical.choice`.
 
 CI runs [verification-gates.yml](../.github/workflows/verification-gates.yml) on every pull request and
 master push, and weekly on master. It runs `lake build` when a file under `verification/` changes, and
 only the gates whose inputs changed, as `leancil gates --changed` selects them; a shared input (the
-LeanCIL pin, the toolchain, a vendored spec, the workflow) runs everything. The `Verification gates`
+LeanCIL or EthLib pin, the toolchain, a spec, the workflow) runs everything. The `Verification gates`
 job passes when nothing was selected. The certified LeanCIL library is cached per pin and toolchain and
 kernel-replayed before each use.
