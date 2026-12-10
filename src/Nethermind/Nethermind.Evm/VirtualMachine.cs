@@ -1033,7 +1033,7 @@ public partial class VirtualMachine<TGasPolicy>(
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
     }
 
-    /// <summary>EIP-8298: writes the latest pending code hash of every account, then clears them, as the top-level frame ends successfully.</summary>
+    /// <summary>EIP-8298 and EIP-7851: writes the latest pending code of every account, then clears them, as the top-level frame ends successfully.</summary>
     private void WritePendingCodeHashes(VmState<TGasPolicy> topLevelState)
     {
         PendingCodeHashJournal recorded = topLevelState.AccessTracker.PendingCodeHashes;
@@ -1051,10 +1051,10 @@ public partial class VirtualMachine<TGasPolicy>(
 
     private void WritePendingCodeHash(IReleaseSpec spec, in PendingCodeHash pending)
     {
-        if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
-        {
-            _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
-        }
+        if (_worldState.GetCodeHash(pending.Address) == pending.CodeHash) return;
+
+        if (pending.IsDelegation) _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
+        else _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
     }
 
     [SkipLocalsInit]

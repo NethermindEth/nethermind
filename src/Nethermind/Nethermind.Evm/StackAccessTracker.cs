@@ -25,7 +25,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
-    /// <summary>EIP-8298 <c>SETCODEFROM</c> recordings not yet written; a later one for an account replaces an earlier one.</summary>
+    /// <summary>EIP-8298 <c>SETCODEFROM</c> and EIP-7851 <c>SETSELFDELEGATE</c> recordings not yet written; a later one for an account replaces an earlier one.</summary>
     internal readonly PendingCodeHashJournal PendingCodeHashes => _trackingState.PendingCodeHashes;
 
     private bool _isTracingAccess = isTracingAccess;
@@ -106,6 +106,9 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 
     internal readonly void RecordPendingCodeHash(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code)
         => _trackingState.PendingCodeHashes.Record(new PendingCodeHash(address, codeHash, code));
+
+    internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
+        => _trackingState.PendingCodeHashes.Record(new PendingCodeHash(address, ValueKeccak.Compute(delegation), delegation, IsDelegation: true));
 
     internal readonly bool TryGetPendingCodeHash(Address address, out PendingCodeHash pending)
         => _trackingState.PendingCodeHashes.TryGetLatest(address, out pending);
@@ -231,8 +234,11 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     }
 }
 
-/// <summary>An EIP-8298 pending code hash and the code behind it, kept so the hash resolves when it is written.</summary>
-internal readonly record struct PendingCodeHash(Address Address, ValueHash256 CodeHash, ReadOnlyMemory<byte> Code);
+/// <summary>
+/// An EIP-8298 pending code hash and the code behind it, kept so the hash resolves when it is written, or an EIP-7851
+/// pending delegation indicator, written as code rather than adopted by hash.
+/// </summary>
+internal readonly record struct PendingCodeHash(Address Address, ValueHash256 CodeHash, ReadOnlyMemory<byte> Code, bool IsDelegation = false);
 
 /// <summary>
 /// EIP-8298 pending code hashes in recording order, indexed by account so a lookup and a snapshot restore
