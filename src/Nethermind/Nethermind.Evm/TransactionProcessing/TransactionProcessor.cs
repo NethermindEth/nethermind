@@ -73,8 +73,8 @@ namespace Nethermind.Evm.TransactionProcessing
 
         /// <summary>
         /// When set, skips the sender checks eth_simulateV1 exempts: the EIP-3607 sender-has-code check, letting a
-        /// state-overridden contract be the <c>from</c>, and EIP-8141 frame signature verification, keeping only
-        /// the structural signature checks. Must be set before execution: parallel EIP-7928 workers read it
+        /// state-overridden contract be the <c>from</c>, and the EIP-8141 requirement that proof claims hold, keeping
+        /// only the structural proof checks. Must be set before execution: parallel EIP-7928 workers read it
         /// without synchronisation, relying on the processor being fully configured before it is published.
         /// </summary>
         /// <remarks>
