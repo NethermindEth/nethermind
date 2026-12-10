@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import CIL
 import Nethermind.Core.Crypto.Keccak.Round
 
@@ -280,5 +283,9 @@ def hex (bytes : List UInt8) : String :=
 -- The padding collapses to the single byte 0x81 when one byte of the block remains.
 #guard (padBlock (message 135)).getLast? == some 0x81
 #guard (pad (message 135)).length == 136 ∧ (pad (message 136)).length == 272
+
+-- Negative control: the empty message's digest with its last hex digit changed must not match.
+#guard hex (digestBytes (keccak256 (message 0))) !=
+  "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a471"
 
 end KeccakProof.Sponge

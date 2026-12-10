@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+# SPDX-License-Identifier: LGPL-3.0-only
 """Writes `AbsorbBlocksScalar/Block.lean`, the block-absorbing walks of the `AbsorbBlocksScalar-scalar`
 gate.
 
@@ -281,7 +283,7 @@ theorem snapshots_set_root {{memory : Memory}} {{slots : List LocalSlot}}
 {LANES}""" + FOOTER
 HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Block.lean'), 'w') as f:
-    f.write(out)
+    f.write(G.SPDX + out)
 
 def chain_lemma():
     vs = ["v"] + [f"v{j}" for j in range(1, 18)]
@@ -748,4 +750,4 @@ open KeccakProof.Round (Lanes)
 open KeccakProof.Sponge (xorBlock absorbLanes wordsOf)
 """ + HELPERS + "\n" + SWAP + "\n" + chain_lemma() + "\n" + one_block() + "\n" + from_top() + CONTRACT + "\n" + entry_proof() + FOOTER
 with open(os.path.join(HERE, 'AbsorbBlocksScalar', 'Absorb.lean'), 'w') as f:
-    f.write(out)
+    f.write(G.SPDX + out)

@@ -38,7 +38,8 @@ against it. `keccak256_eq_absorbBlocks`: for every message, Keccak-256 is lanes 
 bytes remain), from the zero state; the empty message, a partial block, exactly one block and
 several blocks are the cases of the one statement. `keccak256_toBitVec` restates it over 64-bit
 vectors and the CIL model's little-endian words. `#guard` checks compare `keccak256` with digests
-from `KeccakHash.ComputeHashBytes` and pycryptodome for lengths 0, 1, 135, 136, 137, 272 and 300.
+from `KeccakHash.ComputeHashBytes` and pycryptodome for lengths 0, 1, 135, 136, 137, 272 and 300;
+the empty message's digest with one hex digit changed must not match.
 
 The absorbing proof reuses the permutation's loop without re-stepping it: `loop` takes what to do
 after round 24 as a continuation (`LoopExit`), and its frame is generic in the input reference and
@@ -95,7 +96,8 @@ spec with its last round constant altered.
 
 Each gate file proves its contract's precondition satisfiable (`pre_satisfiable`): the
 permutation's on the all-zero state in a 200-byte caller buffer with the round-constant static
-bound, the getter's on an empty caller memory.
+bound, the absorb's on one zero block in a separate buffer (`n = 1`), the getter's on an empty
+caller memory.
 
 ## Cost
 

@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import Nethermind.Core.Crypto.Keccak.Gates.AbsorbBlocksScalar.Block
 import Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.Loop
 import Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.Finish
