@@ -217,6 +217,8 @@ public static partial class EvmInstructions
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
         CodeInfo codeInfo = vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+        // EIP-8141: a call to a protocol verifier halts regardless of the code at its address, so a delegation there is not followed.
+        if (delegated is not null && ProtocolVerifiers.IsActive(codeSource, spec)) delegated = null;
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {
