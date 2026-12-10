@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
@@ -17,8 +18,10 @@ namespace Nethermind.Blockchain
     /// <summary>
     /// Safe to be reused for all classes reading the same wrapped block tree.
     /// </summary>
-    public class ReadOnlyBlockTree(IBlockTree wrapped) : IReadOnlyBlockTree
+    public class ReadOnlyBlockTree(IBlockTree wrapped) : IReadOnlyBlockTree, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(ReadOnlyBlockTree) && IStackIndependentBlockhashLookup.Declares(_wrapped);
+
         private readonly IBlockTree _wrapped = wrapped;
 
         public ulong NetworkId => _wrapped.NetworkId;

@@ -626,15 +626,16 @@ namespace Nethermind.Runner.Test.Ethereum.Steps
         }
 
         [Test]
-        [CancelAfter(5000)]
-        public async Task A_failing_ancestor_fails_the_run_with_its_own_error(CancellationToken cancellationToken)
+        public async Task A_failing_ancestor_fails_the_run_with_its_own_error()
         {
             // StepCAuRa throws; StepB depends on StepC, so the target is cancelled by the ancestor rather than
             // faulting itself. The ancestor's exception is the useful one to surface.
             await using IContainer container = CreateAuraApi(
                 typeof(StepB), command: null, [typeof(StepB), typeof(StepCAuRa)]);
+            EthereumStepsManager manager = container.Resolve<EthereumStepsManager>();
+            using CancellationTokenSource source = new(TimeSpan.FromSeconds(5));
 
-            Assert.That(async () => await container.Resolve<EthereumStepsManager>().InitializeAll(cancellationToken),
+            Assert.That(async () => await manager.InitializeAll(source.Token),
                 Throws.TypeOf<TestException>());
         }
 

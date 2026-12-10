@@ -446,6 +446,7 @@ public class ProtocolsManagerTests
                 Assert.That(stats.EthNodeDetails.GenesisHash, Is.EqualTo(_blockTree.Genesis.Hash));
                 Assert.That(stats.EthNodeDetails.ProtocolVersion, Is.EqualTo(68));
                 Assert.That(stats.EthNodeDetails.TotalDifficulty, Is.EqualTo(BigInteger.One));
+                Assert.That(_currentSession.Node.EthDetails, Is.EqualTo("eth68"));
             }
             return this;
         }
@@ -858,11 +859,9 @@ public class ProtocolsManagerTests
 
         public void Dispose() { }
         public void ReceiveMessage(ZeroPacket zeroPacket) => throw new NotSupportedException();
+        public bool TryRejectMessage(int packetType, int size) => throw new NotSupportedException();
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();
-        public void AddSupportedCapability(Capability capability) => throw new NotSupportedException();
-        public bool HasAvailableCapability(Capability capability) => throw new NotSupportedException();
-        public bool HasAgreedCapability(Capability capability) => throw new NotSupportedException();
         public void AddProtocolHandler(IProtocolHandler handler) => throw new NotSupportedException();
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler) => throw new NotSupportedException();
         public void Init(byte p2PVersion, IPacketSender packetSender) => throw new NotSupportedException();

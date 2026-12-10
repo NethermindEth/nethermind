@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Stateless;
@@ -18,10 +19,12 @@ namespace Nethermind.Consensus.Stateless;
 /// <summary>
 /// This class is part of the StatelessExecution tool. It's intended to be used only inside the processing pipeline.
 /// </summary>
-public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
+public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IStackIndependentBlockhashLookup
 {
     private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader;
     private readonly Dictionary<ulong, BlockHeader> _numberToHeader;
+
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(StatelessBlockTree);
 
     public StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     {
