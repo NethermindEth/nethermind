@@ -715,6 +715,30 @@ public class SessionTests
         Assert.That(message.WasDisposed, Is.True);
     }
 
+    /// <summary>A handler's declared cap bounds only its own messages; a protocol that declares none is unaffected.</summary>
+    [TestCase("eth", 0x17, 100, false)]
+    [TestCase("eth", 0x17, 101, true)]
+    [TestCase("eth", 0x16, 101, false)]
+    [TestCase("snap", 0x17, 101, false)]
+    public void Message_data_is_bounded_by_the_receiving_protocol_cap(string protocol, int code, int length, bool exceeds)
+    {
+        Session session = new(30312, new Node(TestItem.PublicKeyA, "127.0.0.1", 8545), _connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        session.Handshake(TestItem.PublicKeyA);
+        session.Init(5, _packetSender);
+        session.AddProtocolHandler(BuildHandler("p2p", 16));
+        IProtocolHandler eth = Substitute.For<IProtocolHandler, IMessageDataLimits>();
+        eth.Name.Returns("eth");
+        eth.ProtocolCode.Returns("eth");
+        eth.MessageIdSpaceSize.Returns(0x18);
+        ((IMessageDataLimits)eth).GetMaxMessageDataLength(Arg.Any<int>()).Returns(int.MaxValue);
+        ((IMessageDataLimits)eth).GetMaxMessageDataLength(0x17).Returns(100);
+        session.AddProtocolHandler(eth);
+        session.AddProtocolHandler(BuildHandler("snap", 0x18));
+        int offset = protocol == "eth" ? 16 : 16 + 0x18;
+
+        Assert.That(session.ExceedsMessageLimit(offset + code, length), Is.EqualTo(exceeds));
+    }
+
     [Test]
     public void Can_receive_messages()
     {

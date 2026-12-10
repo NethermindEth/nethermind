@@ -110,6 +110,51 @@ public class ZeroNettyP2PHandlerTests
         }
     }
 
+    /// <summary>A message past its protocol's declared cap is refused from its advertised size, never reaching the session;
+    /// another protocol's message of the same size is delivered.</summary>
+    [Test]
+    public void Protocol_message_cap_is_enforced_before_decompression([Values] bool snappy, [Values] bool capped)
+    {
+        using PooledBufferLeakDetector detector = new();
+        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
+        context.Allocator.Returns(detector.Allocator);
+        Session session = CreateInitializedSession(LimboLogs.Instance, PeerPrivilege.None);
+        IProtocolHandler eth = Substitute.For<IProtocolHandler, IMessageDataLimits>();
+        eth.ProtocolCode.Returns(Protocol.Eth);
+        eth.Name.Returns(Protocol.Eth);
+        eth.MessageIdSpaceSize.Returns(2);
+        ((IMessageDataLimits)eth).GetMaxMessageDataLength(Arg.Any<int>()).Returns(int.MaxValue);
+        ((IMessageDataLimits)eth).GetMaxMessageDataLength(1).Returns(64);
+        session.AddProtocolHandler(eth);
+        List<DisconnectEventArgs> disconnected = [];
+        session.Disconnecting += (_, eventArgs) => disconnected.Add(eventArgs);
+        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
+        if (snappy) handler.EnableSnappy();
+        byte[] payload = new byte[65];
+        byte packetType = (byte)(0x10 + (capped ? 1 : 0));
+        NettyBufferPacket packet = snappy
+            ? CreateCompressedPacket(detector.Allocator, payload, packetType)
+            : new NettyBufferPacket(detector.Allocator.Buffer().WriteBytes(payload)) { PacketType = packetType };
+        try
+        {
+            handler.ChannelRead(context, packet);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(disconnected.Select(static args => args.DisconnectReason),
+                    Is.EqualTo(capped ? [DisconnectReason.BreachOfProtocol] : Array.Empty<DisconnectReason>()));
+                eth.Received(capped ? 0 : 1).HandleMessage(Arg.Any<ZeroPacket>());
+                Assert.That(packet.ReferenceCount, Is.Zero);
+            }
+        }
+        finally
+        {
+            handler.HandlerRemoved(context);
+            session.MarkDisconnected(DisconnectReason.ClientQuitting, DisconnectType.Remote, "test cleanup");
+            session.Dispose();
+        }
+    }
+
     [Test]
     public void Transport_rlp_limits_preserve_privileged_peer_policy([Values] bool snappy, [Values] PeerPrivilege privilege)
     {

@@ -168,7 +168,9 @@ internal static class PayloadBodiesDirectResponseWriter
         IBufferWriter<byte> writer,
         ReadOnlySpan<byte> blockRlp,
         ReadOnlyMemory<byte>? blockAccessList = null,
-        bool includeBlockAccessList = false)
+        bool includeBlockAccessList = false,
+        ReadOnlyMemory<byte>? dependencyProof = null,
+        bool includeDependencyProof = false)
     {
         RlpReader ctx = new RlpReader(blockRlp).EnterSequence(out _);
 
@@ -182,6 +184,7 @@ internal static class PayloadBodiesDirectResponseWriter
         WriteWithdrawalsFromBlockRlp(writer, ref ctx);
 
         WriteBlockAccessList(writer, blockAccessList, includeBlockAccessList);
+        if (includeDependencyProof) WriteNullableHex(writer, ",\"dependencyProof\":"u8, dependencyProof);
         writer.Write("}"u8);
     }
 
@@ -208,14 +211,19 @@ internal static class PayloadBodiesDirectResponseWriter
             return;
         }
 
-        writer.Write(",\"blockAccessList\":"u8);
-        if (blockAccessList is null)
+        WriteNullableHex(writer, ",\"blockAccessList\":"u8, blockAccessList);
+    }
+
+    private static void WriteNullableHex(IBufferWriter<byte> writer, ReadOnlySpan<byte> key, ReadOnlyMemory<byte>? value)
+    {
+        writer.Write(key);
+        if (value is null)
         {
             writer.Write("null"u8);
         }
         else
         {
-            HexWriter.WriteHexString(writer, blockAccessList.Value.Span, chunked: true);
+            HexWriter.WriteHexString(writer, value.Value.Span, chunked: true);
         }
     }
 

@@ -197,7 +197,7 @@ public static unsafe partial class EvmInstructions
             0x01 => stack.PushUInt256<TTracingInst>((UInt256)frame.ExecutionGasLimit),
             0x02 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Mode),
             0x03 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Flags),
-            0x04 => stack.PushUInt256<TTracingInst>((UInt256)frame.Data.Length),
+            0x04 => stack.PushUInt256<TTracingInst>((UInt256)frame.DataLength),
             0x05 => FrameStatus<TTracingInst>(ctx, index, ref stack),
             0x06 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.AllowedApproveScope),
             0x07 => stack.PushUInt32<TTracingInst, OnFlag>((uint)(frame.IsAtomicBatch ? 1 : 0)),

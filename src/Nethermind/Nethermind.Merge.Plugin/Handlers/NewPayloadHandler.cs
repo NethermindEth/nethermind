@@ -60,6 +60,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private readonly IStateReader _stateReader;
     private readonly IBlockAccessListStore? _blockAccessListStore;
     private readonly ISpecProvider _specProvider;
+    private readonly IDependencyProofHandler? _dependencyProofHandler;
     private readonly ITxValidator _txValidator;
     private readonly RecoverSignatures _senderRecovery;
     private readonly ILogger _logger;
@@ -100,8 +101,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         ITxValidator txValidator,
         ILogManager logManager,
         TimeProvider? timeProvider = null,
-        IBlockAccessListStore? blockAccessListStore = null)
+        IBlockAccessListStore? blockAccessListStore = null,
+        IDependencyProofHandler? dependencyProofHandler = null)
     {
+        _dependencyProofHandler = dependencyProofHandler;
         _payloadPreparationService = payloadPreparationService;
         _blockValidator = blockValidator ?? throw new ArgumentNullException(nameof(blockValidator));
         _blockTree = blockTree;
@@ -189,6 +192,13 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
     internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
     {
+        // execution-apis#1028: an oversized proof is INVALID, refused on the active handler's bound before it is hashed.
+        if (request.DependencyProof is { } dependencyProof
+            && dependencyProof.Length > BlockDependencyProof.MaxBytes(_dependencyProofHandler, _specProvider.GetSpec(new ForkActivation(request.BlockNumber, request.Timestamp))))
+        {
+            return NewPayloadV1Result.Invalid(null, $"Block {request} could not be parsed as a block: {BlockDependencyProof.TooLarge}");
+        }
+
         using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
         long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;

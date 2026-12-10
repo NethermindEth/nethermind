@@ -53,7 +53,8 @@ public partial class EngineModuleTests
             3 => (await rpc.engine_getPayloadV3(id)).ErrorCode,
             4 => (await rpc.engine_getPayloadV4(id)).ErrorCode,
             5 => (await rpc.engine_getPayloadV5(id)).ErrorCode,
-            _ => (await rpc.engine_getPayloadV6(id)).ErrorCode
+            6 => (await rpc.engine_getPayloadV6(id)).ErrorCode,
+            _ => (await rpc.engine_getPayloadV8(id)).ErrorCode
         };
 
         Assert.That(errorCode, Is.EqualTo(supported ? 0 : MergeErrorCodes.UnsupportedFork));
@@ -67,11 +68,15 @@ public partial class EngineModuleTests
             (Cancun.Instance, [3]),
             (Prague.Instance, [4]),
             (Osaka.Instance, [5]),
-            (Amsterdam.Instance, [6])
+            (Amsterdam.Instance, [6]),
+            // Only getPayloadV8 carries the EIP-8141 dependency proof, and its payload extends Amsterdam's, so a frame fork
+            // without Amsterdam has no getPayload version rather than one whose payload cannot be imported back.
+            (new OverridableReleaseSpec(Osaka.Instance) { IsDependencyProofEnabled = true }, []),
+            (new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true }, [8])
         ];
         foreach ((IReleaseSpec spec, int[] versions) in forks)
         {
-            for (int version = 1; version <= 6; version++)
+            foreach (int version in (int[])[1, 2, 3, 4, 5, 6, EngineApiVersions.GetPayload.V8])
             {
                 yield return new TestCaseData(spec, version, versions.Contains(version));
             }

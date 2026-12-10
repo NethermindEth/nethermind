@@ -134,8 +134,39 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// stands for the canonical signature hash.</summary>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofStripped"/>.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
+
+    private int _strippedProofLength = -1;
+
+    /// <summary>Whether the frame carries only its claim, its proof stripped to travel in the block's <c>dependency_proof</c>.</summary>
+    /// <remarks><see cref="Data"/> then holds the claim alone; whatever reads the length reads <see cref="ProofLength"/> or
+    /// <see cref="DataLength"/>.</remarks>
+    public bool IsProofStripped => _strippedProofLength >= 0;
+
+    /// <summary>The length of <see cref="Proof"/>, also once it is stripped.</summary>
+    public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
+
+    /// <summary>The length of the frame's <c>data</c>, also once its proof is stripped.</summary>
+    public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
+
+    /// <summary>A frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes stripped.</summary>
+    public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
+        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
+        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim)
+        {
+            _strippedProofLength = proofLength,
+        };
+    }
+
+    /// <summary>A copy of this frame with the given gas limits, its proof stripped as this one's is.</summary>
+    public TxFrame WithGasLimits(ulong executionGasLimit, ulong stateGasLimit) =>
+        new(Mode, Flags, Target, executionGasLimit, stateGasLimit, Value, Data)
+        {
+            _strippedProofLength = _strippedProofLength,
+        };
 
     private Hash256? _proofDigest;
 

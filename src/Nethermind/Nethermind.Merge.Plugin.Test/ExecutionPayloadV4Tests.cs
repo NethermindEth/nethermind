@@ -1,25 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json;
+using System.Text;
+using System;
+using NUnit.Framework;
 using Nethermind.Consensus.Producers;
-using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
+using Nethermind.Core;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
-using NUnit.Framework;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
+using Nethermind.Specs;
 
 namespace Nethermind.Merge.Plugin.Test;
 
@@ -370,5 +373,57 @@ public class ExecutionPayloadV4Tests
             .SetName("Wrapped_empty_list");
         yield return new TestCaseData(new byte[] { 0xc0, 0xc0 })
             .SetName("Trailing_list");
+    }
+
+    [Test]
+    public void NewPayloadV4_refuses_a_frame_fork_without_Amsterdam()
+    {
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Osaka.Instance) { IsDependencyProofEnabled = true });
+        ExecutionPayloadV3 payload = new() { BlockNumber = 1, Timestamp = 15 };
+
+        Assert.That(payload.ValidateForkOnNewPayload(specProvider, EngineApiVersions.NewPayload.V4), Is.False);
+    }
+
+    [Test]
+    public void TryGetBlock_commits_the_header_to_the_dependency_proof_and_Create_carries_it_back([Values] bool empty)
+    {
+        byte[] proof = empty ? [] : [0x01, 0xc1, 0x01];
+        ExecutionPayloadV5 payload = new()
+        {
+            BlockAccessList = BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.TestObject),
+            SlotNumber = 0,
+            BlockNumber = 1,
+            GasLimit = 30_000_000,
+            ReceiptsRoot = Keccak.EmptyTreeHash,
+            StateRoot = Keccak.EmptyTreeHash,
+            DependencyProof = proof,
+        };
+
+        Block block = payload.TryGetBlock().Data!;
+        ExecutionPayloadV5 roundTripped = ExecutionPayloadV5.Create(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(proof)));
+            Assert.That(block.DependencyProof, Is.SameAs(proof));
+            Assert.That(roundTripped.DependencyProof, Is.EqualTo(proof));
+        }
+    }
+
+    [Test]
+    public void TryGetBlock_refuses_a_dependency_proof_past_its_maximum()
+    {
+        ExecutionPayloadV5 payload = new()
+        {
+            BlockAccessList = BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.TestObject),
+            SlotNumber = 0,
+            BlockNumber = 1,
+            GasLimit = 30_000_000,
+            ReceiptsRoot = Keccak.EmptyTreeHash,
+            StateRoot = Keccak.EmptyTreeHash,
+            DependencyProof = new byte[Eip8141Constants.MaxDependencyProofBytes + 1],
+        };
+
+        Assert.That(payload.TryGetBlock().Error, Does.Contain("MAX_DEPENDENCY_PROOF_BYTES"));
     }
 }

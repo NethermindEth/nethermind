@@ -13,6 +13,10 @@ namespace Nethermind.Network.P2P
 {
     public interface ISession : IDisposable
     {
+        /// <summary>Whether a packet exceeds the cap its protocol's handler declares through <see cref="ProtocolHandlers.IMessageDataLimits"/>,
+        /// checked against the advertised uncompressed size before decompression.</summary>
+        bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength) => false;
+
         byte P2PVersion { get; }
         SessionState State { get; }
         SessionState BestStateReached { get; }

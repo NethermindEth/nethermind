@@ -36,7 +36,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
     {
         IByteBuffer content = input.Buffer;
         int readableBytes = content.ReadableBytes;
-        if (!SnappyDecoder.IsWithinSizeLimit(readableBytes))
+        if (!SnappyDecoder.IsWithinSizeLimit(readableBytes) || (!SnappyEnabled && _session.ExceedsMessageLimit(input.PacketType, readableBytes)))
         {
             _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
             return;
@@ -56,6 +56,12 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
             catch (InvalidFrameException exception)
             {
                 throw exception.ToCorruptedFrameException();
+            }
+
+            if (_session.ExceedsMessageLimit(input.PacketType, uncompressedLength))
+            {
+                _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
+                return;
             }
 
             if (_session.TryRejectMessage(input.PacketType, uncompressedLength))

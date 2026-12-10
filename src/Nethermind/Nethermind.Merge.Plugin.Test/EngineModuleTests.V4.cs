@@ -21,6 +21,7 @@ using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.Serialization.Json;
 using NSubstitute;
 using NUnit.Framework;
@@ -419,6 +420,7 @@ public partial class EngineModuleTests
             EngineApiVersions.NewPayload.V4 => (await rpc.engine_newPayloadV4(ExecutionPayloadV3.Create(block), [], Keccak.Zero, [])).ErrorCode,
             EngineApiVersions.NewPayload.V5 => (await rpc.engine_newPayloadV5(ExecutionPayloadV4.Create(block), [], Keccak.Zero, [])).ErrorCode,
             EngineApiVersions.NewPayload.V6 => (await rpc.engine_newPayloadV6(ExecutionPayloadV4.Create(block), [], Keccak.Zero, [], [])).ErrorCode,
+            EngineApiVersions.NewPayload.V7 => (await rpc.engine_newPayloadV7(ExecutionPayloadV5.Create(block), [], Keccak.Zero, [])).ErrorCode,
             _ => throw new ArgumentOutOfRangeException(nameof(version))
         };
     }
@@ -445,6 +447,8 @@ public partial class EngineModuleTests
             (Bogota.Instance, EngineApiVersions.NewPayload.V5, MergeErrorCodes.UnsupportedFork),
             (Amsterdam.Instance, EngineApiVersions.NewPayload.V6, MergeErrorCodes.UnsupportedFork),
             (Bogota.Instance, EngineApiVersions.NewPayload.V6, ErrorCodes.None),
+            (Bogota.Instance, EngineApiVersions.NewPayload.V7, MergeErrorCodes.UnsupportedFork),
+            (Eip8141Prototype.Instance, EngineApiVersions.NewPayload.V7, MergeErrorCodes.UnsupportedFork),
         ];
 
         foreach ((IReleaseSpec spec, int version, int expectedErrorCode) in cases)
@@ -452,6 +456,16 @@ public partial class EngineModuleTests
             yield return new TestCaseData(spec, version) { ExpectedResult = expectedErrorCode }
                 .SetArgDisplayNames($"V{version}", spec.Name);
         }
+
+        // execution-apis#1028: once dependency proofs are active the payload carries one, which only V7 takes.
+        IReleaseSpec amsterdamWithProof = new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true };
+        yield return new TestCaseData(amsterdamWithProof, EngineApiVersions.NewPayload.V5) { ExpectedResult = MergeErrorCodes.UnsupportedFork }
+            .SetArgDisplayNames("V5", "Amsterdam+dependency proof");
+        yield return new TestCaseData(amsterdamWithProof, EngineApiVersions.NewPayload.V7) { ExpectedResult = ErrorCodes.None }
+            .SetArgDisplayNames("V7", "Amsterdam+dependency proof");
+        // V7 carries no inclusion list, so it does not take an EIP-7805 fork's payload.
+        yield return new TestCaseData(new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true }, EngineApiVersions.NewPayload.V7)
+        { ExpectedResult = MergeErrorCodes.UnsupportedFork }.SetArgDisplayNames("V7", "Bogota+dependency proof");
     }
 
     [TestCase(30)]

@@ -505,15 +505,19 @@ public class GetPayloadDirectResponseTests
         Assert.That(executionPayload.ContainsKey("withdrawals"), Is.EqualTo(expectedPresent));
     }
 
-    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
-        version == 5
-            ? new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
-            : new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
+    private static object CreatePlainResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
+    {
+        5 => new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        6 => new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+    };
 
-    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) =>
-        version == 5
-            ? new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true)
-            : new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true);
+    private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
+    {
+        5 => new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        6 => new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+    };
 
     private static (Block Block, BlobsBundleV2 BlobsBundle, byte[][]? ExecutionRequests) CreatePayloadInputs(
         int txCount,
@@ -740,5 +744,26 @@ public class GetPayloadDirectResponseTests
 
         public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
             GetPayloadDirectResponseWriter.WriteV5Async(writer, Block, BlockValue, BlobsBundle, ExecutionRequests, ShouldOverrideBuilder, cancellationToken);
+    }
+
+    /// <summary>The direct <c>engine_getPayloadV8</c> response carries the same dependency proof as the DTO, the empty proof
+    /// for a block that carries none.</summary>
+    [Test]
+    public async Task Direct_response_json_matches_dto_json_for_v7([Values] bool carriesProof)
+    {
+        (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 0, true, true, BalKind.Encoded, 42UL);
+        block.DependencyProof = carriesProof ? [0x01, 0xc2, 0x81, 0x01] : null;
+        object plain = CreatePlainResult(7, block, blobsBundle, executionRequests);
+        IStreamableResult direct = CreateDirectResult(7, block, blobsBundle, executionRequests);
+
+        byte[] expected = JsonSerializer.SerializeToUtf8Bytes(plain, plain.GetType(), EthereumJsonSerializer.JsonOptions);
+        byte[] actual = await WriteStreamableAsync(direct);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
+            Assert.That(JsonNode.Parse(actual)!["executionPayload"]!["dependencyProof"]!.GetValue<string>(),
+                Is.EqualTo((carriesProof ? block.DependencyProof! : Array.Empty<byte>()).ToHexString(true)));
+        }
     }
 }

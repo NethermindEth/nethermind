@@ -35,6 +35,7 @@ namespace Nethermind.Merge.Plugin.Data;
 [JsonSerializable(typeof(BlobsV2DirectResponse))]
 [JsonSerializable(typeof(PayloadBodiesV1DirectResponse))]
 [JsonSerializable(typeof(PayloadBodiesV2DirectResponse))]
+[JsonSerializable(typeof(PayloadBodiesV3DirectResponse))]
 [JsonSerializable(typeof(BlobCellsAndProofs))]
 [JsonSerializable(typeof(BlobsBundleV1))]
 [JsonSerializable(typeof(BlobsBundleV2))]
