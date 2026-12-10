@@ -188,7 +188,7 @@ public partial class GossipRouterTests
         typeof(PubsubRouter).GetMethod("OutboundConnection", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pubsub,
             [Multiaddress.Decode($"/ip4/127.0.0.1/tcp/9000/p2p/{peer}"), protocol, dial.Task,
                 (Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<IOResult>>)Write,
-                (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask)]);
+                (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask), ConnectionDirection.Unknown]);
         MethodInfo onRpc = typeof(PubsubRouter).GetMethod("OnRpcAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         async Task Receive(Rpc rpc)
         {

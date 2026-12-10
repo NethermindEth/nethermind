@@ -42,7 +42,7 @@ public class BlockForRpc
     public BlockForRpc() { }
 
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
+    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -102,11 +102,12 @@ public class BlockForRpc
         Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
+        TimestampMs = timestampMs;
 
         if (!skipTxs)
         {
             Transactions = includeFullTransactionData
-                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec)
+                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec, timestampMs)
                     : GetTransactionHashes(block.Transactions);
         }
         TransactionsRoot = block.TxRoot;
@@ -151,6 +152,8 @@ public class BlockForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UInt256? TotalDifficulty { get; set; }
     public UInt256 Timestamp { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TimestampMs { get; set; }
 
     public UInt256? BaseFeePerGas { get; set; }
     public BlockTransactions? Transactions { get; set; }
@@ -199,7 +202,7 @@ public class BlockForRpc
         return hashes;
     }
 
-    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec) => BlockTransactions.FromBlock(block, chainId, spec);
+    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec, ulong? timestampMs) => BlockTransactions.FromBlock(block, chainId, spec, timestampMs);
 
     private static Hash256[] GetUnclesHashes(BlockHeader[] headers)
     {
