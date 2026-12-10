@@ -91,6 +91,8 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         {
             Assert.That(registered, Is.EquivalentTo(expected));
             Assert.That(Eip8141Constants.ProtocolVerifierAddresses.ToArray(), Is.EquivalentTo(expected));
+            Assert.That(Array.TrueForAll(expected, static verifier => verifier.CouldBePrecompile()), Is.True,
+                "IsProtocolVerifier short-circuits on the precompile shape");
         }
     }
 
