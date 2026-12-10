@@ -319,7 +319,8 @@ public class ParityAccountStateChangeJsonConverter : JsonConverter<ParityAccount
         writer.WritePropertyName("storage"u8);
 
         writer.WriteStartObject();
-        if (value.Storage is not null)
+        // Deleting an account wipes all its storage, so its diff lists no slots.
+        if (value.Storage is not null && value.Balance is not { Before: not null, After: null })
         {
             WriteStorage(writer, value.Storage, value.Balance?.Before is null && value.Balance?.After is not null, options);
         }

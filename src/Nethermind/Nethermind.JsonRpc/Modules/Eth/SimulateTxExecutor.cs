@@ -125,6 +125,10 @@ public class SimulateTxExecutor<TTrace>(
             if (block is null || block.Calls is { } calls && Array.IndexOf(calls, null) >= 0)
                 return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
                     block is null ? SimulateErrorMessages.NullBlock : SimulateErrorMessages.NullCall, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.GasLimit > long.MaxValue)
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+                    $"GasLimit value is too large, max value {long.MaxValue}", ErrorCodes.ClientLimitExceededError);
         }
 
         string? callsLimitError = GetCallsLimitError(call.BlockStateCalls);
@@ -174,6 +178,9 @@ public class SimulateTxExecutor<TTrace>(
 
                 for (ulong fillBlockNumber = lastBlockNumber + 1; fillBlockNumber < givenNumber; fillBlockNumber++)
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     ulong fillBlockTime = lastBlockTime + _secondsPerSlot;
                     completeBlockStateCalls.Add(new BlockStateCall<TransactionForRpc>
                     {
@@ -196,6 +203,9 @@ public class SimulateTxExecutor<TTrace>(
                 }
                 else
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     lastBlockTime += _secondsPerSlot;
                     blockToSimulate.BlockOverrides.Time = lastBlockTime;
                 }
@@ -225,6 +235,11 @@ public class SimulateTxExecutor<TTrace>(
             ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, ErrorCodes.InvalidInput)
             : Execute(header.Clone(), data, stateOverride, cancellationToken);
     }
+
+    private static ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> DefaultTimeOverflow(ulong lastBlockTime) =>
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+            $"Default block timestamp after {lastBlockTime} overflows uint64",
+            ErrorCodes.BlockTimestampNotIncreased);
 
     private ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         BlockHeader header,
