@@ -44,13 +44,11 @@ public static class FrameTxValidation
     public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
     public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
     public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
-    public const string CommittedProofOverSigHash = "a committed PROOF frame must name an explicit msg";
 
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
     /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
     public const string ProofClaimDoesNotHold = "PROOF frame claim does not hold";
     public const string KeyedNoncesNotEnabled = "keyed nonces are not enabled";
-    public const string LegacyNonceNotAllowed = "legacy nonce is not allowed";
     public const string MalformedNonceKeySet = "malformed nonce key set";
 
     /// <summary>
@@ -96,7 +94,7 @@ public static class FrameTxValidation
         {
             TxFrame frame = frames[i];
 
-            if (frame.Mode > FrameMode.Proof)
+            if (frame.Mode > FrameMode.Assert)
             {
                 error = InvalidMode;
                 return false;
@@ -231,12 +229,10 @@ public static class FrameTxValidation
     {
         TxFrame frame = frames[index];
         error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
-            : (frame.Flags & ~TxFrame.ProofFlagsMask) != 0 ? InvalidFlags
+            : frame.Flags != 0 ? InvalidFlags
             : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
             : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
             : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
-            // A proof over the canonical signature hash cannot commit to itself.
-            : (frame.Flags & FrameFlags.ProofCommit) != 0 && frame.ProvesSigHash ? CommittedProofOverSigHash
             : null;
         return error is null;
     }
@@ -724,12 +720,13 @@ public static class FrameTxValidation
         }
 
         ulong keyedNonceAccessCost = 0;
-        if (transaction.NonceKeys is { } nonceKeys && spec.IsEip8250Enabled)
+        // EIP-8250 prices nonce_calldata for every frame transaction, the empty key set included.
+        if (spec.IsEip8250Enabled)
         {
             (int zeroBytes, int nonZeroBytes) = transaction.FrameCalldataStats;
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
             dataLength += (ulong)(zeroBytes + nonZeroBytes);
-            keyedNonceAccessCost = (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost;
+            keyedNonceAccessCost = (ulong)(transaction.NonceKeys?.Length ?? 0) * Eip8250Constants.KeyedNonceAccessCost;
         }
 
         ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost

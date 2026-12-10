@@ -4005,7 +4005,7 @@ namespace Nethermind.TxPool.Test
         {
             _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance));
             Transaction tx = FrameTxProofFilterTests.SignedWithProof(TestItem.PrivateKeyA, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
-                FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes));
+                FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a));
             tx.Hash = FrameTxId.Compute(tx, stable: false);
             Assume.That(FrameTxId.Compute(tx, stable: true), Is.Not.EqualTo(tx.Hash));
 
@@ -4434,7 +4434,7 @@ namespace Nethermind.TxPool.Test
             SignedFrameTx([SelfVerifyPrefixFrame(), .. trailingFrames]);
 
         private static TxFrame SelfVerifyPrefixFrame() =>
-            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>());
+            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 60_000, UInt256.Zero, Array.Empty<byte>());
 
         private Transaction SignedFrameTx(TxFrame[] frames, FrameSignatureDefect defect = FrameSignatureDefect.None)
         {
@@ -4584,8 +4584,8 @@ namespace Nethermind.TxPool.Test
             TxFrame proof = FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address);
             byte proofIndex = ahead ? (byte)1 : (byte)0;
             tx.Frames = ahead
-                ? [expiry, proof, FrameTxTestFrames.SelfVerify(50_000)]
-                : [proof, expiry, FrameTxTestFrames.SelfVerify(50_000)];
+                ? [expiry, proof, FrameTxTestFrames.SelfVerify(30_000)]
+                : [proof, expiry, FrameTxTestFrames.SelfVerify(30_000)];
             FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex);
             tx.Hash = tx.CalculateHash();
 

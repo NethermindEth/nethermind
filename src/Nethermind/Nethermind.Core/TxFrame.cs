@@ -36,12 +36,12 @@ public enum FrameMode : byte
 
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 3,
+    Assert = 4,
 
     /// <summary>A leading frame, called by <c>ENTRY_POINT</c>, that proves a claim <c>(verifier, key, msg)</c> by
     /// calling its target, the verifier, in the pure context.</summary>
     /// <remarks>Its data is <c>key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
-    Proof = 4,
+    Proof = 3,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>
@@ -64,10 +64,6 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
-
-    /// <summary><c>PROOF_COMMIT_FLAG</c>: the canonical signature hash commits to a proof frame's proof through its
-    /// keccak256 digest.</summary>
-    ProofCommit = 0x8,
 }
 
 /// <summary>
@@ -87,9 +83,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 {
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
-
-    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.ProofCommit;
 
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
@@ -141,36 +134,32 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// stands for the canonical signature hash.</summary>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofStripped"/>.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; while <see cref="IsProofStripped"/>, only
+    /// the part of it the frame keeps.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
     private int _strippedProofLength = -1;
-    private ValueHash256? _strippedProofDigest;
 
-    /// <summary>Whether the frame carries only its claim, its proof stripped to travel in the block's <c>dependency_proof</c>.</summary>
-    /// <remarks><see cref="Data"/> then holds the claim alone; whatever reads the length reads <see cref="ProofLength"/> or
-    /// <see cref="DataLength"/>.</remarks>
+    /// <summary>Whether the frame's proof is stripped, proven instead by the block's <c>dependency_proof</c>.</summary>
+    /// <remarks><see cref="Data"/> then holds the claim and the head of the proof the frame keeps; whatever reads the length
+    /// reads <see cref="ProofLength"/> or <see cref="DataLength"/>.</remarks>
     public bool IsProofStripped => _strippedProofLength >= 0;
 
     /// <summary>The length of <see cref="Proof"/>, also once it is stripped.</summary>
     public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
 
     /// <summary>The length of the frame's <c>data</c>, also once its proof is stripped.</summary>
-    public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
+    public int DataLength => IsProofStripped ? Math.Min(Data.Length, ClaimLength) + _strippedProofLength : Data.Length;
 
-    /// <summary>The keccak256 digest a stripped committed proof must hash to; <see langword="null"/> otherwise.</summary>
-    public ValueHash256? StrippedProofDigest => _strippedProofDigest;
-
-    /// <summary>A frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes stripped.</summary>
-    /// <param name="proofDigest">The digest of the stripped proof, for a frame with <see cref="FrameFlags.ProofCommit"/>.</param>
+    /// <summary>A frame that carries only <paramref name="head"/>, its claim then the start of its proof, its proof of
+    /// <paramref name="proofLength"/> bytes stripped.</summary>
     public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
-        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength, ValueHash256? proofDigest = null)
+        UInt256 value, ReadOnlyMemory<byte> head, int proofLength)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
-        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim)
+        ArgumentOutOfRangeException.ThrowIfLessThan(proofLength, Math.Max(head.Length - ClaimLength, 0));
+        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, head)
         {
             _strippedProofLength = proofLength,
-            _strippedProofDigest = proofDigest,
         };
     }
 
@@ -179,7 +168,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         new(Mode, Flags, Target, executionGasLimit, stateGasLimit, Value, Data)
         {
             _strippedProofLength = _strippedProofLength,
-            _strippedProofDigest = _strippedProofDigest,
         };
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>

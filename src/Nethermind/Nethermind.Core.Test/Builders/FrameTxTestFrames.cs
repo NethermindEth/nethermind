@@ -45,19 +45,24 @@ public static class FrameTxTestFrames
     public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
+    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: the key of a public key filled with
+    /// <paramref name="publicKeyFill"/>, then that key and an all-zero signature, which only a fake verifier accepts.</summary>
+    public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg, byte publicKeyFill = 0)
+    {
+        byte[] proof = new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize];
+        proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize).Fill(publicKeyFill);
+        return ProofData(ValueKeccak.Compute(proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize)).Bytes, msg, proof);
+    }
+
+    /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
+    public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> msg, byte publicKeyFill = 0) =>
+        new(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost, UInt256.Zero, LeanSphincsProofData(msg, publicKeyFill));
+
     /// <summary>A secp256k1 proof frame by <paramref name="signer"/> over the canonical signature hash, carrying a
     /// placeholder signature of the right length.</summary>
     public static TxFrame Secp256k1Proof(Address signer, ulong gasLimit = Secp256k1ProofGas) =>
         Proof(Eip8141Constants.Secp256k1VerifierAddress, signer.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength], gasLimit);
-
-    /// <summary>A strippable leanSPHINCS proof frame of <paramref name="key"/> over <paramref name="msg"/> (zero for the
-    /// signature hash), with a placeholder signature filled with <paramref name="fill"/>.</summary>
-    public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, byte fill = 0x5a)
-    {
-        byte[] signature = new byte[Eip8141Constants.LeanSphincsSignatureSize];
-        Array.Fill(signature, fill);
-        return Proof(Eip8141Constants.LeanSphincsVerifierAddress, key, msg, signature, Eip8288Dependencies.StrippedFrameMinGas);
-    }
 
     /// <summary>Signs the canonical signature hash of <paramref name="tx"/> into its proof frame at
     /// <paramref name="proofIndex"/>, a secp256k1 proof frame over that hash.</summary>
