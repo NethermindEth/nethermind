@@ -36,12 +36,12 @@ public enum FrameMode : byte
 
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 3,
+    Assert = 4,
 
     /// <summary>A leading frame, called by <c>ENTRY_POINT</c>, that proves a claim <c>(verifier, key, msg)</c> by
     /// calling its target, the verifier, in the pure context.</summary>
     /// <remarks>Its data is <c>key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
-    Proof = 4,
+    Proof = 3,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>
@@ -64,10 +64,6 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
-
-    /// <summary><c>PROOF_COMMIT_FLAG</c>: the canonical signature hash commits to a proof frame's proof through its
-    /// keccak256 digest.</summary>
-    ProofCommit = 0x8,
 }
 
 /// <summary>
@@ -87,9 +83,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 {
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
-
-    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.ProofCommit;
 
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;

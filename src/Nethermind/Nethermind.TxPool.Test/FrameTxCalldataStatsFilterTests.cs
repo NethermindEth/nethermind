@@ -58,16 +58,15 @@ internal class FrameTxCalldataStatsFilterTests
     }
 
     [Test]
-    public void Accept_LeavesTheNonceCalldataOfALegacyNonceTransactionUnmeasured()
+    public void Accept_MeasuresTheNonceCalldataOfATransactionWithoutKeys()
     {
-        // Without a key set there is no nonce calldata to charge for; measuring one would price a field
-        // the transaction does not carry.
+        // The reserved empty key set is still encoded (0xc0), and EIP-8250 prices it with the nonce (0x80).
         Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
 #pragma warning restore NUnit2045
-        Assert.That(tx.FrameCalldataStats, Is.EqualTo((ZeroBytes: 0, NonZeroBytes: 0)));
+        Assert.That(tx.FrameCalldataStats, Is.EqualTo((ZeroBytes: 0, NonZeroBytes: 2)));
     }
 
     [Test]

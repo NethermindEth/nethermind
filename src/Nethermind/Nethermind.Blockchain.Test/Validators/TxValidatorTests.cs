@@ -1300,7 +1300,8 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> NonceKeysEnvelopeCases()
     {
         yield return new TestCaseData(null, false, true).SetName("IsWellFormed_FrameTxLegacyNonce_BeforeEip8250_ReturnTrue");
-        yield return new TestCaseData(null, true, false).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnFalse");
+        yield return new TestCaseData(null, true, true).SetName("IsWellFormed_FrameTxLegacyNonce_AfterEip8250_ReturnTrue");
+        yield return new TestCaseData(Array.Empty<UInt256>(), false, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_BeforeEip8250_ReturnTrue");
         yield return new TestCaseData(new UInt256[] { 0 }, false, false).SetName("IsWellFormed_FrameTxKeyedNonce_BeforeEip8250_ReturnFalse");
         yield return new TestCaseData(new UInt256[] { 0 }, true, true).SetName("IsWellFormed_FrameTxKeyedNonce_AfterEip8250_ReturnTrue");
         yield return new TestCaseData(Array.Empty<UInt256>(), true, true).SetName("IsWellFormed_FrameTxEmptyNonceKeys_AfterEip8250_ReturnTrue");
@@ -1316,12 +1317,28 @@ public class TxValidatorTests
         Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.EqualTo(expectedWellFormed));
     }
 
+    /// <summary>EIP-8141 reserves <c>nonce_keys</c> so a transaction keeps its encoding when EIP-8250 activates: the
+    /// decoded empty set stays valid on both sides of the fork.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IsWellFormed_DecodedFrameTxWithEmptyNonceKeys_ValidAcrossEip8250(bool eip8250Enabled)
+    {
+        // The EIP-8141 "no-proofs" transaction hash vector.
+        Transaction tx = TxDecoder.Instance.Decode(Bytes.FromHexString(
+            "0x06f85b01c007941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0"),
+            RlpBehaviors.SkipTypedWrapping)!;
+        IReleaseSpec releaseSpec = new ReleaseSpec { IsEip8250Enabled = eip8250Enabled };
+
+        Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.True);
+    }
+
+    [TestCase(null, false)]
     [TestCase(new ulong[] { }, false)]
     [TestCase(new ulong[] { 0 }, true)]
     [TestCase(new ulong[] { 5, 9 }, true)]
-    public void IsWellFormed_FrameTxAtMaxSeq_AfterEip8250_OnlyKeyedSetsAreSingleUse(ulong[] nonceKeys, bool expectedWellFormed)
+    public void IsWellFormed_FrameTxAtMaxSeq_AfterEip8250_OnlyKeyedSetsAreSingleUse(ulong[]? nonceKeys, bool expectedWellFormed)
     {
-        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = Array.ConvertAll(nonceKeys, static key => (UInt256)key), Nonce = Eip8250Constants.MaxNonceSeq };
+        Transaction tx = new() { Type = TxType.FrameTx, NonceKeys = nonceKeys is null ? null : Array.ConvertAll(nonceKeys, static key => (UInt256)key), Nonce = Eip8250Constants.MaxNonceSeq };
         IReleaseSpec releaseSpec = new ReleaseSpec { IsEip8250Enabled = true };
 
         Assert.That(FrameTxNonceKeysTxValidator.Instance.IsWellFormed(tx, releaseSpec).AsBool(), Is.EqualTo(expectedWellFormed));
@@ -1347,7 +1364,9 @@ public class TxValidatorTests
     private static IEnumerable<TestCaseData> HeadRevalidationNonceEnvelopeCases()
     {
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx })
-        { TestName = "Pre-fork scalar-nonce frame tx is evicted after EIP-8250", ExpectedResult = false };
+        { TestName = "Pre-fork frame tx with empty nonce keys is retained after EIP-8250", ExpectedResult = true };
+        yield return new TestCaseData(new Transaction { Type = TxType.FrameTx, Nonce = Eip8250Constants.MaxNonceSeq })
+        { TestName = "Pre-fork frame tx at MAX_NONCE_SEQ is evicted after EIP-8250", ExpectedResult = false };
         yield return new TestCaseData(new Transaction { Type = TxType.FrameTx, NonceKeys = new UInt256[] { 0 } })
         { TestName = "Keyed-nonce frame tx is retained after EIP-8250", ExpectedResult = true };
         yield return new TestCaseData(new Transaction { Type = TxType.EIP1559 })
@@ -1355,7 +1374,7 @@ public class TxValidatorTests
     }
 
     [TestCaseSource(nameof(HeadRevalidationNonceEnvelopeCases))]
-    public bool IsWellFormed_HeadRevalidationEvictsPreForkScalarNonceFrameTx(Transaction tx) =>
+    public bool IsWellFormed_HeadRevalidationAfterEip8250_EvictsOnlyMalformedNonceEnvelopes(Transaction tx) =>
         new HeadTxValidator().IsWellFormed(
             tx, new ReleaseSpec { IsEip8250Enabled = true, IsEip1559Enabled = true, IsEip8141Enabled = true }).AsBool();
 

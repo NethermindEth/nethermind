@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
@@ -16,7 +15,7 @@ public sealed partial class LeanSphincsProtocolVerifier
     {
         public static readonly GuestLeanSphincsVerifier Instance = new();
 
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             throw new NativeLeanBackendException("leanSPHINCS verification is not available in the zkEVM guest.");
     }
 }

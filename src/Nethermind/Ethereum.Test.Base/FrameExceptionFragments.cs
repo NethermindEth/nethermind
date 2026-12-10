@@ -55,9 +55,7 @@ public static class FrameExceptionFragments
         FrameTxValidation.ProofFrameWithStateGas,
         FrameTxValidation.ProofFrameWithoutClaim,
         FrameTxValidation.ProofFrameZeroKey,
-        FrameTxValidation.CommittedProofOverSigHash,
         FrameTxValidation.KeyedNoncesNotEnabled,
-        FrameTxValidation.LegacyNonceNotAllowed,
         FrameTxValidation.MalformedNonceKeySet,
         "frame transaction must not carry a trailing element",
     ];

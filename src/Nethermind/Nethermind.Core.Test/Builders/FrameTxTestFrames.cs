@@ -45,6 +45,19 @@ public static class FrameTxTestFrames
     public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
+    /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: the key of an all-zero public key, then that
+    /// key and an all-zero signature, which only a fake verifier accepts.</summary>
+    public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg)
+    {
+        byte[] proof = new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize];
+        return ProofData(ValueKeccak.Compute(proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize)).Bytes, msg, proof);
+    }
+
+    /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
+    public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> msg) =>
+        new(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress,
+            Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost, UInt256.Zero, LeanSphincsProofData(msg));
+
     /// <summary>A secp256k1 proof frame by <paramref name="signer"/> over the canonical signature hash, carrying a
     /// placeholder signature of the right length.</summary>
     public static TxFrame Secp256k1Proof(Address signer, ulong gasLimit = Secp256k1ProofGas) =>
