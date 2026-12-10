@@ -3347,7 +3347,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     vm.WorldState.AddAccountRead(delegated);
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
                 }
-                else if (ProtocolVerifiers.IsActive(codeSource, spec))
+
+                // As on the node: a call to a protocol verifier halts whatever code its account holds.
+                if (ProtocolVerifiers.IsActive(codeSource, spec))
                 {
                     codeInfo = ProtocolVerifiers.HaltingCode;
                 }
