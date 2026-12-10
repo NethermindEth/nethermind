@@ -69,14 +69,16 @@ public static class RabdiFixture
     /// </summary>
     /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
     /// <param name="trailingStoreDirectory">Whether to configure the store path with a trailing directory separator.</param>
-    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, bool trailingStoreDirectory = false)
+    /// <param name="rollbackRetryClock">The clock between tries to reopen a store a failed swap left closed; the system's when null.</param>
+    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, bool trailingStoreDirectory = false,
+        TimeProvider? rollbackRetryClock = null)
     {
         ArkivConfig config = Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory);
         if (trailingStoreDirectory) config.StoreDirectory += Path.DirectorySeparatorChar;
-        return OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, blockTree);
+        return OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, blockTree, rollbackRetryClock: rollbackRetryClock);
     }
 
-    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, bool)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
+    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, bool, TimeProvider)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
     public static ArkivConfig Config(string baseDbPath, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true) => new()
     {
         Enabled = true,
@@ -88,15 +90,20 @@ public static class RabdiFixture
         ServeState = true,
     };
 
-    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with an optional log and free-space probe.</summary>
-    internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null)
+    /// <summary>
+    /// Opens an <see cref="ArkivChain"/> as the node does, with an optional log, free-space probe and clock for the pause
+    /// between tries to reopen a store a failed swap left closed (<see cref="ArkivChain.RollbackRetryClock"/>).
+    /// </summary>
+    internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null,
+        TimeProvider? rollbackRetryClock = null)
     {
         RequireNativeLibrary();
         Lazy<IBlockTree> tree = new(blockTree);
         ILogManager logs = logManager ?? LimboLogs.Instance;
+        TimeProvider clock = rollbackRetryClock ?? TimeProvider.System;
         return availableSpace is null
-            ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs)
-            : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace);
+            ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs) { RollbackRetryClock = clock }
+            : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace) { RollbackRetryClock = clock };
     }
 
     /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with <paramref name="mountTable"/> read as the process's mount table.</summary>

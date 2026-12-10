@@ -123,9 +123,13 @@ public sealed class ArkivChain : IDisposable
     // withdrawn before a block is adopted on it.
     private volatile InstalledStoreState? _installedStore;
     // Why the store is closed: a swap failed, and its recovery or the reopen after it failed too
-    // (ReopenAfterRestoreFailure). Null while the store is open. The next operation that needs the native store tries
-    // again (ReopenAfterFailedRollback). Under the execution lock.
+    // (ReopenAfterRestoreFailure). Null while the store is open. Operations that need the native store try again
+    // (ReopenAfterFailedRollback), a read for a request and the serving worker at most once per RollbackRetryInterval.
+    // Under the execution lock.
     private Exception? _failedRollback;
+    // The last failed try of ReopenAfterFailedRollback by a read for a request or the serving worker, and the
+    // RollbackRetryClock timestamp of its end; null until one fails after the swap's failure. Under the execution lock.
+    private (Exception Error, long At)? _failedRetry;
     private bool _publishedRestorePending;
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
     // under the execution lock, and past entity reads are refused until then.
@@ -188,6 +192,24 @@ public sealed class ArkivChain : IDisposable
         Open(mountTable);
         SweepCopies();
     }
+
+    /// <summary>
+    /// How long after its failed try to reopen a store a failed swap left closed (<see cref="ReopenAfterFailedRollback"/>)
+    /// a read for a request, or the serving worker, throws that try's failure again instead of trying once more. A fault
+    /// that lasts (a full disk, permissions, a damaged store) needs an operator, so a few seconds more before the store
+    /// reopens cost little, while without the pause each RPC, call or balance read would recover the journal, check the
+    /// store directory and open the store again, under the execution lock. A block's import or build and state sync try
+    /// each time, and their failed tries do not hold the reads back: the consensus client and the state sync runner pace
+    /// them, once per block or round, and the store they reopen serves the reads too.
+    /// </summary>
+    internal static readonly TimeSpan RollbackRetryInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The clock whose timestamps <see cref="RollbackRetryInterval"/> is measured on, as elapsed time
+    /// (<see cref="TimeProvider.GetTimestamp"/>, <see cref="TimeProvider.GetElapsedTime(long)"/>), so a step of the
+    /// system's wall clock neither stretches nor cuts the pause.
+    /// </summary>
+    internal TimeProvider RollbackRetryClock { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// The refusal of the default location that opening an <see cref="ArkivChain"/> makes (see
@@ -2052,8 +2074,9 @@ public sealed class ArkivChain : IDisposable
     /// nothing; an adoption that fails before its block is recorded certifies nothing.
     /// <para>
     /// While a failed swap leaves the store closed, an admitted read that needs the native store first tries the store's
-    /// reopen again (<see cref="ReopenAfterFailedRollback"/>), before the rebuild: while the reopen still fails, the read
-    /// throws its error and runs no rebuild. The reopen itself can still write before a later step of it fails: the
+    /// reopen again (<see cref="ReopenAfterFailedRollback"/>), before the rebuild, or within
+    /// <see cref="RollbackRetryInterval"/> of a read's failed try throws that try's failure: while the reopen still fails,
+    /// the read throws its error and runs no rebuild. The reopen itself can still write before a later step of it fails: the
     /// recovery of a restore's journal (<see cref="RecoverAndOpen"/>), the recovery of an unrecorded adoption, and the
     /// rewind to a genesis store found in the store directory, with its history-tracking stamp: a read that fails within
     /// the rewind writes none of it, and so does a write that fails on the production database, whose batch applies
@@ -2081,7 +2104,7 @@ public sealed class ArkivChain : IDisposable
             if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
             if (_failedRollback is not null && needsStore && (historicalBlock is not { } past || past >= committedNumber))
             {
-                ReopenAfterFailedRollback();
+                ReopenAfterFailedRollback(paced: true);
                 (committedNumber, committedHash) = Head;
                 if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
             }
@@ -2138,7 +2161,7 @@ public sealed class ArkivChain : IDisposable
         byte[] response;
         lock (_lock)
         {
-            ReopenAfterFailedRollback();
+            ReopenAfterFailedRollback(paced: true);
             ulong committed = Head.Number;
             if (AdoptionUnrecorded())
             {
@@ -2162,7 +2185,7 @@ public sealed class ArkivChain : IDisposable
         byte[] response;
         lock (_lock)
         {
-            ReopenAfterFailedRollback();
+            ReopenAfterFailedRollback(paced: true);
             if (!Equals(heldBlockHash, ValidateCallHead(header)))
             {
                 throw CallHeadError(header, Head.Number, Head.Hash);
@@ -2266,7 +2289,7 @@ public sealed class ArkivChain : IDisposable
         byte[] bytes;
         lock (_lock)
         {
-            ReopenAfterFailedRollback();
+            ReopenAfterFailedRollback(paced: true);
             bytes = ArkivNative.Account(_handle, address.Bytes);
         }
         return (bytes[0] != 0, new UInt256(bytes.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(33)));
@@ -2861,8 +2884,8 @@ public sealed class ArkivChain : IDisposable
     /// (<see cref="RecoverAndOpen"/>): a pending swap puts the old store back, a published one keeps the new store, and a
     /// journal already cleared leaves the live store as it is. A store directory that no longer holds the store while
     /// the arkiv database records progress is refused there, as at a start. When any of it fails, the store stays closed
-    /// and the failure is kept: the next operation that needs the native store tries again
-    /// (<see cref="ReopenAfterFailedRollback"/>), and so does the next start.
+    /// and the failure is kept: the first operation that needs the native store tries again
+    /// (<see cref="ReopenAfterFailedRollback"/>), later ones as that says, and so does the next start.
     /// </summary>
     private void ReopenAfterRestoreFailure()
     {
@@ -2879,7 +2902,8 @@ public sealed class ArkivChain : IDisposable
         catch (Exception e)
         {
             _failedRollback = e;
-            if (_logger.IsError) _logger.Error("Arkiv: failed to roll back checkpoint restore; the store stays closed, and the next operation that needs it tries again", e);
+            _failedRetry = null;
+            if (_logger.IsError) _logger.Error($"Arkiv: failed to roll back checkpoint restore; the store stays closed, and operations that need it try again, a read for a request at most once every {RollbackRetryInterval.TotalSeconds:0} s", e);
         }
     }
 
@@ -2892,19 +2916,31 @@ public sealed class ArkivChain : IDisposable
     /// caller to throw to, logs it. Operations that need no native store, such as offering a copy already made, do not
     /// try. Under the execution lock.
     /// </summary>
-    private void ReopenAfterFailedRollback()
+    /// <param name="paced">
+    /// For a read for a request and the serving worker: within <see cref="RollbackRetryInterval"/> after a failed try by
+    /// one of them, the operation does not try, and throws that try's failure again, saying when the store is tried
+    /// again. The first of them after the swap's failure always tries, and so does every other operation.
+    /// </param>
+    private void ReopenAfterFailedRollback(bool paced = false)
     {
         if (_failedRollback is not { } failed) return;
+        if (paced && _failedRetry is { } last && RollbackRetryClock.GetElapsedTime(last.At) < RollbackRetryInterval)
+        {
+            throw new IOException(
+                $"Arkiv: the store has been closed since a failed swap could not be rolled back ({failed.Message}); trying the rollback again failed too: {last.Error.Message}; it is not tried again until {RollbackRetryInterval.TotalSeconds:0} s after that try", last.Error);
+        }
         try
         {
             RecoverAndOpen();
         }
         catch (Exception e)
         {
+            if (paced) _failedRetry = (e, RollbackRetryClock.GetTimestamp());
             throw new IOException(
                 $"Arkiv: the store has been closed since a failed swap could not be rolled back ({failed.Message}); trying the rollback again failed too: {e.Message}", e);
         }
         _failedRollback = null;
+        _failedRetry = null;
         if (_logger.IsInfo) _logger.Info("Arkiv: the store, closed since a failed swap could not be rolled back, was recovered and reopened");
     }
 
@@ -3170,7 +3206,7 @@ public sealed class ArkivChain : IDisposable
             string target;
             lock (_lock)
             {
-                ReopenAfterFailedRollback();
+                ReopenAfterFailedRollback(paced: true);
                 // The execution lock keeps native writes out while the files are copied; the checks below make sure
                 // they hold a block the copy may be offered for, which the copy is then named and labelled after.
                 (ulong number, Hash256 hash) = Head;
@@ -3533,7 +3569,8 @@ public sealed class ArkivChain : IDisposable
     /// state-sync runner checks the chain again before it finishes the install). A copy of another genesis, block or root
     /// throws <see cref="InvalidDataException"/>. A failure or refusal before publication, including one after the stores
     /// were swapped, rolls back to the previous store and head and is thrown on; a rollback that fails too is tried again
-    /// by the next operation that needs the native store, and at the latest when the node next starts.
+    /// by the operations that need the native store (<see cref="ReopenAfterFailedRollback"/>), and at the latest when the
+    /// node next starts.
     /// </summary>
     internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
         BlockHeader header,
@@ -3601,9 +3638,9 @@ public sealed class ArkivChain : IDisposable
             {
                 // Before the live handle is closed, the candidate is still only the downloaded sibling. After a
                 // failed swap ReopenAfterRestoreFailure has recovered the store as the journal says (the old one back
-                // before publication, the new one kept after it) and reopened it, or left the store closed for the next
-                // operation that needs it (ReopenAfterFailedRollback) or the next start; the journal may already be
-                // cleared by then.
+                // before publication, the new one kept after it) and reopened it, or left the store closed for the
+                // operations that need it to try again (ReopenAfterFailedRollback) or the next start; the journal may
+                // already be cleared by then.
                 if (nativeClosed) ReopenAfterRestoreFailure();
                 else RecoverRestore();
                 if (_handle != 0 && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
@@ -3754,8 +3791,9 @@ public sealed class ArkivChain : IDisposable
     /// store's own head tells: true when that head is of another block; false when it is of that block, whether or not
     /// the store was checked to be the installed one (<see cref="InstalledPeerStore"/>); null when no store is open. As
     /// an operation that needs the native store, it first tries again a reopen that failed after a failed swap
-    /// (<see cref="ReopenAfterFailedRollback"/>), which checks the installed store again; when that fails again the
-    /// store stays closed, and the answer is null. Under the execution lock.
+    /// (<see cref="ReopenAfterFailedRollback"/>), each time it is asked, as state sync paces it; the reopen checks the
+    /// installed store again; when that fails again the store stays closed, and the answer is null. Under the execution
+    /// lock.
     /// </summary>
     internal bool? OpenStoreIsAnotherThan(Hash256 hash)
     {
@@ -4060,6 +4098,7 @@ public sealed class ArkivChain : IDisposable
             if (_handle != 0) ArkivNative.arkiv_close(_handle);
             _handle = 0;
             _failedRollback = null;
+            _failedRetry = null;
         }
     }
 

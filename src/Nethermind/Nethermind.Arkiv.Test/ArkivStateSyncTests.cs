@@ -1876,7 +1876,8 @@ public class ArkivStateSyncTests
     public async Task A_published_install_is_settled_alike_after_reopens_that_fail(int failures, bool readFirst, bool offered)
     {
         using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
-        using ArkivChain node = ClosedOlderLayoutInstall(saved, failures, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted);
+        ArkivChainCopyTests.ManualClock clock = new();
+        using ArkivChain node = ClosedOlderLayoutInstall(saved, failures, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted, clock);
         Hash256 hash = B(20).Hash!;
         ArkivStateReader reader = new(new StateReader(new RawTrieStore(nodes), new MemDb(), LimboLogs.Instance), new ArkivRoots(node));
         StateBoundaryStore boundary = new(new MemDb(), new MemDb(), null);
@@ -1887,7 +1888,12 @@ public class ArkivStateSyncTests
         if (readFirst)
         {
             Nethermind.Arkiv.Rpc.ArkivRpcModule rpc = new(node, tree);
-            for (int i = 0; i < failures; i++) Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>(), "a registered read fails");
+            for (int i = 0; i < failures; i++)
+            {
+                Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>(), "a registered read fails");
+                // The next read comes after the pause between tries.
+                clock.Advance(ArkivChain.RollbackRetryInterval);
+            }
             Assert.That(rpc.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(Nethermind.Core.ResultType.Success), "a registered read reopens the store");
         }
         IArkivSyncPeer peer = offered ? Serving(source, saved) : Substitute.For<IArkivSyncPeer>();
@@ -1964,7 +1970,8 @@ public class ArkivStateSyncTests
     public async Task A_published_install_hidden_as_its_header_is_looked_up_is_not_replaced(bool inLookup, bool offered)
     {
         using ArkivChain source = ServingAt(20, out ArkivStoreCopy saved);
-        using ArkivChain node = ClosedOlderLayoutInstall(saved, 2, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted);
+        ArkivChainCopyTests.ManualClock clock = new();
+        using ArkivChain node = ClosedOlderLayoutInstall(saved, 2, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted, clock);
         Hash256 hash = B(20).Hash!;
         ArkivStateReader reader = new(new StateReader(new RawTrieStore(nodes), new MemDb(), LimboLogs.Instance), new ArkivRoots(node));
         StateBoundaryStore boundary = new(new MemDb(), new MemDb(), null);
@@ -1990,7 +1997,12 @@ public class ArkivStateSyncTests
         }
         else
         {
-            for (int i = 0; i < 2; i++) Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>(), "a registered read fails");
+            for (int i = 0; i < 2; i++)
+            {
+                Assert.That(() => rpc.arkiv_getEntityCount(), Throws.TypeOf<IOException>(), "a registered read fails");
+                // The next read comes after the pause between tries.
+                clock.Advance(ArkivChain.RollbackRetryInterval);
+            }
             Assert.That(rpc.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(Nethermind.Core.ResultType.Success), "a registered read reopens the store");
         }
         IArkivSyncPeer peer = offered ? Serving(source, saved) : Substitute.For<IArkivSyncPeer>();
@@ -2229,14 +2241,16 @@ public class ArkivStateSyncTests
     /// of block 20 refused and its swap rolled back, with the store's reopen failing: the store is closed, at the older
     /// layout (no installed-store record). An import has staged the root of a trie in <paramref name="nodes"/>,
     /// <paramref name="accepted"/>, for block 20; it is accepted as the reopen that follows <paramref name="failures"/>
-    /// failing ones reads the installed-store record in <paramref name="db"/>.
+    /// failing ones reads the installed-store record in <paramref name="db"/>. The node's clock between tries to reopen
+    /// the store is <paramref name="clock"/>, or the system's.
     /// </summary>
-    private ArkivChain ClosedOlderLayoutInstall(ArkivStoreCopy saved, int failures, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted)
+    private ArkivChain ClosedOlderLayoutInstall(ArkivStoreCopy saved, int failures, out InstalledStoreReadFailingDb db, out NodeStorage nodes, out Hash256 accepted,
+        TimeProvider? clock = null)
     {
         db = new InstalledStoreReadFailingDb();
         Hash256 hash = B(20).Hash!;
         Hash256 installRoot = Keccak.Compute("the install's account trie");
-        ArkivChain node = Joiner("node", db, () => hash);
+        ArkivChain node = Joiner("node", db, () => hash, clock);
         ArkivChain.CopyDirectory(saved.Directory, node.IncomingStoreDirectory);
         node.InstallStore(B(20).Header, _ => installRoot);
         ArkivChain.CopyDirectory(saved.Directory, node.IncomingStoreDirectory);
@@ -3415,11 +3429,11 @@ public class ArkivStateSyncTests
     /// A node joining by state sync, with its genesis trie recorded, that follows the chain ending at the block
     /// <paramref name="tip"/> names (every block when none is given).
     /// </summary>
-    private ArkivChain Joiner(string name, IDb db, Func<Hash256?>? tip = null)
+    private ArkivChain Joiner(string name, IDb db, Func<Hash256?>? tip = null, TimeProvider? clock = null)
     {
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         if (tip is not null) tree.WithCanonicalTip(_tree, tip);
-        ArkivChain node = RabdiFixture.OpenChain(Path.Combine(_directory, name), db, tree).FollowedBy(tree, _tree);
+        ArkivChain node = RabdiFixture.OpenChain(Path.Combine(_directory, name), db, tree, rollbackRetryClock: clock).FollowedBy(tree, _tree);
         // A node records its genesis account trie as its genesis loads; this one has no trie, so an empty one.
         if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
         return node;
