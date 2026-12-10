@@ -1,8 +1,11 @@
 import datetime as dt
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location('memory_sample', Path(__file__).with_name('pk64-memory-sample.py'))
 assert SPEC and SPEC.loader
@@ -45,6 +48,34 @@ class MemorySampleTests(unittest.TestCase):
             with self.subTest(rss=rss, available=available):
                 value = {'statusBytes': {'VmRSS': rss}, 'hostMemoryBytes': {'MemAvailable': available}}
                 self.assertEqual(SAMPLER.memory_pressure(value, 10, 20), expected)
+
+    def test_process_exit_races_are_normal_only_after_a_qualified_sample(self):
+        image = 'sha256:' + 'a' * 64
+        name = 'expb-executor-owned-nethermind'
+        container = {'Id': 'owned', 'Name': '/' + name, 'Image': image,
+                     'Created': '2026-12-10T10:01:00Z', 'Config': {'Labels': {'expb': 'true'}},
+                     'State': {'Pid': 123, 'Running': True}}
+        observed = {'processStartTicks': '987', 'statusBytes': {'VmRSS': 1},
+                    'hostMemoryBytes': {'MemAvailable': 100 * 1024**3}}
+        for error, qualified in [(FileNotFoundError, True), (ProcessLookupError, True),
+                                 (PermissionError, True), (ProcessLookupError, False)]:
+            with self.subTest(error=error, qualified=qualified), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / 'memory.jsonl'
+                args = ['sampler', '--container', name, '--image-id', image,
+                        '--created-after', '2026-12-10T10:00:00Z', '--output', str(output), '--max-seconds', '10']
+                effects = [dict(observed), error('process unavailable')] if qualified else [error('process unavailable')]
+                with patch('sys.argv', args), patch.object(SAMPLER.subprocess, 'run', return_value=SimpleNamespace(
+                        returncode=0, stdout=json.dumps([container]))), patch.object(SAMPLER, 'sample', side_effect=effects), \
+                        patch.object(SAMPLER.time, 'sleep'):
+                    if error is PermissionError:
+                        with self.assertRaises(PermissionError):
+                            SAMPLER.main()
+                    elif not qualified:
+                        with self.assertRaisesRegex(AssertionError, 'No qualified memory samples'):
+                            SAMPLER.main()
+                    else:
+                        SAMPLER.main()
+                self.assertEqual(len(output.read_text().splitlines()), int(qualified))
 
     def test_wrong_image_or_stale_container_is_refused(self):
         marker = dt.datetime.fromisoformat('2026-12-10T10:00:00+00:00')

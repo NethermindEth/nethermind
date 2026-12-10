@@ -95,7 +95,7 @@ def main():
                 continue
             try:
                 value = sample(pid)
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 break
             identity = (container['Id'], pid, value['processStartTicks'])
             assert pinned is None or pinned == identity, 'Refusing changed client/PID'

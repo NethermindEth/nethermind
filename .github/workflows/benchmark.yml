@@ -24,6 +24,11 @@ on:
         required: false
         default: '48554851295'
         type: string
+      pk64_memory_artifact_name:
+        description: Optional single EventPipe artifact name for analysis-only actual-mainnet captures; skips synthetic manifest checks.
+        required: false
+        default: ''
+        type: string
       pk64_source_qualification:
         description: Compile and test PK64 and flat-state projects on hosted Linux; skips cloud runner creation and benchmarks.
         required: false
@@ -126,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [baseline-no-index, baseline-full-index, incremental-full-index]
+        arm: ${{ fromJSON(inputs.pk64_memory_artifact_name != '' && '["mainnet"]' || '["baseline-no-index","baseline-full-index","incremental-full-index"]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -138,9 +143,10 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.pk64_memory_run_id }}
-          name: pk64-hosted-memory-${{ matrix.arm }}-${{ inputs.pk64_memory_run_id }}
+          name: ${{ inputs.pk64_memory_artifact_name || format('pk64-hosted-memory-{0}-{1}', matrix.arm, inputs.pk64_memory_run_id) }}
           path: ${{ runner.temp }}/memory-input
       - name: Validate exact immutable workload manifest identity
+        if: inputs.pk64_memory_artifact_name == ''
         shell: bash
         run: python3 scripts/benchmark/pk64-manifest-identity.py "${RUNNER_TEMP}/memory-input" "${RUNNER_TEMP}/memory-analysis/MANIFEST-IDENTITY.json"
       - name: Analyze immutable capture with allocation stacks
@@ -150,8 +156,10 @@ jobs:
           set -euo pipefail
           cp -r scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/memory-parser"
           dotnet build "${RUNNER_TEMP}/memory-parser/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
+          mapfile -t traces < <(find "${RUNNER_TEMP}/memory-input" -type f -name '*.nettrace')
+          (( ${#traces[@]} == 1 ))
           dotnet "${RUNNER_TEMP}/memory-parser/bin/Release/net11.0/TraceMemory.dll" \
-            "${RUNNER_TEMP}/memory-input/runtime.nettrace" "${RUNNER_TEMP}/memory-analysis" --stacks
+            "${traces[0]}" "${RUNNER_TEMP}/memory-analysis" --stacks
       - name: Upload analysis and failures, without copying raw capture
         if: always()
         uses: actions/upload-artifact@v7
