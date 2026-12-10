@@ -264,7 +264,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             where T : P2PMessage
         {
             message = null;
-            RlpReader ctx = new(packet.Content.Span);
+            RlpReader ctx = new(packet.Content);
             if (typeof(T) == typeof(V66.Messages.PooledTransactionsMessage))
             {
                 ctx = ctx.EnterSequence(out _);

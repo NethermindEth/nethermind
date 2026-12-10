@@ -173,7 +173,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             bool lateResponse = false;
             long lateResponseId = 0;
-            using (MessageDictionary<TRequest, TData>.ResponseScope response = requests.BeginResponse(message.Content.Span))
+            using (MessageDictionary<TRequest, TData>.ResponseScope response = requests.BeginResponse(message.Content))
             {
                 if (response.IsExpired)
                 {
@@ -182,7 +182,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                 }
                 else
                 {
-                    validate?.Invoke(message.Content.Span, response.Message);
+                    validate?.Invoke(message.Content, response.Message);
                     TResponse responseMessage = Deserialize<TResponse>(message);
                     bool dataSelected = false;
                     try
