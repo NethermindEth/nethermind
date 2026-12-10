@@ -120,14 +120,13 @@ public partial class EngineRpcModule : IEngineRpcModule
         ResultWrapper<PayloadStatusV1>? ValidateParams(ExecutionPayloadPreparation? preparation = null, Action? startRecovery = null)
         {
             ValidationResult validationResult = preparation is null
-                ? executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error)
-                : preparation.ValidateParams(executionPayloadParams, releaseSpec, version, _transactionCountGuard, startRecovery!, out error);
+                ? executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash)
+                : preparation.ValidateParams(executionPayloadParams, releaseSpec, version, _transactionCountGuard, startRecovery!, out error, out latestValidHash);
             if (validationResult == ValidationResult.Success) return null;
             if (_logger.IsWarn) _logger.Warn(error!);
             return validationResult == ValidationResult.Fail
                 ? ResultWrapper<PayloadStatusV1>.Fail(error!, ErrorCodes.InvalidParams)
-                // The block hash is not checked yet, so no ancestor can be named for the payload (execution-apis shanghai.md).
-                : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(null, error));
+                : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(latestValidHash, error));
         }
 
         // Keep recovery serialized with the handler that owns it. A contended call still validates before waiting.

@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
@@ -362,7 +363,7 @@ public class ExecutionPayloadTests
             {
                 recovery = preparation.SenderRecoveryToken;
                 if (throwDuringPreparation) throw new InvalidOperationException();
-            }, out string? error);
+            }, out string? error, out _);
             Assert.That(result, Is.EqualTo(ValidationResult.Success), error);
             using CancellationTokenSource handlerRecovery = preparation.TakeSenderRecovery();
             Assert.That(handlerRecovery.Token, Is.EqualTo(recovery));
@@ -693,12 +694,28 @@ public class ExecutionPayloadTests
     [TestCase(Eip1559TransitionBlock, 5_720, false)]
     public void Bounds_count_by_parent_gas_limit(ulong blockNumber, int count, bool expected)
     {
-        bool result = Guard().IsWithinParentGasLimit(Payload(count, blockNumber), London.Instance, out string? error);
+        bool result = Guard(parentProcessed: true).IsWithinParentGasLimit(Payload(count, blockNumber), London.Instance, out string? error, out Hash256? latestValidHash);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(expected));
             Assert.That(error, expected ? Is.Null : Does.StartWith("Transaction count"));
+            Assert.That(latestValidHash, Is.EqualTo(expected ? null : TestItem.KeccakA));
+        }
+    }
+
+    [TestCase(true, true, "parent")]
+    [TestCase(true, false, null)]
+    [TestCase(false, true, "zero")]
+    [TestCase(false, false, "zero")]
+    public void Reports_latest_valid_hash_by_parent_state(bool parentPostMerge, bool parentProcessed, string? expected)
+    {
+        bool result = Guard(parentProcessed, parentPostMerge).IsWithinParentGasLimit(Payload(100_000), London.Instance, out _, out Hash256? latestValidHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.False);
+            Assert.That(latestValidHash, Is.EqualTo(expected switch { "parent" => TestItem.KeccakA, "zero" => Keccak.Zero, _ => null }));
         }
     }
 
@@ -720,17 +737,18 @@ public class ExecutionPayloadTests
     {
         PayloadTransactionCountGuard guard = disabled
             ? PayloadTransactionCountGuard.Disabled
-            : new PayloadTransactionCountGuard(Substitute.For<IBlockTree>());
+            : new PayloadTransactionCountGuard(Substitute.For<IBlockTree>(), AlwaysPoS.Instance);
 
-        Assert.That(guard.IsWithinParentGasLimit(Payload(100_000), Osaka.Instance, out _), Is.True);
+        Assert.That(guard.IsWithinParentGasLimit(Payload(100_000), Osaka.Instance, out _, out _), Is.True);
     }
 
-    private static PayloadTransactionCountGuard Guard()
+    private static PayloadTransactionCountGuard Guard(bool parentProcessed, bool parentPostMerge = true)
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         BlockHeader parent = Build.A.BlockHeader.WithGasLimit(ParentGasLimit).TestObject;
         blockTree.FindHeader(TestItem.KeccakA, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing).Returns(parent);
-        return new PayloadTransactionCountGuard(blockTree);
+        blockTree.WasProcessed(parent.Number, TestItem.KeccakA).Returns(parentProcessed);
+        return new PayloadTransactionCountGuard(blockTree, parentPostMerge ? AlwaysPoS.Instance : NoPoS.Instance);
     }
 
     private static ExecutionPayload Payload(int count, ulong blockNumber = 0) =>

@@ -18,14 +18,25 @@ public interface IExecutionPayloadParams
 
     /// <summary>Validates request parameters and bounds the transaction count before decoding when supported.</summary>
     /// <remarks>The default preserves validation behavior for existing plugin implementations.</remarks>
-    internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, Action? startTransactionWork = null)
+    /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects a payload with a correct block hash; otherwise <c>null</c>.</param>
+    internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork = null)
     {
+        latestValidHash = null;
         ValidationResult result = ValidateParams(spec, version, out error);
-        return result == ValidationResult.Success && transactionCountGuard is not null &&
-            !transactionCountGuard.IsWithinParentGasLimit(ExecutionPayload, spec, out error)
-            ? ValidationResult.Invalid
-            : result;
+        if (result != ValidationResult.Success || transactionCountGuard is null ||
+            transactionCountGuard.IsWithinParentGasLimit(ExecutionPayload, spec, out error, out latestValidHash))
+        {
+            return result;
+        }
+
+        latestValidHash = NameIfBlockHashIsCorrect(ExecutionPayload, latestValidHash);
+        return ValidationResult.Invalid;
     }
+
+    /// <summary>Keeps <paramref name="latestValidHash"/> only when the payload's block hash is correct.</summary>
+    /// <remarks>execution-apis shanghai.md: a payload that fails the block hash check gets a <c>null</c> latest valid hash.</remarks>
+    internal static Hash256? NameIfBlockHashIsCorrect(ExecutionPayload payload, Hash256? latestValidHash) =>
+        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash ? latestValidHash : null;
 }
 
 public enum ValidationResult : byte { Success, Fail, Invalid };
@@ -123,11 +134,12 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
     public Hash256? ParentBeaconBlockRoot => parentBeaconBlockRoot;
 
     public ValidationResult ValidateParams(IReleaseSpec spec, int version, out string? error) =>
-        ((IExecutionPayloadParams)this).ValidateParams(spec, version, null, out error);
+        ((IExecutionPayloadParams)this).ValidateParams(spec, version, null, out error, out _);
 
     /// <inheritdoc/>
-    ValidationResult IExecutionPayloadParams.ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, Action? startTransactionWork)
+    ValidationResult IExecutionPayloadParams.ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork)
     {
+        latestValidHash = null;
         ValidationResult result = ValidateInitialParams(spec, out error);
         if (result != ValidationResult.Success)
         {
@@ -148,8 +160,10 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
 
         bool isParentUnknown = false;
         ulong boundedGasLimit = executionPayload.GasLimit;
-        if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out isParentUnknown, out boundedGasLimit))
+        if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out latestValidHash, out isParentUnknown, out boundedGasLimit))
         {
+            executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
+            latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, latestValidHash);
             return ValidationResult.Invalid;
         }
 
@@ -176,15 +190,13 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                     : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out isOverItemLimit);
                 if (!decoded)
                 {
-                    // The latest valid hash of an over-limit block is its parent, which can be named only after the block hash
-                    // is checked; the handler rejects the still undecoded list then.
-                    if (!isOverItemLimit || executionPayload is not ExecutionPayloadV4 overLimitPayload)
+                    if (isOverItemLimit)
                     {
-                        return ValidationResult.Invalid;
+                        executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
+                        latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash));
                     }
 
-                    overLimitPayload.DeferOverLimitBlockAccessList();
-                    error = null;
+                    return ValidationResult.Invalid;
                 }
             }
         }

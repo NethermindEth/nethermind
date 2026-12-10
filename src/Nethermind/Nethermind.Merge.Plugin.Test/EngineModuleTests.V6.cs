@@ -449,9 +449,10 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding()
+    public async Task NewPayload_checks_a_deferred_access_list_against_the_parent_gas_limit_before_decoding([Values] bool posParent)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.GasLimit = 1UL << 50;
         payload.BlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
@@ -462,15 +463,16 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(status.LatestValidHash, Is.EqualTo(payload.ParentHash));
+            Assert.That(status.LatestValidHash, Is.EqualTo(posParent ? payload.ParentHash : Keccak.Zero));
             Assert.That(status.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
         }
     }
 
     [Test]
-    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding([Values] bool matchingHash)
+    public async Task NewPayloadV5_checks_the_access_list_against_the_parent_gas_limit_before_decoding([Values] bool matchingHash, [Values] bool posParent)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
         ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
         payload.GasLimit = 1UL << 50;
         byte[] encodedBlockAccessList = EncodeStorageReadsAccessList((int)(chain.BlockTree.Head!.GasLimit * 2 / Eip7928Constants.ItemCost));
@@ -483,8 +485,29 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? payload.ParentHash : null));
-            Assert.That(response.Data.ValidationError, matchingHash ? Does.StartWith("BlockAccessListGasLimitExceeded") : Does.StartWith("Invalid block hash"));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? posParent ? payload.ParentHash : Keccak.Zero : null));
+            Assert.That(response.Data.ValidationError, Does.StartWith("BlockAccessListGasLimitExceeded"));
+        }
+    }
+
+    [Test]
+    public async Task NewPayloadV5_rejects_more_transactions_than_the_parent_gas_limit_allows_and_names_an_ancestor_only_for_a_correct_block_hash([Values] bool matchingHash, [Values] bool posParent)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        if (posParent) await ImportPayloadOnHead(chain);
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        // Undecodable entries: had they been decoded, the error would name transaction 0.
+        payload.Transactions = Enumerable.Repeat(new byte[] { 0xC0 }, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
+        payload.GasLimit = ulong.MaxValue;
+        payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
+
+        ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? posParent ? payload.ParentHash : Keccak.Zero : null));
+            Assert.That(response.Data.ValidationError, Does.StartWith("Transaction count"));
         }
     }
 
@@ -553,6 +576,18 @@ public partial class EngineModuleTests
         payload.ParentBeaconBlockRoot = TestItem.KeccakE;
         payload.ExecutionRequests = [];
         return payload;
+    }
+
+    /// <summary>Imports a block built on the PoW genesis head and makes it the PoS head.</summary>
+    private static async Task ImportPayloadOnHead(MergeTestBlockchain chain)
+    {
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        ResultWrapper<PayloadStatusV1> status = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
+        Assert.That(status.Data.Status, Is.EqualTo(PayloadStatus.Valid), status.Data.ValidationError);
+        await chain.WaitForCommitted(payload.BlockHash!);
+        ForkchoiceStateV1 forkchoiceState = new(payload.BlockHash!, payload.BlockHash!, payload.BlockHash!);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await chain.EngineRpcModule.engine_forkchoiceUpdatedV4(forkchoiceState, null);
+        Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
     }
 
     private static async Task<PayloadStatusV1> HandleDeferredPayload(MergeTestBlockchain chain, ExecutionPayloadV4 payload)

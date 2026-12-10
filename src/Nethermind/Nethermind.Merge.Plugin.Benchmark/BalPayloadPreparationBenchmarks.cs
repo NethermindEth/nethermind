@@ -92,7 +92,7 @@ public class BalPayloadPreparationBenchmarks
         {
             if (together)
             {
-                if (preparation.ValidateParams(parameters, Amsterdam.Instance, EngineApiVersions.NewPayload.V5, null, StartRecovery, out error) != ValidationResult.Success)
+                if (preparation.ValidateParams(parameters, Amsterdam.Instance, EngineApiVersions.NewPayload.V5, null, StartRecovery, out error, out _) != ValidationResult.Success)
                     throw new InvalidOperationException(error);
             }
             else StartRecovery();

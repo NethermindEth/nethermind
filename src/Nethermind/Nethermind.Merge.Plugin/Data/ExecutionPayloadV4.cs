@@ -71,9 +71,15 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
 
         block.EncodedBlockAccessList = encodedBlockAccessList;
         block.Header.BlockAccessListHash = blockAccessListHash;
-        block.Header.SlotNumber = SlotNumber;
 
         return baseResult;
+    }
+
+    private protected override BlockHeader BuildHeader(UInt256? totalDifficulty)
+    {
+        BlockHeader header = base.BuildHeader(totalDifficulty);
+        header.SlotNumber = SlotNumber;
+        return header;
     }
 
     internal bool TryDecodeBlockAccessList(
@@ -150,9 +156,6 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         _deferredBlockAccessListSource = encodedBlockAccessList;
         return true;
     }
-
-    /// <summary>Keeps a validated list that is over the item limit undecoded, for the handler to reject after the block hash check.</summary>
-    internal void DeferOverLimitBlockAccessList() => _deferredBlockAccessListSource = BlockAccessList;
 
     internal static bool TryDecodeBlockAccessList(
         byte[] encodedBlockAccessList,
