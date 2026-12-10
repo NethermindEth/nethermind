@@ -227,9 +227,9 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 Block block = _blocks.FindBlock(RequiredHash(staged), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
                 Require(block.Hash == staged.Hash && block.ParentHash == staged.ParentHash && block.Number == staged.Number,
                     "Certified tail block identity changed");
-                Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
+                Dictionary<Address, int[]> groups = Pending.Read(block, ct)
                     ?? throw new InvalidDataException("Certified tail record disappeared");
-                List<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> batch = [(block.Header, block.Transactions.Length, groups)];
+                List<(BlockHeader Header, int TransactionCount, Dictionary<Address, int[]> Groups)> batch = [(block.Header, block.Transactions.Length, groups)];
                 if (RamCoordinated)
                 {
                     long inputBytes = Pending.RecordBytes(RequiredHash(staged));
@@ -242,7 +242,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                             ?? throw new InvalidDataException("Certified tail block disappeared");
                         Require(retainedBlock.Hash == retained.Hash && retainedBlock.ParentHash == retained.ParentHash && retainedBlock.Number == retained.Number,
                             "Certified tail block identity changed");
-                        Dictionary<Address, HashSet<int>> retainedGroups = Pending.Read(retainedBlock, ct)
+                        Dictionary<Address, int[]> retainedGroups = Pending.Read(retainedBlock, ct)
                             ?? throw new InvalidDataException("Certified tail record disappeared");
                         batch.Add((retainedBlock.Header, retainedBlock.Transactions.Length, retainedGroups));
                         inputBytes += bytes;
@@ -375,16 +375,13 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             {
                 Block? block = _blocks.FindBlock(RequiredHash(header), BlockTreeLookupOptions.None);
                 if (block is null || block.Hash != header.Hash || block.Number != (ulong)next || !Pending.ContainsValidated(block, ct)) break;
-                Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct) ?? throw new InvalidDataException("Validated tail disappeared");
+                Dictionary<Address, int[]> groups = Pending.Read(block, ct) ?? throw new InvalidDataException("Validated tail disappeared");
                 Address[] addresses = new Address[groups.Count];
                 int i = 0;
-                foreach ((Address address, HashSet<int> positions) in groups)
+                foreach ((Address address, int[] positions) in groups)
                 {
                     if (!_recent.TryGetValue(address, out SortedList<int, int[]>? postings)) _recent.Add(address, postings = []);
-                    int[] sorted = new int[positions.Count];
-                    positions.CopyTo(sorted);
-                    Array.Sort(sorted);
-                    postings.Add(next, sorted);
+                    postings.Add(next, positions);
                     addresses[i++] = address;
                 }
                 _tailAddresses.Add(next, addresses);

@@ -59,6 +59,27 @@ public class PackedHistoryPendingBlocksTests
     }
 
     [Test]
+    public void Read_returns_sorted_owned_positions_without_mutating_the_encoded_record([Values] bool buffered)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: buffered);
+        Block block = Block();
+        journal.Stage(block, new() { [TestItem.AddressA] = [1, 0], [TestItem.AddressB] = [1] }, CancellationToken.None);
+        Dictionary<Address, int[]> first = journal.Read(block, CancellationToken.None) ?? throw new AssertionException("Missing memberships");
+        Assert.That(first[TestItem.AddressA], Is.EqualTo(new[] { 0, 1 }));
+        first[TestItem.AddressA][0] = 1;
+        first.Remove(TestItem.AddressB);
+        Dictionary<Address, int[]> second = journal.Read(block, CancellationToken.None) ?? throw new AssertionException("Missing memberships");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second[TestItem.AddressA], Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(second[TestItem.AddressA], Is.Not.SameAs(first[TestItem.AddressA]));
+            Assert.That(second[TestItem.AddressB], Is.EqualTo(new[] { 1 }));
+            Assert.That(journal.FindPositions(block, TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+        }
+    }
+
+    [Test]
     public void Repeated_noop_prune_does_not_allocate_or_touch_storage([Values] bool checkpoint)
     {
         using FaultDb db = new();

@@ -108,9 +108,9 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
         _executed = executed;
     }
 
-    internal void Append(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct) => AppendBatch([(block.Header, block.Transactions.Length, groups)], ct);
+    internal void Append(Block block, Dictionary<Address, int[]> groups, CancellationToken ct) => AppendBatch([(block.Header, block.Transactions.Length, groups)], ct);
 
-    internal void AppendBatch(IReadOnlyList<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> blocks, CancellationToken ct)
+    internal void AppendBatch(IReadOnlyList<(BlockHeader Header, int TransactionCount, Dictionary<Address, int[]> Groups)> blocks, CancellationToken ct)
     {
         CheckUsable();
         ct.ThrowIfCancellationRequested();
@@ -119,7 +119,7 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
         List<Mutation> pending = [];
         long budget = 0;
         TraceAddressIndex.Checkpoint next = _current;
-        foreach ((BlockHeader block, int transactionCount, Dictionary<Address, HashSet<int>> groups) in blocks)
+        foreach ((BlockHeader block, int transactionCount, Dictionary<Address, int[]> groups) in blocks)
         {
             ct.ThrowIfCancellationRequested();
             Require(block.Number <= (ulong)_observed.To && (block.Number < (ulong)_observed.To || block.Hash == _observed.Hash),
@@ -128,18 +128,17 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
                 "Finalized nonconsecutive block/parent");
             Require(transactionCount is >= 0 and <= 65536 && groups.Count <= PackedHistoryBlockTracer.MaxPositions, "Finalized input bounds");
             int total = 0;
-            foreach ((Address address, HashSet<int> positions) in groups)
+            foreach ((Address address, int[] positions) in groups)
             {
-                Require(positions.Count > 0 && positions.Count <= PackedHistoryBlockTracer.MaxPositions - total, "Finalized positions bound");
-                total += positions.Count;
+                Require(positions.Length > 0 && positions.Length <= PackedHistoryBlockTracer.MaxPositions - total, "Finalized positions bound");
+                total += positions.Length;
                 if (!postings.TryGetValue(address, out List<ulong>? ids)) postings.Add(address, ids = []);
-                int[] sorted = new int[positions.Count];
-                positions.CopyTo(sorted);
-                Array.Sort(sorted);
-                foreach (int position in sorted)
+                int previous = -1;
+                foreach (int position in positions)
                 {
-                    Require(position >= 0 && position <= ushort.MaxValue && position < transactionCount, "Finalized transaction position bounds");
+                    Require(position > previous && position <= ushort.MaxValue && position < transactionCount, "Finalized transaction position order/bounds");
                     ids.Add((block.Number << 16) | (uint)position);
+                    previous = position;
                 }
             }
             Add(false, BlockKey((int)block.Number), [.. block.Hash.Bytes, .. next.Hash.Bytes]);

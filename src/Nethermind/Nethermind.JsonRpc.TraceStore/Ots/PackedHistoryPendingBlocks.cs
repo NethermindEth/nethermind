@@ -172,16 +172,16 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         return [];
     }
 
-    internal Dictionary<Address, HashSet<int>>? Read(Block block, CancellationToken ct)
+    internal Dictionary<Address, int[]>? Read(Block block, CancellationToken ct)
     {
         CachedRecord? record = ReadRecord(block, ct);
         if (record is null) return null;
-        Dictionary<Address, HashSet<int>> groups = [];
+        Dictionary<Address, int[]> groups = [];
         for (int i = 0; i < record.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             int offset = HeaderSize + i * 28;
-            groups.Add(new(record.Bytes.AsSpan(offset, 20)), [.. Positions(record.Bytes, offset)]);
+            groups.Add(new(record.Bytes.AsSpan(offset, 20)), Positions(record.Bytes, offset));
         }
         return groups;
     }

@@ -25,8 +25,8 @@ public class PackedHistoryFinalizedIndexTests
             parent.Hash ?? throw new AssertionException("Synthetic parent must have a hash"));
         return Build.A.Block.WithParent(parent).WithTransactions(txs).TestObject;
     }
-    private static Dictionary<Address, HashSet<int>> Groups(int count) => count == 0 ? []
-        : new() { [TestItem.AddressA] = Enumerable.Range(0, count).ToHashSet() };
+    private static Dictionary<Address, int[]> Groups(int count) => count == 0 ? []
+        : new() { [TestItem.AddressA] = Enumerable.Range(0, count).ToArray() };
 
     [Test]
     public void Append_requires_observed_finality_and_reopen_preserves_chunked_positions([Values(1, 5000, 65536)] int count)
@@ -99,25 +99,30 @@ public class PackedHistoryFinalizedIndexTests
         }
     }
 
-    [TestCase(-1, 0)]
-    [TestCase(65537, 0)]
-    [TestCase(0, 0)]
-    [TestCase(1, -1)]
-    [TestCase(1, 1)]
-    [TestCase(65536, 65536)]
-    public void Prepared_metadata_rejects_invalid_transaction_counts_and_positions_before_commit(int count, int position)
+    [TestCase(-1, new int[] { 0 })]
+    [TestCase(65537, new int[] { 0 })]
+    [TestCase(0, new int[] { 0 })]
+    [TestCase(1, new int[] { -1 })]
+    [TestCase(1, new int[] { 1 })]
+    [TestCase(65536, new int[] { 65536 })]
+    [TestCase(2, new int[] { 0, 0 })]
+    [TestCase(2, new int[] { 1, 0 })]
+    [TestCase(1, new int[0])]
+    public void Prepared_metadata_rejects_invalid_transaction_counts_and_positions_before_commit(int count, int[] positions)
     {
         using FaultColumns db = new();
         using PackedHistoryFinalizedIndex index = new(db, Anchor);
         BlockHeader header = Child(Genesis, 1).Header;
         index.ObserveFinality(header, CancellationToken.None);
         int syncs = db.SyncCalls;
+        int[] original = (int[])positions.Clone();
         Assert.Throws<InvalidDataException>(() => index.AppendBatch(
-            [(header, count, new() { [TestItem.AddressA] = [position] })], CancellationToken.None));
+            [(header, count, new() { [TestItem.AddressA] = positions })], CancellationToken.None));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(index.Current, Is.EqualTo(Anchor));
             Assert.That(index.IsPoisoned, Is.False);
+            Assert.That(positions, Is.EqualTo(original));
             Assert.That(db.SyncCalls, Is.EqualTo(syncs));
             Assert.That(db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAllKeys(), Is.Empty);
         }
@@ -152,7 +157,7 @@ public class PackedHistoryFinalizedIndexTests
     {
         using FaultColumns db = new();
         PackedHistoryFinalizedIndex index = new(db, Anchor);
-        List<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> blocks = [];
+        List<(BlockHeader Header, int TransactionCount, Dictionary<Address, int[]> Groups)> blocks = [];
         Block parent = Genesis;
         for (int i = 0; i < blockCount; i++)
         {
