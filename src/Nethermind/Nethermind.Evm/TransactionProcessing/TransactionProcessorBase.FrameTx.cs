@@ -909,7 +909,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             WorldState.AddAccountRead(delegation);
             codeInfo = _codeInfoRepository.GetDelegatedCodeInfo(delegation, spec);
         }
-        else if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
+
+        // A frame targeting a protocol verifier halts whatever code its account holds, a delegation included.
+        if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
         {
             codeInfo = ProtocolVerifiers.HaltingCode;
         }

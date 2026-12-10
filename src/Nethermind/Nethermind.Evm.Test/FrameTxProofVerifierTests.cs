@@ -105,11 +105,13 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     }
 
     /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
-    /// valid proof as its input.</summary>
+    /// valid proof as its input and whatever code its account holds.</summary>
     [Test]
     public void CallToProtocolVerifier_HaltsConsumingItsGas(
-        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call,
+        [Values] bool delegatesToStop)
     {
+        if (delegatesToStop) DelegateToStop(Eip8141Constants.Secp256k1VerifierAddress);
         ulong callGas = Eip8141Constants.Secp256k1VerifierGasCost + CallGasSlack;
 
         (bool succeeded, _, ulong spent) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas, call);
@@ -272,6 +274,15 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
         byte[] output = tracer.ReturnValue!;
         return (!new UInt256(output.AsSpan(32, 32), isBigEndian: true).IsZero, new UInt256(output.AsSpan(0, 32), isBigEndian: true), tracer.GasSpent);
+    }
+
+    private void DelegateToStop(Address account)
+    {
+        Address stop = TestItem.AddressE;
+        TestState.CreateAccount(stop, UInt256.Zero);
+        TestState.InsertCode(stop, Prepare.EvmCode.STOP().Done, Spec);
+        TestState.CreateAccount(account, UInt256.Zero);
+        TestState.InsertCode(account, [.. Eip7702Constants.DelegationHeader, .. stop.Bytes], Spec);
     }
 
     private IPrecompile Verifier(Address verifier) =>
