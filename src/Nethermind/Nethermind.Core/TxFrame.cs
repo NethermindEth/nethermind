@@ -84,6 +84,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
+    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry: none.</summary>
+    public const FrameFlags ProofFlagsMask = FrameFlags.None;
+
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
 

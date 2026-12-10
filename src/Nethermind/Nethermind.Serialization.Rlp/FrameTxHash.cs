@@ -8,41 +8,17 @@ using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp;
 
-/// <summary>Computes the EIP-8141 transaction hash <c>keccak(FRAME_TX_TYPE || rlp([sig_hash, witness_hash]))</c>, where
-/// <c>witness_hash = keccak(concat(keccak(proof) for each proof frame))</c>.</summary>
-/// <remarks>The identifying hash, not that of the encoding: a stripped proof's digest takes the place of its bytes, so the hash
+/// <summary>Computes the EIP-8141 transaction hash <c>keccak(FRAME_TX_TYPE || hash_tree_root(tx))</c>, the SSZ
+/// <c>Transaction</c> of EIPs#12845 with SHA-256 tree hashes.</summary>
+/// <remarks>The identifying hash, not that of the encoding: a stripped proof's root takes the place of its bytes, so the hash
 /// survives aggregation (EIP-8141 § Transaction Hash).</remarks>
 public static class FrameTxHash
 {
-    // FRAME_TX_TYPE || 0xf842 || 0xa0 || sig_hash || 0xa0 || witness_hash
-    private const int PreimageLength = 1 + 2 + 2 * (1 + Hash256.Size);
-
     /// <summary>The identifying hash of <paramref name="transaction"/>, a frame transaction.</summary>
     public static Hash256 Compute(Transaction transaction) => new(ComputeValue(transaction));
 
     /// <inheritdoc cref="Compute(Transaction)"/>
-    public static ValueHash256 ComputeValue(Transaction transaction)
-    {
-        TxFrame[] frames = transaction.Frames ?? [];
-        int proofCount = 0;
-        while (proofCount < frames.Length && frames[proofCount].IsProof) proofCount++;
-
-        Span<byte> digests = stackalloc byte[Eip8141Constants.MaxFrames * Hash256.Size];
-        for (int i = 0; i < proofCount; i++)
-        {
-            ValueKeccak.Compute(frames[i].Proof.Span).Bytes.CopyTo(digests[(i * Hash256.Size)..]);
-        }
-
-        Span<byte> preimage = stackalloc byte[PreimageLength];
-        preimage[0] = (byte)TxType.FrameTx;
-        preimage[1] = 0xf8;
-        preimage[2] = 2 * (1 + Hash256.Size);
-        preimage[3] = 0x80 + Hash256.Size;
-        FrameTxSigHash.ComputeValue(transaction).Bytes.CopyTo(preimage[4..]);
-        preimage[4 + Hash256.Size] = 0x80 + Hash256.Size;
-        ValueKeccak.Compute(digests[..(proofCount * Hash256.Size)]).Bytes.CopyTo(preimage[(5 + Hash256.Size)..]);
-        return ValueKeccak.Compute(preimage);
-    }
+    public static ValueHash256 ComputeValue(Transaction transaction) => FrameTxSsz<Sha256SszTreeHasher>.ComputeTxHash(transaction);
 
     /// <summary>The identifying hash of the frame transaction whose typed encoding is <paramref name="typedEncoding"/>.</summary>
     public static ValueHash256 ComputeValue(ReadOnlySpan<byte> typedEncoding)

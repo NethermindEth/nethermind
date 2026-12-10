@@ -337,13 +337,12 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
 
 /// <summary>Admits the EIP-8250 keyed-nonce envelope only on forks that define it, and only well-formed.</summary>
 /// <remarks>
-/// Pre-fork the keys carry no replay protection at all — the account nonce is left untouched — so admitting
-/// one would make the transaction replayable. Post-fork EIP-8250 replaces the scalar <c>nonce</c> with
-/// <c>nonce_keys, nonce_seq</c>, so the fork-blind decoder's legacy scalar-nonce shape is refused. Well-formedness
-/// is re-checked because <c>eth_call</c>, <c>eth_estimateGas</c> and block building construct a transaction
-/// without going through the decoder. A pre-fork scalar-nonce frame tx is valid on admission but invalid once
-/// EIP-8250 activates, so this also runs in <see cref="HeadTxValidator"/> to evict it at the transition; it
-/// guards on the frame type because that validator is not type-dispatched.
+/// EIP-8141 reserves <c>nonce_keys</c> and requires it empty: pre-fork the keys carry no replay protection at all,
+/// so admitting one would make the transaction replayable. An empty set, absent or <c>[]</c>, selects the account
+/// nonce on both sides of the fork. Well-formedness is re-checked because <c>eth_call</c>,
+/// <c>eth_estimateGas</c> and block building construct a transaction without going through the decoder. A pending
+/// frame tx at <see cref="Eip8250Constants.MaxNonceSeq"/> turns invalid once EIP-8250 activates, so this also runs in
+/// <see cref="HeadTxValidator"/>; it guards on the frame type because that validator is not type-dispatched.
 /// </remarks>
 public sealed class FrameTxNonceKeysTxValidator : ITxValidator
 {
@@ -357,20 +356,20 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        UInt256[]? nonceKeys = transaction.NonceKeys;
-        if (nonceKeys is null)
+        // EIPs#12845: an empty key set, absent or [], is the account nonce of EIP-8141 on every fork.
+        if (transaction.NonceKeys is not { Length: > 0 } nonceKeys)
         {
-            return releaseSpec.IsEip8250Enabled
-                ? FrameTxValidation.LegacyNonceNotAllowed
-                : ValidationResult.Success;
+            return !releaseSpec.IsEip8250Enabled || transaction.Nonce < Eip8250Constants.MaxNonceSeq
+                ? ValidationResult.Success
+                : FrameTxValidation.MalformedNonceKeySet;
         }
 
         if (!releaseSpec.IsEip8250Enabled)
         {
-            return nonceKeys.Length == 0 ? ValidationResult.Success : FrameTxValidation.KeyedNoncesNotEnabled;
+            return FrameTxValidation.KeyedNoncesNotEnabled;
         }
 
-        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)
+        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys)
             ? ValidationResult.Success
             : FrameTxValidation.MalformedNonceKeySet;
     }
