@@ -29,6 +29,7 @@ using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery;
 using Nethermind.Network.Enr;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
@@ -118,7 +119,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             _subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
         _adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
 
         _serializer = new EthereumJsonSerializer();
@@ -985,7 +987,7 @@ public class AdminModuleTests
     }
 
     [Test]
-    public async Task AdminNodeInfo_WithoutNodeRecordProvider_OmitsEnr()
+    public async Task AdminNodeInfo_WithNullNodeRecordProvider_OmitsEnr()
     {
         IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
@@ -1067,7 +1069,7 @@ public class AdminModuleTests
             _subscriptionManager,
             new JsonRpcConfig(),
             blockProcessingPauseControl ?? Substitute.For<IBlockProcessingPauseControl>(),
-            nodeRecordProvider);
+            nodeRecordProvider ?? NullNodeRecordProvider.Instance);
     }
 
     private JsonRpcResult RaisePeerEventAndCapture(Action raiseEvent, out string subscriptionId, bool disposeSubscription = false, bool shouldReceive = true)
@@ -1133,7 +1135,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
     }
 
     private static IPeerPool CreatePeerPool(Peer peer)

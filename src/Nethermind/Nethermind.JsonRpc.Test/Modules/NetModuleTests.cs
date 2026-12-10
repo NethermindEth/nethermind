@@ -40,7 +40,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             Enode enode = new(TestItem.PublicKeyA, IPAddress.Loopback, 30303);
             NetBridge netBridge = new(enode, Substitute.For<ISyncServer>());
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_peerCount");
             Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x0\",\"id\":67}"));
         }
@@ -75,7 +75,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<ISpecProvider>(),
                 Substitute.For<ILogManager>());
             NetBridge netBridge = new(enode, syncServer);
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_version");
             Assert.That(response, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{TestBlockchainIds.NetworkId}\",\"id\":67}}"));
 
@@ -88,7 +88,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             Enode enode = new(TestItem.PublicKeyA, IPAddress.Loopback, 30303);
             NetBridge netBridge = new(enode, Substitute.For<ISyncServer>());
-            NetRpcModule rpcModule = new(LimboLogs.Instance, netBridge);
+            NetRpcModule rpcModule = new(netBridge);
             string response = await RpcTest.TestSerializedRequest<INetRpcModule>(rpcModule, "net_listening");
             Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":true,\"id\":67}"));
         }
