@@ -3371,11 +3371,13 @@ public partial class StorageProviderTests(bool useFlat)
         WorldState worldState = ctx.StateProvider;
         Address address = ctx.Address1;
         StorageCell cell = new(address, 1);
+        StorageCell untouched = new(address, 2);
         BlockHeader parent;
         using (worldState.BeginScope(IWorldState.PreGenesis))
         {
             worldState.CreateAccount(address, 0);
             worldState.Set(cell, (UInt256)7);
+            worldState.Set(untouched, (UInt256)9);
             worldState.Commit(Frontier.Instance);
             worldState.CommitTree(1);
             parent = Build.A.BlockHeader.WithNumber(1).WithStateRoot(worldState.StateRoot).TestObject;
@@ -3403,11 +3405,13 @@ public partial class StorageProviderTests(bool useFlat)
             worldState.Commit(London.Instance);
             worldState.CommitTree(2);
             worldState.Get(cell, out UInt256 value);
+            worldState.Get(untouched, out UInt256 untouchedValue);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
                 Assert.That(value, Is.EqualTo((UInt256)7));
+                Assert.That(untouchedValue, Is.EqualTo(UInt256.Zero));
                 Assert.That(worldState.StateRoot, Is.EqualTo(expectedRoot));
             }
         }
