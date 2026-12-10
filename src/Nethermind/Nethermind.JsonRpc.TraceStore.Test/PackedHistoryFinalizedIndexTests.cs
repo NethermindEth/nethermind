@@ -62,7 +62,8 @@ public class PackedHistoryFinalizedIndexTests
         index.ObserveFinality(third.Header, CancellationToken.None);
         long before = ((MemDb)db.GetColumnDb(PackedHistoryFinalizedColumns.Packed)).WritesCount;
         int syncs = db.SyncCalls;
-        index.AppendBatch([(first, Groups(positions)), (second, Groups(positions)), (third, Groups(positions))], CancellationToken.None);
+        index.AppendBatch([(first.Header, first.Transactions.Length, Groups(positions)),
+            (second.Header, second.Transactions.Length, Groups(positions)), (third.Header, third.Transactions.Length, Groups(positions))], CancellationToken.None);
         ulong[] actual = db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAll()
             .SelectMany(pair => PackedHistoryReader.Decode(pair.Value ?? throw new AssertionException("Missing chunk"))).Order().ToArray();
         ulong[] expected = Enumerable.Range(1, 3).SelectMany(number => Enumerable.Range(0, positions)
@@ -74,6 +75,51 @@ public class PackedHistoryFinalizedIndexTests
             Assert.That(db.SyncCalls, Is.EqualTo(syncs + 1));
             Assert.That(((MemDb)db.GetColumnDb(PackedHistoryFinalizedColumns.Packed)).WritesCount - before,
                 Is.EqualTo((expected.Length + PackedHistoryReader.ChunkCount - 1) / PackedHistoryReader.ChunkCount), "each resulting chunk is written once, not once per block");
+        }
+    }
+
+    [Test]
+    public void Prepared_header_count_and_memberships_publish_without_a_block_body([Values(0, 2)] int count)
+    {
+        using FaultColumns db = new();
+        using PackedHistoryFinalizedIndex index = new(db, Anchor);
+        BlockHeader header = Child(Genesis, count).Header;
+        byte[] identity = [.. (header.Hash ?? throw new AssertionException("Missing header hash")).Bytes, .. Anchor.Hash.Bytes];
+        index.ObserveFinality(header, CancellationToken.None);
+        index.AppendBatch([(header, count, Groups(count))], CancellationToken.None);
+        ulong[] ids = db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAll()
+            .SelectMany(pair => PackedHistoryReader.Decode(pair.Value ?? throw new AssertionException("Missing chunk"))).Order().ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(index.Current.To, Is.EqualTo(1));
+            Assert.That(index.Current.Hash, Is.EqualTo(header.Hash));
+            Assert.That(db.GetColumnDb(PackedHistoryFinalizedColumns.Meta).Get(PackedHistoryFixture.BlockKey(1)),
+                Is.EqualTo(identity));
+            Assert.That(ids, Is.EqualTo(Enumerable.Range(0, count).Select(position => (1ul << 16) | (uint)position)));
+        }
+    }
+
+    [TestCase(-1, 0)]
+    [TestCase(65537, 0)]
+    [TestCase(0, 0)]
+    [TestCase(1, -1)]
+    [TestCase(1, 1)]
+    [TestCase(65536, 65536)]
+    public void Prepared_metadata_rejects_invalid_transaction_counts_and_positions_before_commit(int count, int position)
+    {
+        using FaultColumns db = new();
+        using PackedHistoryFinalizedIndex index = new(db, Anchor);
+        BlockHeader header = Child(Genesis, 1).Header;
+        index.ObserveFinality(header, CancellationToken.None);
+        int syncs = db.SyncCalls;
+        Assert.Throws<InvalidDataException>(() => index.AppendBatch(
+            [(header, count, new() { [TestItem.AddressA] = [position] })], CancellationToken.None));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(index.Current, Is.EqualTo(Anchor));
+            Assert.That(index.IsPoisoned, Is.False);
+            Assert.That(db.SyncCalls, Is.EqualTo(syncs));
+            Assert.That(db.GetColumnDb(PackedHistoryFinalizedColumns.Packed).GetAllKeys(), Is.Empty);
         }
     }
 
@@ -106,12 +152,12 @@ public class PackedHistoryFinalizedIndexTests
     {
         using FaultColumns db = new();
         PackedHistoryFinalizedIndex index = new(db, Anchor);
-        List<(Block Block, Dictionary<Address, HashSet<int>> Groups)> blocks = [];
+        List<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> blocks = [];
         Block parent = Genesis;
         for (int i = 0; i < blockCount; i++)
         {
             parent = Child(parent, 1);
-            blocks.Add((parent, Groups(1)));
+            blocks.Add((parent.Header, parent.Transactions.Length, Groups(1)));
         }
         index.ObserveFinality(parent.Header, CancellationToken.None);
         db.FailBatch = !sync; db.FailSync = sync;

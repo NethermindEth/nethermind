@@ -108,9 +108,9 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
         _executed = executed;
     }
 
-    internal void Append(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct) => AppendBatch([(block, groups)], ct);
+    internal void Append(Block block, Dictionary<Address, HashSet<int>> groups, CancellationToken ct) => AppendBatch([(block.Header, block.Transactions.Length, groups)], ct);
 
-    internal void AppendBatch(IReadOnlyList<(Block Block, Dictionary<Address, HashSet<int>> Groups)> blocks, CancellationToken ct)
+    internal void AppendBatch(IReadOnlyList<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> blocks, CancellationToken ct)
     {
         CheckUsable();
         ct.ThrowIfCancellationRequested();
@@ -119,14 +119,14 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
         List<Mutation> pending = [];
         long budget = 0;
         TraceAddressIndex.Checkpoint next = _current;
-        foreach ((Block block, Dictionary<Address, HashSet<int>> groups) in blocks)
+        foreach ((BlockHeader block, int transactionCount, Dictionary<Address, HashSet<int>> groups) in blocks)
         {
             ct.ThrowIfCancellationRequested();
             Require(block.Number <= (ulong)_observed.To && (block.Number < (ulong)_observed.To || block.Hash == _observed.Hash),
                 "Append exceeds or contradicts observed finality");
             Require(block.Number == (ulong)next.To + 1 && block.Number < int.MaxValue && block.ParentHash == next.Hash && block.Hash is not null,
                 "Finalized nonconsecutive block/parent");
-            Require(block.Transactions.Length <= 65536 && groups.Count <= PackedHistoryBlockTracer.MaxPositions, "Finalized input bounds");
+            Require(transactionCount is >= 0 and <= 65536 && groups.Count <= PackedHistoryBlockTracer.MaxPositions, "Finalized input bounds");
             int total = 0;
             foreach ((Address address, HashSet<int> positions) in groups)
             {
@@ -138,7 +138,7 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
                 Array.Sort(sorted);
                 foreach (int position in sorted)
                 {
-                    Require(position >= 0 && position <= ushort.MaxValue && position < block.Transactions.Length, "Finalized transaction position bounds");
+                    Require(position >= 0 && position <= ushort.MaxValue && position < transactionCount, "Finalized transaction position bounds");
                     ids.Add((block.Number << 16) | (uint)position);
                 }
             }

@@ -229,7 +229,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                     "Certified tail block identity changed");
                 Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
                     ?? throw new InvalidDataException("Certified tail record disappeared");
-                List<(Block Block, Dictionary<Address, HashSet<int>> Groups)> batch = [(block, groups)];
+                List<(BlockHeader Header, int TransactionCount, Dictionary<Address, HashSet<int>> Groups)> batch = [(block.Header, block.Transactions.Length, groups)];
                 if (RamCoordinated)
                 {
                     long inputBytes = Pending.RecordBytes(RequiredHash(staged));
@@ -242,7 +242,9 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                             ?? throw new InvalidDataException("Certified tail block disappeared");
                         Require(retainedBlock.Hash == retained.Hash && retainedBlock.ParentHash == retained.ParentHash && retainedBlock.Number == retained.Number,
                             "Certified tail block identity changed");
-                        batch.Add((retainedBlock, Pending.Read(retainedBlock, ct) ?? throw new InvalidDataException("Certified tail record disappeared")));
+                        Dictionary<Address, HashSet<int>> retainedGroups = Pending.Read(retainedBlock, ct)
+                            ?? throw new InvalidDataException("Certified tail record disappeared");
+                        batch.Add((retainedBlock.Header, retainedBlock.Transactions.Length, retainedGroups));
                         inputBytes += bytes;
                     }
                 }
@@ -251,7 +253,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                     ct.ThrowIfCancellationRequested();
                     if (_blocks.Head?.Hash != _chainHead) return false;
                     if (shutdown)
-                        foreach ((Block selected, _) in batch)
+                        foreach ((BlockHeader selected, _, _) in batch)
                             if (_blocks.FindBlockHash(selected.Number) != selected.Hash) return false;
                     try
                     {
@@ -268,7 +270,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 PublishedBatches++;
                 PublishedBlocks += batch.Count;
                 _capacityPaused = false;
-                foreach ((Block published, _) in batch)
+                foreach ((BlockHeader published, _, _) in batch)
                 {
                     RemoveTail((int)published.Number);
                     _chain.Remove(published.Number);
