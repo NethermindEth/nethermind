@@ -16,7 +16,6 @@
       "lakefile.toml",
       "lake-manifest.json",
       "lean-toolchain",
-      "Nethermind",
       "Specs"
     ]
   },

@@ -57,6 +57,9 @@ minutes).
 and runs `leancil audit-library` over the `Nethermind` library, so a refinement or lemma no gate
 imports must still use only `propext`, `Quot.sound` and `Classical.choice`.
 
-CI runs `lake build` and the gates in [verification-gates.yml](../.github/workflows/verification-gates.yml) on pull
-requests and master pushes that touch a gate input, and weekly on master; extend its path filter when
-adding a target.
+CI runs [verification-gates.yml](../.github/workflows/verification-gates.yml) on every pull request and
+master push, and weekly on master. It runs `lake build` when a file under `verification/` changes, and
+only the gates whose inputs changed, as `leancil gates --changed` selects them; a shared input (the
+LeanCIL pin, the toolchain, a vendored spec, the workflow) runs everything. The `Verification gates`
+job passes when nothing was selected. The certified LeanCIL library is cached per pin and toolchain and
+kernel-replayed before each use.
