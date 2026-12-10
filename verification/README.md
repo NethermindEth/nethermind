@@ -35,7 +35,8 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 - [EthLib](https://github.com/ethereum/EthLib) `c30c67f837a0c6f3d042b68d432ff3afec8b9efd` (CC0,
   `Specs/EthLib/LICENSE`): one shared copy of the modules the targets use, vendored verbatim except
   for one marked patch. `EthLib/Execution/Trie/Root.lean` adds the `Ord ByteArray` instance, which
-  is in Lean 4.36 core but missing from LeanCIL's 4.35.0.
+  is in Lean 4.36 core but missing from LeanCIL's 4.35.0; drop the patch when `lean-toolchain` moves
+  to 4.36. Targets stacked on this PR (BLS12-381, EIP-8037, BLAKE2f, ModExp) state their specs against it.
 
 ## Run
 
