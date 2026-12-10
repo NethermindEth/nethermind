@@ -7,6 +7,9 @@ using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Autofac;
+using Nethermind.Db;
+using Nethermind.State;
 using Nethermind.Evm.Benchmark;
 
 string output = Environment.GetEnvironmentVariable("NETHERMIND_PK64_EVIDENCE") ?? throw new InvalidOperationException("Missing evidence directory");
@@ -62,6 +65,19 @@ try
     fixture.GlobalSetup();
     Volatile.Write(ref phase, "iteration-setup");
     fixture.IterationSetup();
+    IContainer container = (IContainer)typeof(PackedHistoryProcessingBenchmark).GetField("_container", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture)!;
+    string stateManager = container.Resolve<IWorldStateManager>().GetType().FullName!;
+    IFlatDbConfig flat = container.Resolve<IFlatDbConfig>();
+    bool? ramCoordinated = null;
+    if (indexed)
+    {
+        object bridge = typeof(PackedHistoryProcessingBenchmark).GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture)!;
+        object history = bridge.GetType().GetField("_service", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bridge)!;
+        ramCoordinated = (bool)history.GetType().GetProperty("RamCoordinated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(history)!;
+    }
+    if (!stateManager.Contains("FlatWorldStateManager", StringComparison.Ordinal) || !flat.Enabled || !flat.HistoryEnabled || flat.HistoryRetention != HistoryRetentionMode.None || (indexed && ramCoordinated != true))
+        throw new InvalidOperationException("Requested full-archive FlatDb/RAM coordination was not actually loaded");
+    File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, ramCoordinated }));
     Volatile.Write(ref phase, "validated-processing-and-state-flush");
     fixture.ProcessSegment();
     Volatile.Write(ref phase, "final-publication");
