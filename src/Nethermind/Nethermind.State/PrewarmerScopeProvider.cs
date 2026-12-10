@@ -350,12 +350,16 @@ public class PrewarmerScopeProvider(
         public void HintWarmAccount(Address address)
         {
             if (storageReadCapture is not null) return;
+            // bench T3 only: drop the prewarmer's write hints, as a live node does for mempool-seeded transactions.
+            if (isPrewarmer) return;
             (isPrewarmer ? mainScope : baseScope)?.HintWarmAccount(address);
         }
 
         public void HintWarmSlot(Address address, in UInt256 index)
         {
             if (storageReadCapture is not null) return;
+            // bench T3 only: drop the prewarmer's write hints, as a live node does for mempool-seeded transactions.
+            if (isPrewarmer) return;
             (isPrewarmer ? mainScope : baseScope)?.HintWarmSlot(address, in index);
         }
 
