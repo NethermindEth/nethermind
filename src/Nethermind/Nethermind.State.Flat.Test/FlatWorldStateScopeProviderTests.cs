@@ -516,7 +516,7 @@ public class FlatWorldStateScopeProviderTests
         using (worldState.BeginScope(parent))
         {
             worldState.Get(cell, out UInt256 valueBeforeRemoval);
-            Assume.That(valueBeforeRemoval, Is.EqualTo((UInt256)7));
+            Assert.That(valueBeforeRemoval, Is.EqualTo((UInt256)7));
         }
 
         using (worldState.BeginScope(parent))
