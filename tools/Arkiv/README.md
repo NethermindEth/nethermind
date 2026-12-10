@@ -273,13 +273,13 @@ build adopts, or a replayed block), even if that commit then fails; right after 
 first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
 needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
 answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
-store's reopen: a reopen that fails again is returned as the read's error, and the rebuild does not run; before a
-later step of it fails, the reopen may still have written the recovery of a restore's journal (moving that restore's
-directories or clearing its journal, as at a start) or of an unrecorded adoption, or the rewind to a genesis store,
-whole with its history-tracking stamp when a later step fails (on RocksDB a failure within the rewind writes none of
-it). Reads of a past entity, which the `arkiv` database answers alone, do not reopen the store. A read the check
-refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a
-build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
+store's reopen, or within 5 s of a read's failed try returns that try's failure: a reopen that fails again is returned
+as the read's error, and the rebuild does not run; before a later step of it fails, the reopen may still have written
+the recovery of a restore's journal (moving that restore's directories or clearing its journal, as at a start) or of
+an unrecorded adoption, or the rewind to a genesis store, whole with its history-tracking stamp when a later step fails
+(on RocksDB a failure within the rewind writes none of it). Reads of a past entity, which the `arkiv` database answers
+alone, do not reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only
+run, a build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
 usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
 committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
 and the rebuild it ran before the first of them, certified once that block was recorded. A rebuild run for a commit is
@@ -536,11 +536,13 @@ report). It exits 1 when anything mismatched or failed (a call that failed on ei
 it takes addresses from, a node error against a recorded result), or when a section it ran compared nothing;
 `--no-live` drops the live section. Recorded error objects are compared as data, and a vector call whose node reply
 holds no valid response, or whose recorded response is not one (a JSON-RPC 2.0 response whose id is an integer no
-other entry of its sample has, with exactly one of result and error), fails. The sampler keeps the reference's reply
-as it came, so each recorded member is checked; it writes no entry for a request the reference left unanswered, and
-such a request is not replayed. A query vector with a valid recorded response that the node answers -32006 below its
-head is skipped, as neither client keeps past query state. A node holding its head block pairs at the committed
-parent; the entityNonce `eth_call`, which the node serves at its chain head only, is then skipped. Block hashes are
+other entry of its sample has, with exactly one of result and error), fails. For each request, the sampler writes one
+entry per reply member whose id matches that request's id (under jq equality: 4.0 matches 4), as it came, so each
+recorded member is checked; a member whose id matches no request (a string, no id, or one no request has) is not
+written, and a request with no matching member has no entry and is not replayed. A query vector with a valid recorded
+response that the node answers -32006 below its head is skipped, as neither client keeps past query state. A node
+holding its head block pairs at the committed parent; the entityNonce `eth_call`, which the node serves at its chain
+head only, is then skipped. Block hashes are
 used only when they are well formed (0x and 64 hex digits) and are compared in lowercase, so another spelling of the
 paired block's hash is that block; only a different block hash in the node's head reply counts as another head. Every
 call the tool sends needs exactly one response for its id: a JSON-RPC 2.0 response (`"jsonrpc": "2.0"`) with exactly
