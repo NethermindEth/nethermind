@@ -69,8 +69,10 @@ public partial class BlockProcessorTests
             static trace => trace.TransactionHash);
 
     /// <summary>Traces each transaction of the hard-case block alone, once replaying the transactions before it and once
-    /// seeded from the block's changesets. Transaction 0 has an empty prefix, so the source is never asked for it: it is
-    /// the control, executed alone on both sides.</summary>
+    /// seeded from the block's changesets, and asserts that the seeded run executes only its target and returns the
+    /// replay's trace.</summary>
+    /// <remarks>Transaction 0 has an empty prefix, so the source is never asked for it: it is the control, executed alone
+    /// on both sides.</remarks>
     private static async Task AssertChangesetSeedsEachHardCaseLikeTheReplay<TTrace>(
         Func<BasicTestBlockchain, Block, Hash256, Func<IWorldState, IBlockTracer<TTrace>>> tracerFor,
         Func<BasicTestBlockchain, IReadOnlyCollection<TTrace>, string> serialize,
@@ -121,12 +123,14 @@ public partial class BlockProcessorTests
         }
     }
 
-    /// <summary>One sender, so the block keeps the order: a touched empty account is removed (EIP-161) and then authorizes
+    /// <summary>Builds a Prague child of <paramref name="parent"/> whose transactions remove, re-create, destroy and deploy
+    /// accounts that later transactions read, and returns it once it is the chain's head.</summary>
+    /// <remarks>One sender, so the block keeps the order: a touched empty account is removed (EIP-161) and then authorizes
     /// a delegation (EIP-7702), where the authority's existence decides the sender's gas and refund (the authority pays
     /// nothing); a creation at a funded address destroys itself (EIP-6780) before a probe reads the address; a deployed
     /// contract is called with the slot its constructor wrote. The child carries the Prague header and body fields, block
     /// processing on the parent fills its execution commitments, and it passes the suggested-block validation before it
-    /// is suggested.</summary>
+    /// is suggested.</remarks>
     private static async Task<Block> AddHardCaseBlock(BasicTestBlockchain chain, BlockHeader parent, IReleaseSpec spec)
     {
         ulong chainId = chain.SpecProvider.ChainId;
