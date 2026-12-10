@@ -1516,6 +1516,7 @@ jobs:
           set -euo pipefail
           expb_pid=""
           disk_guard_pid=""
+          memory_sampler_pid=""
           : > "${RAW_RUN_LOG}"
 
           # Export caller-provided expb env tuning (comma- or newline-separated KEY=VALUE;
@@ -1539,6 +1540,10 @@ jobs:
           fi
 
           on_terminate() {
+            if [[ -n "${memory_sampler_pid:-}" ]]; then
+              kill -TERM "${memory_sampler_pid}" 2>/dev/null || true
+              wait "${memory_sampler_pid}" 2>/dev/null || true
+            fi
             if [[ -n "${disk_guard_pid}" ]]; then kill "${disk_guard_pid}" 2>/dev/null || true; fi
             echo "Termination signal received. Waiting up to ${CLEANUP_GRACE_SECONDS}s for expb cleanup."
             if [[ -n "${expb_pid}" ]] && kill -0 "${expb_pid}" 2>/dev/null; then
@@ -1628,6 +1633,7 @@ jobs:
           tee "${RAW_RUN_LOG}" < "${fifo}" &
           tee_pid=$!
 
+          memory_created_after="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           "${runtime_prefix[@]}" expb execute-scenarios \
             --config-file "${{ steps.render-config.outputs.rendered_config_file }}" \
             --per-payload-metrics \
@@ -1638,6 +1644,12 @@ jobs:
             ${profiling_flags[@]+"${profiling_flags[@]}"} \
             > "${fifo}" 2>&1 &
           expb_pid=$!
+          if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then
+            memory_output="${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}"
+            image_id="$(docker image inspect --format '{{.Id}}' "${NETHERMIND_IMAGE}")"
+            python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
+            memory_sampler_pid=$!
+          fi
           if [[ -n "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]]; then
             (
               while kill -0 "${expb_pid}" 2>/dev/null; do
@@ -1690,6 +1702,11 @@ jobs:
             wait "${disk_guard_pid}" 2>/dev/null || true
           fi
 
+          if [[ -n "${memory_sampler_pid}" ]]; then
+            kill -TERM "${memory_sampler_pid}" 2>/dev/null || true
+            wait "${memory_sampler_pid}" 2>/dev/null || true
+            [[ -s "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/process.jsonl" ]] || expb_exit_code=1
+          fi
           rm -f "${fifo}"
           wait "${tee_pid}"
 
@@ -1701,6 +1718,17 @@ jobs:
           fi
 
           exit "${expb_exit_code}"
+
+      - name: Upload diagnostic process memory samples
+        if: always() && contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=')
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-process-memory-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/pk64-memory-${{ github.run_id }}/
+            ${{ runner.temp }}/pk64-memory-sampler.log
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Analyze benchmark output
         id: analyze
