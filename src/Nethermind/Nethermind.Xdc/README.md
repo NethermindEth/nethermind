@@ -13,6 +13,21 @@ Everything ships as two Autofac-based consensus plugins, selected by `sealEngine
 `XdcSubnetModule` derives from `XdcModule` and only overrides what differs, so the two share nearly the whole
 stack (see [Subnets](#subnets)).
 
+> [!IMPORTANT]
+> **XDPoS 2.0 (V2/HotStuff) only.** V1 consensus is not supported and pre-V2 state is not available. V2 starts at
+> `switchBlock` — 80,370,000 on mainnet, 56,828,700 on Apothem.
+>
+> - V1 blocks cannot be executed, so no profile syncs from genesis: every one fast-syncs from a pivot above
+>   `switchBlock` (`xdc_archive.json` pins `PivotNumber` 80,370,001). See [Synchronisation](#synchronisation).
+> - Below `switchBlock` a synced node holds headers from genesis, bodies, receipts and logs only from
+>   `AncientBodiesBarrier`/`AncientReceiptsBarrier` (80,368,000 on mainnet, 56,828,700 on Apothem), and state only
+>   from the sync pivot.
+> - V1-era consensus RPCs fail explicitly: `XDPoS_calculateBlockInfoByV1EpochNum` always fails with
+>   `V1 epoch is not supported`; `XDPoS_getSnapshot*`, `XDPoS_getSigners*`, `eth_getBlockSignersBy*` and
+>   `eth_getBlockFinalityBy*` fail with `Unsupported block version : V1` below `switchBlock`. See [JSON-RPC](#json-rpc).
+>
+> Route V1-era consensus and history queries to an XDPoSChain node.
+
 ## Table of contents
 
 1. [Module layout](#module-layout)
