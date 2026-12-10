@@ -30,7 +30,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private readonly TKadKey _currentNodeHash;
     private readonly IKademliaDistance<TKadKey> _distance;
     private readonly Func<TNode, TNode, TNode>? _mergeOnRefresh;
-    private readonly IRoutingTableNodeLimiter<TNode>? _limiter;
+    private readonly IRoutingTableNodeLimiter<TNode> _limiter;
     private readonly ILogger _logger;
 
     private readonly Lock _lock = new();
@@ -66,7 +66,6 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         BucketAddResult resp;
         bool fireAdded;
         TNode nodeToStore;
-        IRoutingTableNodeLimiter<TNode>? limiter = _limiter;
         lock (_lock)
         {
             ThrowIfMergeReentered();
@@ -76,7 +75,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                 // The node landed in the replacement cache, not the table: release the
                 // charge so only active entries count. Full implies the key was absent
                 // from the active set, so this cannot release a live slot.
-                limiter?.Release(nodeToStore);
+                _limiter.Release(nodeToStore);
             }
         }
 
@@ -120,7 +119,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                 // holds no charge until promotion. Probe without charging so a transient charge never
                 // becomes visible to the limiter-lock-only WouldAdmit consumer between TryAdmit and
                 // the Full release. Promotion via TryAdmit charges on a free slot.
-                if (_limiter is not null && !containsNode && isFull)
+                if (!containsNode && isFull)
                 {
                     if (!_limiter.ProbeAdmit(node, current.Bucket.GetAllCached()))
                     {
@@ -151,7 +150,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                     return unchargedResp;
                 }
 
-                if (_limiter is not null && !_limiter.TryAdmit(node, current.Bucket.GetAllCached()))
+                if (!_limiter.TryAdmit(node, current.Bucket.GetAllCached()))
                 {
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");
                     nodeToStore = node;
@@ -267,8 +266,8 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
             removed = bucket.Remove(nodeHash);
             if (removed)
             {
-                if (removedNode is not null) _limiter?.Release(removedNode);
-                bucket.TryPromote(node => _limiter is null || _limiter.TryAdmit(node, bucket.GetAllCached()));
+                if (removedNode is not null) _limiter.Release(removedNode);
+                bucket.TryPromote(node => _limiter.TryAdmit(node, bucket.GetAllCached()));
             }
         }
 

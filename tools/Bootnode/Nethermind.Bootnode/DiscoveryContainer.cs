@@ -89,6 +89,8 @@ internal static class DiscoveryContainer
         builder
             .AddSingleton<ICryptoRandom, CryptoRandom>()
             .AddSingleton<IEthereumEcdsa>(_ => new EthereumEcdsa(1))
+            // The bootnode has no managed static/trusted nodes, so the subnet limiter runs without exemptions.
+            .AddSingleton<IDiscoveryNodeExemptions>(_ => NullDiscoveryNodeExemptions.Instance)
             .Bind<IEcdsa, IEthereumEcdsa>()
             .AddKeyedSingleton<IPrivateKeyGenerator>(IProtectedPrivateKey.NodeKey, context =>
                 new SameKeyGenerator(context.ResolveKeyed<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey).Unprotect()))

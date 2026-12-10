@@ -32,20 +32,20 @@ public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNod
             .AddSingleton<DiscoveryHandler>()
 
             // The limiter is built inline (not registered) so that `NodeSource` gets it only through the
-            // config; the config leaves `NodeLimiter` null when filtering is disabled
-            // (`Network.FilterDiscoveryNodesByRecentIp`), which keeps the routing table unguarded.
-            // When enabled it caps entries per subnet key (2/bucket, 10/table), filters peer candidates,
-            // and bypasses LAN addresses. Exemptions are optional: outside the full client they are absent
-            // and nothing is exempt beyond self/bootnodes/flags.
+            // config; when filtering is disabled (`Network.FilterDiscoveryNodesByRecentIp`) the config keeps
+            // its default no-op limiter. When enabled it caps entries per subnet key (2/bucket, 10/table),
+            // filters peer candidates, and bypasses LAN addresses.
             .AddSingleton<KademliaConfig<Node>>(ctx =>
                 {
                     KademliaConfig<Node> config = CreateKademliaConfig(ctx.Resolve<IDiscoveryConfig>());
                     INetworkConfig networkConfig = ctx.Resolve<INetworkConfig>();
-                    config.NodeLimiter = networkConfig.FilterDiscoveryNodesByRecentIp
-                        ? CreateNodeLimiter(
+                    if (networkConfig.FilterDiscoveryNodesByRecentIp)
+                    {
+                        config.NodeLimiter = CreateNodeLimiter(
                             networkConfig,
-                            ctx.ResolveOptional<IDiscoveryNodeExemptions>())
-                        : null;
+                            ctx.Resolve<IDiscoveryNodeExemptions>());
+                    }
+
                     return config;
                 })
             ;

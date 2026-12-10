@@ -28,7 +28,7 @@ public class KBucketTreeTests
             KSize = k,
             Beta = beta,
             MergeOnRefresh = mergeOnRefresh,
-            NodeLimiter = limiter
+            NodeLimiter = limiter ?? NullRoutingTableNodeLimiter<int>.Instance
         },
         IntNodeHashProvider.Instance,
         Int32KademliaDistance.Instance);

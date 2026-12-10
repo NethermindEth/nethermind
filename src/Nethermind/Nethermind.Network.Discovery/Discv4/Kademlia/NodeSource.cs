@@ -73,7 +73,7 @@ public sealed class NodeSource(
     {
         if (node.IdHash.Equals(_currentNodeHash) || HasIncompatibleForkId(node)) return true;
 
-        if (kademliaConfig.NodeLimiter?.WouldAdmit(node) is false)
+        if (!kademliaConfig.NodeLimiter.WouldAdmit(node))
         {
             if (_logger.IsTrace) _logger.Trace($"Dropping peer candidate {node.ToString("s"):hide} at the subnet table cap");
             return true;

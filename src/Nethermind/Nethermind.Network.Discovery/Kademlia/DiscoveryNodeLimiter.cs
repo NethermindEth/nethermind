@@ -41,13 +41,13 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
     private readonly HashSet<PublicKey> _bootNodeIds = [];
     private readonly PublicKey _currentNodeId;
     private readonly INetworkConfig _networkConfig;
-    private readonly IDiscoveryNodeExemptions? _exemptions;
+    private readonly IDiscoveryNodeExemptions _exemptions;
 
     public DiscoveryNodeLimiter(
         Node currentNode,
         IReadOnlyList<Node> bootNodes,
         INetworkConfig networkConfig,
-        IDiscoveryNodeExemptions? exemptions)
+        IDiscoveryNodeExemptions exemptions)
     {
         _currentNodeId = currentNode.Id;
         _networkConfig = networkConfig;
@@ -233,8 +233,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
 
     private NodeFilter.IpSubnetKey? GetKey(Node node)
     {
-        IPEndPoint? address = node.Address;
-        if (address is null) return null;
+        IPEndPoint address = node.Address;
 
         // Matches geth table.go:addIP AddrIsLAN bypass (loopback, private, link-local, IPv6 ULA).
         // Nethermind additionally treats CGNAT 100.64.0.0/10 as LAN, consistent with NodeFilter.DefaultKey.
@@ -261,6 +260,6 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         if (id.Equals(_currentNodeId) || _bootNodeIds.Contains(id)) return true;
         if (node.IsStatic || node.IsTrusted) return true;
 
-        return _exemptions?.IsExempt(id) is true;
+        return _exemptions.IsExempt(id);
     }
 }

@@ -73,12 +73,12 @@ public class KademliaConfig<TNode>
     public Func<TNode, TNode, TNode>? MergeOnRefresh { get; set; }
 
     /// <summary>
-    /// Optional admission policy consulted before a node takes a slot in the routing table. The default,
-    /// <see langword="null"/>, admits every node.
+    /// Admission policy consulted before a node takes a slot in the routing table. Defaults to
+    /// <see cref="NullRoutingTableNodeLimiter{TNode}"/>, which admits every node.
     /// </summary>
     /// <remarks>
     /// The routing table calls <see cref="IRoutingTableNodeLimiter{TNode}.TryAdmit"/> while holding its own lock, so an
     /// implementation must not call back into the table; the lock order is routing-table lock, then limiter lock.
     /// </remarks>
-    public IRoutingTableNodeLimiter<TNode>? NodeLimiter { get; set; }
+    public IRoutingTableNodeLimiter<TNode> NodeLimiter { get; set; } = NullRoutingTableNodeLimiter<TNode>.Instance;
 }

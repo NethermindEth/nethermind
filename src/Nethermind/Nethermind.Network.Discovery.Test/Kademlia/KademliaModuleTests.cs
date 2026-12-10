@@ -13,6 +13,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Kademlia;
+using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.Discovery.Discv4.Kademlia;
@@ -51,7 +52,7 @@ public class KademliaModuleTests
         container.Resolve<NetworkListenerState>().SetDiscoveryAddress(IPAddress.Loopback);
         container.Resolve<NetworkListenerState>().SetRlpxAddress(IPAddress.Loopback);
         IRoutingTable<Node, ValueHash256> table = container.Resolve<IRoutingTable<Node, ValueHash256>>();
-        IRoutingTableNodeLimiter<Node> limiter = container.Resolve<KademliaConfig<Node>>().NodeLimiter!;
+        IRoutingTableNodeLimiter<Node> limiter = container.Resolve<KademliaConfig<Node>>().NodeLimiter;
         IKademliaNodeSource nodeSource = container.Resolve<IKademliaNodeSource>();
         IKademliaAdapter adapter = container.Resolve<IKademliaAdapter>();
         IMessageSerializationService serializer = new SerializationBuilder().WithDiscovery(TestItem.PrivateKeyA).TestObject;
@@ -77,7 +78,7 @@ public class KademliaModuleTests
         PublicKey[] targetIds = [.. targets];
         Node[] tableTargets = [.. tableNodes.Where(node => targetIds.Contains(node.Id))];
 
-        Assert.That(container.Resolve<KademliaConfig<Node>>().NodeLimiter, Is.Not.Null);
+        Assert.That(container.Resolve<KademliaConfig<Node>>().NodeLimiter, Is.InstanceOf<DiscoveryNodeLimiter>());
 
         using (Assert.EnterMultipleScope())
         {
@@ -215,7 +216,8 @@ public class KademliaModuleTests
 
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule(networkConfig, discoveryConfig))
-            .AddModule(new KademliaModule(currentNode, []));
+            .AddModule(new KademliaModule(currentNode, []))
+            .AddSingleton<IDiscoveryNodeExemptions>(_ => NullDiscoveryNodeExemptions.Instance);
         builder.RegisterInstance(forkInfo).As<IForkInfo>();
         return builder.Build();
     }
