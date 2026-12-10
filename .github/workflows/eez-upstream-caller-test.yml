@@ -1,0 +1,103 @@
+name: EEZ upstream caller test
+
+on:
+  push:
+    branches: [eez-upstream-caller-test]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build Nethermind follower and prover images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and save
+        run: |
+          docker build -t nethermind:eez-base --build-arg COMMIT_HASH="$GITHUB_SHA" -f Dockerfile . &
+          docker build -t nethermind-eez-attester:eez-base --build-arg COMMIT_HASH="$GITHUB_SHA" \
+            -f src/Nethermind/Nethermind.Eez.Attester/Dockerfile . &
+          wait -n && wait -n
+          docker build -t nethermind:eez-follower --build-arg BASE_IMAGE=nethermind:eez-base scripts/eez/upstream
+          docker build -t nethermind:eez-prover --build-arg BASE_IMAGE=nethermind-eez-attester:eez-base \
+            -f scripts/eez/upstream/Dockerfile.prover scripts/eez/upstream
+          docker build -t nethermind:eez-composer --build-arg BASE_IMAGE=nethermind:eez-base \
+            --build-arg ATTESTER_IMAGE=nethermind-eez-attester:eez-base \
+            -f scripts/eez/upstream/Dockerfile.composer scripts/eez/upstream
+          mkdir -p images
+          docker save nethermind:eez-follower -o images/follower.tar
+          docker save nethermind:eez-prover -o images/prover.tar
+          docker save nethermind:eez-composer -o images/composer.tar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eez-images
+          path: images
+          compression-level: 1
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eez-prover-image
+          path: images/prover.tar
+          compression-level: 1
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eez-follower-image
+          path: images/follower.tar
+          compression-level: 1
+          retention-days: 1
+
+  rollupx:
+    name: RollupX, Nethermind follower and prover
+    needs: image
+    permissions:
+      contents: read
+      packages: read
+    uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@6eb44da22bffeca044c42d8d2ff2a20b84401429
+    with:
+      source-repository: eez-association/eez-rollupX
+      source-sha: 6eb44da22bffeca044c42d8d2ff2a20b84401429
+      runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:c2b32d375be41ae930e0ecd97cc4d179e3882ff5f1bda73f0345c038623217a0
+      scenarios: '["waves-basic", "waves-mixed-pure", "waves-state-chaining", "protocol-1-of-3", "protocol-2-of-3", "protocol-3-of-3", "faults", "recovery", "composer"]'
+      forge-build-threads: "0"
+      extra-followers: '[{"name": "nethermind", "image": "nethermind:eez-follower", "env": {"EEZ_PROFILE": "rollupx", "EEZ_RPC_HOST": "0.0.0.0"}}]'
+      proof-signer-image: nethermind:eez-prover
+      composer-image: nethermind:eez-composer
+      images-artifact: eez-images
+
+  quorum:
+    name: RollupX quorum, Nethermind prover
+    needs: image
+    permissions:
+      contents: read
+      packages: read
+    uses: eez-association/eez-rollupX/.github/workflows/native-e2e.yml@6eb44da22bffeca044c42d8d2ff2a20b84401429
+    with:
+      source-repository: eez-association/eez-rollupX
+      source-sha: 6eb44da22bffeca044c42d8d2ff2a20b84401429
+      tests-ref: ghcr.io/eez-association/eez-rollupx-ci-tests@sha256:a79fe6269296a6dea46c9df929b49fcbcb7eb66c943a4e7c47416f9da66410b3
+      tests: '["test(=cross_chain::attestation_quorum::two_of_three_settle_while_an_admitted_member_is_still_suspended)"]'
+      external-proof-signer-image: nethermind:eez-prover
+      images-artifact: eez-prover-image
+
+  embedded:
+    name: RollupX queue reorg, Nethermind follower
+    needs: image
+    permissions:
+      contents: read
+      packages: read
+    uses: eez-association/eez-rollupX/.github/workflows/native-e2e.yml@6eb44da22bffeca044c42d8d2ff2a20b84401429
+    with:
+      source-repository: eez-association/eez-rollupX
+      source-sha: 6eb44da22bffeca044c42d8d2ff2a20b84401429
+      tests-ref: ghcr.io/eez-association/eez-rollupx-ci-tests@sha256:a79fe6269296a6dea46c9df929b49fcbcb7eb66c943a4e7c47416f9da66410b3
+      tests: >-
+        ["test(=queue_reorg::imported_history_reorg_recovers_twenty_ordinary_transactions_without_settlement)",
+         "test(=queue_reorg::native_l1_reorg_recovers_confirmed_and_unresolved_source_generations_in_nonce_order)"]
+      external-follower-image: nethermind:eez-follower
+      external-follower-env: '{"EEZ_PROFILE": "rollupx", "EEZ_FOLLOW_REFERENCE": "true"}'
+      images-artifact: eez-follower-image

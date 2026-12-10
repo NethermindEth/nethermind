@@ -1,0 +1,7 @@
+ARG BASE_IMAGE
+ARG ATTESTER_IMAGE
+FROM ${ATTESTER_IMAGE} AS attester
+FROM ${BASE_IMAGE}
+COPY --from=attester /attester /attester
+COPY --chmod=0555 composer.sh /nethermind/eez-composer.sh
+ENTRYPOINT ["/nethermind/eez-composer.sh"]

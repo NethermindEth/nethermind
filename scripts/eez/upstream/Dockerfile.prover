@@ -1,0 +1,8 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER root
+RUN mkdir -p /data && chown app:app /data
+COPY --chmod=0555 prover.sh /attester/eez-proof-signer
+ENV PATH="/attester:${PATH}"
+USER app
+ENTRYPOINT ["/attester/eez-proof-signer"]
