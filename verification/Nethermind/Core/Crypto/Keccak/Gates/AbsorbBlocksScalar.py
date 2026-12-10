@@ -617,17 +617,6 @@ theorem add_of_forms {m : Memory} {r : Reference} {d : Nat} {c : W32}
   simp only [add, formed, constant, sum, Bind.bind, Except.bind]
   exact target
 
-/-- `form` returns the reference it checks. -/
-theorem form_self {m : Memory} {r r' : Reference} (formed : form m r = .ok r') : r' = r := by
-  unfold CIL.Safety.form at formed
-  cases live : liveAllocation m r.allocation with
-  | error e => simp [live, Bind.bind, Except.bind] at formed
-  | ok a =>
-    simp only [live, Bind.bind, Except.bind] at formed
-    split at formed
-    · simp [Pure.pure, Except.pure] at formed; exact formed.symm
-    · simp at formed
-
 /-- Address arithmetic outside the footprint reads the same allocations after a confined walk. -/
 theorem add_confined {footprint : List (Reference × Nat)} {before after : Memory} {r r' : Reference}
     {size : Nat} {offset : BitVec 64} (framed : Confined footprint before after)
@@ -637,12 +626,12 @@ theorem add_confined {footprint : List (Reference × Nat)} {before after : Memor
   cases first : form before r with
   | error e => simp [first] at added
   | ok r0 =>
-    have same := form_self first
+    have same := form_returns_input _ _ _ first
     subst same
     rw [first] at added
     simp only at added
     rw [Confined.form framed formed first]
-    have result := form_self added
+    have result := form_returns_input _ _ _ added
     subst result
     exact Confined.form framed formed added
 
