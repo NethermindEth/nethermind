@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using Nethermind.Core.Test.IO;
 using Nethermind.EraE.Exceptions;
 using EraException = Nethermind.Era1.Exceptions.EraException;
+using EraReader = Nethermind.EraE.Archive.EraReader;
 using NUnit.Framework;
 using E2StoreReader = Nethermind.EraE.E2Store.E2StoreReader;
 using EntryTypes = Nethermind.EraE.E2Store.EntryTypes;
@@ -151,8 +152,56 @@ internal class E2StoreReaderTests
         Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(withAccumulator ? accumulatorPosition : -1));
     }
 
+    [Test]
+    public void AccumulatorRootOffset_WithAccumulatorTypeOfOtherLength_IsMinusOne()
+    {
+        ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, EntryTypes.TotalDifficulty];
+        using TempPath tmpFile = WriteSingleBlockFile(
+            types, false, out _, out _, new byte[31], EntryTypes.AccumulatorRoot);
+
+        using E2StoreReader sut = new(tmpFile.Path);
+        Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(-1));
+    }
+
+    [TestCase(2, 100u, (ushort)0, "Entries before the ComponentIndex end at 143, not at 47.")]
+    [TestCase(2, 0u, (ushort)0, "Entry header at position 43 overlaps the ComponentIndex at 47.")]
+    [TestCase(6, 4u, (ushort)1, "Reserved header bytes are non-zero at position 35.")]
+    public void First_WithMalformedUnindexedEntry_ThrowsEraFormatException(
+        int fieldOffset, uint length, ushort reserved, string message)
+    {
+        ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, EntryTypes.TotalDifficulty];
+        using TempPath tmpFile = WriteSingleBlockFile(types, false, out long[] positions, out _, new byte[4]);
+
+        // The unindexed entry follows the last indexed entry, whose payload is one byte.
+        long extensionPosition = positions[^1] + EntryHeaderSize + 1;
+        byte[] bytes = File.ReadAllBytes(tmpFile.Path);
+        Span<byte> field = bytes.AsSpan((int)extensionPosition + fieldOffset);
+        if (fieldOffset == 2)
+            BinaryPrimitives.WriteUInt32LittleEndian(field, length);
+        else
+            BinaryPrimitives.WriteUInt16LittleEndian(field, reserved);
+        File.WriteAllBytes(tmpFile.Path, bytes);
+
+        using E2StoreReader sut = new(tmpFile.Path);
+        Assert.That(() => sut.First, Throws.TypeOf<EraFormatException>().With.Message.EqualTo(message));
+    }
+
+    [Test]
+    public void ReadAccumulatorRoot_WithTotalDifficultyAndNoAccumulator_SaysTheFileHasTotalDifficulty()
+    {
+        ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, EntryTypes.TotalDifficulty];
+        using TempPath tmpFile = WriteSingleBlockFile(types, false, out _, out _);
+
+        using EraReader sut = new(new E2StoreReader(tmpFile.Path));
+        Assert.That(
+            () => sut.ReadAccumulatorRoot(),
+            Throws.TypeOf<EraException>().With.Message.EqualTo(
+                "This EraE file has TotalDifficulty entries but no AccumulatorRoot."));
+    }
+
     private static TempPath WriteSingleBlockFile(
-        ushort[] types, bool withAccumulator, out long[] positions, out long accumulatorPosition, byte[]? extension = null)
+        ushort[] types, bool withAccumulator, out long[] positions, out long accumulatorPosition,
+        byte[]? extension = null, ushort extensionType = 0x1234)
     {
         using MemoryStream stream = new();
         WriteRawEntry(stream, EntryTypes.Version, []);
@@ -164,7 +213,7 @@ internal class E2StoreReaderTests
         }
 
         if (extension is not null)
-            WriteRawEntry(stream, 0x1234, extension);
+            WriteRawEntry(stream, extensionType, extension);
 
         accumulatorPosition = -1;
         if (withAccumulator)
