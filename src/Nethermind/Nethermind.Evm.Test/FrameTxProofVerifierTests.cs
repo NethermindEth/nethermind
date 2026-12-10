@@ -285,7 +285,8 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         TestState.CreateAccount(stop, UInt256.Zero);
         TestState.InsertCode(stop, Prepare.EvmCode.STOP().Done, Spec);
         TestState.CreateAccount(account, UInt256.Zero);
-        TestState.InsertCode(account, [.. Eip7702Constants.DelegationHeader, .. stop.Bytes], Spec);
+        byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. stop.Bytes];
+        TestState.InsertCode(account, delegation, Spec);
     }
 
     private IPrecompile Verifier(Address verifier) =>
