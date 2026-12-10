@@ -53,6 +53,10 @@ leancil gates gates.json
 package and audits its axioms. A cold run first builds LeanCIL's certified library (about 7
 minutes).
 
+`leancil gates` audits only each gate theorem's axioms. CI also fails on any `sorry` in `lake build`
+and runs `leancil audit-library` over the `Nethermind` library, so a refinement or lemma no gate
+imports must still use only `propext`, `Quot.sound` and `Classical.choice`.
+
 CI runs `lake build` and the gates in [verification-gates.yml](../.github/workflows/verification-gates.yml) on pull
 requests and master pushes that touch a gate input, and weekly on master; extend its path filter when
 adding a target.
