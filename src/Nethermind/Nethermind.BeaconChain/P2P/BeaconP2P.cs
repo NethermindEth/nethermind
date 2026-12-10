@@ -26,6 +26,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -824,7 +825,10 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         }
         finally
         {
-            Metrics.ObserveMicros(Metrics.BeaconChainReqRespOutboundMicros, startedAt, StableStringLabel.Get(typeof(TProtocol).Name));
+            if (Metrics.BeaconChainReqRespOutboundMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainReqRespOutboundMicros, startedAt, StableStringLabel.Get(typeof(TProtocol).Name));
+            }
         }
     }
 

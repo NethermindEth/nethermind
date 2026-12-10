@@ -21,6 +21,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
@@ -635,7 +636,10 @@ public sealed class BeaconSyncOrchestrator(
 
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
-            Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get("Replay"));
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get("Replay"));
+            }
 
             if (block is ForkedSignedBeaconBlock.OfGloas && TryReadStoredEnvelope(root, out SignedExecutionPayloadEnvelope? envelope))
             {
@@ -1246,7 +1250,10 @@ public sealed class BeaconSyncOrchestrator(
         {
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
-            Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get(origin.ToString()));
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get(origin.ToString()));
+            }
             _importMsSinceProgressLog += Metrics.BeaconChainLastBlockImportMs;
             _pendingRetry.Remove(root);
             RemoveRetryCopies(root);

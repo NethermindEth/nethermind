@@ -462,7 +462,10 @@ public abstract class ReqRespProtocolBase
 
         public async ValueTask DisposeAsync()
         {
-            Metrics.ObserveMicros(Metrics.BeaconChainReqRespInboundMicros, _startedAt, StableStringLabel.Get(protocolId));
+            if (Metrics.BeaconChainReqRespInboundMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainReqRespInboundMicros, _startedAt, StableStringLabel.Get(protocolId));
+            }
             try
             {
                 if (_watching is not null)
