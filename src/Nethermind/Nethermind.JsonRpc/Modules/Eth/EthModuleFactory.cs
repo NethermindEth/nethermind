@@ -41,7 +41,8 @@ namespace Nethermind.JsonRpc.Modules.Eth
         IEthCapabilitiesProvider capabilitiesProvider,
         IBlockForRpcFactory blockForRpcFactory,
         HashesOnlyBlockReader hashesOnlyBlockReader,
-        IReceiptStorage receiptStorage)
+        IReceiptStorage receiptStorage,
+        IBlockTimestampMsProvider blockTimestampMsProvider)
         : ModuleFactoryBase<IEthRpcModule>
     {
         private readonly ulong _secondsPerSlot = blocksConfig.SecondsPerSlot;
@@ -71,6 +72,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 _headBlockSignal,
                 capabilitiesProvider,
                 blockForRpcFactory,
+                blockTimestampMsProvider,
                 hashesOnlyBlockReader,
                 receiptStorage);
     }
