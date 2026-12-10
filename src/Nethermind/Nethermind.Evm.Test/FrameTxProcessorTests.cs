@@ -639,10 +639,10 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    // EIP-7851 changes code during execution, so a later frame calling the same account runs a delegate
-    // that the prestate tracer must record too.
+    // EIP-7851 changes code during execution, so a later frame reaching the same account, through a call or as its
+    // target, runs a delegate that the prestate tracer must record too.
     [Test]
-    public void Execute_SetSelfDelegateInAFrameTracedWithPrestateTracer_RecordsTheNewDelegate()
+    public void Execute_SetSelfDelegateInAFrameTracedWithPrestateTracer_RecordsTheNewDelegate([Values] bool framesTargetTheAccount)
     {
         UseBogotaWithFrames(eip7851: true);
         Address wallet = TestItem.AddressD;
@@ -654,8 +654,9 @@ public partial class FrameTxProcessorTests
         DeployContract(caller, Prepare.EvmCode.Call(Observer, 100_000).POP().STOP().Done);
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
 
+        Address target = framesTargetTheAccount ? Observer : caller;
         using JsonDocument document = TraceThroughReceiptsTracer(FrameTx(nonce: 0, SelfVerifyFrame(),
-            Frame(FrameMode.Sender, target: caller), Frame(FrameMode.Sender, target: caller)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
+            Frame(FrameMode.Sender, target: target), Frame(FrameMode.Sender, target: target)), PrestateOptions(diffMode: false), UInt256.Zero, out _);
 
         Assert.That(document.RootElement.TryGetProperty(newDelegate.ToString(), out _), Is.True);
     }

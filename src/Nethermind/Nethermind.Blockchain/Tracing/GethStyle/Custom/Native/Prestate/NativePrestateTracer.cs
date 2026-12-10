@@ -48,6 +48,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     private List<AddressAsKey>? _initiallyEmptyAccounts;
     private HashSet<AddressAsKey>? _delegationsChecked;
     private HashSet<AddressAsKey>? _authorities;
+    private readonly bool _isFrameTx;
     private readonly bool _diffMode;
     // Before EIP-5920, 0xfc is an undefined opcode and its operand is no account.
     private readonly bool _isEip5920Enabled;
@@ -125,6 +126,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         }
         else
         {
+            _isFrameTx = true;
             LookupFrameTxState(from, transaction);
         }
         LookupAccount(beneficiary ?? Address.Zero);
@@ -233,6 +235,14 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         base.MarkAsFailed(recipient, gasSpent, output, error, stateRoot);
         if (_diffMode)
             ProcessDiffState();
+    }
+
+    /// <remarks>Each EIP-8141 frame enters its target as a top-level call, after earlier frames may have changed that
+    /// target's delegation, so the delegate it runs is resolved on entry.</remarks>
+    public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input, ExecutionType callType, bool isPrecompileCall = false)
+    {
+        if (_isFrameTx && Depth < 0) LookupDelegation(to, duringExecution: true);
+        base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
     }
 
     public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env)
