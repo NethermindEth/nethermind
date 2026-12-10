@@ -90,6 +90,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
 
+    /// <summary>The length of a proof frame's SSZ <c>data</c>: its claim and the 4-byte big-endian length of its proof.</summary>
+    public const int SszProofFrameDataLength = ClaimLength + sizeof(uint);
+
     /// <summary>Constructs a frame whose entire budget is execution gas, with <c>limits.state == 0</c>.</summary>
     public TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong gasLimit, UInt256 value, ReadOnlyMemory<byte> data)
         : this(mode, flags, target, gasLimit, 0, value, data)
