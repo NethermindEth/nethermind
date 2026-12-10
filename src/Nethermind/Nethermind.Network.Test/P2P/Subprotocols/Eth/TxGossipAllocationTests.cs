@@ -479,6 +479,7 @@ public class TxGossipAllocationTests
         public IPingSender PingSender { get; set; } = null!;
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
+        public bool TryRejectMessage(int packetType, int size) => false;
         public void EnableSnappy() { }
         public void AddProtocolHandler(IProtocolHandler handler) { }
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler)

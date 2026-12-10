@@ -21,9 +21,6 @@ internal static partial class DispatchFlags
     /// <summary>The guest's dispatch handlers run no untraced fast paths.</summary>
     public static bool UntracedFastPaths => false;
 
-    /// <summary>The power-of-two check costs guest steps on every other base, so the guest skips it.</summary>
-    public const bool PowerOfTwoExp = false;
-
     public static bool Tracing(bool isTracing) => ConstTracing;
 
     public static bool Cancelable(bool tracerIsCancelable) => ConstCancelable;
