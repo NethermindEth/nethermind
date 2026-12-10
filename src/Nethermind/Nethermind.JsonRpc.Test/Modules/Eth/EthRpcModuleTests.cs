@@ -410,6 +410,21 @@ public partial class EthRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Eth_config_includes_pq_registration_request_contracts()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(new OverridableReleaseSpec(Eip8483Prototype.Instance)));
+        JToken result = JToken.Parse(await ctx.Test.TestEthRpc("eth_config"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.SelectToken("result.current.systemContracts.VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress.ToString()));
+            Assert.That(result.SelectToken("result.current.systemContracts.BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS")?.Value<string>(),
+                Is.EqualTo(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress.ToString()));
+        }
+    }
+
     [TestCase(0ul, (ulong)long.MaxValue + 1, "activationTime", "activationBlock")]
     [TestCase((ulong)long.MaxValue + 1, null, "activationBlock", "activationTime")]
     public async Task Eth_config_reports_activation_beyond_int_range(ulong blockNumber, ulong? timestamp, string property, string absentProperty)
