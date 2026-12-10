@@ -400,7 +400,7 @@ class VectorReplayTests(unittest.TestCase):
 
     VALID = {"code": -32000, "message": "unavailable", "data": ["detail"]}
 
-    def replay(self, recorded: dict, node: dict) -> tuple[object, dict]:
+    def replay(self, recorded: object, node: dict) -> tuple[object, dict]:
         def answer(side: str, q: dict) -> list[dict]:
             if side == "node" and q["method"] == "arkiv_getEntity":
                 return [dict(node, id=q["id"])]
@@ -500,18 +500,24 @@ class VectorReplayTests(unittest.TestCase):
         self.assertEqual([list(f["reason"]) for f in report["failures"]], [["reference"]])
 
     def test_a_request_recorded_twice_fails_both_entries(self) -> None:
-        # The sampler writes one entry per reply member: a request the reference answered twice is two entries.
+        # For each request, the sampler writes one entry per reply member whose id matches that request's id under jq
+        # equality: a request the reference answered twice is two entries.
         count = {"method": "arkiv_getEntityCount", "params": [{"block": 1}], "response": {"jsonrpc": "2.0", "id": 4, "result": "0x0"}}
         balance = {"method": "eth_getBalance", "params": ["0x" + "11" * 20, "0x1"],
                    "response": {"jsonrpc": "2.0", "id": 0, "result": "0x0"}}
         code, report = self.replay_calls(1, [balance, count, count])
         self.assertEqual((code, report["checks"].get("vector:arkiv_getEntityCount", 0), report["mismatch_count"]), (1, 0, 0))
-        self.assertEqual(report["checks"].get("vector:eth_getBalance"), 1)
+        self.assertEqual((report["checks"].get("vector:eth_getBalance"), report["failed"]),
+                         (1, {"vector:arkiv_getEntityCount": 2}))
         failures = [f for f in report["failures"] if f["kind"] == "vector:arkiv_getEntityCount"]
         self.assertEqual([list(f["reason"]) for f in failures], [["reference"], ["reference"]])
         self.assertIn("2 responses for one request", json.dumps(failures))
         code, report = self.replay_calls(1, [balance, count])
         self.assertEqual((code, report["checks"].get("vector:arkiv_getEntityCount"), report["failed"]), (0, 1, {}))
+        # A boolean id is not the integer it equals in Python: id false beside id 0 fails alone, and id 0 still compares.
+        code, report = self.replay_calls(1, [balance, dict(count, response={"jsonrpc": "2.0", "id": False, "result": "0x0"})])
+        self.assertEqual((code, report["checks"].get("vector:eth_getBalance", 0), report["failed"]),
+                         (1, 1, {"vector:arkiv_getEntityCount": 1}))
 
     def test_a_past_block_skip_never_hides_an_unusable_recorded_response(self) -> None:
         # A valid -32006 from the node at a past block skips a query vector only when the recorded response is one.
@@ -521,11 +527,15 @@ class VectorReplayTests(unittest.TestCase):
         code, report = self.replay_calls(0, [entity, dict(query, response={"jsonrpc": "2.0", "id": 1, "result": "0x0"})], moved)
         self.assertEqual((code, report["skipped"], report["failed"]),
                          (0, {"vector:arkiv_query": {"-32006 at a past block, as on the reference": 1}}, {}))
-        for recorded in ({"jsonrpc": "1.0", "id": 1, "result": "0x0"}, {"jsonrpc": "2.0", "id": False, "result": "0x0"},
-                         {"jsonrpc": "2.0", "id": 0, "result": "0x0"}):
+        # The entity (id 0) compares unless the query repeats its id; a boolean id is not a repeat.
+        for recorded, entity_compared in (({"jsonrpc": "1.0", "id": 1, "result": "0x0"}, 1),
+                                          ({"jsonrpc": "2.0", "id": False, "result": "0x0"}, 1),
+                                          ({"jsonrpc": "2.0", "id": 0, "result": "0x0"}, 0)):
             with self.subTest(recorded=recorded):
                 code, report = self.replay_calls(0, [entity, dict(query, response=recorded)], moved)
-                self.assertEqual((code, report["skipped"]), (1, {}))
+                failed = {"vector:arkiv_query": 1} | ({} if entity_compared else {"vector:arkiv_getEntity": 1})
+                self.assertEqual((code, report["skipped"], report["checks"].get("vector:arkiv_getEntity", 0), report["failed"]),
+                                 (1, {}, entity_compared, failed))
                 self.assertEqual([list(f["reason"]) for f in report["failures"] if f["kind"] == "vector:arkiv_query"],
                                  [["reference"]])
 

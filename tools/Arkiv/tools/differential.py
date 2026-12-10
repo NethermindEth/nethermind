@@ -49,17 +49,19 @@ counted as failed, never as compared, and so is a failed fetch of the blocks and
 their addresses and entities from. A recorded error is the reference's answer and is compared whole with the node's
 answer (a node error against a recorded result fails). A vector call fails instead when its node reply holds no valid
 response, or when its recorded response is not one: a JSON-RPC 2.0 response whose id is an integer no other entry of its
-sample has, with exactly one of result and error, an error being an error object. The sampler keeps the reference's
-reply as it came, so each recorded member is checked; it writes no entry for a request the reference left unanswered,
-and such a request is not replayed. A query vector the node answers -32006 at a block below its head, as neither client
-keeps past query state, is counted as skipped. A starting head (eth_blockNumber on either side) is decided by the first
-value that decodes, checked once: an error (the client's own included) or a result that is not a minimal hex quantity
-(0x0, or 0x and a nonzero first digit) is a startup failure at once. Transport errors and JSON decoder exceptions are
-retried within the RPC client's attempts, and are a startup failure once they run out; Python's decoder takes NaN and
-Infinity, so such a reply is checked, not retried. No section then runs, and the report is still written. The report
-holds at most 200 failure details (failed_count counts them all): past that, the live section's own failures are kept
-and the others fill the remaining places in the order found. The exit code is 1 when anything mismatched or failed, or
-when a section that ran (history, vectors when given, live unless --no-live) compared nothing.
+sample has, with exactly one of result and error, an error being an error object. For each request, the sampler writes
+one entry per reply member whose id matches that request's id under jq equality, as it came (4.0 matches 4), so each
+recorded member is checked. A member whose id matches no request (a string, an absent id, or one no request has) is not
+written, and a request with no matching member has no entry and is not replayed. A query vector the node answers -32006
+at a block below its head, as neither client keeps past query state, is counted as skipped. A starting head
+(eth_blockNumber on either side) is decided by the first value that decodes, checked once: an error (the client's own
+included) or a result that is not a minimal hex quantity (0x0, or 0x and a nonzero first digit) is a startup failure at
+once. Transport errors and JSON decoder exceptions are retried within the RPC client's attempts, and are a startup
+failure once they run out; Python's decoder takes NaN and Infinity, so such a reply is checked, not retried. No section
+then runs, and the report is still written. The report holds at most 200 failure details (failed_count counts them all):
+past that, the live section's own failures are kept and the others fill the remaining places in the order found. The
+exit code is 1 when anything mismatched or failed, or when a section that ran (history, vectors when given, live unless
+--no-live) compared nothing.
 """
 import argparse, collections, concurrent.futures, json, random, re, subprocess, sys, time
 
