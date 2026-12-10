@@ -165,7 +165,7 @@ jobs:
           project="${GITHUB_WORKSPACE}/subject/src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj"
           cp ../harness/scripts/benchmark/pk64-memory-repro/Program.cs "${RUNNER_TEMP}/pk64-memory-repro/Program.cs"
           cat > "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" <<EOF
-          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><ServerGarbageCollection>true</ServerGarbageCollection></PropertyGroup><ItemGroup><ProjectReference Include="$project" /></ItemGroup></Project>
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><ServerGarbageCollection>true</ServerGarbageCollection></PropertyGroup><ItemGroup><ProjectReference Include="$project" /><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" /></ItemGroup></Project>
           EOF
           dotnet build "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" -c release -m:2 -p:UseSharedCompilation=false 2>&1 | tee "$evidence/build.log"
           dotnet tool install dotnet-trace --version 10.0.750501 --tool-path "${RUNNER_TEMP}/pk64-dotnet-tools" 2>&1 | tee "$evidence/trace-install.log"
