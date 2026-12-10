@@ -52,7 +52,7 @@
         "Nethermind.Zkvm.Abstractions": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll"
       },
       "importSha256": {
-        "Nethermind.Zkvm.Abstractions": "63265dedbc54e4c34a7afbd7a0008584310238ee977222090ee8387789958261"
+        "Nethermind.Zkvm.Abstractions": "806da29c27c6296bd07fcce1e6a7a808d9f34ccd2082df1088f48650832f4abc"
       },
       "importInterfaceSha256": {
         "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
