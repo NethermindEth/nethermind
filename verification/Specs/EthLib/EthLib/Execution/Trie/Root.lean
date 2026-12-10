@@ -20,6 +20,9 @@ Every fork since Frontier uses this trie.
 
 @[expose] public section
 
+-- Nethermind: Lean 4.36 adds this instance to core; the 4.35 toolchain of LeanCIL lacks it.
+instance : Ord ByteArray := ⟨fun a b => compare a.data.toList b.data.toList⟩
+
 namespace EthLib.Execution.Trie
 
 open EthLib.Base
