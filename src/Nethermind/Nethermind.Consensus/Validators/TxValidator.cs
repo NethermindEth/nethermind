@@ -338,8 +338,8 @@ public sealed class FrameTxHeadFieldsTxValidator : ITxValidator
 /// <summary>Admits a non-empty EIP-8250 nonce-key set only on forks that define it, and only well-formed.</summary>
 /// <remarks>
 /// EIP-8141 reserves <c>nonce_keys</c> and requires it empty: pre-fork the keys carry no replay protection at all,
-/// so admitting one would make the transaction replayable. An empty set, which <see langword="null"/> stands for,
-/// selects the account nonce on both sides of the fork. Well-formedness is re-checked because <c>eth_call</c>,
+/// so admitting one would make the transaction replayable. An empty set, absent or <c>[]</c>, selects the account
+/// nonce on both sides of the fork. Well-formedness is re-checked because <c>eth_call</c>,
 /// <c>eth_estimateGas</c> and block building construct a transaction without going through the decoder. A pending
 /// frame tx at <see cref="Eip8250Constants.MaxNonceSeq"/> turns invalid once EIP-8250 activates, so this also runs in
 /// <see cref="HeadTxValidator"/>; it guards on the frame type because that validator is not type-dispatched.
@@ -356,13 +356,20 @@ public sealed class FrameTxNonceKeysTxValidator : ITxValidator
             return ValidationResult.Success;
         }
 
-        UInt256[] nonceKeys = transaction.NonceKeys ?? [];
-        if (!releaseSpec.IsEip8250Enabled)
+        // EIPs#12845: an empty key set, absent or [], is the account nonce of EIP-8141 on every fork.
+        if (transaction.NonceKeys is not { Length: > 0 } nonceKeys)
         {
-            return nonceKeys.Length == 0 ? ValidationResult.Success : FrameTxValidation.KeyedNoncesNotEnabled;
+            return !releaseSpec.IsEip8250Enabled || transaction.Nonce < Eip8250Constants.MaxNonceSeq
+                ? ValidationResult.Success
+                : FrameTxValidation.MalformedNonceKeySet;
         }
 
-        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) && (nonceKeys.Length != 0 || transaction.Nonce < Eip8250Constants.MaxNonceSeq)
+        if (!releaseSpec.IsEip8250Enabled)
+        {
+            return FrameTxValidation.KeyedNoncesNotEnabled;
+        }
+
+        return KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys)
             ? ValidationResult.Success
             : FrameTxValidation.MalformedNonceKeySet;
     }

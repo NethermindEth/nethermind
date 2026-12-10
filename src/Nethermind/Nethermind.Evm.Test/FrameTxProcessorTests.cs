@@ -67,8 +67,8 @@ public partial class FrameTxProcessorTests
     private static readonly Address Recipient = TestItem.AddressC;
     private static readonly Address Beneficiary = TestItem.AddressE;
 
-    // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free, including the
-    // EIP-8250 nonce calldata (0xc0 0x80) the fixture prices.
+    // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free, with the
+    // EIP-8250 nonce_calldata of an empty key set, c0 80.
     private const ulong DefaultFrameStateGasLimit = 200_000;
     private const ulong BlobFreeMaxCost = 612_982;
 
@@ -2265,9 +2265,8 @@ public partial class FrameTxProcessorTests
         plainTx.FrameCalldataStats = FrameTxNonceCalldata.Measure(plainTx);
         FrameTxValidation.TryCalculateGasBudget(plainTx, spec, out _, out ulong plainFloor, out _);
         ulong baselineHeadroom = plain.GasSpent - plainFloor;
-        // The plain transaction pays for its own nonce calldata too: the empty key set (0xc0) and nonce 0 (0x80).
-        const int plainNonceCalldataBytes = 2;
-        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
+        // The keyless baseline prices the nonce_calldata of [], c0 80, so only the keyed bytes beyond its two count.
+        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)(nonceCalldataBytes - 2) * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
     }
 
     /// <remarks>The transitions are independent, so an 8141-on / 8250-off window is representable; a key set
@@ -4398,6 +4397,24 @@ public partial class FrameTxProcessorTests
             Assert.That(postResult.TransactionExecuted, Is.True, "the assertion fork must run an ASSERT frame");
             Assert.That(keyedResult.TransactionExecuted, Is.False, "keyed nonces must stay refused before their fork");
             Assert.That(keyedResult.ErrorDescription, Does.Contain(FrameTxValidation.KeyedNoncesNotEnabled));
+        }
+    }
+
+    /// <summary>EIPs#12845: an empty key set, absent or [], is the account nonce on every fork, as the validator holds.</summary>
+    [Test]
+    public void Execute_EmptyNonceKeySet_RunsAsTheAccountNonceOnEveryFork([Values] bool eip8250, [Values] bool emptyArray)
+    {
+        _spec.IsEip8250Enabled = eip8250;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        if (emptyArray) tx.NonceKeys = [];
+
+        TransactionResult result = Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
         }
     }
 

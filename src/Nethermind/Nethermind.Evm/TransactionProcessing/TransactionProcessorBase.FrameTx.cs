@@ -123,17 +123,22 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(malformed!);
         }
 
-        UInt256[] nonceKeys = tx.NonceKeys ?? [];
-        if (!spec.IsEip8250Enabled)
+        // EIPs#12845: an empty key set, absent or [], is the account nonce of EIP-8141 on every fork.
+        if (tx.NonceKeys is { Length: > 0 } nonceKeys)
         {
-            if (nonceKeys.Length != 0)
+            if (!spec.IsEip8250Enabled)
             {
-                return TransactionResult.ErrorType.MalformedTransaction.WithDetail(FrameTxValidation.KeyedNoncesNotEnabled);
+                return TransactionResult.ErrorType.MalformedTransaction.WithDetail("keyed nonces are not enabled");
+            }
+
+            // Structural, so it holds even where validation is skipped: the fixed-size buffers keyed on the set
+            // take a well-formed one as their precondition, and eth_call and the simulator arrive without a validator.
+            if (!KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys))
+            {
+                return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction nonce key set is not well-formed");
             }
         }
-        // Structural, so it holds even where validation is skipped: the fixed-size buffers keyed on the set
-        // take a well-formed one as their precondition, and eth_call and the simulator arrive without a validator.
-        else if (!KeyedNonceManager.AreNonceKeysWellFormed(nonceKeys) || (nonceKeys.Length == 0 && tx.Nonce == Eip8250Constants.MaxNonceSeq))
+        else if (spec.IsEip8250Enabled && tx.Nonce == Eip8250Constants.MaxNonceSeq)
         {
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction nonce key set is not well-formed");
         }
