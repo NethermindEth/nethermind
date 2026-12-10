@@ -209,6 +209,8 @@ jobs:
           evidence="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
           mkdir -p "$evidence" "${RUNNER_TEMP}/pk64-memory-repro"
           git rev-parse HEAD > "$evidence/subject-revision.txt"
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          printf '%s\n' "$SOURCE_DATE_EPOCH" > "$evidence/build-source-date-epoch.txt"
           git -C ../harness rev-parse HEAD > "$evidence/harness-revision.txt"
           dotnet --info > "$evidence/dotnet-info.txt"
           lscpu > "$evidence/cpu-info.txt"

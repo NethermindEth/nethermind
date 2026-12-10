@@ -65,6 +65,8 @@ try
     File.WriteAllText(Path.Combine(output, "identity.json"), JsonSerializer.Serialize(new
     {
         processID = Environment.ProcessId, indexed, collectorOnly, plugin, sha256 = hash,
+        pluginSourceDateEpoch = typeof(Nethermind.JsonRpc.TraceStore.TraceStorePlugin).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == "SourceDateEpoch").Value,
         runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
         Environment.ProcessorCount, GCSettings.IsServerGC,
         scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, density4/advancing finality every32 blocks. NOT the49152-blockmainnetcampaign. No RSS-cause or performance extrapolation.",
