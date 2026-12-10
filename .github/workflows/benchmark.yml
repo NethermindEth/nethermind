@@ -163,13 +163,13 @@ jobs:
       matrix:
         include:
           - arm: baseline-no-index
-            source: 02f8ac2b5505485591d7601506d5271ece38cdd1
+            source: 24f70fa190300dcb878eb45ac50e6ffddca6a52e
             indexed: 'false'
           - arm: baseline-full-index
-            source: 02f8ac2b5505485591d7601506d5271ece38cdd1
+            source: 24f70fa190300dcb878eb45ac50e6ffddca6a52e
             indexed: 'true'
           - arm: incremental-full-index
-            source: 24f70fa190300dcb878eb45ac50e6ffddca6a52e
+            source: 229ab8efe2a2d80b9239267dc100d5b13e27e5bf
             indexed: 'true'
     steps:
       - name: Check out diagnostic harness
