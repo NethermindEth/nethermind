@@ -119,7 +119,7 @@ public class ZeroNettyP2PHandlerTests
         IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
         context.Allocator.Returns(detector.Allocator);
         Session session = CreateInitializedSession(LimboLogs.Instance, PeerPrivilege.None);
-        IProtocolHandler eth = Substitute.For<IProtocolHandler, IMessageDataLimits, IZeroProtocolHandler>();
+        IProtocolHandler eth = Substitute.For<IProtocolHandler, IMessageDataLimits>();
         eth.ProtocolCode.Returns(Protocol.Eth);
         eth.Name.Returns(Protocol.Eth);
         eth.MessageIdSpaceSize.Returns(2);
@@ -143,7 +143,7 @@ public class ZeroNettyP2PHandlerTests
             {
                 Assert.That(disconnected.Select(static args => args.DisconnectReason),
                     Is.EqualTo(capped ? [DisconnectReason.BreachOfProtocol] : Array.Empty<DisconnectReason>()));
-                ((IZeroProtocolHandler)eth).Received(capped ? 0 : 1).HandleMessage(Arg.Any<ZeroPacket>());
+                eth.Received(capped ? 0 : 1).HandleMessage(Arg.Any<ZeroPacket>());
                 Assert.That(packet.ReferenceCount, Is.Zero);
             }
         }
