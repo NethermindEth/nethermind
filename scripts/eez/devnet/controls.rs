@@ -270,7 +270,7 @@ async fn live_blocks_resume_rewind_cancel_preserve_cursor_and_session_isolation(
     let mut resumed = Session::open(
         &mut client,
         id.clone(),
-        client_frame::Kind::Resume(Resume {}),
+        client_frame::Kind::Resume(Resume { target: None }),
     )
     .await?;
     resumed
@@ -298,8 +298,12 @@ async fn live_blocks_resume_rewind_cancel_preserve_cursor_and_session_isolation(
     );
     resumed.cancel(Some((&second, &second_root))).await?;
 
-    let mut cancelled =
-        Session::open(&mut client, id, client_frame::Kind::Resume(Resume {})).await?;
+    let mut cancelled = Session::open(
+        &mut client,
+        id,
+        client_frame::Kind::Resume(Resume { target: None }),
+    )
+    .await?;
     let rejected = cancelled.response().await?;
     ensure!(
         rejected.request_id == 1 && rejected.session_id.is_empty() && rejected.epoch == 0,
