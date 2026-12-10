@@ -2684,39 +2684,29 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.BlockGasLimitReached));
     }
 
-    public enum FeeOrderCall { OnOsaka, OnAmsterdamWithBlockAccessLists, BlobOnShanghai, SetCodeOnCancun }
+    public enum FeeOrderCall { OnOsaka, OnAmsterdamWithBlockAccessLists, BlobOnShanghai, BlobWithoutBlobFeeCapOnShanghai, SetCodeOnCancun }
 
     public enum CallAboveBlockGasLimit { None, FeeOrderCall, EarlierCall }
-
-    private static IEnumerable<TestCaseData> FeeOrderAfterBlockGasLimitCases()
-    {
-        foreach (FeeOrderCall feeOrderCall in (FeeOrderCall[])[FeeOrderCall.OnOsaka, FeeOrderCall.OnAmsterdamWithBlockAccessLists])
-            foreach (bool validation in (bool[])[false, true])
-                foreach (CallAboveBlockGasLimit aboveBlockGasLimit in Enum.GetValues<CallAboveBlockGasLimit>())
-                    yield return new TestCaseData(feeOrderCall, validation, aboveBlockGasLimit);
-
-        foreach (FeeOrderCall feeOrderCall in (FeeOrderCall[])[FeeOrderCall.BlobOnShanghai, FeeOrderCall.SetCodeOnCancun])
-            foreach (CallAboveBlockGasLimit aboveBlockGasLimit in (CallAboveBlockGasLimit[])[CallAboveBlockGasLimit.None, CallAboveBlockGasLimit.EarlierCall])
-                yield return new TestCaseData(feeOrderCall, true, aboveBlockGasLimit);
-    }
 
     /// <summary>
     /// A priority fee above the fee cap fails the call as it runs, as in geth: after the call's own block gas check and
     /// after the earlier calls, with and without block access lists, and before the fork check of a blob or set-code call.
     /// </summary>
-    [TestCaseSource(nameof(FeeOrderAfterBlockGasLimitCases))]
-    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit(FeeOrderCall feeOrderCall, bool validation, CallAboveBlockGasLimit aboveBlockGasLimit)
+    [Test]
+    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit(
+        [Values] FeeOrderCall feeOrderCall, [Values] bool validation, [Values] CallAboveBlockGasLimit aboveBlockGasLimit)
     {
         using TestRpcBlockchain chain = feeOrderCall switch
         {
             FeeOrderCall.OnAmsterdamWithBlockAccessLists => await BuildAmsterdamBalChain(),
-            FeeOrderCall.BlobOnShanghai => await EthRpcSimulateTestsBase.CreateChain(Shanghai.Instance),
+            FeeOrderCall.BlobOnShanghai or FeeOrderCall.BlobWithoutBlobFeeCapOnShanghai => await EthRpcSimulateTestsBase.CreateChain(Shanghai.Instance),
             FeeOrderCall.SetCodeOnCancun => await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance),
             _ => await EthRpcSimulateTestsBase.CreateChain(Osaka.Instance)
         };
         EIP1559TransactionForRpc call = feeOrderCall switch
         {
             FeeOrderCall.BlobOnShanghai => new BlobTransactionForRpc { BlobVersionedHashes = [[0x01, .. new byte[31]]], MaxFeePerBlobGas = 1 },
+            FeeOrderCall.BlobWithoutBlobFeeCapOnShanghai => new BlobTransactionForRpc { BlobVersionedHashes = [[0x01, .. new byte[31]]] },
             FeeOrderCall.SetCodeOnCancun => new SetCodeTransactionForRpc { AuthorizationList = new AuthorizationListForRpc() },
             _ => new EIP1559TransactionForRpc()
         };
@@ -3305,9 +3295,10 @@ public class EthSimulateTestsBlocksAndTransactions
     /// <c>ShouldValidateGas</c> still returns <c>true</c> when <c>MaxFeePerGas != 0</c>, so the
     /// blob fee cap check runs regardless and the result is identical(mirrors geth).
     /// </remarks>
-    [TestCase(true, TestName = "validation=true rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
-    [TestCase(false, TestName = "validation=false rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
-    public async Task eth_simulateV1_blob_tx_rejected_when_max_fee_per_blob_gas_below_block_override(bool validation)
+    [TestCase(true, false, TestName = "validation=true rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
+    [TestCase(false, false, TestName = "validation=false rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
+    [TestCase(true, true, TestName = "validation=true rejects blob tx when an omitted maxFeePerBlobGas is below blobBaseFee override")]
+    public async Task eth_simulateV1_blob_tx_rejected_when_max_fee_per_blob_gas_below_block_override(bool validation, bool blobFeeCapOmitted)
     {
         // excessBlobGas=0 so the static calculator gives feePerBlobGas=1 (would pass),
         // but the blobBaseFee override is 11 > maxFeePerBlobGas=10, so must fail.
@@ -3334,7 +3325,7 @@ public class EthSimulateTestsBlocksAndTransactions
                             To = TestItem.AddressB,
                             MaxFeePerGas = 1_000_000_000,
                             MaxPriorityFeePerGas = 1,
-                            MaxFeePerBlobGas = 10,
+                            MaxFeePerBlobGas = blobFeeCapOmitted ? null : 10,
                             BlobVersionedHashes = [validHash],
                             GasPrice = null
                         }
@@ -3407,11 +3398,11 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>
-    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero
+    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero or omitted
     /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
     /// </summary>
     [Test]
-    public async Task eth_simulateV1_charges_no_blob_fee_without_validation()
+    public async Task eth_simulateV1_charges_no_blob_fee_without_validation([Values] bool blobFeeCapOmitted)
     {
         UInt256 initialBalance = 1.Ether;
         Address balanceProbe = new("0xc200000000000000000000000000000000000000");
@@ -3442,7 +3433,7 @@ public class EthSimulateTestsBlocksAndTransactions
                             To = TestItem.AddressC,
                             MaxFeePerGas = 0,
                             MaxPriorityFeePerGas = 0,
-                            MaxFeePerBlobGas = 0,
+                            MaxFeePerBlobGas = blobFeeCapOmitted ? null : 0,
                             BlobVersionedHashes = [validHash],
                             GasPrice = null
                         },

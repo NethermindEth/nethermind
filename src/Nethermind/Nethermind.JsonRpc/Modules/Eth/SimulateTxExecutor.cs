@@ -14,6 +14,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
+using Nethermind.Int256;
 
 namespace Nethermind.JsonRpc.Modules.Eth;
 
@@ -80,6 +81,8 @@ public class SimulateTxExecutor<TTrace>(
 
                         // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
                         tx.ChainId = tx.Type == TxType.Legacy ? null : _simulateBridge.GetChainId();
+                        // As in geth's call defaults, an omitted blob fee cap is zero.
+                        if (tx.SupportsBlobs) tx.MaxFeePerBlobGas ??= UInt256.Zero;
 
                         calls[i] = new TransactionWithSourceDetails
                         {
