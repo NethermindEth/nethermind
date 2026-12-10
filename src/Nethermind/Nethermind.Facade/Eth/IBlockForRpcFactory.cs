@@ -18,11 +18,13 @@ public interface IBlockForRpcFactory
 }
 
 /// <summary>Default factory producing the seal-agnostic <see cref="BlockForRpc"/> / <see cref="BlockHeaderForRpc"/>.</summary>
-public class BlockForRpcFactory : IBlockForRpcFactory
+public class BlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvider) : IBlockForRpcFactory
 {
     public virtual BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
-        new(block, includeFullTransactionData, specProvider, skipTxs);
+        new(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header));
 
     public virtual BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
-        new(header, specProvider);
+        new(header, specProvider) { TimestampMs = GetTimestampMs(header) };
+
+    protected ulong? GetTimestampMs(BlockHeader header) => blockTimestampMsProvider.GetTimestampMs(header);
 }
