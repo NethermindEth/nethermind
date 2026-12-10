@@ -138,7 +138,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
     private int _strippedProofLength = -1;
-    private ValueHash256? _strippedProofDigest;
 
     /// <summary>Whether the frame carries only its claim, its proof stripped to travel in the block's <c>dependency_proof</c>.</summary>
     /// <remarks><see cref="Data"/> then holds the claim alone; whatever reads the length reads <see cref="ProofLength"/> or
@@ -151,19 +150,14 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The length of the frame's <c>data</c>, also once its proof is stripped.</summary>
     public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
 
-    /// <summary>The keccak256 digest a stripped committed proof must hash to; <see langword="null"/> otherwise.</summary>
-    public ValueHash256? StrippedProofDigest => _strippedProofDigest;
-
     /// <summary>A frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes stripped.</summary>
-    /// <param name="proofDigest">The digest of the stripped proof, for a frame with <see cref="FrameFlags.ProofCommit"/>.</param>
     public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
-        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength, ValueHash256? proofDigest = null)
+        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
         return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim)
         {
             _strippedProofLength = proofLength,
-            _strippedProofDigest = proofDigest,
         };
     }
 
@@ -172,7 +166,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         new(Mode, Flags, Target, executionGasLimit, stateGasLimit, Value, Data)
         {
             _strippedProofLength = _strippedProofLength,
-            _strippedProofDigest = _strippedProofDigest,
         };
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
