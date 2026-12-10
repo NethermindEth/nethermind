@@ -6,98 +6,27 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp.TxDecoders;
 
-/// <summary>Decodes the EIP-8141 frame transaction payload <c>[chain_id, nonce_keys, nonce, sender, frames, fees,
-/// blob_versioned_hashes]</c>, where <c>fees = [max_fee, max_priority_fee_per_gas]</c>.</summary>
-/// <remarks>The sender is explicit, so there is no envelope signature or recovery.</remarks>
+/// <summary>Decodes the EIP-8141 frame transaction, whose EIP-2718 payload is the SSZ <c>Transaction</c> of
+/// EIPs#12845 (<see cref="FrameTxSszCodec"/>).</summary>
+/// <remarks>The sender is explicit, so there is no envelope signature or recovery. The payload is not self-delimiting:
+/// it takes every byte left in the reader.</remarks>
 public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(TxType.FrameTx, transactionFactory)
 {
-    private static readonly RlpLimit FramesCountLimit = RlpLimit.For<Transaction>(Eip8141Constants.MaxFrames, nameof(Transaction.Frames));
-
-    // Decode-side allocation guard only — EIP-7594's per-tx blob limit is far tighter and is
-    // enforced by the transaction validator.
-    private static readonly RlpLimit BlobVersionedHashesCountLimit = RlpLimit.For<Transaction>(ShardBlobNetworkWrapperRlp.BlobCountLimit, nameof(Transaction.BlobVersionedHashes));
-
     public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
-        try
-        {
-            // The hash is not that of the encoding (EIP-8141 § Transaction Hash), so it is computed here instead.
-            DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) transaction!.Hash = FrameTxHash.Compute(transaction);
-        }
-        catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
-        {
-            throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
-        }
+        transaction ??= CreateTransaction();
+        FrameTxSszCodec.Read(transaction, reader.ReadRaw(reader.Remaining));
+        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) transaction.Hash = FrameTxHash.Compute(transaction);
     }
-
-    // The SSZ sender is a fixed 20 bytes, so an empty one would hash as the zero address.
-    [DoesNotReturn, StackTraceHidden]
-    private static Address ThrowMissingSender() =>
-        throw new RlpReaderException($"{nameof(TxType.FrameTx)} must carry a sender");
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowShortFeeList() =>
-        throw new RlpReaderException($"{nameof(TxType.FrameTx)} fees must hold two items");
-
-    private static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, Memory<byte> source,
-        RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
-    {
-        // The frames never took the other behaviors.
-        RlpBehaviors itemBehaviors = rlpBehaviors & RlpBehaviors.TrustedInput;
-
-        // EIP8141-DEVIATION: the spec allows chain_id < 2^256; decoded as u64, the codebase-wide ChainId width.
-        transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
-        UInt256[] nonceKeys = FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
-        transaction.NonceKeys = nonceKeys.Length == 0 ? null : nonceKeys;
-        transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
-        transaction.SenderAddress = reader.DecodeAddress() ?? ThrowMissingSender();
-        transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
-        RlpReader fees = reader.EnterSequence<TCanonicalChecks>(out int feesLength);
-        transaction.MaxFee = fees.DecodeUInt256<TCanonicalChecks>();
-        if (!fees.HasNext) ThrowShortFeeList();
-        transaction.GasPrice = fees.DecodeUInt256<TCanonicalChecks>(); // max_priority_fee_per_gas
-        transaction.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(transaction.MaxFee, FrameTxValidation.TotalGasLimit(transaction.Frames));
-        transaction.MaxFeePerBlobGas = null;
-        reader.ExitSequence(in fees, feesLength);
-        transaction.BlobVersionedHashes = DecodeVersionedHashes<TCanonicalChecks>(ref reader, BlobVersionedHashesCountLimit);
-
-        // A frame transaction has no gas_limit field; GasLimit carries the sum of frame gas limits so pre-execution
-        // consumers reading it do not see ~0 gas. The processor derives the real tx_gas_limit.
-        transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
-
-        if (transaction.NonceKeys is not null)
-        {
-            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
-        }
-    }
-
-    private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
-        where TCanonicalChecks : struct, IFlag
-    {
-        RlpReader items = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
-        TxFrame[] frames = new TxFrame[items.CountItems<TCanonicalChecks>(FramesCountLimit)];
-        for (int i = 0; i < frames.Length; i++)
-        {
-            if (items.IsNextItemEmptyList()) ThrowNullArrayElement(i);
-            frames[i] = TxFrameDecoder.Decode<TCanonicalChecks>(ref items, source, rlpBehaviors);
-        }
-
-        reader.ExitSequence(in items, itemLength);
-        return frames;
-    }
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowNullArrayElement(int index) =>
-        throw new RlpReaderException($"Unexpected null array element at index {index}");
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
         bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
@@ -108,86 +37,21 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors)
     {
-        int payloadContentLength = GetContentLength(transaction);
-        StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(payloadContentLength), rlpBehaviors);
-        RlpSequence sequence = writer.StartSequence(payloadContentLength);
-        EncodePayload(transaction, ref writer);
-        writer.EndSequence(sequence);
+        int length = FrameTxSszCodec.GetLength(transaction);
+        StartTypedTransaction(ref writer, TxType.FrameTx, length, rlpBehaviors);
+        WritePayload(transaction, ref writer, length);
     }
 
     internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors) =>
-        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction)), rlpBehaviors);
+        GetTypedTransactionLength(FrameTxSszCodec.GetLength(transaction), rlpBehaviors);
 
-    /// <summary>Writes the payload fields, without their sequence prefix.</summary>
-    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer)
+    /// <summary>Writes the SSZ payload, <paramref name="length"/> bytes, without a prefix.</summary>
+    internal static void WritePayload(Transaction transaction, ref RlpWriter writer, int length)
     {
-        writer.Encode(transaction.ChainId ?? 0);
-        FrameTxNonceCalldata.Encode(transaction, ref writer);
-        writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames);
-        RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
-        writer.Encode(transaction.MaxFee);
-        writer.Encode(transaction.GasPrice);
-        writer.EndSequence(fees);
-        EncodeVersionedHashes(ref writer, transaction.BlobVersionedHashes);
+        using ArrayPoolSpan<byte> buffer = new(length);
+        FrameTxSszCodec.Write(transaction, buffer);
+        writer.WriteEncoded(buffer);
     }
-
-    private static void EncodeVersionedHashes(ref RlpWriter writer, byte[]?[]? blobVersionedHashes)
-    {
-        RlpSequence sequence = writer.StartSequence(GetVersionedHashesContentLength(blobVersionedHashes));
-        if (blobVersionedHashes is not null)
-        {
-            for (int i = 0; i < blobVersionedHashes.Length; i++)
-            {
-                writer.Encode(blobVersionedHashes[i]);
-            }
-        }
-
-        writer.EndSequence(sequence);
-    }
-
-    private static int GetVersionedHashesLength(byte[]?[]? blobVersionedHashes) =>
-        Rlp.LengthOfSequence(GetVersionedHashesContentLength(blobVersionedHashes));
-
-    private static int GetVersionedHashesContentLength(byte[]?[]? blobVersionedHashes)
-    {
-        if (blobVersionedHashes is null)
-        {
-            return 0;
-        }
-
-        int contentLength = 0;
-        for (int i = 0; i < blobVersionedHashes.Length; i++)
-        {
-            contentLength += Rlp.LengthOf(blobVersionedHashes[i] ?? throw new RlpReaderException($"{nameof(Transaction.BlobVersionedHashes)} contains a null versioned hash."));
-        }
-
-        return contentLength;
-    }
-
-    private static int GetFeesContentLength(Transaction transaction) =>
-        Rlp.LengthOf(transaction.MaxFee) + Rlp.LengthOf(transaction.GasPrice);
-
-    internal static int GetContentLength(Transaction transaction) =>
-        Rlp.LengthOf(transaction.ChainId ?? 0)
-        + FrameTxNonceCalldata.Length(transaction)
-        + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames)
-        + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
-        + GetVersionedHashesLength(transaction.BlobVersionedHashes);
-
-    private readonly struct Payload : ITxPayloadDecoder
-    {
-        static void ITxPayloadDecoder.DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors) =>
-            FrameTxDecoder.DecodePayload<TCanonicalChecks>(transaction, ref reader, source, rlpBehaviors);
-
-        /// <remarks>A frame transaction carries no envelope signature and no element after its blob versioned hashes.</remarks>
-        static void ITxPayloadDecoder.DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader reader, RlpBehaviors rlpBehaviors) =>
-            ThrowTrailingElement();
-    }
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowTrailingElement() => throw new RlpReaderException("frame transaction must not carry a trailing element");
 }
 
 /// <summary>

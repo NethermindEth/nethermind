@@ -22,6 +22,9 @@ public abstract partial class BaseTxDecoder(TxType txType, Func<Transaction>? tr
 
     public TxType Type => txType;
 
+    /// <summary>A new transaction from the factory of this decoder.</summary>
+    protected Transaction CreateTransaction() => _createTransaction();
+
     public abstract void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None);
 
     /// <summary>Decodes a transaction sequence whose fields and trailing items <typeparamref name="TPayload"/> decodes.</summary>

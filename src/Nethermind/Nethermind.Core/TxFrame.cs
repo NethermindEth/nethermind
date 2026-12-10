@@ -143,6 +143,10 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
+    /// <summary>Whether the frame has an entry in the SSZ <c>tx.proofs</c>: a proof frame long enough to hold its claim.</summary>
+    /// <remarks>A shorter proof frame, which validation rejects, keeps its data as is.</remarks>
+    public bool HasSszProof => IsProof && Data.Length >= ClaimLength;
+
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 

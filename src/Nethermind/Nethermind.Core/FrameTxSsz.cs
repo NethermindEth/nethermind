@@ -59,7 +59,7 @@ public readonly struct Sha256SszTreeHasher : ISszTreeHasher
 
 /// <summary>The EIP-8141 frame transaction and receipt as the EIP-8526 SSZ types of EIPs#12845, and their hashes.</summary>
 /// <remarks>
-/// Only the hashes: the wire encoding stays RLP, and each field maps from the decoded <see cref="Transaction"/>.
+/// Only the hashes, each field mapping from the decoded <see cref="Transaction"/>.
 /// <typeparamref name="THasher"/> is SHA-256 in the client; the Keccak-256 of EIPs#12845 reproduces its vectors.
 /// </remarks>
 public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
@@ -92,7 +92,7 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
         int count = 0;
         foreach (TxFrame frame in frames)
         {
-            if (!HasProof(frame)) continue;
+            if (!frame.HasSszProof) continue;
             if (count == proofRoots.Length) proofRoots = Grow(proofRoots);
             proofRoots[count++] = ByteListRoot(frame.Proof.Span);
         }
@@ -175,17 +175,13 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
     /// <summary>A Merkle root as a 32-byte hash.</summary>
     public static ValueHash256 ToHash(in UInt256 root) => new(MemoryMarshal.AsBytes(new ReadOnlySpan<UInt256>(in root)));
 
-    /// <summary>Whether <paramref name="frame"/> has an entry in <c>tx.proofs</c>: a proof frame long enough to hold its claim.</summary>
-    /// <remarks>A shorter proof frame, which validation rejects, hashes with its data as is.</remarks>
-    private static bool HasProof(TxFrame frame) => frame.IsProof && frame.Data.Length >= TxFrame.ClaimLength;
-
     /// <summary><c>hash_tree_root</c> of a <c>Frame</c>, the <c>BasicFrame</c> under selector <c>0x01</c>.</summary>
     /// <remarks>No target is the zero address. A proof frame's SSZ <c>data</c> is <c>key || msg || len(proof)</c>, its proof
     /// going to <c>tx.proofs</c>.</remarks>
     private static UInt256 FrameRoot(TxFrame frame)
     {
         UInt256 target = frame.Target is null ? default : BytesChunk(frame.Target.Bytes);
-        UInt256 dataRoot = HasProof(frame) ? ProofFrameDataRoot(frame) : ByteListRoot(frame.Data.Span);
+        UInt256 dataRoot = frame.HasSszProof ? ProofFrameDataRoot(frame) : ByteListRoot(frame.Data.Span);
         ReadOnlySpan<UInt256> fields =
         [
             SszMode(frame.Mode), (byte)frame.Flags, target, GasAmounts(frame.ExecutionGasLimit, frame.StateGasLimit), frame.Value, dataRoot,

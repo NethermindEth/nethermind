@@ -74,6 +74,12 @@ public class FrameTxSszTests
             yield return new TestCaseData(vector[0], vector[1], vector[2], vector[3]).SetArgDisplayNames(vector[0]);
     }
 
+    private static IEnumerable<TestCaseData> WireCases()
+    {
+        foreach (string[] vector in HeadVectors)
+            yield return new TestCaseData(vector[0], vector[3], vector[4]).SetArgDisplayNames(vector[0]);
+    }
+
     [TestCaseSource(nameof(HeadCases))]
     public void Matches_EIPs_12845_vectors(string name, string payloadRoot, string sigHash, string txHash)
     {
@@ -85,6 +91,32 @@ public class FrameTxSszTests
             Assert.That(FrameTxHash.ComputeValue(tx), Is.EqualTo(new ValueHash256(txHash)), "tx hash");
             Assert.That(FrameTxSigHash.ComputeValue(tx), Is.EqualTo(new ValueHash256(sigHash)), "sig hash");
         }
+    }
+
+    [TestCaseSource(nameof(WireCases))]
+    public void Wire_form_matches_EIPs_12845_vectors(string name, string txHash, string rawTransaction)
+    {
+        byte[] raw = Bytes.FromHexString(rawTransaction);
+        Transaction decoded = Decode(raw);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Encode(Build(Scenarios[name])), Is.EqualTo(raw), "encoding");
+            Assert.That(Encode(decoded), Is.EqualTo(raw), "round trip");
+            Assert.That(decoded.Hash, Is.EqualTo(new Hash256(txHash)), "decoded tx hash");
+            Assert.That(decoded.Frames, Has.Length.EqualTo(Build(Scenarios[name]).Frames!.Length), "frames");
+        }
+    }
+
+    [TestCaseSource(nameof(WireCases))]
+    public void Decode_rejects_a_trailing_byte(string name, string txHash, string rawTransaction) =>
+        Assert.That(() => Decode([.. Bytes.FromHexString(rawTransaction), 0x00]), Throws.InstanceOf<RlpReaderException>());
+
+    [Test]
+    public void Decode_rejects_a_proof_length_mismatch()
+    {
+        byte[] truncated = Bytes.FromHexString(HeadVectors[2][4])[..^1];
+
+        Assert.That(() => Decode(truncated), Throws.InstanceOf<RlpReaderException>());
     }
 
     [Test]
@@ -161,12 +193,12 @@ public class FrameTxSszTests
     }
 
     [Test]
-    public void Decode_rejects_a_frame_transaction_without_a_sender()
+    public void Encode_rejects_a_frame_transaction_without_a_sender()
     {
         Transaction tx = Build(Mixed);
         tx.SenderAddress = null;
 
-        Assert.That(() => Decode(Encode(tx)), Throws.InstanceOf<RlpReaderException>());
+        Assert.That(() => Encode(tx), Throws.ArgumentException);
     }
 
     private static byte[] Encode(Transaction tx)
