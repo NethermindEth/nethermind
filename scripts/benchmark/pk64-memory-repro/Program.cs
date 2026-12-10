@@ -77,7 +77,7 @@ try
     }
     if (!stateManager.Contains("FlatWorldStateManager", StringComparison.Ordinal) || !flat.Enabled || !flat.HistoryEnabled || flat.HistoryRetention != HistoryRetentionMode.None || (indexed && ramCoordinated != true))
         throw new InvalidOperationException("Requested full-archive FlatDb/RAM coordination was not actually loaded");
-    File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, ramCoordinated }));
+    File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, flat.EnableLongFinality, ramCoordinated, flatColumnsType = container.Resolve<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>().GetType().FullName, scope = "Synthetic test module retains FlatDbManagerTestCompat and disables long-finality; not production state-memory qualification" }));
     Volatile.Write(ref phase, "validated-processing-and-state-flush");
     fixture.ProcessSegment();
     Volatile.Write(ref phase, "final-publication");
