@@ -74,7 +74,7 @@ internal sealed class FrameTxProofFilter(
         {
             valid = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx.Transaction, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, protocolVerifiers, _heldClaims);
         }
-        catch (NativeLeanBackendException e)
+        catch (LeanBackendException e)
         {
             // A fault of this node, not a verdict on the transaction, so it is deferred rather than charged to the peer.
             Interlocked.Increment(ref Metrics.FrameTxProofVerificationsUnavailable);

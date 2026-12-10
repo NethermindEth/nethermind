@@ -1031,7 +1031,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         WorldState.AddAccountRead(verifier);
-        if (WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
+        if (!WorldState.IsContract(verifier))
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }

@@ -56,7 +56,7 @@ public class DependencyProofAggregationBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        NativeLeanProofVerifier.Instance.EnsureAvailable();
+        LeanPqProofVerifier.Instance.EnsureAvailable();
         (byte[] key, List<(ValueHash256 Message, byte[] Signature)> claims) = SignaturePool.Load(Claims);
 
         List<AggregatedDependency> deps = [];
@@ -71,7 +71,7 @@ public class DependencyProofAggregationBenchmarks
 
         _claims = Eip8288Dependencies.Canonicalize(deps);
         _input = new AggregationInput { Deps = _claims, Witnesses = [.. _claims.Select(d => witnessOf[d])], Claims = _claims };
-        _verifier = new CountingVerifier(NativeLeanProofVerifier.Instance);
+        _verifier = new CountingVerifier(LeanPqProofVerifier.Instance);
     }
 
     [IterationSetup]
@@ -108,7 +108,7 @@ public class DependencyProofAggregationBenchmarks
         for (int i = 0; i < verifyMs.Length; i++)
         {
             long started = Stopwatch.GetTimestamp();
-            if (!NativeLeanProofVerifier.Instance.VerifyAggregate(_lastProof, _claims))
+            if (!LeanPqProofVerifier.Instance.VerifyAggregate(_lastProof, _claims))
                 throw new InvalidOperationException($"the {Claims}-claim proof does not verify");
             verifyMs[i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         }
