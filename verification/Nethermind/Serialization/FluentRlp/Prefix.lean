@@ -26,9 +26,9 @@ theorem lengthPrefix_ok_size (kind : PayloadKind) (length : Nat) (h : length < 2
     ∃ pre, lengthPrefix kind length = .ok pre ∧ pre.size = prefixSize length := by
   unfold lengthPrefix prefixSize
   by_cases hShort : length < 56
-  · rw [ite_cond_eq_true _ _ (eq_true hShort), ite_cond_eq_true _ _ (eq_true hShort)]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hShort), ite_eq_left_of_eq_true _ _ (eq_true hShort)]
     exact ⟨_, rfl, rfl⟩
-  · rw [ite_cond_eq_false _ _ (eq_false hShort), ite_cond_eq_true _ _ (eq_true h), ite_cond_eq_false _ _ (eq_false hShort)]
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hShort), ite_eq_left_of_eq_true _ _ (eq_true h), ite_eq_right_of_eq_false _ _ (eq_false hShort)]
     try dsimp only
     have one : ∀ b : UInt8, (ByteArray.mk #[b]).size = 1 := fun _ => rfl
     refine ⟨_, rfl, ?_⟩
@@ -67,23 +67,23 @@ theorem prefixLadder_eq (length : Nat) (h : length < 4294967296) :
     prefixLadder length = prefixSize length := by
   unfold prefixLadder prefixSize
   by_cases h1 : length ≤ 55
-  · rw [ite_cond_eq_true _ _ (eq_true h1), ite_cond_eq_true _ _ (eq_true (by omega : length < 56))]
-  rw [ite_cond_eq_false _ _ (eq_false h1), ite_cond_eq_false _ _ (eq_false (by omega : ¬length < 56))]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h1), ite_eq_left_of_eq_true _ _ (eq_true (by omega : length < 56))]
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h1), ite_eq_right_of_eq_false _ _ (eq_false (by omega : ¬length < 56))]
   by_cases h2 : length < 0x100
-  · rw [ite_cond_eq_true _ _ (eq_true h2)]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h2)]
     have := byteLength_of (length := length) 0 1 256 rfl rfl (by omega) (by omega)
     omega
-  rw [ite_cond_eq_false _ _ (eq_false h2)]
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h2)]
   by_cases h3 : length < 0x10000
-  · rw [ite_cond_eq_true _ _ (eq_true h3)]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h3)]
     have := byteLength_of (length := length) 1 256 65536 rfl rfl (by omega) (by omega)
     omega
-  rw [ite_cond_eq_false _ _ (eq_false h3)]
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h3)]
   by_cases h4 : length < 0x1000000
-  · rw [ite_cond_eq_true _ _ (eq_true h4)]
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h4)]
     have := byteLength_of (length := length) 2 65536 16777216 rfl rfl (by omega) (by omega)
     omega
-  rw [ite_cond_eq_false _ _ (eq_false h4)]
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h4)]
   have := byteLength_of (length := length) 3 16777216 4294967296 rfl rfl (by omega) (by omega)
   omega
 
