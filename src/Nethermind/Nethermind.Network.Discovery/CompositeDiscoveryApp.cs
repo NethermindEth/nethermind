@@ -243,15 +243,6 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
         return _budgetAppIndex == NoBudgetApp ? admitted : budgetAdmitted;
     }
 
-    private void ForEachDiscoveryApp<TState>(Action<IDiscoveryApp, TState> action, TState state)
-    {
-        IDiscoveryApp[] discoveryApps = _discoveryApps;
-        for (int i = 0; i < discoveryApps.Length; i++)
-        {
-            action(discoveryApps[i], state);
-        }
-    }
-
     private Task WhenAllDiscoveryApps(Func<IDiscoveryApp, Task> action)
     {
         IDiscoveryApp[] discoveryApps = _discoveryApps;

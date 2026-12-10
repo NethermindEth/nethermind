@@ -60,6 +60,14 @@ public class KBucket<TNode, TKadKey>(int k)
 
     internal int CopyAllWithHash((TKadKey Hash, TNode Node)[] destination) => _items.CopyAllWithKey(destination);
 
+    /// <summary>Removes an entry from the active set.</summary>
+    /// <remarks>
+    /// Removal never promotes a replacement candidate; call <see cref="TryPromote"/> separately to fill the
+    /// vacancy. Only the active set is touched, so a call for a hash that is merely parked in the replacement
+    /// cache returns <see langword="false"/>.
+    /// </remarks>
+    /// <param name="hash">The hash of the entry to remove.</param>
+    /// <returns><see langword="true"/> when an active entry was removed.</returns>
     public bool Remove(in TKadKey hash)
     {
         if (!_items.Remove(hash)) return false;

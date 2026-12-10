@@ -6,7 +6,6 @@ using System.Net;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Stats.Model;
@@ -297,8 +296,7 @@ public class DiscoveryNodeLimiterTests
         ManagedNodeExemptions exemptions = new(
             Substitute.For<IStaticNodesManager>(),
             Substitute.For<ITrustedNodesManager>(),
-            configWithStatic,
-            LimboLogs.Instance);
+            configWithStatic);
         DiscoveryNodeLimiter limiter = new(_currentNode, [_bootNode], configWithStatic, exemptions);
 
         AdmitNodes(limiter);
@@ -323,8 +321,7 @@ public class DiscoveryNodeLimiterTests
         ManagedNodeExemptions exemptions = new(
             Substitute.For<IStaticNodesManager>(),
             Substitute.For<ITrustedNodesManager>(),
-            configWithStatic,
-            LimboLogs.Instance);
+            configWithStatic);
 
         Assert.That(exemptions.IsExempt(key), Is.True);
     }

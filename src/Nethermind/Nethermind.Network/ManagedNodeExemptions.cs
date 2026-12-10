@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
-using Nethermind.Logging;
 using Nethermind.Network.Config;
 
 namespace Nethermind.Network;
@@ -15,38 +16,19 @@ namespace Nethermind.Network;
 /// Config static peers (<c>Network.StaticPeers</c>) are matched by node id so a routing-table entry built
 /// from discovery stays exempt even though its <c>IsStatic</c> flag is unset and refresh merges ENR state only.
 /// </remarks>
-public sealed class ManagedNodeExemptions : IDiscoveryNodeExemptions
+public sealed class ManagedNodeExemptions(
+    IStaticNodesManager staticNodesManager,
+    ITrustedNodesManager trustedNodesManager,
+    INetworkConfig networkConfig) : IDiscoveryNodeExemptions
 {
-    private readonly IStaticNodesManager _staticNodesManager;
-    private readonly ITrustedNodesManager _trustedNodesManager;
-    private readonly HashSet<PublicKey> _configStaticIds;
+    // Mirror NodesLoader: only enode entries from config become static peers.
+    // Parse ids from validated enode syntax without DNS so a transient DNS failure
+    // cannot omit a configured static identity for the lifetime of the process.
+    private readonly HashSet<PublicKey> _configStaticIds = ParseConfigStaticIds(networkConfig.StaticPeers);
 
-    public ManagedNodeExemptions(
-        IStaticNodesManager staticNodesManager,
-        ITrustedNodesManager trustedNodesManager,
-        INetworkConfig networkConfig,
-        ILogManager logManager)
-    {
-        _staticNodesManager = staticNodesManager;
-        _trustedNodesManager = trustedNodesManager;
-        ILogger logger = logManager.GetClassLogger<ManagedNodeExemptions>();
-        // Mirror NodesLoader: only enode entries from config become static peers.
-        // Parse ids from validated enode syntax without DNS so a transient DNS failure
-        // cannot omit a configured static identity for the lifetime of the process.
-        _configStaticIds = ParseConfigStaticIds(networkConfig.StaticPeers, logger);
-    }
-
-    private static HashSet<PublicKey> ParseConfigStaticIds(string? staticPeers, ILogger logger)
+    private static HashSet<PublicKey> ParseConfigStaticIds(string? staticPeers)
     {
         HashSet<PublicKey> ids = [];
-        foreach (NetworkNode node in NetworkNode.ParseNodes(staticPeers, logger))
-        {
-            if (node.IsEnode)
-            {
-                ids.Add(node.NodeId);
-            }
-        }
-
         if (string.IsNullOrWhiteSpace(staticPeers))
         {
             return ids;
@@ -107,6 +89,6 @@ public sealed class ManagedNodeExemptions : IDiscoveryNodeExemptions
     /// <inheritdoc/>
     public bool IsExempt(PublicKey nodeId)
         => _configStaticIds.Contains(nodeId)
-            || _staticNodesManager.ContainsNode(nodeId)
-            || _trustedNodesManager.ContainsNode(nodeId);
+            || staticNodesManager.ContainsNode(nodeId)
+            || trustedNodesManager.ContainsNode(nodeId);
 }
