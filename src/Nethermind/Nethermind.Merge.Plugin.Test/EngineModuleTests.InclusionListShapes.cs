@@ -3,6 +3,7 @@
 
 using System;
 using System.Threading.Tasks;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -35,6 +36,37 @@ public partial class EngineModuleTests
         Assert.That(response, eip8369 == separateLists
             ? Does.Contain("\"status\":\"VALID\"")
             : Does.Contain($"\"code\":{ErrorCodes.InvalidParams}"));
+    }
+
+    /// <summary>forkchoiceUpdatedV5 takes only the payload attributes shape of the fork, and the build it starts is served
+    /// by getPayloadV6 at Bogota and by getPayloadV7 at <see cref="Eip8369Prototype"/>, never the other way round.</summary>
+    [Test]
+    public async Task Fcu_and_getPayload_follow_the_inclusion_list_shape_of_the_payload_fork([Values] bool eip8369, [Values] bool separateLists)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(eip8369 ? Eip8369Prototype.Instance : Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 head = chain.BlockTree.HeadHash;
+        PayloadAttributes attributes = separateLists
+            ? BuildBogotaPayloadAttributesWithSeparateLists(inclusionList: [])
+            : BuildBogotaPayloadAttributes(inclusionList: []);
+
+        ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(head, Keccak.Zero, head), attributes);
+
+        if (eip8369 != separateLists)
+        {
+            Assert.That(fcu.ErrorCode, Is.EqualTo(MergeErrorCodes.InvalidPayloadAttributes));
+            return;
+        }
+
+        byte[] payloadId = Bytes.FromHexString(fcu.Data.PayloadId!);
+        int v6 = (await rpc.engine_getPayloadV6(payloadId)).ErrorCode;
+        int v7 = (await rpc.engine_getPayloadV7(payloadId)).ErrorCode;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(v6, Is.EqualTo(eip8369 ? MergeErrorCodes.UnsupportedFork : ErrorCodes.None));
+            Assert.That(v7, Is.EqualTo(eip8369 ? ErrorCodes.None : MergeErrorCodes.UnsupportedFork));
+        }
     }
 
     private async Task<ExecutionPayloadV4> BuildEmptyBogotaPayload(IEngineRpcModule rpc, Hash256 parent)
