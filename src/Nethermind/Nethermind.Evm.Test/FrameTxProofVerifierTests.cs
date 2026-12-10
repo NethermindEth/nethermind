@@ -85,7 +85,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a2), Address.FromNumber(0x81a3)];
         List<Address> registered = [];
-        foreach (KeyValuePair<AddressAsKey, IPrecompile> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
+        foreach (KeyValuePair<AddressAsKey, IProtocolVerifier> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
 
         using (Assert.EnterMultipleScope())
         {

@@ -45,7 +45,7 @@ public class EthereumPrecompileProvider() : IPrecompileProvider
     // EIP-8141 protocol verifiers: not precompiles, as no spec lists them, but evaluated natively by proof frames.
     private static Dictionary<AddressAsKey, CodeInfo> WithProtocolVerifiers(Dictionary<AddressAsKey, CodeInfo> precompiles)
     {
-        foreach (KeyValuePair<AddressAsKey, IPrecompile> verifier in FrameTxProofVerifier.ProtocolVerifiers)
+        foreach (KeyValuePair<AddressAsKey, IProtocolVerifier> verifier in FrameTxProofVerifier.ProtocolVerifiers)
         {
             precompiles[verifier.Key] = new(verifier.Value);
         }
