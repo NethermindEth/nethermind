@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Hashing;
+using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Test;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
@@ -47,6 +48,18 @@ public class GnosisPresetTests
             Assert.That(Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests, Is.EqualTo(16384));
         }
     }
+
+    // NUnit reads this source during discovery, before SelectPreset runs, so touching BeaconFork must leave the preset unselected.
+    private static IEnumerable<TestCaseData> ForkRetention() =>
+    [
+        new(BeaconFork.Electra, 2304UL),
+        new(BeaconFork.Fulu, 2304UL),
+        new(BeaconFork.Gloas, BeaconChainStore.MinEpochsForBlockRequests),
+    ];
+
+    [TestCaseSource(nameof(ForkRetention))]
+    public void Fork_retention_follows_the_gnosis_preset(BeaconFork fork, ulong retentionEpochs) =>
+        Assert.That(fork.MinEpochsForBlockRequests, Is.EqualTo(retentionEpochs));
 
     [Test]
     public void Chiado_shares_the_preset_but_ethereum_cannot_replace_it()
@@ -90,7 +103,11 @@ public class GnosisPresetTests
         }
         byte[] encoded = BeaconStateFulu.Encode(state);
         BeaconStateFulu.Decode(encoded, out BeaconStateFulu decoded);
-        Assert.That(decoded.ProposerLookahead, Has.Length.EqualTo(32));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.ProposerLookahead, Has.Length.EqualTo(32));
+            Assert.That(BeaconFork.Fulu.StateSszFixedSectionLength - BeaconFork.Electra.StateSszFixedSectionLength, Is.EqualTo(32 * sizeof(ulong)));
+        }
         BeaconStateFulu.Merkleize(state, out UInt256 root);
         BeaconStateFulu.Merkleize(decoded, out UInt256 decodedRoot);
         Assert.That(decodedRoot, Is.EqualTo(root));

@@ -38,10 +38,8 @@ public sealed class BeaconFork
     {
         Ident = BeaconForkIdent.Electra,
         Name = "electra",
-        StateSszFixedSectionLength = BeaconStateElectra.GetSszFixedSectionLength(),
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
-        MinEpochsForBlockRequests = Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2,
         MaxAttestationDataIndex = 0,
         GossipTopicNames = GossipTopics.SubscribedTopicNames,
         CurrentSyncCommitteeGindex = 86,
@@ -54,10 +52,8 @@ public sealed class BeaconFork
     {
         Ident = BeaconForkIdent.Fulu,
         Name = "fulu",
-        StateSszFixedSectionLength = BeaconStateFulu.GetSszFixedSectionLength(),
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
-        MinEpochsForBlockRequests = Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2,
         MaxAttestationDataIndex = 0,
         GossipTopicNames = GossipTopics.SubscribedTopicNames,
         CurrentSyncCommitteeGindex = 86,
@@ -70,10 +66,8 @@ public sealed class BeaconFork
     {
         Ident = BeaconForkIdent.Gloas,
         Name = "gloas",
-        StateSszFixedSectionLength = BeaconStateGloas.GetSszFixedSectionLength(),
         AttestationDueBps = GloasTiming.AttestationDueBpsGloas,
         SyncMessageDueBps = 2_500,
-        MinEpochsForBlockRequests = BeaconChainStore.MinEpochsForBlockRequests,
         MaxAttestationDataIndex = 1,
         GossipTopicNames = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames],
         CurrentSyncCommitteeGindex = 2945,
@@ -93,7 +87,13 @@ public sealed class BeaconFork
     public string Name { get; private init; } = null!;
 
     /// <summary>The length of the fixed-size section of this fork's SSZ-encoded beacon state.</summary>
-    public int StateSszFixedSectionLength { get; private init; }
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public int StateSszFixedSectionLength => Ident switch
+    {
+        BeaconForkIdent.Electra => BeaconStateElectra.GetSszFixedSectionLength(),
+        BeaconForkIdent.Fulu => BeaconStateFulu.GetSszFixedSectionLength(),
+        _ => BeaconStateGloas.GetSszFixedSectionLength(),
+    };
 
     /// <summary>The attestation deadline, in basis points of the slot duration (<c>get_attestation_due_ms</c>).</summary>
     public ulong AttestationDueBps { get; private init; }
@@ -102,7 +102,10 @@ public sealed class BeaconFork
     public ulong SyncMessageDueBps { get; private init; }
 
     /// <summary>The block request retention window, in epochs (<c>compute_min_epochs_for_block_requests</c>).</summary>
-    public ulong MinEpochsForBlockRequests { get; private init; }
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public ulong MinEpochsForBlockRequests => Ident == BeaconForkIdent.Gloas
+        ? BeaconChainStore.MinEpochsForBlockRequests
+        : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
 
     /// <summary>The highest <c>AttestationData.index</c> an aggregate may carry; Gloas uses index 1 to signal the payload is present.</summary>
     public ulong MaxAttestationDataIndex { get; private init; }
