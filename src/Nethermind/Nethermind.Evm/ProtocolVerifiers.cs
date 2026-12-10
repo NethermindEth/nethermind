@@ -16,5 +16,6 @@ internal static class ProtocolVerifiers
 
     /// <summary>Whether <paramref name="address"/> is a protocol verifier at <paramref name="spec"/>.</summary>
     public static bool IsActive(Address address, IReleaseSpec spec) =>
-        Eip8141Constants.IsProtocolVerifier(address) && spec.IsEip8141Enabled;
+        // The spec test precedes the lookup so a non-8141 call never initialises Eip8141Constants (its static hash needs Keccak).
+        address.CouldBePrecompile() && spec.IsEip8141Enabled && Eip8141Constants.IsProtocolVerifier(address);
 }
