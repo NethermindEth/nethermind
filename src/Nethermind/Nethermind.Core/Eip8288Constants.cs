@@ -16,10 +16,10 @@ public static class Eip8288Constants
     public const int MaxSigsPerTx = 16;
 
     /// <summary>EIP-8288 <c>LEANVM_AGGREGATION_VERSION</c>: the leanVM protocol version whose aggregates this fork verifies.</summary>
-    public const uint LeanVmAggregationVersion = 1;
+    public const uint LeanVmAggregationVersion = 6;
 
-    /// <summary>A dependency as <c>block_deps_hash</c> commits to it: its message, then its key.</summary>
-    public const int DependencyLength = 64;
+    /// <summary>A dependency as <c>block_deps_hash</c> commits to it: its message, then its leanSPHINCS public key.</summary>
+    public const int DependencyLength = 32 + Eip8141Constants.LeanSphincsPublicKeySize;
 
     /// <summary>EIP-8288 <c>MAX_AGGREGATED_DEPS</c>: <c>MAX_RLP_BLOCK_SIZE // 96</c> (87,381), the dependencies a block may
     /// strip.</summary>

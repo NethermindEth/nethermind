@@ -78,8 +78,9 @@ public static class ProofWrapperCodec
     /// <summary>The announcement flag set when a wrapper's transactions carry blobs; every other bit is reserved.</summary>
     public const byte BlobsFlag = 0x01;
 
-    /// <summary>A wrapper's dependency entry: <c>bytes32(LEANSPHINCS_SCHEME) || msg || key</c>.</summary>
-    public const int DependencyEntryLength = 96;
+    /// <summary>A wrapper's dependency entry: <c>bytes32(LEANSPHINCS_SCHEME) || msg || public key</c>.</summary>
+    // EIP8288-ISSUE: EIP-8437 sizes an entry for a 32-byte key hash; the entry carries the 36-byte leanSPHINCS public key instead.
+    public const int DependencyEntryLength = 32 + Eip8288Constants.DependencyLength;
 
     /// <summary>The network encoding of an aggregate transaction: its typed envelope, with its blob sidecar, and its
     /// aggregatable proof frames stripped.</summary>
@@ -454,7 +455,7 @@ public static class ProofWrapperCodec
         return true;
     }
 
-    /// <summary>Writes <paramref name="dependency"/>'s 96-byte wire entry.</summary>
+    /// <summary>Writes <paramref name="dependency"/>'s <see cref="DependencyEntryLength"/>-byte wire entry.</summary>
     public static void WriteEntry(AggregatedDependency dependency, Span<byte> destination)
     {
         destination[..31].Clear();
@@ -462,7 +463,7 @@ public static class ProofWrapperCodec
         dependency.WriteTo(destination[32..]);
     }
 
-    /// <summary>EIP-8437's <c>deps-hash</c>: Keccak-256 of the concatenated 96-byte entries, a wire hint independent of EIP-8288's
+    /// <summary>EIP-8437's <c>deps-hash</c>: Keccak-256 of the concatenated <see cref="DependencyEntryLength"/>-byte entries, a wire hint independent of EIP-8288's
     /// <c>block_deps_hash</c>.</summary>
     public static ValueHash256 ComputeDepsHash(IReadOnlyList<AggregatedDependency> deps)
     {

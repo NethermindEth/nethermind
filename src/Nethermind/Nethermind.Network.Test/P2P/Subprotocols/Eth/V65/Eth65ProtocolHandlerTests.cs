@@ -182,7 +182,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         [TestCase(true, 0)]
         public async Task should_not_serve_a_transaction_with_stripped_proofs(bool stripped, int served)
         {
-            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, ((byte)0x0a, TestItem.KeccakB));
             if (stripped) tx = Eip8288Dependencies.Strip(tx);
             _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
                 .Returns(x =>

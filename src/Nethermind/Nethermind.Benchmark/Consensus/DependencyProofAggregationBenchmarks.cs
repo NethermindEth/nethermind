@@ -57,7 +57,7 @@ public class DependencyProofAggregationBenchmarks
     public void GlobalSetup()
     {
         NativeLeanProofVerifier.Instance.EnsureAvailable();
-        (ValueHash256 key, List<(ValueHash256 Message, byte[] Signature)> claims) = SignaturePool.Load(Claims);
+        (byte[] key, List<(ValueHash256 Message, byte[] Signature)> claims) = SignaturePool.Load(Claims);
 
         List<AggregatedDependency> deps = [];
         Dictionary<AggregatedDependency, ReadOnlyMemory<byte>> witnessOf = [];
@@ -237,15 +237,15 @@ public class DependencyProofAggregationBenchmarks
     /// <summary>Distinct claims signed by one leanSPHINCS key from a fixed seed.</summary>
     private static class SignaturePool
     {
-        public static (ValueHash256 Key, List<(ValueHash256, byte[])> Claims) Load(int count)
+        public static (byte[] Key, List<(ValueHash256, byte[])> Claims) Load(int count)
         {
             using SphincsSecretKey secretKey = SphincsSecretKey.FromSeed(ValueKeccak.Compute("eip8288-bench-v2"u8).Bytes);
-            ValueHash256 key = new(secretKey.GetPublicKey());
+            byte[] key = secretKey.GetPublicKey();
             (ValueHash256, byte[])[] claims = new (ValueHash256, byte[])[count];
             for (int i = 0; i < count; i++)
             {
                 ValueHash256 message = Message(i);
-                claims[i] = (message, secretKey.Sign(message.Bytes));
+                claims[i] = (message, secretKey.Sign(Eip8288Dependencies.Map(key, message).SignedMessage));
             }
 
             return (key, [.. claims]);

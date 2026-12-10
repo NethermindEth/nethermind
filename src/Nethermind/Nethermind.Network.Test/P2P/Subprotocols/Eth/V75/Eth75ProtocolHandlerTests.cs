@@ -272,7 +272,7 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Frame_transaction_announced_with_a_mask_but_received_whole_drops_its_cell_state([Values] bool carriesBlobs)
     {
-        MempoolTransaction tx = carriesBlobs ? FrameTxTestFrames.LeanSphincsBlobTx(0) : FrameTxTestFrames.LeanSphincsTx(0, false, (TestItem.KeccakA, TestItem.KeccakB));
+        MempoolTransaction tx = carriesBlobs ? FrameTxTestFrames.LeanSphincsBlobTx(0) : FrameTxTestFrames.LeanSphincsTx(0, false, ((byte)0x0a, TestItem.KeccakB));
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
             Eth72MessageCode.NewPooledTransactionHashes);
@@ -358,7 +358,7 @@ public class Eth75ProtocolHandlerTests
 
     private static ProofWrapper Wrapper()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, false, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, false, ((byte)0x0a, TestItem.KeccakB));
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         return ProofWrapperCodec.Create([ProofWrapperCodec.Normalize(tx)!], [tx], deps, [1, 2, 3]);
     }

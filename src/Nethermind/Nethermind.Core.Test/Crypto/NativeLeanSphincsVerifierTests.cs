@@ -3,7 +3,6 @@
 
 using System;
 using Ethereum.PostQuantum;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using NUnit.Framework;
@@ -18,7 +17,7 @@ public class NativeLeanSphincsVerifierTests
     public void Verify_GivesTheBackendsVerdict([Values] Tamper tamper)
     {
         using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
-        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] message = [.. TestItem.KeccakB.Bytes, 0, 0, 0, 0];
         byte[] signature = key.Sign(message);
         byte[] publicKey = key.GetPublicKey();
         switch (tamper)
@@ -29,7 +28,7 @@ public class NativeLeanSphincsVerifierTests
             case Tamper.Length: signature = signature[..^1]; break;
         }
 
-        bool valid = NativeLeanSphincsVerifier.Instance.Verify(new ValueHash256(publicKey), new ValueHash256(message), signature);
+        bool valid = NativeLeanSphincsVerifier.Instance.Verify(publicKey, message, signature);
 
         Assert.That(valid, Is.EqualTo(tamper == Tamper.None));
     }
@@ -71,7 +70,8 @@ public class NativeLeanSphincsVerifierTests
     {
         try
         {
-            verifier.Verify(default, default, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
+            verifier.Verify(new byte[Eip8141Constants.LeanSphincsPublicKeySize], new byte[Eip8141Constants.LeanSphincsMessageSize],
+                new byte[Eip8141Constants.LeanSphincsSignatureSize]);
             return null;
         }
         catch (NativeLeanBackendException e)

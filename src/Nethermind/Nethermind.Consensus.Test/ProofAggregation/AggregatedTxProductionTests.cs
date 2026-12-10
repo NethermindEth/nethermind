@@ -36,8 +36,8 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
-        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
+        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, ((byte)0x0c, TestItem.KeccakD));
 
         Block produced = Produce(cache, new AggregatedTxProduction(), deadline: false, aggregated, raw);
 
@@ -61,8 +61,8 @@ public class AggregatedTxProductionTests
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         AggregatedTxProduction production = new();
         Transaction aggregated = CoveredPiecewise(cache, verifier,
-            FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB), (TestItem.KeccakE, TestItem.KeccakF)));
-        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
+            FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB), ((byte)0x0e, TestItem.KeccakF)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, ((byte)0x0c, TestItem.KeccakD));
 
         Block first = Produce(cache, production, deadline: true, aggregated, raw);
         Assert.That(production.NeedsRebuild(first.Header), Is.True, "the rebuild leaves the aggregated transaction out");
@@ -84,8 +84,8 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
-        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
+        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, ((byte)0x0c, TestItem.KeccakD));
 
         Block produced = Produce(cache, new AggregatedTxProduction(), deadline: true, aggregated, raw);
 
@@ -101,7 +101,7 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction aggregated = Eip8288Dependencies.Strip(FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
+        Transaction aggregated = Eip8288Dependencies.Strip(FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB)));
 
         AggregatedTxProduction production = new();
 
@@ -122,7 +122,7 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB));
         if (@case != Case.Raw) tx = Eip8288Dependencies.Strip(tx);
         if (@case != Case.NotCovered) Remember(cache, verifier, tx);
         Block block = Build.A.Block.TestObject;
@@ -149,7 +149,7 @@ public class AggregatedTxProductionTests
     [Test]
     public void GossipPolicy_KeepsAggregatedTransactionsOutOfAnnouncements()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB));
         AggregatedTxGossipPolicy policy = new();
         using (Assert.EnterMultipleScope())
         {
@@ -168,7 +168,7 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, ((byte)0x0a, TestItem.KeccakB));
         Transaction stripped = held ? Covered(cache, verifier, tx) : Eip8288Dependencies.Strip(tx);
         MempoolAggregateCoverage coverage = new(cache, new BlocksConfig { DependencyProofAggregation = aggregation });
 

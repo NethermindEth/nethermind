@@ -336,8 +336,7 @@ internal class FrameTxProofFilterTests
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? faulting : FrameTxProofVerifier.GetProtocolVerifier(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA),
-            Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
-                new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost));
+            LeanSphincsProof(TestItem.KeccakB.Bytes));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
         long invalid = Metrics.PendingTransactionsFrameTxProofInvalid;
         long unavailable = Metrics.FrameTxProofVerificationsUnavailable;
@@ -364,7 +363,7 @@ internal class FrameTxProofFilterTests
         LeanSphincsProtocolVerifier refuting = new(new RefutingLeanSphincsVerifier());
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? refuting : FrameTxProofVerifier.GetProtocolVerifier(address));
-        Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes));
+        Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), spec);
 
         AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
@@ -390,7 +389,7 @@ internal class FrameTxProofFilterTests
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             aggregatedProofCoverage: aggregating ? Coverage(covered) : null);
         Transaction tx = Eip8288Dependencies.Strip(
-            SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes)));
+            SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a)));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
         AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
@@ -414,7 +413,7 @@ internal class FrameTxProofFilterTests
         specProvider.GetCurrentHeadSpec().Returns(Eip8288Prototype.Instance);
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), aggregatedProofCoverage: Coverage(true));
         TxFrame[] lean = new TxFrame[distinct + repeated];
-        for (int i = 0; i < lean.Length; i++) lean[i] = LeanSphincsProof(TestItem.KeccakA.Bytes, Keccak.Compute([(byte)(i % distinct)]).Bytes);
+        for (int i = 0; i < lean.Length; i++) lean[i] = LeanSphincsProof(Keccak.Compute([(byte)(i % distinct)]).Bytes, publicKeyFill: 0x0a);
         Transaction tx = Eip8288Dependencies.Strip(SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), lean));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
@@ -425,12 +424,12 @@ internal class FrameTxProofFilterTests
 
     private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier
     {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => false;
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => false;
     }
 
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             throw new NativeLeanBackendException("native Lean backend unavailable");
     }
 

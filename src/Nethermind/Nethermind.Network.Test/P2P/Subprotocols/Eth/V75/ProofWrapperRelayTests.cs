@@ -200,7 +200,7 @@ public class ProofWrapperRelayTests
         ProofWrapper honest = context.Wrapper(Tx(0, TestItem.KeccakA));
         Transaction other = Tx(1, TestItem.KeccakB);
         ProofWrapper invalid = ProofWrapperCodec.Create([ProofWrapperCodec.Normalize(other)!], [other],
-            [new AggregatedDependency(TestItem.KeccakE.ValueHash256, TestItem.KeccakF.ValueHash256)], [1]);
+            [new AggregatedDependency(TestItem.KeccakE.ValueHash256, [.. TestItem.KeccakF.Bytes, 0, 0, 0, 0])], [1]);
         FakePeer liar = context.Peer(honest);
         liar.Substitute = invalid.Encoded;
         FakePeer holder = context.Peer(honest);
@@ -1295,7 +1295,7 @@ public class ProofWrapperRelayTests
     public async Task Fetch_RetainedProofWorkBeyondTheBound_IsRefusedWithoutWrapping()
     {
         using Context context = new();
-        TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes);
+        TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a);
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, lean,
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, ulong.MaxValue), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, 2), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
@@ -1347,7 +1347,7 @@ public class ProofWrapperRelayTests
     {
         using Context context = new();
         context.HeadInfo.IsProcessingBlock.Returns(true);
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes),
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a),
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
         // Both retained proofs hold, so verification yields at the second and completes on the retry.
@@ -1420,7 +1420,7 @@ public class ProofWrapperRelayTests
     /// verifies one proof before it can yield.</summary>
     private static Transaction TwiceSignedTx(ulong nonce)
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, Keccak.Compute([(byte)nonce]).Bytes),
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(Keccak.Compute([(byte)nonce]).Bytes, publicKeyFill: 0x0a),
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
         tx.Nonce = nonce;
@@ -1856,7 +1856,7 @@ public class ProofWrapperRelayTests
     }
 
     private static Transaction Tx(ulong nonce, Hash256 message, bool withSecp256k1Claim = false) =>
-        FrameTxTestFrames.LeanSphincsTx(nonce, withSecp256k1Claim, (TestItem.KeccakA, message));
+        FrameTxTestFrames.LeanSphincsTx(nonce, withSecp256k1Claim, ((byte)0x0a, message));
 
     private static WrapperAnnouncement Announcement(ProofWrapper wrapper) =>
         new(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash, wrapper.Flags);

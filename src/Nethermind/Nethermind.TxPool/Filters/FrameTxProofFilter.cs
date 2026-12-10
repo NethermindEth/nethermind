@@ -118,7 +118,7 @@ internal sealed class FrameTxProofFilter(
         {
             if (!Eip8288Dependencies.IsAggregatable(frame)) continue;
             ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
-            (dependencies ??= []).Add(Eip8288Dependencies.Map(new ValueHash256(frame.GetProofKey()), msg));
+            (dependencies ??= []).Add(Eip8288Dependencies.Map(Eip8288Dependencies.PublicKey(frame), msg));
         }
 
         return dependencies?.Count ?? 0;

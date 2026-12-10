@@ -29,7 +29,7 @@ public class StrippedProofFrameTests
             Assert.That(decoded.Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }), "the secp256k1 proof stays inline");
             Assert.That(decoded.Frames![0].Data.ToArray(), Is.EqualTo(Eip8288Dependencies.Strip(complete.Frames![0]).Data.ToArray()));
             Assert.That(decoded.Frames[0].DataLength, Is.EqualTo(complete.Frames[0].Data.Length), "the length, and so the charge, is kept");
-            Assert.That(decoded.Frames[0].Data.Length, Is.EqualTo(TxFrame.ClaimLength), "only the claim is held, not zeros for the proof");
+            Assert.That(decoded.Frames[0].Data.Length, Is.EqualTo(Eip8288Dependencies.StrippedHeadLength), "the claim and public key are held, not the signature");
             Assert.That(Encode(stripped), Has.Length.LessThan(Encode(complete).Length));
             Assert.That(FrameTxSigHash.ComputeValue(decoded), Is.EqualTo(FrameTxSigHash.ComputeValue(complete)));
             Assert.That(decoded.Hash, Is.EqualTo(complete.Hash));
@@ -89,17 +89,19 @@ public class StrippedProofFrameTests
 
     private static Block RoundTrip(Block block) => Rlp.Decode<Block>(Rlp.Encode(block))!;
 
-    public enum Defect { ReservedFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
+    public enum Defect { ReservedFlag, AtomicBatchFlag, OtherVerifier, ShortProof, GasBelowVerifierCost, KeyNotThePublicKeyHash }
 
     [Test]
     public void Decode_refuses_a_stripped_frame_that_cannot_be_aggregated([Values] Defect defect)
     {
-        TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default);
+        TxFrame lean = FrameTxTestFrames.LeanSphincsProof(default, publicKeyFill: 0x0a);
+        byte[] head = lean.Data[..Eip8288Dependencies.StrippedHeadLength].ToArray();
+        if (defect == Defect.KeyNotThePublicKeyHash) TestItem.KeccakA.Bytes.CopyTo(head);
         TxFrame frame = TxFrame.CreateStripped(FrameMode.Proof,
-            defect switch { Defect.ReservedFlag => (FrameFlags)0x10, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
+            defect switch { Defect.ReservedFlag => (FrameFlags)0x10, Defect.AtomicBatchFlag => FrameFlags.AtomicBatch, _ => FrameFlags.None },
             defect == Defect.OtherVerifier ? Eip8141Constants.P256VerifierAddress : lean.Target,
             defect == Defect.GasBelowVerifierCost ? Eip8288Dependencies.StrippedFrameMinGas - 1 : lean.ExecutionGasLimit,
-            0, UInt256.Zero, lean.Data[..TxFrame.ClaimLength], defect == Defect.ShortProof ? lean.Proof.Length - 1 : lean.Proof.Length);
+            0, UInt256.Zero, head, defect == Defect.ShortProof ? lean.Proof.Length - 1 : lean.Proof.Length);
         Transaction tx = FrameTxTestFrames.FrameTx(frame, FrameTxTestFrames.SelfVerify());
         tx.ChainId = 1;
 
@@ -125,9 +127,9 @@ public class StrippedProofFrameTests
     private static Transaction MixedTx()
     {
         Transaction tx = FrameTxTestFrames.FrameTx(
-            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default),
+            FrameTxTestFrames.LeanSphincsProof(default, publicKeyFill: 0x0a),
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
-            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes),
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakD.Bytes, publicKeyFill: 0x0c),
             FrameTxTestFrames.SelfVerify());
         tx.ChainId = 1;
         return tx;

@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -25,6 +24,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
     private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _strippedHeadRlpLimit = RlpLimit.For<TxFrame>(Eip8288Dependencies.StrippedHeadLength, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()
@@ -66,35 +66,33 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         return frame;
     }
 
-    /// <summary>Reads a stripped proof frame's <c>[claim, len(proof)]</c> into the claim and the proof's length.</summary>
-    /// <remarks>Only a leanSPHINCS proof is stripped, so the length is that of its signature.</remarks>
+    /// <summary>Reads a stripped proof frame's <c>[claim || public key, len(proof)]</c> into the data it keeps and the
+    /// proof's length.</summary>
+    /// <remarks>Only a leanSPHINCS proof is stripped, so the length is that of its public key and signature; the claim key's
+    /// binding to the public key is checked with the rest of <see cref="Eip8288Dependencies.IsAggregatable"/>.</remarks>
     private static ReadOnlyMemory<byte> DecodeStrippedData<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, out int proofLength)
         where TCanonicalChecks : struct, IFlag
     {
         RlpReader elided = reader.EnterSequence<TCanonicalChecks>(out int elidedLength);
-        ReadOnlyMemory<byte> claimMemory = elided.DecodeByteArrayMemory<TCanonicalChecks>(source, RlpLimit.L64);
-        ReadOnlySpan<byte> claim = claimMemory.Span;
+        ReadOnlyMemory<byte> head = elided.DecodeByteArrayMemory<TCanonicalChecks>(source, _strippedHeadRlpLimit);
         ulong length = elided.DecodeULong<TCanonicalChecks>();
-        // EIP-8288: the stripped claim keeps a proof frame's nonzero key, checked here so the frame's error comes first.
-        if (claim.Length != TxFrame.ClaimLength || length != Eip8141Constants.LeanSphincsSignatureSize
-            || claim[..ValueHash256.MemorySize].IndexOfAnyExcept((byte)0) < 0)
-            ThrowNotStrippable();
+        if (head.Length != Eip8288Dependencies.StrippedHeadLength || length != Eip8288Dependencies.ProofLength) ThrowNotStrippable();
 
         reader.ExitSequence(in elided, elidedLength);
         proofLength = (int)length;
-        return claimMemory;
+        return head;
     }
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowNotStrippable() => throw new RlpReaderException(NotStrippable);
 
-    public const string NotStrippable = "Only an aggregatable proof frame may be stripped to [claim, len(proof)]";
+    public const string NotStrippable = "Only an aggregatable proof frame may be stripped to [claim || public key, len(proof)]";
 
     public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
         Encode(ref writer, item, elideProof: false);
 
     /// <param name="elideProof">Writes a proof frame's data in the form EIP-8141 <c>compute_sig_hash</c> hashes:
-    /// <c>[claim, len(proof)]</c>, or <c>[claim, len(proof), keccak(proof)]</c> for a committed proof.</param>
+    /// <c>[claim, len(proof)]</c>.</param>
     // A root of its own, so that the writes of each frame keep their inline budget.
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof) =>
@@ -103,8 +101,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal void Encode(ref RlpWriter writer, TxFrame item, FrameElision elision)
     {
-        bool elide = Elides(item, elision);
-        RlpSequence sequence = writer.StartSequence(GetContentLength(item, elide));
+        bool elide = TryGetElidedHead(item, elision, out ReadOnlyMemory<byte> head);
+        RlpSequence sequence = writer.StartSequence(GetContentLength(item, elision));
         writer.Encode((ulong)item.Mode);
         writer.Encode((ulong)item.Flags);
         writer.Encode(item.Target);
@@ -115,15 +113,9 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.Encode(item.Value);
         if (elide)
         {
-            ReadOnlyMemory<byte> proof = item.Proof;
-            RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
-            writer.Encode(item.Data[..(item.Data.Length - proof.Length)]);
+            RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item, head));
+            writer.Encode(head);
             writer.Encode((ulong)item.ProofLength);
-            if (IsCommitted(item))
-            {
-                writer.Encode(ValueKeccak.Compute(proof.Span).Bytes);
-            }
-
             writer.EndSequence(elided);
         }
         else
@@ -155,7 +147,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: item.IsProofStripped));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, FrameElision.None));
 
     /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
     public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => GetArrayLength(items, elideProof ? FrameElision.Proofs : FrameElision.None);
@@ -167,34 +159,40 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         int length = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            length += Rlp.LengthOfSequence(GetContentLength(items[i], Elides(items[i], elision)));
+            length += Rlp.LengthOfSequence(GetContentLength(items[i], elision));
         }
 
         return length;
     }
 
-    private static int GetContentLength(TxFrame item, bool elideProof) =>
+    private static int GetContentLength(TxFrame item, FrameElision elision) =>
         Rlp.LengthOf((ulong)item.Mode)
         + Rlp.LengthOf((ulong)item.Flags)
         + Rlp.LengthOf(item.Target)
         + Rlp.LengthOfSequence(GetLimitsContentLength(item))
         + Rlp.LengthOf(item.Value)
-        + (elideProof ? Rlp.LengthOfSequence(GetElidedDataContentLength(item)) : Rlp.LengthOf(item.Data));
+        + (TryGetElidedHead(item, elision, out ReadOnlyMemory<byte> head)
+            ? Rlp.LengthOfSequence(GetElidedDataContentLength(item, head))
+            : Rlp.LengthOf(item.Data));
 
-    private static int GetElidedDataContentLength(TxFrame item) =>
-        Rlp.LengthOf(item.Data.Span[..(item.Data.Length - item.Proof.Length)])
-        + Rlp.LengthOf((ulong)item.ProofLength)
-        + (IsCommitted(item) ? Rlp.LengthOfKeccakRlp : 0);
+    private static int GetElidedDataContentLength(TxFrame item, ReadOnlyMemory<byte> head) =>
+        Rlp.LengthOf(head.Span) + Rlp.LengthOf((ulong)item.ProofLength);
 
-    /// <summary>Whether <paramref name="item"/>'s data is written in the elided form <c>[claim, len(proof), ...]</c>.</summary>
-    private static bool Elides(TxFrame item, FrameElision elision) => item.IsProofStripped || elision switch
+    /// <summary>Whether <paramref name="item"/>'s data is written in the elided form <c>[head, len(proof)]</c>, and its head:
+    /// the claim, as <c>compute_sig_hash</c> hashes it, or for an EIP-8288 frame the claim and the public key it keeps.</summary>
+    private static bool TryGetElidedHead(TxFrame item, FrameElision elision, out ReadOnlyMemory<byte> head)
     {
-        FrameElision.Proofs => item.IsProof,
-        FrameElision.Aggregatable => !ZkEvmFlag.IsActive && Eip8288Dependencies.IsAggregatable(item),
-        _ => false,
-    };
-
-    private static bool IsCommitted(TxFrame item) => (item.Flags & FrameFlags.ProofCommit) != 0;
+        bool elides = item.IsProofStripped || elision switch
+        {
+            FrameElision.Proofs => item.IsProof,
+            FrameElision.Aggregatable => !ZkEvmFlag.IsActive && Eip8288Dependencies.IsAggregatable(item),
+            _ => false,
+        };
+        head = !elides ? default
+            : elision == FrameElision.Proofs ? item.Data[..(item.Data.Length - item.Proof.Length)]
+            : item.Data[..Math.Min(item.Data.Length, Eip8288Dependencies.StrippedHeadLength)];
+        return elides;
+    }
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);

@@ -13,7 +13,6 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
-using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using NUnit.Framework;
 
@@ -33,8 +32,7 @@ public partial class FrameTxProcessorTests
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider,
             new CacheCodeInfoRepository(_stateProvider, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        TxFrame stripped = Eip8288Dependencies.Strip(FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes,
-            TestItem.KeccakB.Bytes, new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8288Dependencies.StrippedFrameMinGas));
+        TxFrame stripped = Eip8288Dependencies.Strip(FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes));
         stripped.IsProofAggregated = aggregated;
         Transaction tx = FrameTx(nonce: 0, stripped, SelfVerifyFrame());
 
@@ -50,8 +48,7 @@ public partial class FrameTxProcessorTests
     public void Execute_ProofFrame_RecordsTheSameAccessAndGasInlineOrStripped()
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        TxFrame inline = FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes,
-            TestItem.KeccakB.Bytes, new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8288Dependencies.StrippedFrameMinGas);
+        TxFrame inline = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes);
         TxFrame stripped = Eip8288Dependencies.Strip(inline);
         stripped.IsProofAggregated = true;
 
@@ -87,6 +84,6 @@ public partial class FrameTxProcessorTests
 
     private sealed class AcceptingLeanSphincsVerifier : ILeanSphincsVerifier
     {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => true;
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => true;
     }
 }
