@@ -670,7 +670,7 @@ public class SessionTests
         session.InitiateDisconnect(DisconnectReason.Other);
 
         session.ReceiveMessage(new Packet("p2p", 3, []));
-        p2p.DidNotReceive().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "p2p" && p.PacketType == 3));
+        p2p.DidNotReceive().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "p2p" && p.PacketType == 3));
     }
 
     [Test]
@@ -756,20 +756,57 @@ public class SessionTests
 
         byte[] data = new byte[10];
         session.ReceiveMessage(new Packet("---", 3, data));
-        p2p.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "p2p" && p.PacketType == 3));
+        p2p.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "p2p" && p.PacketType == 3));
 
         session.ReceiveMessage(new Packet("---", 11, data));
-        aaa.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "aaa" && p.PacketType == 1));
+        aaa.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "aaa" && p.PacketType == 1));
 
         session.ReceiveMessage(new Packet("---", 21, data));
-        bbb.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "bbb" && p.PacketType == 1));
+        bbb.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "bbb" && p.PacketType == 1));
 
         session.ReceiveMessage(new Packet("---", 25, data));
-        ccc.Received().HandleMessage(Arg.Is<Packet>(static p => p.Protocol == "ccc" && p.PacketType == 0));
+        ccc.Received().HandleMessage(Arg.Is<ZeroPacket>(static p => p.Protocol == "ccc" && p.PacketType == 0));
 
         session.ReceiveMessage(new Packet("---", 100, data));
 
         Assert.That(session.BytesReceived, Is.EqualTo(data.Length * 5));
+    }
+
+    [TestCase(0x03, true, true)]
+    [TestCase(0x03, false, false)]
+    [TestCase(0x10, true, false)]
+    [TestCase(0x30, false, true)]
+    public void Rejects_a_message_before_decoding_when_unrouted_or_rejected_by_the_base_protocol(int packetType, bool p2pRejects, bool expected)
+    {
+        IP2PProtocolHandler p2p = Substitute.For<IP2PProtocolHandler>();
+        p2p.Name.Returns("p2p");
+        p2p.ProtocolCode.Returns("p2p");
+        p2p.MessageIdSpaceSize.Returns(0x10);
+        p2p.TryRejectMessage(Arg.Any<int>(), 100).Returns(p2pRejects);
+        Session session = CreateInitializedSession(p2p, BuildHandler("eth", 0x11));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.TryRejectMessage(packetType, 100), Is.EqualTo(expected));
+            Assert.That(session.BytesReceived, Is.EqualTo(expected ? 100 : 0), "A rejected message never reaches ReceiveMessage, so it is counted when rejected.");
+            if (packetType < 0x10) p2p.Received(1).TryRejectMessage(packetType, 100);
+            else p2p.DidNotReceiveWithAnyArgs().TryRejectMessage(default, default);
+        }
+    }
+
+    [Test]
+    public void Rejects_every_message_before_decoding_once_closing()
+    {
+        Session session = CreateInitializedSession(BuildHandler("p2p", 0x10), BuildHandler("eth", 0x11));
+        Assert.That(session.TryRejectMessage(0x10, 100), Is.False);
+
+        session.InitiateDisconnect(DisconnectReason.Other);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.TryRejectMessage(0x10, 100), Is.True);
+            Assert.That(session.BytesReceived, Is.EqualTo(100));
+        }
     }
 
     [Test]

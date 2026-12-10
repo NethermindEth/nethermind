@@ -91,6 +91,9 @@ public class BlockHeaderForRpc
     public ulong GasLimit { get; set; }
     public ulong GasUsed { get; set; }
     public UInt256 Timestamp { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TimestampMs { get; set; }
+
     public Hash256? TransactionsRoot { get; set; }
     public Hash256? ReceiptsRoot { get; set; }
 
