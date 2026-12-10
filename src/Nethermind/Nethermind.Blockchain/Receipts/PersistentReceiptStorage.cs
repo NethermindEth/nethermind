@@ -158,8 +158,10 @@ namespace Nethermind.Blockchain.Receipts
 
             _migratedBlockNumber = Get(MigrationBlockNumberKey, ulong.MaxValue);
 
-            KeyValuePair<byte[], byte[]>? firstValue = _receiptsDb.GetAll().FirstOrDefault();
-            _legacyHashKey = firstValue.HasValue && firstValue.Value.Key is not null && firstValue.Value.Key.Length == Hash256.Size;
+            // Ordered, so not tailing: history pruning leaves range tombstones in this column, which a tailing iterator
+            // ignores while they are in memory or L0 and fails on once compaction moves them deeper.
+            byte[]? firstKey = _receiptsDb.GetAllKeys(ordered: true).FirstOrDefault();
+            _legacyHashKey = firstKey?.Length == Hash256.Size;
 
             _blockTree.BlockAddedToMain += BlockTreeOnBlockAddedToMain;
 
