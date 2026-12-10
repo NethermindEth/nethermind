@@ -105,7 +105,7 @@ try
             scope = "Natural execution completed; awaiting separately labeled induced-GC heap capture BEFORE final publication"
         }));
         Stopwatch hold = Stopwatch.StartNew();
-        while (!File.Exists(Path.Combine(output, "HEAP-RELEASE")) && hold.Elapsed < TimeSpan.FromSeconds(180)) await Task.Delay(100);
+        while (!File.Exists(Path.Combine(output, "HEAP-RELEASE")) && hold.Elapsed < TimeSpan.FromSeconds(300)) await Task.Delay(100);
         if (!File.Exists(Path.Combine(output, "HEAP-RELEASE"))) throw new TimeoutException("Bounded retention capture was not released");
     }
     Volatile.Write(ref phase, "final-publication");
