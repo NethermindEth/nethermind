@@ -972,7 +972,7 @@ jobs:
       MEASUREMENT_SOURCE: ${{ needs.resolve.outputs.measurement_source }}
     steps:
       - name: Check out profiling validation scripts
-        if: needs.resolve.outputs.perf == 'true'
+        if: needs.resolve.outputs.perf == 'true' || contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=')
         uses: actions/checkout@v6
         with:
           path: expb-ci-tools
@@ -982,7 +982,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up .NET for profiling validation
-        if: needs.resolve.outputs.perf == 'true'
+        if: needs.resolve.outputs.perf == 'true' || contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=')
         uses: ./expb-ci-tools/.github/actions/setup-dotnet
         with:
           global-json-file: expb-ci-tools/global.json
@@ -1565,6 +1565,13 @@ jobs:
           trap on_terminate TERM INT
 
           profiling_flags=()
+          if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then
+            if [[ "${DOTTRACE}" == "true" || "${PERF}" == "true" ]]; then
+              echo "::error::Standalone EventPipe diagnostics cannot be mixed with dotTrace/perf."
+              exit 1
+            fi
+            profiling_flags+=(--dotnet-trace)
+          fi
           measurement_flags=()
           if [[ "${MEASUREMENT_SOURCE}" == "engine-api" ]]; then
             # Cross-client runs use the common K6 HTTP timing table. Avoid starting the
@@ -2069,17 +2076,20 @@ jobs:
 
       - name: Collect and upload profiling artifacts
         id: collect-profiling
-        if: always() && (needs.resolve.outputs.dottrace == 'true' || needs.resolve.outputs.perf == 'true')
+        if: always() && (needs.resolve.outputs.dottrace == 'true' || needs.resolve.outputs.perf == 'true' || contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE='))
         shell: bash
         env:
           ARTIFACT_SUFFIX: ${{ matrix.cell.id }}-run${{ matrix.run }}
           MARKER: ${{ runner.temp }}/.expb-run-marker
           DOTTRACE: ${{ needs.resolve.outputs.dottrace }}
           PERF: ${{ needs.resolve.outputs.perf }}
+          EVENTPIPE_ONLY: ${{ contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=') }}
         run: |
           set -euo pipefail
 
-          if [[ "${PERF}" == "true" ]]; then
+          if [[ "${EVENTPIPE_ONLY}" == "true" ]]; then
+            artifact_prefix="eventpipe"
+          elif [[ "${PERF}" == "true" ]]; then
             artifact_prefix="profiling"
           else
             artifact_prefix="dottrace"
@@ -2144,7 +2154,7 @@ jobs:
           fi
 
       - name: Upload profiling artifact
-        if: always() && (needs.resolve.outputs.dottrace == 'true' || needs.resolve.outputs.perf == 'true')
+        if: always() && (needs.resolve.outputs.dottrace == 'true' || needs.resolve.outputs.perf == 'true' || contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE='))
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.collect-profiling.outputs.artifact_name }}
