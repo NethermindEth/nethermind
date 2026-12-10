@@ -2907,7 +2907,7 @@ public sealed class ArkivChain : IDisposable
         {
             _failedRollback = e;
             _failedRetry = null;
-            if (_logger.IsError) _logger.Error($"Arkiv: failed to roll back checkpoint restore; the store stays closed, and operations that need it try again, reads for requests and the serving worker not within {RollbackRetryInterval.TotalSeconds:0} s of a failed try by either", e);
+            if (_logger.IsError) _logger.Error($"Arkiv: failed to roll back the store swap (a checkpoint restore or a peer copy's install); the store stays closed, and operations that need it try again, reads for requests and the serving worker not within {RollbackRetryInterval.TotalSeconds:0} s of a failed try by either", e);
         }
     }
 
@@ -2922,8 +2922,9 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     /// <param name="paced">
     /// For a read for a request and the serving worker: within <see cref="RollbackRetryInterval"/> after a failed try by
-    /// one of them, the operation does not try, and throws that try's failure again, saying when they try again. The
-    /// first of them after the swap's failure always tries, and so does every other operation.
+    /// one of them, the operation does not try, and throws that try's failure again, saying when they can try again:
+    /// the interval is checked only as one of them starts, so the first of them after it tries. The first of them after
+    /// the swap's failure always tries, and so does every other operation.
     /// </param>
     private void ReopenAfterFailedRollback(bool paced = false)
     {
@@ -2931,7 +2932,7 @@ public sealed class ArkivChain : IDisposable
         if (paced && _failedRetry is { } last && RollbackRetryClock.GetElapsedTime(last.At) < RollbackRetryInterval)
         {
             throw new IOException(
-                $"Arkiv: the store has been closed since a failed swap could not be rolled back ({failed.Message}); trying the rollback again failed too: {last.Error.Message}; reads for requests and the serving worker try it again {RollbackRetryInterval.TotalSeconds:0} s after that try, other operations each time they need the store", last.Error);
+                $"Arkiv: the store has been closed since a failed swap could not be rolled back ({failed.Message}); trying the rollback again failed too: {last.Error.Message}; reads for requests and the serving worker can try it again on their next use once {RollbackRetryInterval.TotalSeconds:0} s have passed since that try, other operations each time they need the store", last.Error);
         }
         try
         {

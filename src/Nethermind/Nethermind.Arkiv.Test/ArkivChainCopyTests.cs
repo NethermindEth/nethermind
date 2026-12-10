@@ -702,17 +702,20 @@ public sealed class ArkivChainCopyTests
 
     private const string ClosedSinceAFailedSwap = "Arkiv: the store has been closed since a failed swap could not be rolled back";
 
-    private const string Paused = "reads for requests and the serving worker try it again 5 s after that try";
+    private const string Paused = "reads for requests and the serving worker can try it again on their next use once 5 s have passed since that try";
+
+    /// <summary>The reads for requests that need the native store (<see cref="ClosedBySwap.Read"/>).</summary>
+    private static readonly string[] ReadsForRequests = [ARead, AnRpc, ARegisteredRead];
 
     /// <summary>
     /// A rollback that failed after a failed swap, and keeps failing, tried again by reads for requests: the first read
     /// tries at once; a read within <see cref="ArkivChain.RollbackRetryInterval"/> of a failed try does not try, and
-    /// throws that try's failure again, saying when reads try again; once the interval has passed, the next read tries
-    /// once. An import tries even within the interval, and its failed try does not hold the reads back. A fault that
-    /// has cleared within the interval is found by the first read after it, which reopens the store.
+    /// throws that try's failure again, saying when reads can try again; once the interval has passed, the next read
+    /// tries once. An import tries even within the interval, and its failed try does not hold the reads back. A fault
+    /// that has cleared within the interval is found by the first read after it, which reopens the store.
     /// </summary>
     [Test]
-    public void A_rollback_retried_by_reads_is_tried_at_most_once_per_interval([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    public void A_rollback_retried_by_reads_is_tried_at_most_once_per_interval([ValueSource(nameof(ReadsForRequests))] string read)
     {
         MemDb db = new();
         using ClosedBySwap closed = CloseBySwap(db);
@@ -760,7 +763,7 @@ public sealed class ArkivChainCopyTests
     /// the worker's failure, under the swap's; the first read after the interval reopens the store.
     /// </summary>
     [Test]
-    public void A_read_within_the_interval_after_the_serving_workers_failed_try_throws_its_failure([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    public void A_read_within_the_interval_after_the_serving_workers_failed_try_throws_its_failure([ValueSource(nameof(ReadsForRequests))] string read)
     {
         using ClosedBySwap closed = CloseBySwap(new MemDb());
         closed.Fault = "the serving worker's open failure";
@@ -769,11 +772,11 @@ public sealed class ArkivChainCopyTests
         Assert.That(closed.Opens, Is.EqualTo(1), "the serving worker tries");
 
         closed.Fault = null;
-        IOException paused = Assert.Throws<IOException>(() => closed.Read(read))!;
+        IOException? paused = Assert.Throws<IOException>(() => closed.Read(read));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(paused.Message, Does.StartWith($"{ClosedSinceAFailedSwap} (injected open failure)").And.Contains(Paused));
-            Assert.That(paused.InnerException, Is.TypeOf<IOException>().With.Message.EqualTo("the serving worker's open failure"));
+            Assert.That(paused?.Message, Does.StartWith($"{ClosedSinceAFailedSwap} (injected open failure)").And.Contains(Paused));
+            Assert.That(paused?.InnerException, Is.TypeOf<IOException>().With.Message.EqualTo("the serving worker's open failure"));
             Assert.That((closed.Chain.Handle, closed.Opens), Is.EqualTo((0UL, 1)), "no try within the interval");
         }
 
@@ -788,7 +791,7 @@ public sealed class ArkivChainCopyTests
     /// day keeps no read from trying once the interval has elapsed.
     /// </summary>
     [Test]
-    public void A_rollback_retried_by_reads_is_paced_by_elapsed_time_not_by_the_wall_clock([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    public void A_rollback_retried_by_reads_is_paced_by_elapsed_time_not_by_the_wall_clock([ValueSource(nameof(ReadsForRequests))] string read)
     {
         using ClosedBySwap closed = CloseBySwap(new MemDb());
         Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Not.Contains(Paused));
