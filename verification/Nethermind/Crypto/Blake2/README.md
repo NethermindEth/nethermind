@@ -69,13 +69,14 @@ malformed hex input, and a contract claiming `compress (rounds + 1)` fails the g
 
 ## Cost
 
-On a 12-core, 32 GB Mac under load from other builds:
+On a GitHub-hosted `ubuntu-latest` runner, with no cache (CI run 48478656172):
 
-| Step | Wall time | Peak RSS |
-| --- | --- | --- |
-| Certified library build | 444 s | |
-| Extraction certificate | 401 s | |
-| Consumer proof build | 158 s | 2.2 GB (largest module) |
-| Joint kernel replay | not finished after 2.9 h | |
+| Step | Wall time |
+| --- | --- |
+| Certified library build and replay | 623 s |
+| Extraction certificate | 254 s |
+| Consumer proof build | 261 s |
+| Joint kernel replay of the consumer proof | 98 s |
+| Whole `ComputeScalar-scalar` job | 21.5 min |
 
-The kernel replay ran starved of CPU and was stopped; the CI gate job is the reference timing.
+Locally, the largest module, `Finish.lean`, peaks at 2.2 GB RSS.
