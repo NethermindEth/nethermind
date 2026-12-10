@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -13,7 +14,7 @@ namespace Nethermind.Evm.Precompiles;
 /// signature of <c>msg</c> by the address <c>key</c>.</summary>
 /// <remarks>Input <c>key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> the 0/1 recovery id and <c>s</c> low
 /// per EIP-2; any other input fails. <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
-public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVerifier>
+public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVerifier>, IProtocolVerifier
 {
     private const int InputLength = 2 * 32 + Eip8141Constants.Secp256k1ProofLength;
     private const int KeyPadding = 32 - Address.Size;
@@ -42,39 +43,40 @@ public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVer
         inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
-        Verify(inputData.Span, releaseSpec) ? Array.Empty<byte>() : Errors.Failed;
+        FrameTxProofVerifier.Run(this, inputData.Span, releaseSpec);
 
-    private static bool Verify(ReadOnlySpan<byte> input, IReleaseSpec releaseSpec)
+    /// <inheritdoc/>
+    /// <remarks>Needs no <paramref name="proofDigest"/>: the sender cache it shares is keyed by the signature itself.</remarks>
+    public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
     {
-        if (input.Length != InputLength || !FrameTxSecp256k1Proofs.IsCanonical(input[64..])) return false;
+        if (key.Length != Hash256.Size || msg.Length != Hash256.Size || !FrameTxSecp256k1Proofs.IsCanonical(proof)) return false;
 
         // The guest has no pool to warm the sender cache, so it links none of it.
-        return ZkEvmFlag.IsActive ? RecoversKey(input, releaseSpec) : RecoversKeyCached(input);
+        return ZkEvmFlag.IsActive ? RecoversKey(key, msg, proof, spec) : RecoversKeyCached(key, msg, proof);
     }
 
-    private static bool RecoversKey(ReadOnlySpan<byte> input, IReleaseSpec releaseSpec)
+    private static bool RecoversKey(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, IReleaseSpec spec)
     {
-        ReadOnlySpan<byte> proof = input[64..];
-
-        // ecrecover's input is msg || v || r || s, with v the 27/28 form as a word.
-        byte[] recoverInput = new byte[EcRecoverInputLength];
-        input[32..64].CopyTo(recoverInput);
-        recoverInput[63] = (byte)(proof[0] + Signature.VOffset);
-        proof[1..].CopyTo(recoverInput.AsSpan(64));
+        // ecrecover's input is msg || v || r || s, with v the 27/28 form as a word; Run takes memory, so it is rented.
+        using ArrayPoolSpan<byte> recoverInput = new(EcRecoverInputLength);
+        Span<byte> input = recoverInput;
+        msg.CopyTo(input);
+        input[Hash256.Size..(2 * Hash256.Size - 1)].Clear();
+        input[2 * Hash256.Size - 1] = (byte)(proof[0] + Signature.VOffset);
+        proof[1..].CopyTo(input[(2 * Hash256.Size)..]);
 
         // The address comes back left-padded to a word, as the key holds it.
-        Result<byte[]> recovered = ECRecoverPrecompile.Instance.Run(recoverInput, releaseSpec);
-        return recovered && recovered.Data is { Length: 32 } signer && signer.AsSpan().SequenceEqual(input[..32]);
+        Result<byte[]> recovered = ECRecoverPrecompile.Instance.Run(recoverInput.AsReadOnlyMemory(), spec);
+        return recovered && recovered.Data is { Length: 32 } signer && signer.AsSpan().SequenceEqual(key);
     }
 
     /// <remarks>Shares the sender cache, so a proof verified on admission is not recovered again on import.</remarks>
-    private static bool RecoversKeyCached(ReadOnlySpan<byte> input)
+    private static bool RecoversKeyCached(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof)
     {
-        if (input[..KeyPadding].IndexOfAnyExcept((byte)0) >= 0) return false;
+        if (key[..KeyPadding].IndexOfAnyExcept((byte)0) >= 0) return false;
 
-        ReadOnlySpan<byte> proof = input[64..];
-        Address? signer = Cached.Ecdsa.RecoverAddressCached(proof[1..], proof[0], new ValueHash256(input[32..64]));
-        return signer is not null && signer.Bytes.SequenceEqual(input[KeyPadding..32]);
+        Address? signer = Cached.Ecdsa.RecoverAddressCached(proof[1..], proof[0], new ValueHash256(msg));
+        return signer is not null && signer.Bytes.SequenceEqual(key[KeyPadding..]);
     }
 
     // Nested so the zkEVM guest allocates and links none of it.

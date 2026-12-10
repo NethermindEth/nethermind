@@ -3,9 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -20,9 +20,9 @@ public static class FrameTxProofVerifier
 {
     /// <summary>The EIP-8141 protocol verifiers by address: the one list the node and its precompile provider build on.</summary>
     /// <remarks>A plain array scanned linearly, as it keeps the zkVM guest images small.</remarks>
-    public static ReadOnlySpan<KeyValuePair<AddressAsKey, IPrecompile>> ProtocolVerifiers => _protocolVerifiers;
+    public static ReadOnlySpan<KeyValuePair<AddressAsKey, IProtocolVerifier>> ProtocolVerifiers => _protocolVerifiers;
 
-    private static readonly KeyValuePair<AddressAsKey, IPrecompile>[] _protocolVerifiers =
+    private static readonly KeyValuePair<AddressAsKey, IProtocolVerifier>[] _protocolVerifiers =
     [
         new(Secp256k1ProtocolVerifier.Address, Secp256k1ProtocolVerifier.Instance),
         new(P256ProtocolVerifier.Address, P256ProtocolVerifier.Instance),
@@ -30,9 +30,9 @@ public static class FrameTxProofVerifier
     ];
 
     /// <summary>The protocol verifier at <paramref name="verifier"/>, or <see langword="null"/> when it names none.</summary>
-    public static IPrecompile? GetProtocolVerifier(Address verifier)
+    public static IProtocolVerifier? GetProtocolVerifier(Address verifier)
     {
-        foreach (KeyValuePair<AddressAsKey, IPrecompile> protocolVerifier in _protocolVerifiers)
+        foreach (KeyValuePair<AddressAsKey, IProtocolVerifier> protocolVerifier in _protocolVerifiers)
         {
             if (protocolVerifier.Key.Value == verifier) return protocolVerifier.Value;
         }
@@ -46,15 +46,16 @@ public static class FrameTxProofVerifier
     /// <param name="preempted">Set when evaluation stopped early. No verdict was reached then, so the result is
     /// <see langword="false"/> and <paramref name="error"/> is <see langword="null"/>.</param>
     /// <param name="protocolVerifiers">Resolves a protocol verifier; <see cref="GetProtocolVerifier"/> by default.</param>
-    /// <param name="heldClaims">Accepted proofs keyed by verifier and resolved input; gas is still checked every time.</param>
+    /// <param name="heldClaims">Accepted claims keyed by <see cref="ClaimKey"/> with their verifier; gas is still checked every time.</param>
     /// <exception cref="Crypto.LeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
     public static bool VerifyProtocolVerifierClaims(Transaction tx, IReleaseSpec spec, Func<bool>? preempt, out bool preempted, out string? error,
-        Func<Address, IPrecompile?>? protocolVerifiers = null, LruKeyCache<ValueHash256>? heldClaims = null)
+        Func<Address, IProtocolVerifier?>? protocolVerifiers = null, LruKeyCache<ValueHash256>? heldClaims = null)
     {
         preempted = false;
         error = null;
         TxFrame[] frames = tx.Frames ?? [];
-        ValueHash256? sigHash = null;
+        ValueHash256 sigHash = default;
+        bool sigHashComputed = false;
         int evaluated = 0;
         for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
@@ -70,11 +71,19 @@ public static class FrameTxProofVerifier
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if ((protocolVerifiers ?? GetProtocolVerifier)(verifier) is not { } protocolVerifier) continue;
 
-            // verifier || resolved input: the held-claim key's preimage, its tail the verifier's input.
-            using ArrayPoolSpan<byte> preimage = ResolveClaim(frame, verifier, ref sigHash, tx);
-            ReadOnlyMemory<byte> input = preimage.AsReadOnlyMemory()[Address.Size..];
+            bool provesSigHash = frame.ProvesSigHash;
+            if (provesSigHash && !sigHashComputed)
+            {
+                sigHash = FrameTxSigHash.ComputeValue(tx);
+                sigHashComputed = true;
+            }
+
+            ReadOnlySpan<byte> key = frame.GetProofKey();
+            ReadOnlySpan<byte> msg = provesSigHash ? sigHash.Bytes : frame.GetProofMsg();
+            ref readonly ValueHash256 proofDigest = ref frame.ProofDigest.ValueHash256;
+            bool coversGas = CoversGas(frame, protocolVerifier, spec);
             ValueHash256 claimKey = default;
-            if (heldClaims is not null && CoversGas(frame, protocolVerifier, spec, input) && heldClaims.Get(claimKey = ValueKeccak.Compute(preimage))) continue;
+            if (heldClaims is not null && coversGas && heldClaims.Get(claimKey = ClaimKey(verifier.Bytes, key, msg, in proofDigest))) continue;
 
             if (evaluated++ > 0 && preempt?.Invoke() == true)
             {
@@ -82,7 +91,7 @@ public static class FrameTxProofVerifier
                 return false;
             }
 
-            if (!Holds(frame, protocolVerifier, spec, input))
+            if (!coversGas || !protocolVerifier.Verify(key, msg, frame.Proof.Span, in proofDigest, spec))
             {
                 error = FrameTxValidation.ProofClaimDoesNotHold;
                 return false;
@@ -94,22 +103,39 @@ public static class FrameTxProofVerifier
         return true;
     }
 
-    private static ArrayPoolSpan<byte> ResolveClaim(TxFrame frame, Address verifier, ref ValueHash256? sigHash, Transaction tx)
+    /// <summary>The key a verdict on the claim <c>(key, msg)</c>, proved by the proof whose hash is
+    /// <paramref name="proofDigest"/>, is cached under: <c>keccak256(verifier || key || msg || proofDigest)</c>.</summary>
+    /// <remarks>Hashes the proof's digest rather than the proof, so a large proof is not hashed again per lookup. A cache
+    /// private to one verifier passes an empty <paramref name="verifier"/>.</remarks>
+    [SkipLocalsInit]
+    internal static ValueHash256 ClaimKey(ReadOnlySpan<byte> verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, in ValueHash256 proofDigest)
     {
-        ArrayPoolSpan<byte> preimage = new(Address.Size + frame.Data.Length);
-        Span<byte> span = preimage;
-        verifier.Bytes.CopyTo(span);
-        frame.Data.Span.CopyTo(span[Address.Size..]);
-        if (frame.ProvesSigHash) (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(span[(Address.Size + Hash256.Size)..]);
-        return preimage;
+        Span<byte> preimage = stackalloc byte[Address.Size + TxFrame.ClaimLength + Hash256.Size];
+        verifier.CopyTo(preimage);
+        int length = verifier.Length;
+        key.CopyTo(preimage[length..]);
+        length += key.Length;
+        msg.CopyTo(preimage[length..]);
+        length += msg.Length;
+        proofDigest.Bytes.CopyTo(preimage[length..]);
+        return ValueKeccak.Compute(preimage[..(length + Hash256.Size)]);
     }
 
-    private static bool Holds(TxFrame frame, IPrecompile protocolVerifier, IReleaseSpec spec, ReadOnlyMemory<byte> input) =>
-        CoversGas(frame, protocolVerifier, spec, input) && protocolVerifier.Run(input, spec);
-
-    private static bool CoversGas(TxFrame frame, IPrecompile protocolVerifier, IReleaseSpec spec, ReadOnlyMemory<byte> input)
+    /// <summary>Runs <paramref name="verifier"/> on <c>key || msg || proof</c> as one input, the form
+    /// <see cref="IPrecompile.Run"/> takes.</summary>
+    internal static Result<byte[]> Run(IProtocolVerifier verifier, ReadOnlySpan<byte> input, IReleaseSpec spec)
     {
+        int keyEnd = Math.Min(input.Length, Hash256.Size);
+        int claimEnd = Math.Min(input.Length, TxFrame.ClaimLength);
+        ReadOnlySpan<byte> proof = input[claimEnd..];
+        ValueHash256 proofDigest = ValueKeccak.Compute(proof);
+        return verifier.Verify(input[..keyEnd], input[keyEnd..claimEnd], proof, in proofDigest, spec) ? Array.Empty<byte>() : Errors.Failed;
+    }
+
+    private static bool CoversGas(TxFrame frame, IPrecompile protocolVerifier, IReleaseSpec spec)
+    {
+        // Its gas does not depend on msg, so the unresolved data prices it.
         ulong access = spec.UseHotAndColdStorage ? Eip8038Constants.WarmAccess : 0;
-        return access + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(input, spec) <= frame.ExecutionGasLimit;
+        return access + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec) <= frame.ExecutionGasLimit;
     }
 }
