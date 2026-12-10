@@ -2,9 +2,12 @@ import Extracted
 import CIL.Verification
 import CIL.Safety.MethodContract
 import CIL.Safety.SymbolicExecution
+import CIL.Safety.LoopScaffold
+import CIL.Safety.LocalSnapshotSteps
 import Nethermind.Core.BlockAccessLists.ItemLimit
 open CIL.Safety
 open BalProof
+set_option maxRecDepth 100000
 
 namespace BalProof.ExceedsItemLimit
 
@@ -15,9 +18,8 @@ def contract : MethodContract (BitVec 64 × BitVec 64) (BitVec 32) where
   footprint _ := []
   post x _ _ r := r = exceedsItemLimit x.1 x.2
 
-bind_entry entry (initial : Memory) (itemCount gasLimit : BitVec 64) (formed : initial.WellFormed) :=
-  Extracted.method0 with [.scalar (.i64 itemCount), .scalar (.i64 gasLimit)] from initial
-    allocating formed
+bind_entry entry (initial : Memory) (c g : BitVec 64) (formed : initial.WellFormed) :=
+  Extracted.method0 with [.scalar (.i64 c), .scalar (.i64 g)] from initial allocating formed
 
 /-- `ExceedsItemLimit` returns `exceedsItemLimit`: by `check_eq_ok_iff_exceedsItemLimit`, it returns
 0 on the item count of a list exactly when that list is within EthLib's size rule. -/
