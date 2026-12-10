@@ -253,7 +253,7 @@ internal class FrameTxProofFilterTests
     [Test]
     public void Accept_HeldClaimResubmittedBesideAlteredClaim_VerifiesOnlyTheAlteredClaim()
     {
-        CountingPrecompile secp256k1 = new(Secp256k1ProtocolVerifier.Instance);
+        CountingProtocolVerifier secp256k1 = new(Secp256k1ProtocolVerifier.Instance);
         FrameTxProofFilter filter = CreateFilter(protocolVerifiers: _ => secp256k1);
         TxFrame held = DigestProof(TestItem.PrivateKeyB, 1);
         TxFrame other = DigestProof(TestItem.PrivateKeyC, 2);
@@ -307,7 +307,7 @@ internal class FrameTxProofFilterTests
         public override bool IsEip2929Enabled => false;
     }
 
-    private sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
+    private sealed class CountingProtocolVerifier(IProtocolVerifier inner) : IProtocolVerifier
     {
         public int Runs { get; private set; }
 
@@ -315,10 +315,12 @@ internal class FrameTxProofFilterTests
 
         public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => inner.DataGasCost(inputData, releaseSpec);
 
-        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => inner.Run(inputData, releaseSpec);
+
+        public bool Verify(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, in ValueHash256 proofDigest, IReleaseSpec spec)
         {
             Runs++;
-            return inner.Run(inputData, releaseSpec);
+            return inner.Verify(key, msg, proof, in proofDigest, spec);
         }
     }
 
@@ -422,7 +424,7 @@ internal class FrameTxProofFilterTests
         return filter.Accept(tx, ref state, TxHandlingOptions.None);
     }
 
-    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null, Func<Address, IPrecompile?>? protocolVerifiers = null)
+    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null, Func<Address, IProtocolVerifier?>? protocolVerifiers = null)
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
