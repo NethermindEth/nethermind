@@ -170,7 +170,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         bool requireClaims = !SkipSenderChecks && ShouldValidate(opts);
 
         TxFrame[] frames = tx.Frames!;
-        if (tx.NonceKeys is not null)
+        if (spec.IsEip8250Enabled)
         {
             tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         }

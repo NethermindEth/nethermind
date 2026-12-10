@@ -96,7 +96,7 @@ public static class FrameTxValidation
         {
             TxFrame frame = frames[i];
 
-            if (frame.Mode > FrameMode.Proof)
+            if (frame.Mode > FrameMode.Assert)
             {
                 error = InvalidMode;
                 return false;
@@ -133,7 +133,7 @@ public static class FrameTxValidation
                     return false;
                 }
             }
-            else if (frame.Flags > (TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch))
+            else if ((frame.Flags & ~(TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch)) != 0)
             {
                 error = InvalidFlags;
                 return false;

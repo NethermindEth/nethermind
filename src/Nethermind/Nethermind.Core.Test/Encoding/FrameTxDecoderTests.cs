@@ -129,7 +129,7 @@ public class FrameTxDecoderTests
             Rlp.Encode(Array.Empty<byte>())]);              // data
 
     [Test]
-    public void ComputeSigHash_UncommittedProofBytesChange_HashUnchanged([Values] bool zeroMsg)
+    public void ComputeSigHash_ProofBytesChange_HashUnchanged([Values] bool zeroMsg)
     {
         byte msg = zeroMsg ? (byte)0x00 : (byte)0xab;
         Transaction first = CreateFrameTx(frames: [ProofFrame(msg, FilledBytes(65, 0x11)), Frame()]);
@@ -192,6 +192,7 @@ public class FrameTxDecoderTests
     private static byte[] FrameTxBody(byte[]? chainId = null, byte[]? nonce = null, byte[]? sender = null, byte[]? frames = null, byte[]? fees = null, params byte[][] trailing) =>
         RlpTestHelper.EncodeSequence([
             chainId ?? Rlp.Encode(TestBlockchainIds.ChainId),
+            RlpTestHelper.EncodeSequence(),                 // nonce_keys
             nonce ?? Rlp.Encode(0L),                        // nonce
             sender ?? Rlp.Encode(TestItem.AddressA.Bytes),  // sender
             frames ?? RlpTestHelper.EncodeSequence(),       // frames
@@ -435,7 +436,7 @@ public class FrameTxDecoderTests
 
     [TestCase(true, 1UL, 3, TestName = "MeasureNonceCalldata_SequentialKeyedNonce_PricesTheSequence")]
     [TestCase(true, Eip8250Constants.MaxNonceSeq, 2, TestName = "MeasureNonceCalldata_SingleUseKeyedNonce_ExemptsTheSequence")]
-    [TestCase(false, Eip8250Constants.MaxNonceSeq, 9, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
+    [TestCase(false, Eip8250Constants.MaxNonceSeq, 10, TestName = "MeasureNonceCalldata_PlainNonceAtMax_PricesTheSequence")]
     public void MeasureNonceCalldata_PricesTheSequenceUnlessSingleUse(bool keyed, ulong nonceSeq, int nonZeroBytes)
     {
         Transaction tx = CreateFrameTx();
@@ -547,6 +548,7 @@ public class FrameTxDecoderTests
     private static IEnumerable<TestCaseData> TruncatedPayloadCases()
     {
         byte[] chainId = Rlp.Encode(TestBlockchainIds.ChainId);
+        byte[] nonceKeys = RlpTestHelper.EncodeSequence();
         byte[] nonce = Rlp.Encode(0L);
         byte[] sender = Rlp.Encode(TestItem.AddressA.Bytes);
 
@@ -554,7 +556,7 @@ public class FrameTxDecoderTests
         yield return new TestCaseData(new[] { (byte)TxType.FrameTx, Rlp.EmptyListByte })
             .SetName("Decode_EmptyPayloadList_ThrowsTruncated");
         yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([
-                chainId, nonce, sender,
+                chainId, nonceKeys, nonce, sender,
                 RlpTestHelper.EncodeSequence(),                     // frames
                 RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L))]))) // fees; no blob_versioned_hashes
             .SetName("Decode_PayloadWithoutItsLastField_ThrowsTruncated");
@@ -565,7 +567,7 @@ public class FrameTxDecoderTests
             Rlp.Encode((byte)FrameFlags.None),
             Rlp.Encode(TestItem.AddressB.Bytes),
             RlpTestHelper.EncodeSequence([[0x88, 0x01]])]);  // limits
-        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
+        yield return new TestCaseData(TypedPayload(RlpTestHelper.EncodeSequence([chainId, nonceKeys, nonce, sender, RlpTestHelper.EncodeSequence([frameEndingInItsGasLimit])])))
             .SetName("Decode_InputEndingInsideAFrame_ThrowsTruncated");
     }
 

@@ -173,6 +173,54 @@ public class RecoverSignaturesTest
         if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
     }
 
+    /// <summary>Recovery ahead of execution settles exactly the proofs the protocol verifier accepts, so it never settles
+    /// one the verifier would reject.</summary>
+    [TestCase("canonical", true)]
+    [TestCase("high-s", false)]
+    [TestCase("v=2", false)]
+    [TestCase("r=0", false)]
+    [TestCase("r=N", false)]
+    [TestCase("wrong-length", false)]
+    public void RecoverData_Secp256k1Proof_AgreesWithTheProtocolVerifier(string mutation, bool canonical)
+    {
+        TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 7);
+        byte[] data = proof.Data.ToArray();
+        Span<byte> signature = data.AsSpan(TxFrame.ClaimLength);
+        switch (mutation)
+        {
+            case "high-s":
+                (SecP256k1Curve.N - new UInt256(signature.Slice(33, 32), isBigEndian: true)).ToBigEndian(signature.Slice(33, 32));
+                signature[0] ^= 1;
+                break;
+            case "v=2":
+                signature[0] = 2;
+                break;
+            case "r=0":
+                signature.Slice(1, 32).Clear();
+                break;
+            case "r=N":
+                SecP256k1Curve.N.ToBigEndian(signature.Slice(1, 32));
+                break;
+            case "wrong-length":
+                data = [.. data, 0];
+                break;
+        }
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data),
+            FrameTxTestFrames.SelfVerify());
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+
+        new RecoverSignatures(_ecdsa, specProvider, Substitute.For<ILogManager>()).RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.Frames![0].HasSecp256k1Recovery(), Is.EqualTo(canonical), "recovered");
+            Assert.That(Secp256k1ProtocolVerifier.Instance.Run(data, Eip8141Prototype.Instance).IsSuccess, Is.EqualTo(canonical), "verified");
+        }
+    }
+
     /// <summary>A proof the pool's protocol verifier accepted is recovered from the sender cache, not by the ECDSA.</summary>
     [Test]
     public void RecoverData_Secp256k1ProofVerifiedOnAdmission_IsNotRecoveredAgain()

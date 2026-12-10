@@ -36,12 +36,12 @@ public enum FrameMode : byte
 
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 3,
+    Assert = 4,
 
     /// <summary>A leading frame, called by <c>ENTRY_POINT</c>, that proves a claim <c>(verifier, key, msg)</c> by
     /// calling its target, the verifier, in the pure context.</summary>
     /// <remarks>Its data is <c>key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
-    Proof = 4,
+    Proof = 3,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>

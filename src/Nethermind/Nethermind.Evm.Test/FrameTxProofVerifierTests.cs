@@ -30,8 +30,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private const ulong TxGasLimit = 1_000_000;
 
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
-    private static readonly ValueHash256 LeanKey = Keccak.Compute("lean key").ValueHash256;
-    private static readonly byte[] LeanSignature = LeanSignatureBytes();
+    private static readonly byte[] LeanPublicKey = Patterned(Eip8141Constants.LeanSphincsPublicKeySize, 0x80);
+    private static readonly byte[] LeanSignature = Patterned(Eip8141Constants.LeanSphincsSignatureSize, 0);
+    private static readonly byte[] LeanMessage = [.. Message.Bytes, 0, 0, 0, 0];
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -74,6 +75,22 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
             Assert.That(protocolVerifier.BaseGasCost(Spec), Is.EqualTo(VerifierGas(verifier)));
             Assert.That(protocolVerifier.DataGasCost(new byte[64], Spec), Is.Zero);
             Assert.That(Spec.IsPrecompile(verifier), Is.False);
+        }
+    }
+
+    /// <summary>The registry holds exactly the spec's three verifiers, and the layers that cannot see it recognise the same
+    /// addresses.</summary>
+    [Test]
+    public void ProtocolVerifiers_AreExactlyTheThreeSpecVerifiers()
+    {
+        Address[] expected = [Address.FromNumber(0x81a1), Address.FromNumber(0x81a2), Address.FromNumber(0x81a3)];
+        List<Address> registered = [];
+        foreach (KeyValuePair<AddressAsKey, IPrecompile> verifier in FrameTxProofVerifier.ProtocolVerifiers) registered.Add(verifier.Key);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registered, Is.EquivalentTo(expected));
+            Assert.That(Eip8141Constants.ProtocolVerifierAddresses.ToArray(), Is.EquivalentTo(expected));
         }
     }
 
@@ -305,6 +322,8 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
         yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
+        yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
+        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[64] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -331,13 +350,14 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, Message.Bytes,
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
-    private static byte[] LeanInput() => FrameTxTestFrames.ProofData(LeanKey.Bytes, Message.Bytes, LeanSignature);
+    private static byte[] LeanInput() =>
+        FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
 
-    private static byte[] LeanSignatureBytes()
+    private static byte[] Patterned(int length, byte first)
     {
-        byte[] signature = new byte[Eip8141Constants.LeanSphincsSignatureSize];
-        for (int i = 0; i < signature.Length; i++) signature[i] = (byte)i;
-        return signature;
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(first + i);
+        return bytes;
     }
 
     /// <summary>A P-256 proof frame by a fresh key over <paramref name="msg"/>, its <c>s</c> normalized to the low half.</summary>
@@ -378,9 +398,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         public Exception? Fault { get; set; }
 
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             Fault is null
-                ? publicKey == LeanKey && message == Message && signature.SequenceEqual(LeanSignature)
+                ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(LeanMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
     }
 

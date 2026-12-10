@@ -165,8 +165,7 @@ public class FrameTxValidationTests
             static tx => tx.Frames = [Frame(gasLimit: ulong.MaxValue - 1), Frame(gasLimit: 1)],
             null);
 
-        // Proof frames: leading, PROOF flags only, no state gas, a 64-byte claim with a non-zero key, and a committed
-        // proof names an explicit msg.
+        // Proof frames: leading, no flags, no state gas, and a 64-byte claim with a non-zero key.
         yield return Case("ProofFrameLeading_Valid",
             static tx => tx.Frames = [ProofFrame(), ProofFrame(), SelfVerifyFrame()], null);
         yield return Case("ProofFrameAfterAnotherFrame_ProofFrameNotLeading",

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
@@ -17,14 +18,16 @@ public static class Eip8141Constants
     public const long PerFrameGasCost = 475;
     public const ulong Secp256k1VerifierGasCost = 3_000;
     public const ulong P256VerifierGasCost = 6_900;
-    public const ulong LeanSphincsVerifierGasCost = 13_200;
+    public const ulong LeanSphincsVerifierGasCost = 21_200;
     public const int Secp256k1ProofLength = 65;
     public const int P256ProofLength = 128;
-    public const int LeanSphincsSignatureSize = 7_740;
+    public const int LeanSphincsPublicKeySize = 36;
+    public const int LeanSphincsMessageSize = 36;
+    public const int LeanSphincsSignatureSize = 5_646;
     public const int ExpiryDataLength = 8;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
-    public const ulong MaxVerifyGas = 300_000;
+    public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
     /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the public-mempool cap on the pending frame
@@ -39,11 +42,24 @@ public static class Eip8141Constants
     public static readonly Address P256VerifierAddress = new("0x00000000000000000000000000000000000081a2");
     public static readonly Address LeanSphincsVerifierAddress = new("0x00000000000000000000000000000000000081a3");
 
+    /// <summary>The addresses of the EIP-8141 protocol verifiers.</summary>
+    /// <remarks>Layers below <c>Nethermind.Evm.Precompiles</c> cannot see its verifier registry, so they recognise a
+    /// verifier by this list; a test pins it to the registry's keys.</remarks>
+    public static ReadOnlySpan<Address> ProtocolVerifierAddresses => _protocolVerifierAddresses;
+
+    private static readonly Address[] _protocolVerifierAddresses = [Secp256k1VerifierAddress, P256VerifierAddress, LeanSphincsVerifierAddress];
+
     /// <summary>Whether <paramref name="address"/> is one of the EIP-8141 protocol verifiers.</summary>
     /// <remarks>A protocol verifier is claim-only, not a precompile: only a proof frame evaluates it, and any other
     /// message call to it halts.</remarks>
-    public static bool IsProtocolVerifier(Address address) =>
-        address == Secp256k1VerifierAddress || address == P256VerifierAddress || address == LeanSphincsVerifierAddress;
+    public static bool IsProtocolVerifier(Address address)
+    {
+        foreach (Address verifier in _protocolVerifierAddresses)
+        {
+            if (verifier == address) return true;
+        }
+        return false;
+    }
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");
 

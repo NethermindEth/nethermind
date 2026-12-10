@@ -76,8 +76,8 @@
   },
   {
     "pname": "Ethereum.LeanPq",
-    "version": "0.19.2",
-    "hash": "sha256-7JoIRtBZqFI4Nlr2yTT0gHEl9zn4GfSCs7aXGlK2+wY="
+    "version": "0.23.0-beta.3",
+    "hash": "sha256-bSCdMEvfq5UHeumxxCbfmyX+qGux83FZ9kkeORuM2UM="
   },
   {
     "pname": "FastEnum",
