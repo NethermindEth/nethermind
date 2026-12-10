@@ -67,8 +67,10 @@ jobs:
         env:
           PROJECTS: ${{ steps.gates.outputs.projects }}
         run: |
+          # The gates read only the compiled IL, so a NuGet advisory published after the fact must not
+          # block them; the main build workflows still audit packages.
           for project in $PROJECTS; do
-            dotnet build "src/Nethermind/$project/$project.csproj" -c release
+            dotnet build "src/Nethermind/$project/$project.csproj" -c release -p:NuGetAudit=false
           done
 
       - name: Cache Lean toolchain
@@ -127,9 +129,10 @@ jobs:
           retention-days: 7
 
   # The specs, their `#guard` vectors and the lemmas outside the gates, which `leancil gates` does not build.
+  # Independent of `prepare`, so a failing C# build cannot hide a broken spec; on a cold cache the
+  # install step downloads elan.
   lean-build:
     name: Build the Lean project
-    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
