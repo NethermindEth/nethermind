@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db.LogIndex;
 using static Nethermind.JsonRpc.TraceStore.Ots.PackedHistoryDb;
@@ -125,12 +124,10 @@ internal sealed class PackedHistoryReader : IDisposable
         int count = BinaryPrimitives.ReadInt32LittleEndian(value.AsSpan(8));
         Require(count is > 0 and <= ChunkCount && value.Length - 12 <= CompressionCapacity(count), "Packed chunk count/length");
         // Reserve the codec's full worst-case input, not just its overread, before decoding a potentially truncated payload.
-        int capacity = CompressionCapacity(count) + LogIndexStorage.CompressionAlgorithm.CompressedDataOverread;
-        using ArrayPoolListRef<byte> padded = new(capacity, capacity);
-        value.AsSpan(12).CopyTo(padded.AsSpan());
-        int residualCapacity = count + LogIndexStorage.CompressionAlgorithm.DecompressionOverrun;
-        using ArrayPoolListRef<int> residuals = new(residualCapacity, residualCapacity);
-        nuint consumed = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Decompress(padded.AsSpan(), (nuint)count, residuals.AsSpan());
+        byte[] padded = new byte[CompressionCapacity(count) + LogIndexStorage.CompressionAlgorithm.CompressedDataOverread];
+        value.AsSpan(12).CopyTo(padded);
+        int[] residuals = new int[count + LogIndexStorage.CompressionAlgorithm.DecompressionOverrun];
+        nuint consumed = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Decompress(padded, (nuint)count, residuals);
         Require(consumed == (nuint)(value.Length - 12), "Packed codec trailing/truncated data");
         ulong first = BinaryPrimitives.ReadUInt64LittleEndian(value);
         ulong[] result = new ulong[count];

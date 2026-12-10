@@ -4,7 +4,6 @@
 using System.Buffers.Binary;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Db.LogIndex;
@@ -252,20 +251,18 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
     private static byte[] Encode(IReadOnlyList<ulong> ids)
     {
         Require(ids.Count is > 0 and <= PackedHistoryReader.ChunkCount, "Finalized chunk count");
-        using ArrayPoolListRef<int> residuals = new(ids.Count, ids.Count);
+        int[] residuals = new int[ids.Count];
         for (int i = 0; i < ids.Count; i++)
         {
             Require(ids[i] >= ids[0] && ids[i] - ids[0] <= int.MaxValue && (i == 0 || ids[i] > ids[i - 1]), "Finalized residual order/span");
             residuals[i] = (int)(ids[i] - ids[0]);
         }
-        int capacity = 12 + PackedHistoryReader.CompressionCapacity(ids.Count);
-        using ArrayPoolListRef<byte> value = new(capacity, capacity);
-        Span<byte> encoded = value.AsSpan();
-        BinaryPrimitives.WriteUInt64LittleEndian(encoded, ids[0]);
-        BinaryPrimitives.WriteInt32LittleEndian(encoded[8..], ids.Count);
-        nuint length = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Compress(residuals.AsSpan(), (nuint)ids.Count, encoded[12..]);
-        Require(length > 0 && length <= (nuint)(encoded.Length - 12 - LogIndexStorage.CompressionAlgorithm.CompressedDataOverwrite), "Finalized codec output length");
-        return encoded[..checked(12 + (int)length)].ToArray();
+        byte[] value = new byte[12 + PackedHistoryReader.CompressionCapacity(ids.Count)];
+        BinaryPrimitives.WriteUInt64LittleEndian(value, ids[0]);
+        BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(8), ids.Count);
+        nuint length = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Compress(residuals, (nuint)ids.Count, value.AsSpan(12));
+        Require(length > 0 && length <= (nuint)(value.Length - 12 - LogIndexStorage.CompressionAlgorithm.CompressedDataOverwrite), "Finalized codec output length");
+        return value.AsSpan(0, checked(12 + (int)length)).ToArray();
     }
 
     private sealed record Mutation(bool Packed, byte[] Key, byte[] Value);
