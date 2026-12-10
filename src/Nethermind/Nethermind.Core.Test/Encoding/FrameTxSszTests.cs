@@ -182,24 +182,21 @@ public class FrameTxSszTests
         }
     }
 
-    /// <summary>EIPs#12845 has one empty key set. The RLP wire has two forms of it, absent and <c>[]</c>, which round-trip
-    /// unchanged and are one transaction: one hash, and the same rules on every fork.</summary>
+    /// <summary>The empty key set has one wire form, <c>[]</c>, since <c>nonce_keys</c> is always encoded; it decodes as no
+    /// key set, so both in-memory forms are one transaction with one hash.</summary>
     [Test]
-    public void Empty_nonce_key_set_is_one_transaction_in_either_wire_form()
+    public void Empty_nonce_key_set_has_one_wire_form()
     {
         byte[] absent = Encode(Build(Mixed));
         byte[] empty = Encode(Build(Mixed with { NonceKeys = [] }));
-        Transaction decodedAbsent = Decode(absent);
-        Transaction decodedEmpty = Decode(empty);
+        Transaction decoded = Decode(empty);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(empty, Is.Not.EqualTo(absent));
-            Assert.That(decodedAbsent.NonceKeys, Is.Null);
-            Assert.That(decodedEmpty.NonceKeys, Is.Empty);
-            Assert.That(Encode(decodedAbsent), Is.EqualTo(absent));
-            Assert.That(Encode(decodedEmpty), Is.EqualTo(empty));
-            Assert.That(decodedEmpty.Hash, Is.EqualTo(decodedAbsent.Hash));
+            Assert.That(empty, Is.EqualTo(absent));
+            Assert.That(decoded.NonceKeys, Is.Null);
+            Assert.That(Encode(decoded), Is.EqualTo(empty));
+            Assert.That(decoded.Hash, Is.EqualTo(Decode(absent).Hash));
         }
     }
 
