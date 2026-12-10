@@ -146,7 +146,7 @@ def check(args):
     signed, passthrough = 0, False
     for line in log.open():
         passthrough |= "streaming prover TLS passthrough backend is ready" in line
-        match = re.search(r'(\{"event_name":"eez\.proof_signer\.window_signed".*\})', line)
+        match = re.search(r'(\{"fields":\{"event_name":"eez\.proof_signer\.window_signed".*\})', line)
         if match is None:
             equal('"event_name":"eez.proof_signer.window_signed"' in line, False, "malformed signed-window evidence")
             continue

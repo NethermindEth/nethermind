@@ -331,10 +331,10 @@ internal sealed class StreamingTransport
         ServerFrame response = connection.CompleteProof(operation, proof);
         (ulong from, ulong to) = operation.FinalizationRange;
         _logger.LogInformation(
-            "{{\"event_name\":\"eez.proof_signer.window_signed\",\"fields\":{{" +
+            "{{\"fields\":{{\"event_name\":\"eez.proof_signer.window_signed\",\"rpc_version\":{RpcVersion}," +
             "\"wire\":\"{Wire}\",\"validated_from_block\":{From},\"validated_to_block\":{To}," +
             "\"recomputed_public_inputs_hash\":\"0x{Hash}\"}}}}",
-            wire, from, to, Convert.ToHexStringLower(proof.PublicInputsHash.Span));
+            wire == "prove.v1" ? 1 : 2, wire, from, to, Convert.ToHexStringLower(proof.PublicInputsHash.Span));
         return response;
     }
 

@@ -101,9 +101,10 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to)
         await transport.Run(input, output, "composer", CancellationToken.None);
         await admission.WaitUntilIdle();
         JsonElement evidence = JsonSerializer.Deserialize<JsonElement>(logger.Messages.Single(message => message.Contains("eez.proof_signer.window_signed"))).GetProperty("fields");
-        Assert.That((evidence.GetProperty("wire").GetString(), evidence.GetProperty("validated_from_block").GetInt32(),
+        Assert.That((evidence.GetProperty("event_name").GetString(), evidence.GetProperty("rpc_version").GetInt32(),
+            evidence.GetProperty("wire").GetString(), evidence.GetProperty("validated_from_block").GetInt32(),
             evidence.GetProperty("validated_to_block").GetInt32(), evidence.GetProperty("recomputed_public_inputs_hash").GetString()),
-            Is.EqualTo(("prove.v2", from, to, ExpectedHash())), "wire evidence must name the actual protocol, validated range and independent digest");
+            Is.EqualTo(("eez.proof_signer.window_signed", 2, "prove.v2", from, to, ExpectedHash())), "wire evidence must name the actual protocol, validated range and independent digest");
         Proof proof = output.Frames[^1].Proof;
         Assert.That(proof, Is.Not.Null, "the validated window must produce a terminal Proof");
         using IDisposable scope = Assert.EnterMultipleScope();
