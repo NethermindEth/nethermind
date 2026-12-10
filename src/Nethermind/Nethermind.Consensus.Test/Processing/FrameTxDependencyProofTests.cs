@@ -143,7 +143,7 @@ public class FrameTxDependencyProofTests
     }
 
     /// <summary>A frame that still carries its proof, as in a block the node produced, takes the block's proof once its
-    /// length and digest match.</summary>
+    /// length matches.</summary>
     [Test]
     public void Attach_FrameStillCarryingItsProof_TakesTheBlocksProof()
     {

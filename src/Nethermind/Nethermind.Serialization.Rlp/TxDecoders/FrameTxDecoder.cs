@@ -54,7 +54,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     [DoesNotReturn, StackTraceHidden]
     private static TxFrame ThrowProofMismatch(int index) =>
-        throw new RlpReaderException($"{nameof(TxType.FrameTx)} pooled wrapper proof {index} does not match its elided frame's length or digest");
+        throw new RlpReaderException($"{nameof(TxType.FrameTx)} pooled wrapper proof {index} does not match its elided frame's length");
 
     /// <summary>Whether <paramref name="transaction"/> travels in the pooled wrapper rather than its plain form.</summary>
     /// <remarks>Only with something to carry: a transaction whose proofs were elided, as one taken out of a block whose

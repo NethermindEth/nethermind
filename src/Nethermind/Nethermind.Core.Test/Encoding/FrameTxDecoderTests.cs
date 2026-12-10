@@ -313,32 +313,31 @@ public class FrameTxDecoderTests
         }, Throws.InstanceOf<RlpReaderException>());
     }
 
-    [TestCase(0, TestName = "Decode_PooledWrapper_MissingProof_Throws")]
-    [TestCase(1, TestName = "Decode_PooledWrapper_ShortProof_Throws")]
-    [TestCase(2, TestName = "Decode_PooledWrapper_ProofNotMatchingItsDigest_Throws")]
-    [TestCase(3, TestName = "Decode_PooledWrapper_SurplusProof_Throws")]
-    [TestCase(4, TestName = "Decode_PooledWrapper_UnknownVersion_Throws")]
-    public void Decode_PooledWrapper_NotMatchingTheElidedFrames_Throws(int tamper)
+    [TestCase(0, "exactly one proof per elided proof frame", TestName = "Decode_PooledWrapper_MissingProof_Throws")]
+    [TestCase(1, "does not match its elided frame's length", TestName = "Decode_PooledWrapper_ShortProof_Throws")]
+    [TestCase(2, "exactly one proof per elided proof frame", TestName = "Decode_PooledWrapper_SurplusProof_Throws")]
+    [TestCase(3, "Unknown", TestName = "Decode_PooledWrapper_UnknownVersion_Throws")]
+    public void Decode_PooledWrapper_NotMatchingTheElidedFrames_Throws(int tamper, string expectedError)
     {
         byte[] explicitMsgProof = FilledBytes(65, 0x33);
         Transaction tx = CreateSegregatedFrameTx(explicitMsgProof);
         byte[] firstProof = tx.Frames![0].Proof.ToArray();
+        byte[] secondProof = tx.Frames[1].Proof.ToArray();
         byte[][] proofs = tamper switch
         {
-            0 => [Rlp.Encode(firstProof)],
-            1 => [Rlp.Encode(firstProof[..64]), Rlp.Encode(explicitMsgProof)],
-            2 => [Rlp.Encode(firstProof), Rlp.Encode(FilledBytes(65, 0x34))],
-            3 => [Rlp.Encode(firstProof), Rlp.Encode(explicitMsgProof), Rlp.Encode(firstProof)],
-            _ => [Rlp.Encode(firstProof), Rlp.Encode(explicitMsgProof)],
+            0 => [Rlp.Encode(firstProof), Rlp.Encode(secondProof)],
+            1 => [Rlp.Encode(firstProof[..64]), Rlp.Encode(secondProof), Rlp.Encode(explicitMsgProof)],
+            2 => [Rlp.Encode(firstProof), Rlp.Encode(secondProof), Rlp.Encode(explicitMsgProof), Rlp.Encode(firstProof)],
+            _ => [Rlp.Encode(firstProof), Rlp.Encode(secondProof), Rlp.Encode(explicitMsgProof)],
         };
         byte[] payload = EncodeConsensusPayload(tx)[1..];
-        byte[] wrapper = TypedPayload(RlpTestHelper.EncodeSequence(payload, Rlp.Encode(tamper == 4 ? 1 : 0), RlpTestHelper.EncodeSequence(proofs)));
+        byte[] wrapper = TypedPayload(RlpTestHelper.EncodeSequence(payload, Rlp.Encode(tamper == 3 ? 1 : 0), RlpTestHelper.EncodeSequence(proofs)));
 
         Assert.That(() =>
         {
             RlpReader reader = new(wrapper);
             MempoolTxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping);
-        }, Throws.InstanceOf<RlpReaderException>());
+        }, Throws.InstanceOf<RlpReaderException>().With.Message.Contains(expectedError));
     }
 
     /// <summary>The block form has one encoding per transaction, so its hash, the transaction id, is unique.</summary>
