@@ -36,7 +36,7 @@ public class GethGenesisAllocConverter : JsonConverter<Dictionary<Address, GethG
         {
             Address address = _addressConverter.ReadAsPropertyName(ref reader, typeof(Address), options);
             reader.Read();
-            alloc[address] = JsonSerializer.Deserialize<GethGenesisAllocJson>(ref reader, options)!;
+            alloc[address] = JsonSerializer.Deserialize<GethGenesisAllocJson>(ref reader, options) ?? throw new JsonException($"Genesis allocation for {address} is null.");
         }
 
         return alloc;

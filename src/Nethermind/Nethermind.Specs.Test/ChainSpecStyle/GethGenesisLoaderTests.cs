@@ -882,6 +882,12 @@ public class GethGenesisLoaderTests
             { "{{key}}": { "balance": "0x1" } }
             """), Throws.TypeOf<InvalidDataException>());
 
+    [Test]
+    public void Rejects_null_alloc_entry() =>
+        Assert.That(() => LoadStandardGethGenesis(allocJson: """
+            { "0x0000000000000000000000000000000000000001": null }
+            """), Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<JsonException>());
+
     public static IEnumerable<TestCaseData> GethGenesisDetectionCases
     {
         get
