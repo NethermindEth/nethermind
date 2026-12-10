@@ -6051,7 +6051,7 @@ public class BlockTreeTests
 
     private sealed class AlternatePolicyForkChoice : IForkChoice
     {
-        public bool ImprovesBestSuggested(BlockHeader header) => true;
+        public bool ImprovesBestSuggestedBody(BlockHeader header) => true;
 
         public bool IsLighterThanBestSuggestedHeader(BlockHeader header) => false;
     }

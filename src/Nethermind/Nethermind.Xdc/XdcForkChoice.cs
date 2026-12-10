@@ -12,8 +12,8 @@ namespace Nethermind.Xdc;
 /// <summary>Breaks the total difficulty ties of XDPoS, where every proposal at a height has the same total difficulty, by round.</summary>
 internal sealed class XdcForkChoice(IForkChoice forkChoice, IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) : IForkChoice
 {
-    public bool ImprovesBestSuggested(BlockHeader header) =>
-        forkChoice.ImprovesBestSuggested(header) || IsSameTdButPreferred(header, blockTree.BestSuggestedBody?.Header);
+    public bool ImprovesBestSuggestedBody(BlockHeader header) =>
+        forkChoice.ImprovesBestSuggestedBody(header) || IsSameTdButPreferred(header, blockTree.BestSuggestedBody?.Header);
 
     public bool IsLighterThanBestSuggestedHeader(BlockHeader header) => forkChoice.IsLighterThanBestSuggestedHeader(header);
 

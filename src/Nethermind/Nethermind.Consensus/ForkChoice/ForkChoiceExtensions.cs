@@ -19,7 +19,7 @@ public static class ForkChoiceExtensions
     {
         if (IsForced(block, options)) return blockTree.SuggestBlock(block, options);
 
-        bool improves = forkChoice.ImprovesBestSuggested(block.Header);
+        bool improves = forkChoice.ImprovesBestSuggestedBody(block.Header);
         AddBlockResult result = blockTree.SuggestBlock(block, improves ? options : WithoutProcessing(options));
         if (result == AddBlockResult.Added) forkChoice.UpdateBestSuggestedHeader(blockTree, block, improves, options);
         return result;
@@ -30,7 +30,7 @@ public static class ForkChoiceExtensions
     {
         if (IsForced(block, options)) return await blockTree.SuggestBlockAsync(block, options);
 
-        bool improves = forkChoice.ImprovesBestSuggested(block.Header);
+        bool improves = forkChoice.ImprovesBestSuggestedBody(block.Header);
         AddBlockResult result = await blockTree.SuggestBlockAsync(block, improves ? options : WithoutProcessing(options));
         if (result == AddBlockResult.Added) forkChoice.UpdateBestSuggestedHeader(blockTree, block, improves, options);
         return result;

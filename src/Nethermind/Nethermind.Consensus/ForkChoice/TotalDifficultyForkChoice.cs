@@ -12,7 +12,7 @@ namespace Nethermind.Consensus.ForkChoice;
 /// <summary>Chooses the block of the highest total difficulty until the terminal total difficulty, and follows the consensus client after it.</summary>
 public sealed class TotalDifficultyForkChoice(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList, ISpecProvider specProvider) : IForkChoice
 {
-    public bool ImprovesBestSuggested(BlockHeader header)
+    public bool ImprovesBestSuggestedBody(BlockHeader header)
     {
         if (blockTree.BestSuggestedHeader is null) return true;
 
