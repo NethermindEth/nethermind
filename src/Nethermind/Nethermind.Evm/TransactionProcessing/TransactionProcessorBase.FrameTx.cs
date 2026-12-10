@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
@@ -1111,9 +1112,22 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
         }
 
-        return protocolVerifier.Run(ResolveClaimInput(frame, frameContext), spec)
+        return RunProtocolVerifier(protocolVerifier, frame, frameContext, spec)
             ? EmptySuccess()
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+    }
+
+    /// <summary>Runs <paramref name="protocolVerifier"/> on a proof frame's <c>key || msg || proof</c>, the canonical
+    /// signature hash standing in for a zero <c>msg</c>.</summary>
+    /// <remarks>A native verifier keeps no reference to its input, so a substituted message goes in a rented buffer.</remarks>
+    private static bool RunProtocolVerifier(IPrecompile protocolVerifier, TxFrame frame, FrameTxContext frameContext, IReleaseSpec spec)
+    {
+        if (!frame.ProvesSigHash) return protocolVerifier.Run(frame.Data, spec);
+
+        using ArrayPoolSpan<byte> input = new(frame.Data.Length);
+        frame.Data.Span.CopyTo(input);
+        frameContext.SigHash.Bytes.CopyTo(input.Slice(Hash256.Size, Hash256.Size));
+        return protocolVerifier.Run(input.AsReadOnlyMemory(), spec);
     }
 
     /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
