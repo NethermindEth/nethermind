@@ -378,7 +378,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
             {
                 Transaction? transaction = null;
                 RlpReader reader = new(item);
-                TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.AllowUnsigned);
+                TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.AllowUnsigned | RlpBehaviors.ExcludeHashes);
                 gasLimits[i] = transaction!.GasLimit;
                 TxDecoder.TxObjectPool.Return(transaction);
             }
