@@ -196,7 +196,7 @@ internal sealed class BeaconStatesEndpoints(BeaconChainSpec spec, BeaconChainSto
         T[] items = select(state);
         return ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(encodeSsz(items)),
-            json: () => ApiResults.VersionedEnvelope(ResponseEnvelope.ForkName(spec.ForkAtEpoch(spec.GetEpoch(state.Slot))),
+            json: () => ApiResults.VersionedEnvelope(spec.ForkAtEpoch(spec.GetEpoch(state.Slot)).Name,
                 ResponseEnvelope.ExecutionOptimistic(spec, store, view, resolved.Root),
                 ResponseEnvelope.IsFinalized(spec, store, view, state, resolved.Root),
                 s => writeJson(s, items))).WithConsensusVersion(spec, state.Slot);

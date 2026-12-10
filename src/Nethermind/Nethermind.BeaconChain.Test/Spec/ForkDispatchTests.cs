@@ -133,7 +133,7 @@ public class ForkDispatchTests
 
     [Test]
     public void Api_consensus_version_header_names_each_fork([ValueSource(nameof(Forks))] BeaconFork fork) =>
-        Assert.That(ResponseEnvelope.ForkName(fork), Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
+        Assert.That(fork.Name, Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
 
     [Test]
     public void Block_codec_decodes_each_fork_in_its_shape([ValueSource(nameof(Forks))] BeaconFork fork)
@@ -175,7 +175,7 @@ public class ForkDispatchTests
     public async Task Checkpoint_sync_takes_each_fork_label_or_refuses_it_by_name([ValueSource(nameof(Forks))] BeaconFork fork)
     {
         string? refusal = Expect(CheckpointHeaderRefusals, fork);
-        await using WebApplication provider = await StartCheckpointProviderAsync(ResponseEnvelope.ForkName(fork));
+        await using WebApplication provider = await StartCheckpointProviderAsync(fork.Name);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = provider.Urls.First() }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);
 
