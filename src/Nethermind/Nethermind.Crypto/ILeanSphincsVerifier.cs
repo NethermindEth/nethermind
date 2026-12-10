@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Core.Crypto;
 
 namespace Nethermind.Crypto;
 
@@ -11,7 +10,7 @@ namespace Nethermind.Crypto;
 /// and an aggregated one get the same verdict.</remarks>
 public interface ILeanSphincsVerifier
 {
-    /// <summary>Whether <paramref name="signature"/> is a valid signature of <paramref name="message"/> under
-    /// <paramref name="publicKey"/>, its 16-byte <c>PK.seed</c> followed by its 16-byte <c>PK.root</c>.</summary>
-    bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature);
+    /// <summary>Whether <paramref name="signature"/> is a valid signature of the 36-byte <paramref name="message"/> under
+    /// the 36-byte <paramref name="publicKey"/>, its 18-byte <c>P</c> followed by its 18-byte root.</summary>
+    bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature);
 }
