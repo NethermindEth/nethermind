@@ -7,15 +7,7 @@ namespace Nethermind.Zkvm.Abstractions;
 
 public static partial class Accelerators
 {
-    // SP1's SHA-256 and 256-bit modular multiplication precompiles, which the zkVM standards do not cover.
-    [LibraryImport("__Internal")]
-    [SuppressGCTransition]
-    private static unsafe partial void zkvm_sha256_extend(ulong* w);
-
-    [LibraryImport("__Internal")]
-    [SuppressGCTransition]
-    private static unsafe partial void zkvm_sha256_compress(ulong* w, ulong* state);
-
+    // SP1's 256-bit modular multiplication precompile, which the zkVM standards do not cover.
     [LibraryImport("__Internal")]
     [SuppressGCTransition]
     private static unsafe partial void zkvm_uint256_mulmod(ulong* x, ulong* y);

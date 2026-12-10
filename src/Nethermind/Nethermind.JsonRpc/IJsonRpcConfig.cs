@@ -162,7 +162,7 @@ public interface IJsonRpcConfig : IConfig
     public long? MaxLogsResponseBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. `0` or negative to lift the limit.",
+        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. For `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*`, `limit` counts opcode steps, and this byte cap applies independently of it. `0` or negative to lift the limit.",
         DefaultValue = "268435456")]
     public long MaxBufferedTraceLogSize { get; set; }
 
@@ -346,4 +346,20 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "[]")]
     string[] TrustedProxyNetworks { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to accept HTTP JSON-RPC request bodies compressed with `gzip`, `deflate`, or `br`, as declared by the `Content-Encoding` header.
+            A per-port size limit or `MaxRequestBodySize` is required and applies to the decompressed body. If neither limit is set, requests with a non-identity `Content-Encoding` get HTTP 415. When disabled, `Content-Encoding` is ignored and request bodies are parsed as received.
+            """,
+        DefaultValue = "false")]
+    bool RequestDecompressionEnabled { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to compress HTTP JSON-RPC responses to clients on loopback, RFC1918, and `AdditionalTrustedNetworks` addresses that accept a compressed response.
+            Enable when a reverse proxy or sidecar on such an address forwards requests from remote clients. Responses on authenticated URLs, such as the Engine API, are never compressed.
+            """,
+        DefaultValue = "false")]
+    bool CompressTrustedResponses { get; set; }
 }

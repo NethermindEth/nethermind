@@ -8,6 +8,7 @@ BIN_DIR := /nethermind/bin
 SRC_DIR := /nethermind/src
 
 GUEST_LIBC := zisk
+GUEST_OBJECTS := merkle.o
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime
 
@@ -33,7 +34,7 @@ OPT_FLAGS += \
 	--codegenopt JitCloneLoopsSizeLimit=1000 \
 	--codegenopt JitLoopInversionSizeLimit=400 \
 	--codegenopt 'JitOptRepeat=*' \
-	--codegenopt JitOptRepeatCount=2 \
+	--codegenopt JitOptRepeatCount=3 \
 	--codegenopt JitEnableHeadTailMerge=0
 
 ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930
