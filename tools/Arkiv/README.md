@@ -273,13 +273,14 @@ build adopts, or a replayed block), even if that commit then fails; right after 
 first registered `arkiv_*` state read that the canonical-head check above admits. That call, and every other call that
 needs the execution lock meanwhile (block processing included), waits for the whole one-time walk; the read can still
 answer with an error. While a failed swap has left the store closed, a read that needs the native store first tries the
-store's reopen, or within 5 s of a read's failed try returns that try's failure: a reopen that fails again is returned
-as the read's error, and the rebuild does not run; before a later step of it fails, the reopen may still have written
-the recovery of a restore's journal (moving that restore's directories or clearing its journal, as at a start) or of
-an unrecorded adoption, or the rewind to a genesis store, whole with its history-tracking stamp when a later step fails
-(on RocksDB a failure within the rewind writes none of it). Reads of a past entity, which the `arkiv` database answers
-alone, do not reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only
-run, a build preparation over the current head, and a call refused before any of the three points (no known ancestry, no
+store's reopen, unless a read for a request or a copy made in the background for a peer failed its try less than 5 s
+before, when it returns that try's failure: a reopen that fails again is returned as the read's error, and the
+rebuild does not run; before a later step of it fails, the reopen may still have written the recovery of a restore's
+journal (moving that restore's directories or clearing its journal, as at a start) or of an unrecorded adoption, or
+the rewind to a genesis store, whole with its history-tracking stamp when a later step fails (on RocksDB a failure
+within the rewind writes none of it). Reads of a past entity, which the `arkiv` database answers alone, do not
+reopen the store. A read the check refuses, `arkiv_getBlockTiming`, a cached import result, a read-only run, a build
+preparation over the current head, and a call refused before any of the three points (no known ancestry, no
 usable copy, no body for the first block to replay, or a block Arkiv's executor refuses before any block was
 committed) rebuild nothing. A replay that commits some blocks and then finds a later body missing keeps those blocks
 and the rebuild it ran before the first of them, certified once that block was recorded. A rebuild run for a commit is
