@@ -46,7 +46,8 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         {
             ulong proofGas = 0;
             TxFrame[] frames = tx.Transaction.Frames ?? [];
-            for (int i = 0; i < FrameTxValidation.ProofFrameCount(frames); i++)
+            int proofCount = FrameTxValidation.ProofFrameCount(frames);
+            for (int i = 0; i < proofCount; i++)
             {
                 proofGas = proofGas.SaturatingAdd(frames[i].ExecutionGasLimit);
             }
