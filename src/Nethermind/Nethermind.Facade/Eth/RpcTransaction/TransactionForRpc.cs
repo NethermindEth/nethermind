@@ -56,6 +56,9 @@ public abstract class TransactionForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? BlockTimestamp { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? BlockTimestampMs { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? Gas { get; set; }
 
@@ -83,6 +86,7 @@ public abstract class TransactionForRpc
         BlockHash = extraData.BlockHash;
         BlockNumber = extraData.BlockNumber;
         BlockTimestamp = extraData.BlockTimestamp;
+        BlockTimestampMs = extraData.BlockTimestampMs;
         Gas = null;
         IsTypeDefaulted = false;
     }

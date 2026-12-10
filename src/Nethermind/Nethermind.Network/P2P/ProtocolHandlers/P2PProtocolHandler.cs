@@ -41,7 +41,7 @@ public class P2PProtocolHandler(
     /// </summary>
     public static readonly long BaseProtocolMaxMsgSize = 2.KiB;
 
-    private TaskCompletionSource<Packet> _pongCompletionSource;
+    private TaskCompletionSource _pongCompletionSource;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager ?? throw new ArgumentNullException(nameof(nodeStatsManager));
     private bool _sentHello;
     private bool _receivedHello;
@@ -85,13 +85,47 @@ public class P2PProtocolHandler(
         _ = CheckProtocolInitTimeout();
     }
 
-    public override void HandleMessage(Packet msg)
+    /// <inheritdoc/>
+    public bool TryRejectMessage(int packetType, int size)
     {
-        int size = msg.Data.Length;
-
         if (size > BaseProtocolMaxMsgSize)
         {
             DisconnectMessageTooLarge(size);
+            return true;
+        }
+
+        if (packetType > P2PMessageCode.AddCapability)
+        {
+            DisconnectBreachOfProtocol($"Unknown P2P message type {packetType}");
+            return true;
+        }
+
+        if (packetType == P2PMessageCode.Hello && _receivedHello)
+        {
+            DisconnectBreachOfProtocol("Repeated Hello message");
+            return true;
+        }
+
+        return false;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void DisconnectMessageTooLarge(int size)
+            => Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, $"P2P message too large: {size} bytes, max {BaseProtocolMaxMsgSize} bytes");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void DisconnectBreachOfProtocol(string details)
+        {
+            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId:hide} {details:hide}");
+            Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
+        }
+    }
+
+    public override void HandleMessage(ZeroPacket msg)
+    {
+        int size = msg.Content.Length;
+
+        if (TryRejectMessage(msg.PacketType, size))
+        {
             return;
         }
 
@@ -99,14 +133,8 @@ public class P2PProtocolHandler(
         {
             case P2PMessageCode.Hello:
                 {
-                    if (_receivedHello)
-                    {
-                        DisconnectBreachOfProtocol("Repeated Hello message");
-                        break;
-                    }
-
                     _receivedHello = true;
-                    using HelloMessage helloMessage = Deserialize<HelloMessage>(msg.Data);
+                    using HelloMessage helloMessage = Deserialize<HelloMessage>(msg);
                     HandleHello(helloMessage);
                     ReportIn(helloMessage, size);
 
@@ -129,7 +157,7 @@ public class P2PProtocolHandler(
                     DisconnectMessage disconnectMessage;
                     try
                     {
-                        disconnectMessage = Deserialize<DisconnectMessage>(msg.Data);
+                        disconnectMessage = Deserialize<DisconnectMessage>(msg);
                     }
                     catch (RlpReaderException)
                     {
@@ -162,13 +190,13 @@ public class P2PProtocolHandler(
             case P2PMessageCode.Pong:
                 {
                     if (Logger.IsTrace) TracePong();
-                    HandlePong(msg);
+                    HandlePong();
                     ReportIn("Pong", size);
                     break;
                 }
             case P2PMessageCode.AddCapability:
                 {
-                    using AddCapabilityMessage message = Deserialize<AddCapabilityMessage>(msg.Data);
+                    using AddCapabilityMessage message = Deserialize<AddCapabilityMessage>(msg);
                     Capability capability = message.Capability;
                     if (_availableCapabilities.Contains(capability))
                     {
@@ -194,14 +222,7 @@ public class P2PProtocolHandler(
                     NotifySubprotocolRequested(capability.ProtocolCode, capability.Version);
                     break;
                 }
-            default:
-                DisconnectUnhandledPacket(msg.PacketType);
-                break;
         }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectMessageTooLarge(int size)
-            => Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, $"P2P message too large: {size} bytes, max {BaseProtocolMaxMsgSize} bytes");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingProtocolHandler(Capability capability)
@@ -239,16 +260,6 @@ public class P2PProtocolHandler(
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingHandler(Capability capability)
             => Logger.Trace($"{Session.RemoteNodeId:hide} Starting handler for {capability} on {Session.RemotePort:hide}");
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectUnhandledPacket(int packetType) => DisconnectBreachOfProtocol($"Unknown P2P message type {packetType}");
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectBreachOfProtocol(string details)
-        {
-            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId:hide} {details:hide}");
-            Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
-        }
     }
 
     private bool TryGetNextAgreedCapability(string? previousProtocolCode, [NotNullWhen(true)] out Capability? nextCapability)
@@ -386,8 +397,8 @@ public class P2PProtocolHandler(
 
     public async Task<bool> SendPing()
     {
-        TaskCompletionSource<Packet> newSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<Packet> previousSource =
+        TaskCompletionSource newSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource previousSource =
             Interlocked.CompareExchange(ref _pongCompletionSource, newSource, null);
 
         if (previousSource is not null)
@@ -396,7 +407,7 @@ public class P2PProtocolHandler(
             return true;
         }
 
-        Task<Packet> pongTask = newSource.Task;
+        Task pongTask = newSource.Task;
 
         if (Logger.IsTrace) TraceSendingPing();
 
@@ -501,7 +512,7 @@ public class P2PProtocolHandler(
 
     public override string Name => Protocol.P2P;
 
-    private void HandlePong(Packet msg)
+    private void HandlePong()
     {
         if (Logger.IsTrace) TraceHandlingPong();
         _nodeStatsManager.ReportEvent(Session.Node, NodeStatsEventType.P2PPingIn);
@@ -509,7 +520,7 @@ public class P2PProtocolHandler(
         // is answering. The session monitor measures its disconnect window from this stamp, so crediting it here
         // is what keeps a peer whose latency exceeds the per-ping timeout from being reaped as unresponsive.
         Session.LastPongUtc = DateTime.UtcNow;
-        _pongCompletionSource?.TrySetResult(msg);
+        _pongCompletionSource?.TrySetResult();
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceHandlingPong()
