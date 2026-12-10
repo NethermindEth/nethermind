@@ -39,8 +39,7 @@ theorem foldl_max_le_iff (l : List Nat) (acc bound : Nat) :
   induction l generalizing acc with
   | nil => simp
   | cons x xs ih =>
-    simp only [List.foldl_cons, ih, Nat.max_le, List.forall_mem_cons]
-    tauto
+    simp [List.foldl_cons, ih, Nat.max_le, List.forall_mem_cons, and_assoc]
 
 /-- Every index is in range exactly when the largest one is: the form Nethermind checks, after
 the decoder has recorded the largest index. -/
