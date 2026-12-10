@@ -30,7 +30,7 @@ internal sealed class FakeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVe
 
     public void EnsureAvailable() { }
 
-    public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => !Reject;
+    public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => !Reject;
 
     public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims) =>
         Fault ? throw new InvalidOperationException("native fault") : !Reject && proof.SequenceEqual(ProofOf(Eip8288Dependencies.ComputeDepsHash(claims)));

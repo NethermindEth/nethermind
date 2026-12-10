@@ -44,7 +44,7 @@ public class NativeLeanProofVerifierTests
         byte[] seedBytes = new byte[LeanPq.SeedLength];
         seedBytes[0] = seed;
         using SphincsSecretKey key = SphincsSecretKey.FromSeed(seedBytes);
-        ValueHash256 message = ValueKeccak.Compute([seed]);
-        return (Eip8288Dependencies.Map(new ValueHash256(key.GetPublicKey()), message), key.Sign(message.Bytes));
+        AggregatedDependency dependency = Eip8288Dependencies.Map(key.GetPublicKey(), ValueKeccak.Compute([seed]));
+        return (dependency, key.Sign(dependency.SignedMessage));
     }
 }

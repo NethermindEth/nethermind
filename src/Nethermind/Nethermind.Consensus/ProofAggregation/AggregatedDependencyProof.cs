@@ -64,7 +64,7 @@ public static class AggregatedDependencyProof
                 if (!seen.Add(dependency)) continue;
 
                 dependencies.Add(dependency);
-                witnesses.Add(frame.Proof);
+                witnesses.Add(Eip8288Dependencies.Signature(frame));
             }
         }
 
@@ -122,6 +122,6 @@ public static class AggregatedDependencyProof
     private static AggregatedDependency Dependency(Transaction tx, TxFrame frame, ref ValueHash256? sigHash)
     {
         ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
-        return Eip8288Dependencies.Map(new ValueHash256(frame.GetProofKey()), msg);
+        return Eip8288Dependencies.Map(Eip8288Dependencies.PublicKey(frame), msg);
     }
 }

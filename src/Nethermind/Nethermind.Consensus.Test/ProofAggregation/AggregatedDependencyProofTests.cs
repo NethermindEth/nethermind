@@ -60,8 +60,8 @@ public class AggregatedDependencyProofTests
     public void DepsHash_IsKeccakOfMessageThenKeyInMessageOrder()
     {
         // K1 < K2 and M1 > M2, so (M2, K2) sorts first.
-        AggregatedDependency first = Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, TestItem.KeccakH.ValueHash256);
-        AggregatedDependency second = Eip8288Dependencies.Map(TestItem.KeccakH.ValueHash256, TestItem.KeccakA.ValueHash256);
+        AggregatedDependency first = Eip8288Dependencies.Map(PublicKey(TestItem.KeccakA), TestItem.KeccakH.ValueHash256);
+        AggregatedDependency second = Eip8288Dependencies.Map(PublicKey(TestItem.KeccakH), TestItem.KeccakA.ValueHash256);
         Assume.That(TestItem.KeccakA.ValueHash256.CompareTo(TestItem.KeccakH.ValueHash256), Is.Negative);
 
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash([first, second, first]);
@@ -69,7 +69,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(depsHash, Is.EqualTo(ValueKeccak.Compute(Bytes.Concat(
-                TestItem.KeccakA.Bytes, TestItem.KeccakH.Bytes, TestItem.KeccakH.Bytes, TestItem.KeccakA.Bytes))));
+                TestItem.KeccakA.Bytes, PublicKey(TestItem.KeccakH), TestItem.KeccakH.Bytes, PublicKey(TestItem.KeccakA)))));
             Assert.That(Eip8288Dependencies.ComputeDepsHash([]), Is.EqualTo(Keccak.OfAnEmptyString.ValueHash256));
         }
     }
@@ -400,14 +400,14 @@ public class AggregatedDependencyProofTests
         List<ReadOnlyMemory<byte>> witnesses = [];
         for (int i = 0; i < signatures; i++)
         {
-            deps.Add(Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, Keccak.Compute(BitConverter.GetBytes(i)).ValueHash256));
+            deps.Add(Eip8288Dependencies.Map(PublicKey(TestItem.KeccakA), Keccak.Compute(BitConverter.GetBytes(i)).ValueHash256));
             witnesses.Add(new byte[Eip8141Constants.LeanSphincsSignatureSize]);
         }
 
         List<RecursiveProofInput> children = [];
         for (int i = 0; i < recursive; i++)
         {
-            List<AggregatedDependency> inner = [Eip8288Dependencies.Map(TestItem.KeccakB.ValueHash256, Keccak.Compute(BitConverter.GetBytes(-1 - i)).ValueHash256)];
+            List<AggregatedDependency> inner = [Eip8288Dependencies.Map(PublicKey(TestItem.KeccakB), Keccak.Compute(BitConverter.GetBytes(-1 - i)).ValueHash256)];
             children.Add(new RecursiveProofInput(inner, verifier.ProveAggregate(new AggregationInput { Claims = inner })));
         }
 
@@ -433,8 +433,8 @@ public class AggregatedDependencyProofTests
     public void Prove_DiscardsWhatTheStatementDoesNotList()
     {
         FakeLeanProofVerifier verifier = new();
-        AggregatedDependency kept = Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256);
-        AggregatedDependency dropped = Eip8288Dependencies.Map(TestItem.KeccakC.ValueHash256, TestItem.KeccakD.ValueHash256);
+        AggregatedDependency kept = Eip8288Dependencies.Map(PublicKey(TestItem.KeccakA), TestItem.KeccakB.ValueHash256);
+        AggregatedDependency dropped = Eip8288Dependencies.Map(PublicKey(TestItem.KeccakC), TestItem.KeccakD.ValueHash256);
         List<AggregatedDependency> both = Eip8288Dependencies.Canonicalize([kept, dropped]);
         RecursiveProofInput parent = new(both, verifier.ProveAggregate(new AggregationInput { Claims = both }));
 
@@ -497,13 +497,16 @@ public class AggregatedDependencyProofTests
         block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(block.Transactions);
     }
 
+    /// <summary>A 36-byte leanSPHINCS public key: <paramref name="seed"/>, zero-padded.</summary>
+    private static byte[] PublicKey(Hash256 seed) => [.. seed.Bytes, 0, 0, 0, 0];
+
     /// <summary>One transaction with two strippable leanSPHINCS proofs around a secp256k1 one, which stays inline.</summary>
     private static Transaction MixedTx(Address? sender = null, TxFrame? verify = null)
     {
         Transaction tx = FrameTxTestFrames.FrameTx(sender ?? TestItem.AddressA,
-            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default),
+            FrameTxTestFrames.LeanSphincsProof(default, publicKeyFill: 0x0a),
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
-            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes),
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakD.Bytes, publicKeyFill: 0x0c),
             verify ?? FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
         tx.Hash = FrameTxId.Compute(tx, stable: true);
@@ -512,7 +515,7 @@ public class AggregatedDependencyProofTests
 
     private static Transaction OtherTx()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressB, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakE.Bytes, default), FrameTxTestFrames.SelfVerify());
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressB, FrameTxTestFrames.LeanSphincsProof(default, publicKeyFill: 0x0e), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
         return tx;
     }

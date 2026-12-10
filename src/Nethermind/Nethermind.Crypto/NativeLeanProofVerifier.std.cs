@@ -67,9 +67,8 @@ public sealed class NativeLeanProofVerifier : ILeanProofVerifier
             SignedMessage[] signatures = new SignedMessage[input.Deps.Count];
             for (int i = 0; i < signatures.Length; i++)
             {
-                // Spans over the fields of a temporary copy may share one stack slot, so the copies are named.
-                (ValueHash256 message, ValueHash256 publicKey) = input.Deps[i];
-                signatures[i] = new SignedMessage(publicKey.Bytes, message.Bytes, input.Witnesses[i].Span);
+                AggregatedDependency dependency = input.Deps[i];
+                signatures[i] = new SignedMessage(dependency.PublicKey, dependency.SignedMessage, input.Witnesses[i].Span);
             }
 
             using Aggregate aggregate = LeanPq.AggregateOnly(children, [], signatures, [], ToClaims(input.Claims));
@@ -94,8 +93,8 @@ public sealed class NativeLeanProofVerifier : ILeanProofVerifier
         SignatureClaim[] claims = new SignatureClaim[dependencies.Count];
         for (int i = 0; i < claims.Length; i++)
         {
-            (ValueHash256 message, ValueHash256 publicKey) = dependencies[i];
-            claims[i] = new SignatureClaim(publicKey.Bytes, message.Bytes);
+            AggregatedDependency dependency = dependencies[i];
+            claims[i] = new SignatureClaim(dependency.PublicKey, dependency.SignedMessage);
         }
         return claims;
     }
