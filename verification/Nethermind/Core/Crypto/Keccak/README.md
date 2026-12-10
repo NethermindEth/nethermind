@@ -128,9 +128,9 @@ accelerator sidecar") and fails if the committed sidecar's `implementationSha256
 digest differs. The fresh sidecar is uploaded as the `verification-sidecar-*` artifact, ready to
 commit.
 
-**Pins.** `lakefile.toml` and `Contracts/lakefile.toml` pin LeanCIL `7c6bc205`, branch
-`integration/nethermind-zkevm-glue`. It integrates open LeanCIL PRs #762, #764, #777 and #778, and
-moves to main once they merge.
+**Pins.** `lakefile.toml` and `Contracts/lakefile.toml` pin LeanCIL `244bba01`, branch
+`integration/nethermind-proofs`. It integrates open LeanCIL PRs, #762, #764, #777 and #778 among
+them, and moves to main once they merge.
 
 ## Assumptions
 

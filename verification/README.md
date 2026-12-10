@@ -29,7 +29,13 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 
 ## Pins
 
-- LeanCIL `b3e1a935a6339c974c0f3b318547d1da210486dd` (Lean 4.35.0, .NET SDK 11.0.100).
+- LeanCIL `244bba01d9490a05c71732f3bd94f7793bacf60b` (Lean 4.35.0, .NET SDK 11.0.100): the `integration/nethermind-proofs` branch,
+  LeanCIL main with the open LeanCIL pull requests the proofs need merged in.
+- [EthLib](https://github.com/ethereum/EthLib) `c30c67f837a0c6f3d042b68d432ff3afec8b9efd` (CC0,
+  `Specs/EthLib/LICENSE`): one shared copy of the modules the targets use, vendored verbatim except
+  for one marked patch. `EthLib/Execution/Trie/Root.lean` adds the `Ord ByteArray` instance, which
+  is in Lean 4.36 core but missing from LeanCIL's 4.35.0; drop the patch when `lean-toolchain` moves
+  to 4.36. The BLS12-381, EIP-8037, BLAKE2f and ModExp targets state their specs against it.
 
 ## Run
 
@@ -47,6 +53,10 @@ leancil gates gates.json
 package and audits its axioms. A cold run first builds LeanCIL's certified library (about 7
 minutes).
 
-CI runs the gates in [verification-gates.yml](../.github/workflows/verification-gates.yml) on pull
+`leancil gates` audits only each gate theorem's axioms. CI also fails on any `sorry` in `lake build`
+and runs `leancil audit-library` over the `Nethermind` library, so a refinement or lemma no gate
+imports must still use only `propext`, `Quot.sound` and `Classical.choice`.
+
+CI runs `lake build` and the gates in [verification-gates.yml](../.github/workflows/verification-gates.yml) on pull
 requests and master pushes that touch a gate input, and weekly on master; extend its path filter when
 adding a target.

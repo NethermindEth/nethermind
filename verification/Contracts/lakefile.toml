@@ -5,7 +5,7 @@ defaultTargets = ["Nethermind"]
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
-rev = "7c6bc205e106a20d64a5b955215c01e3fe849d44"
+rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 
 # Interfaces of trusted (assumed) contracts, published in sidecars next to the gates that import
 # them. They live outside the verification package: a consumer rejects an imported interface module
