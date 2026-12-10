@@ -121,6 +121,11 @@ public class ParityTraceResultConverter : JsonConverter<ParityTraceResult>
             throw new JsonException($"Invalid signed hex quantity {text}.");
         }
 
-        return negative ? unchecked(-(long)magnitude) : checked((long)magnitude);
+        if (negative ? magnitude > (ulong)long.MaxValue + 1 : magnitude > long.MaxValue)
+        {
+            throw new JsonException($"Signed hex quantity {text} is out of range.");
+        }
+
+        return negative ? unchecked(-(long)magnitude) : (long)magnitude;
     }
 }

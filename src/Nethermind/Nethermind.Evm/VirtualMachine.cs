@@ -338,6 +338,9 @@ public partial class VirtualMachine<TGasPolicy>(
     private bool IsTracingActionStateGas { get => DispatchFlags.Tracing(field); set; }
     private bool IsTracingOperationRemainingStateGas { get => DispatchFlags.Tracing(field); set; }
     private bool IsTracingActionStateGasUsed { get => DispatchFlags.Tracing(field); set; }
+    // Traced only: state gas the transaction charged its top-level frame before entering it, such as a creation's,
+    // which the frame's InitialStateGasUsed precedes because it is also the frame's refund floor.
+    private long _topLevelPreFrameStateGas;
     private ITxTracer? _stackPushTracer;
 
     private BlockExecutionContext _blockExecutionContext;
@@ -437,6 +440,7 @@ public partial class VirtualMachine<TGasPolicy>(
         IsTracingActionStateGas = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGas>(static tracer => tracer.IsTracingActions);
         IsTracingOperationRemainingStateGas = TTracingInst.IsActive && Spec.IsEip8037Enabled && txTracer.Any<ITraceOperationRemainingStateGas>(static tracer => tracer.IsTracingInstructions);
         IsTracingActionStateGasUsed = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGasUsed>(static tracer => tracer.IsTracingActions);
+        _topLevelPreFrameStateGas = 0;
         _stackPushTracer = txTracer.IsTracingStackPushes ? txTracer : null;
         DispatchFlags.Validate(txTracer);
         _worldState = worldState;
@@ -1607,6 +1611,8 @@ public partial class VirtualMachine<TGasPolicy>(
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void TraceTransactionActionStart(VmState<TGasPolicy> currentState)
     {
+        if (currentState.IsTopLevel && IsTracingActionStateGasUsed)
+            _topLevelPreFrameStateGas = TGasPolicy.GetStateGasUsed(in currentState.Gas) - currentState.InitialStateGasUsed;
         TraceActionStateGasReservoir(in currentState.Gas);
         _txTracer.ReportAction(TGasPolicy.GetRemainingGas(currentState.Gas),
             currentState.Env.Value,
@@ -2320,7 +2326,8 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         if (DispatchFlags.ConstTracing && IsTracingActionStateGasUsed)
             TraceActionStateGasUsedCore(
-                TGasPolicy.GetStateGasUsed(in frame.Gas) - frame.InitialStateGasUsed - frame.StateGasRefundAdvanced + depositStateGas,
+                TGasPolicy.GetStateGasUsed(in frame.Gas) - frame.InitialStateGasUsed - (frame.IsTopLevel ? _topLevelPreFrameStateGas : 0)
+                - frame.StateGasRefundAdvanced + depositStateGas,
                 TGasPolicy.GetStateReservoir(in frame.Gas) - depositStateGas);
     }
 

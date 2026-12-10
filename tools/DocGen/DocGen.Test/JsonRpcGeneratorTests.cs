@@ -311,6 +311,8 @@ public class JsonRpcGeneratorTests
                 Opcode = "SSTORE",
                 Error = "out of gas",
                 Refund = 1,
+                StateGasCost = 1,
+                StateGasReservoir = 1,
                 Stack = new ReadOnlyMemory<byte>(new byte[32]),
                 Memory = new ReadOnlyMemory<byte>(new byte[32]),
                 Storage = new Dictionary<UInt256, UInt256> { [UInt256.One] = UInt256.One },

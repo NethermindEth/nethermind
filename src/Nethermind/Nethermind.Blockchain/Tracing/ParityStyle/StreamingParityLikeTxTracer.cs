@@ -323,6 +323,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         _pendingStateGasCost = 0;
         _pendingStateUsed = 0;
         _gasAlreadySetForCurrentOp = false;
+        ClearOperationExecutionCost();
         ReleaseOpBuffers();
     }
 
@@ -347,7 +348,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         if (_gasAlreadySetForCurrentOp || !_hasPendingOp) return;
         _gasAlreadySetForCurrentOp = true;
 
-        _pendingCost -= _treatGasParityStyle ? 0UL : gas + GetSpilledStateGas(_pendingStateGasCost);
+        if (!_treatGasParityStyle) _pendingCost = GetOperationCost(_pendingCost, gas, _pendingStateGasCost);
         _pendingUsed = gas;
         _pushAssigned = true;
         _treatGasParityStyle = false;

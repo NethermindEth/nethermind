@@ -41,7 +41,7 @@ public partial class ParityLikeTxTracer : ITraceActionStateGas, ITraceActionStat
 
     /// <summary>The part of the current operation's state charge that its reservoir could not pay.</summary>
     /// <remarks>It was taken from the execution gas left, which therefore overstates the operation's execution cost.</remarks>
-    protected ulong GetSpilledStateGas(long stateGasCost) =>
+    private ulong GetSpilledStateGas(long stateGasCost) =>
         stateGasCost > 0 && (ulong)stateGasCost > _operationStateGasReservoir ? (ulong)stateGasCost - _operationStateGasReservoir : 0;
 
     private ulong? TakeNextActionStateGasReservoir()
