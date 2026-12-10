@@ -12,6 +12,7 @@ on:
       - src/Nethermind/Directory.Packages.props
       - src/Nethermind/Nethermind.Core/Nethermind.Core.csproj
       - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
+      - src/Nethermind/Nethermind.Core/Eip7928Constants.cs
       - verification/**
   push:
     branches: [master]

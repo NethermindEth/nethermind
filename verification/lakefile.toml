@@ -10,7 +10,7 @@ rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 # External specifications, vendored verbatim (see Specs/ and README.md).
 [[lean_lib]]
 name = "Specs"
-globs = ["Specs.LeanVm.Keccak"]
+globs = ["Specs.LeanVm.Keccak", "Specs.Eip7928.IndexBounds"]
 
 # ethereum/EthLib modules keep their own module names, so they build from their own source root.
 [[lean_lib]]
@@ -25,6 +25,8 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Core.BlockAccessLists.ItemLimit",
+  "Nethermind.Core.BlockAccessLists.BalVectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
