@@ -6,7 +6,6 @@ using System.IO;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Profiles;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution;
 
@@ -20,9 +19,8 @@ public sealed class EezChainRules
 
     public const ulong RollupXBaseFeeMaxChangeDenominator = 50;
 
-    /// <summary>The cap on a RollupX system transaction's gas, which otherwise takes what the block has left.</summary>
-    public static readonly ulong RollupXSystemTxGasCap = Eip7825Constants.DefaultTxGasLimitCap;
-    internal static readonly ulong SystemTransactionGasCap = Eip7825Constants.DefaultTxGasLimitCap;
+    /// <summary>The cap on a native system transaction's gas, which otherwise takes what the block has left.</summary>
+    public static readonly ulong SystemTxGasCap = Eip7825Constants.DefaultTxGasLimitCap;
 
     private readonly EezExecutionPolicy _policy;
 
@@ -37,9 +35,6 @@ public sealed class EezChainRules
         NativeHistoryOffset = nativeHistoryOffset;
         IsRollupX = profile is RollupXExecutionProfile;
         RejectsConsensusLayerFields = policy.CheckDisabledConsensusFields && !policy.CallsConsensusContracts;
-        TransactionDecoder = TxDecoder.Create();
-        profile.RegisterTransactionDecoders(this, TransactionDecoder);
-        BlockDecoder = new(new HeaderDecoder(), TransactionDecoder);
     }
 
     public static EezChainRules Rollup0 { get; } = Rollup0ExecutionProfile.Instance.Create();
@@ -105,8 +100,6 @@ public sealed class EezChainRules
     public Address? FeeCollector { get; }
 
     internal EezExecutionProfile Profile { get; }
-    internal TxDecoder TransactionDecoder { get; }
-    internal BlockDecoder BlockDecoder { get; }
     internal uint NativeHistoryOffset { get; }
     internal Address SystemAddress => Address.SystemUser;
     internal bool RejectsConsensusLayerFields { get; }
@@ -132,9 +125,9 @@ public sealed class EezChainRules
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>
-        gasLimit <= RollupXSystemTxGasCap;
+        gasLimit <= SystemTxGasCap;
 
     internal bool HasNativePositionGas(Transaction tx, BlockHeader header) =>
         header.GasUsed <= header.GasLimit && tx.GasLimit == Math.Min(header.GasLimit - header.GasUsed,
-            tx.To == EezConstants.L1HistoryAddress ? EezConstants.L1HistoryTxGasCap : RollupXSystemTxGasCap);
+            tx.To == EezConstants.L1HistoryAddress ? EezConstants.L1HistoryTxGasCap : SystemTxGasCap);
 }

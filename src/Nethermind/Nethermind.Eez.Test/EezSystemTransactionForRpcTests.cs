@@ -105,7 +105,7 @@ public partial class EezSystemTransactionForRpcTests
             From = Address.SystemUser,
             To = EezConstants.RollupXEezl2Address,
             Value = 7,
-            Gas = EezChainRules.RollupXSystemTxGasCap
+            Gas = EezChainRules.SystemTxGasCap
         };
         Assert.That((rpc.ToTransaction(validateUserInput).IsError, rpc.ShouldSetBaseFee()), Is.EqualTo((true, false)));
     }

@@ -111,7 +111,7 @@ internal sealed class NativeTransactions
             To = rules.Eezl2Address,
             Value = value,
             Data = data,
-            GasLimit = EezChainRules.RollupXSystemTxGasCap
+            GasLimit = EezChainRules.SystemTxGasCap
         };
         return SyncBlock.EncodeNative(transaction, new EezNativeSystemTxDecoder(rules.Eezl2Address));
     }
@@ -155,7 +155,7 @@ internal sealed class NativeTransactions
                     EezCalldata.EncodeLoadExecutionTable(table), rules);
                 if (position >= transactions.Length || transactions[position].IsEezSystemTransaction() ||
                     transactions[position].SenderAddress == rules.SystemAddress ||
-                    !rules.TransactionDecoder.Encode(transactions[position], RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(user))
+                    !TxDecoder.Instance.Encode(transactions[position], RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(user))
                     throw NativeCallTree.Invalid("native outbound group differs from its original signed user transaction");
                 position++;
             }
@@ -177,7 +177,7 @@ internal sealed class NativeTransactions
             throw NativeCallTree.Invalid("native reconstruction is missing a complete group");
         Transaction transaction = execution.Block.Transactions[position];
         ulong priorGas = position == 0 ? 0 : execution.Receipts[position - 1].GasUsedTotal;
-        ulong gasLimit = Math.Min(execution.Block.GasLimit - priorGas, EezChainRules.RollupXSystemTxGasCap);
+        ulong gasLimit = Math.Min(execution.Block.GasLimit - priorGas, EezChainRules.SystemTxGasCap);
         if (transaction.Type != EezConstants.NativeSystemTxType || !transaction.HasSystemTransactionFields(rules) ||
             transaction.ChainId != _chainId || transaction.GetEezSourceHash()?.ValueHash256 != source.Entry((ulong)group) ||
             transaction.GasLimit != gasLimit || transaction.To != rules.Eezl2Address || transaction.Value != value ||

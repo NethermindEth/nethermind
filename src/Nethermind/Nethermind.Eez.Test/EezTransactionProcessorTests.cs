@@ -14,13 +14,13 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
@@ -85,7 +85,7 @@ public class EezTransactionProcessorTests
         new(StopCode, 5UL, true, true, GasCostOf.Transaction) { TestName = "SystemAccountHoldingOutboundEther" },
         new(StopCode, 0UL, false, true, GasCostOf.Transaction) { TestName = "WithoutValueCallsEezl2WithoutMinting" },
         new(RevertCode, 5UL, true, false, GasCostOf.Transaction + 2 * GasCostOf.Base) { TestName = "RevertedCall" },
-        new(InvalidCode, 5UL, true, false, EezChainRules.RollupXSystemTxGasCap) { TestName = "HaltedCall" },
+        new(InvalidCode, 5UL, true, false, EezChainRules.SystemTxGasCap) { TestName = "HaltedCall" },
     ];
 
     [TestCaseSource(nameof(NonProtocolFields))]
@@ -260,7 +260,7 @@ public class EezTransactionProcessorTests
     private Transaction SystemTransaction(UInt256 value)
     {
         Transaction tx = SystemTransactions.Native(_specProvider.ChainId, value);
-        tx.Hash = Keccak.Compute(EezChainRules.Rollup0.TransactionDecoder.Encode(tx, RlpBehaviors.SkipTypedWrapping));
+        tx.Hash = Keccak.Compute(SyncBlock.EncodeNative(tx));
         return tx;
     }
 }

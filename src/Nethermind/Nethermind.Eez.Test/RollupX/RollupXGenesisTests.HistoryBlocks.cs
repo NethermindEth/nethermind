@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -18,7 +20,7 @@ public partial class RollupXGenesisTests
         NativeL1HeaderChain chain = HistoryChain([108, 119]);
         RollupXSchedule schedule = ProxyHistorySchedule(chain);
         NativeHistoryState state = NativeProxyHistory.ResolveState(0, default, schedule);
-        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(126, in state, chain, null);
+        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(HeaderAt(126), in state, chain, null);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(state.Imported, Is.False);
@@ -35,7 +37,7 @@ public partial class RollupXGenesisTests
         NativeL1HeaderChain chain = HistoryChain([108, 119]);
         NativeHistoryState state = NativeProxyHistory.ResolveState(0, default, ProxyHistorySchedule(chain));
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(selected, chain.At(selected).Hash)]);
-        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(126, in state, chain, envelope);
+        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(HeaderAt(126), in state, chain, envelope);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(execution.Imported, Is.True);
@@ -44,8 +46,8 @@ public partial class RollupXGenesisTests
             Assert.That(execution.PrevRandao, Is.EqualTo(chain.At(selected).PrevRandao));
         }
         NativeHistoryState imported = state with { Imported = true, Endpoint = selected, EndpointHash = execution.OriginHash };
-        Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(138, in imported, chain, envelope),
-            Throws.TypeOf<EezSettlementException>(), "the same record cannot be imported twice");
+        Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(HeaderAt(138), in imported, chain, envelope),
+            Throws.TypeOf<InvalidBlockException>(), "the same record cannot be imported twice");
     }
 
     [Test]
@@ -56,7 +58,7 @@ public partial class RollupXGenesisTests
         NativeL1HeaderChain chain = HistoryChain(times);
         NativeHistoryState state = new(99, chain.At(99).Hash);
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(103, chain.At(103).Hash), new(178, chain.At(178).Hash)]);
-        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(126, in state, chain, envelope);
+        NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(HeaderAt(126), in state, chain, envelope);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(execution.OriginNumber, Is.EqualTo(178UL));
@@ -83,8 +85,10 @@ public partial class RollupXGenesisTests
             case "regression": state = state with { Imported = true, Endpoint = 100, EndpointHash = chain.At(100).Hash }; break;
         }
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, blocks);
-        Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(timestamp, in state, chain, envelope),
-            Throws.TypeOf<EezSettlementException>());
+        bool againstL1 = field is "parent" or "first-record" or "last-record" or "missing-header";
+        Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(HeaderAt(timestamp), in state, chain, envelope),
+            againstL1 ? Throws.TypeOf<EezSettlementException>() : Throws.TypeOf<InvalidBlockException>(),
+            "a check against L1 headers can change with L1; every other check rejects the block");
     }
 
     [Test]
@@ -105,12 +109,14 @@ public partial class RollupXGenesisTests
         NativeHistorySchedule schedule = new(120, 2, 6, 2);
 
         if (rollup.HasPinnedL1Slot)
-            Assert.That(() => schedule.LastBlockRead(126, in state, envelope, rollup),
-                Throws.TypeOf<EezSettlementException>().With.Message.Contains("newer than delayed cutoff"), "one 12-second slot fits block 100 at most");
+            Assert.That(() => schedule.LastBlockRead(HeaderAt(126), in state, envelope, rollup),
+                Throws.TypeOf<InvalidBlockException>().With.Message.Contains("newer than delayed cutoff"), "one 12-second slot fits block 100 at most");
         else
-            Assert.That(schedule.LastBlockRead(126, in state, envelope, rollup), Is.EqualTo(105UL),
+            Assert.That(schedule.LastBlockRead(HeaderAt(126), in state, envelope, rollup), Is.EqualTo(105UL),
                 "the genesis does not pin the slot of this L1, so the timestamp check after the L1 read decides");
     }
+
+    private static BlockHeader HeaderAt(ulong timestamp) => Build.A.BlockHeader.WithTimestamp(timestamp).TestObject;
 
     private static RollupXSchedule ProxyHistorySchedule(NativeL1HeaderChain chain) => new(2, 6,
         new RollupXL1Reference(1, 99, new Hash256(chain.At(99).Hash), 108, new Hash256(chain.At(99).PrevRandao)), 120);

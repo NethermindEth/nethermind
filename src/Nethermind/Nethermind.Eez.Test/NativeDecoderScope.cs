@@ -4,23 +4,24 @@
 using System;
 using Nethermind.Eez.Execution;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Serialization.Rlp.TxDecoders;
 
 namespace Nethermind.Eez.Test;
 
 internal sealed class NativeDecoderScope : IDisposable
 {
-    private readonly ITxDecoder _previous = TxDecoder.Instance.GetDecoder(EezConstants.NativeSystemTxType);
+    private static EezChainRules? _current;
+    private readonly EezChainRules? _previous = _current;
 
     internal NativeDecoderScope(EezChainRules rules)
     {
-        TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(rules));
-        if (rules.IsRollupX) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
+        EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
+        _current = rules;
     }
 
     public void Dispose()
     {
-        TxDecoder.Instance.RegisterDecoder(_previous);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
+        _current = _previous;
+        if (_previous is null) EezTestSetup.RegisterRollupXDecoders();
+        else EezTxType.RegisterDecoders(_previous, TxDecoder.Instance);
     }
 }

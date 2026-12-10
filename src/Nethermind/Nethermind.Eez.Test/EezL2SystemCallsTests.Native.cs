@@ -45,7 +45,7 @@ public partial class EezL2SystemCallsTests
             state.CreateAccount(TestItem.AddressD, 11);
             SeedManager(state, outcome switch { "revert" => RevertCode, "halt" => [(byte)Instruction.INVALID], _ => StopCode }, 5, 17);
             CallOutputTracer tracer = new();
-            TransactionResult result = processor.Execute(NativeTransaction(7, EezChainRules.RollupXSystemTxGasCap, Selector(EezCalldata.LoadExecutionTableSelector)), tracer);
+            TransactionResult result = processor.Execute(NativeTransaction(7, EezChainRules.SystemTxGasCap, Selector(EezCalldata.LoadExecutionTableSelector)), tracer);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That((result.TransactionExecuted, tracer.StatusCode, state.GetNonce(Address.SystemUser), header.GasUsed),
@@ -64,7 +64,7 @@ public partial class EezL2SystemCallsTests
         {
             ulong used = budget == 0 ? 0 : header.GasLimit - 100_000;
             header.GasUsed = used;
-            Transaction tx = NativeTransaction(0, budget == 0 ? EezChainRules.RollupXSystemTxGasCap : budget);
+            Transaction tx = NativeTransaction(0, budget == 0 ? EezChainRules.SystemTxGasCap : budget);
             ulong gas = tx.GasLimit;
             if (accepted)
             {
@@ -102,14 +102,14 @@ public partial class EezL2SystemCallsTests
     [Test]
     public void Execute_NativeOnLegacyProfile_RejectsBeforeSystemCallDispatch() =>
         WithProcessor(EezChainRules.Rollup0, (_, processor, header) =>
-            Assert.That((processor.Execute(NativeTransaction(0, EezChainRules.RollupXSystemTxGasCap), new CallOutputTracer()).TransactionExecuted, header.GasUsed),
+            Assert.That((processor.Execute(NativeTransaction(0, EezChainRules.SystemTxGasCap), new CallOutputTracer()).TransactionExecuted, header.GasUsed),
                 Is.EqualTo((false, 0UL))));
 
     [Test]
     public void Execute_NativeNonProtocolFields_RejectBeforeChangingState([Values("chain", "source", "sender", "nonce", "fees", "signature", "target", "blobfee")] string field) =>
         WithProcessor(NativeRules(), (state, processor, header) =>
         {
-            Transaction tx = NativeTransaction(0, EezChainRules.RollupXSystemTxGasCap);
+            Transaction tx = NativeTransaction(0, EezChainRules.SystemTxGasCap);
             switch (field)
             {
                 case "chain": tx.ChainId = 2; break;
@@ -136,7 +136,7 @@ public partial class EezL2SystemCallsTests
         WithProcessor(NativeRules(), (state, processor, header) =>
         {
             SeedManager(state, StopCode, 5, 1);
-            TransactionResult result = processor.Execute(NativeTransaction(UInt256.MaxValue, EezChainRules.RollupXSystemTxGasCap), new CallOutputTracer());
+            TransactionResult result = processor.Execute(NativeTransaction(UInt256.MaxValue, EezChainRules.SystemTxGasCap), new CallOutputTracer());
             Assert.That((result.TransactionExecuted, state.GetNonce(Address.SystemUser), state.GetBalance(Address.SystemUser),
                     state.GetBalance(EezConstants.RollupXEezl2Address), header.GasUsed),
                 Is.EqualTo((false, 8UL, UInt256.One, (UInt256)5, 0UL)));
@@ -183,7 +183,7 @@ public partial class EezL2SystemCallsTests
         WithProcessor(NativeRules(), (state, processor, _) =>
         {
             SeedManager(state, StopCode, 5, 17);
-            TransactionResult result = processor.CallAndRestore(NativeTransaction(7, EezChainRules.RollupXSystemTxGasCap), new CallOutputTracer());
+            TransactionResult result = processor.CallAndRestore(NativeTransaction(7, EezChainRules.SystemTxGasCap), new CallOutputTracer());
             Assert.That((result.TransactionExecuted, state.GetNonce(Address.SystemUser), state.GetBalance(Address.SystemUser), state.GetBalance(EezConstants.RollupXEezl2Address)),
                 Is.EqualTo((true, 8UL, (UInt256)17, (UInt256)5)));
         });
@@ -310,7 +310,7 @@ public partial class EezL2SystemCallsTests
         {
             state.CreateAccount(TestItem.AddressD, UInt256.MaxValue);
             SeedManager(state, StopCode, 0);
-            TransactionResult result = processor.Execute(NativeTransaction(0, EezChainRules.RollupXSystemTxGasCap), new CallOutputTracer());
+            TransactionResult result = processor.Execute(NativeTransaction(0, EezChainRules.SystemTxGasCap), new CallOutputTracer());
             Assert.That((result.TransactionExecuted, state.GetBalance(TestItem.AddressD)), Is.EqualTo((true, UInt256.MaxValue)), result.ToString());
         });
 
@@ -429,5 +429,5 @@ public partial class EezL2SystemCallsTests
     private static EezChainRules GroupRules() => EezChainRules.NativeRollupX(NativeSchedule(), TestItem.AddressD, 2);
 
     private static Transaction GroupTransaction(uint selector, UInt256 value) =>
-        NativeTransaction(value, EezChainRules.RollupXSystemTxGasCap, data: Selector(selector));
+        NativeTransaction(value, EezChainRules.SystemTxGasCap, data: Selector(selector));
 }

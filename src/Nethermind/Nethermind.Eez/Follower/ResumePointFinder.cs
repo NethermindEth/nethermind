@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -53,21 +54,24 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
     }
 
     /// <summary>
-    /// The last rollup commitment of a finalized L1 block and the commitment before it. A node without state syncs to
-    /// the first and takes the second as finalized, so the state it downloads is at or below a commitment L1 finalized.
+    /// The head and finalized hashes a node without state syncs to, as a consensus client sends them: the last rollup
+    /// commitment on L1 as the head, and the last commitment of a finalized L1 block as finalized. While no commitment
+    /// is newer than the finalized ones, the head is the last finalized commitment and the commitment before it is
+    /// finalized. A head near the L2 tip keeps the snap sync pivot inside the recent state that peers serve.
     /// </summary>
-    /// <returns><see langword="null"/> while L1 has finalized fewer than two different commitments.</returns>
+    /// <returns><see langword="null"/> while L1 holds fewer than two different commitments, one of them finalized.</returns>
     /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, or its logs disagree with its blocks.</exception>
     public async Task<(Hash256 Head, Hash256 Finalized)?> FindSyncTarget(CancellationToken token)
     {
         EezL1Block finalized = await l1.GetFinalizedBlock(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report a finalized block.");
+        EezL1Block latest = await l1.GetLatestBlock(token) ?? throw new L1SourceIncompleteException(0, "L1 does not report a latest block.");
         Hash256? head = null;
-        await foreach (EezL1Log log in SettlementsDown(finalized.Number, token))
+        await foreach (EezL1Log log in SettlementsDown(Math.Max(latest.Number, finalized.Number), token))
         {
             if (L1BatchScanner.SettledRootOf(log) is not { } root) continue;
 
             Hash256 settled = new(root);
-            if (settled == head) continue;
+            if (settled == head || (head is not null && log.BlockNumber > finalized.Number)) continue;
 
             if ((await l1.GetBlockByNumber(log.BlockNumber, token))?.Hash != log.BlockHash)
                 throw new L1SourceIncompleteException(log.BlockNumber, $"L1 block {log.BlockNumber} differs from the block of its settlement.");

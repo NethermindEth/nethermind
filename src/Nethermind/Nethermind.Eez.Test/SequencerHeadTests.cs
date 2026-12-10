@@ -15,6 +15,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Network;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -224,13 +225,14 @@ public partial class SequencerHeadTests
 
     [TestCase("0x4200000000000000000000000000000000000007", true, TestName = "Accepts a 0x45 system transaction to EEZL2")]
     [TestCase("0x4B2760F84B83d6b3829E30A7573B0172B6d6402C", false, TestName = "Rejects a 0x45 system transaction to the other profile destination")]
+    [NonParallelizable]
     public void Takes_only_the_native_system_transaction_to_EEZL2(string destination, bool accepted)
     {
+        using NativeDecoderScope decoders = new(Rules);
         Address to = new(destination);
         Transaction transaction = new() { Type = EezConstants.NativeSystemTxType, ChainId = 1337, ExtensionData = TestItem.KeccakA, SenderAddress = Address.SystemUser, To = to, GasLimit = 100_000, Data = new byte[] { 1 } };
-        TxDecoder encoder = TxDecoder.Create();
-        encoder.RegisterDecoder(new EezNativeSystemTxDecoder(to));
-        Assert.That(_codec.TryDecode(EncodeTransactionBlock(TxTrie.CalculateRoot([transaction], encoder), encoder.Encode(transaction)), out _), Is.EqualTo(accepted));
+        byte[] envelope = SyncBlock.EncodeNative(transaction, new EezNativeSystemTxDecoder(to));
+        Assert.That(_codec.TryDecode(EncodeTransactionBlock(TxTrie.CalculateRoot([envelope]), Rlp.Encode(envelope)), out _), Is.EqualTo(accepted));
     }
 
     [Test]
@@ -408,7 +410,7 @@ public partial class SequencerHeadTests
     }
 
     private static SequencerHeadCodec Codec(ulong chainId, Address registry, ulong rollupId, Address signer) =>
-        new(chainId, registry, rollupId, signer, Rules.TransactionDecoder);
+        new(chainId, registry, rollupId, signer);
 
     private static byte[] InvalidMessageId(byte[] data)
     {

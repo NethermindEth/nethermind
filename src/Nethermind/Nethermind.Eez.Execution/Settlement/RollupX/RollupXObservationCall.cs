@@ -184,7 +184,7 @@ internal sealed class RollupXObservationCall(
                 To = manager,
                 Value = delivery.Value,
                 Data = delivery.Data,
-                GasLimit = EezChainRules.RollupXSystemTxGasCap,
+                GasLimit = EezChainRules.SystemTxGasCap,
                 ChainId = specs.ChainId,
             };
             DeliveryTracer capture = new(claim, proxy);

@@ -10,7 +10,6 @@ using Nethermind.Crypto;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Attester;
 
@@ -19,7 +18,7 @@ internal sealed record RollupXSettlementInput(PostBatch Batch, NativeStream Stre
     Hash256[] BlobHashes, ulong L1ParentNumber, L1PostingTarget Target)
 {
     internal static RollupXSettlementInput Decode(SettlementInput input, EezSettlementContext context, NativeL1Rules nativeRules,
-        NativeOfflineContext offline, ulong rulesTimestamp, CancellationToken cancellation, PostBatch? decodedBatch = null, TxDecoder? transactionDecoder = null)
+        NativeOfflineContext offline, ulong rulesTimestamp, CancellationToken cancellation, PostBatch? decodedBatch = null)
     {
         cancellation.ThrowIfCancellationRequested();
         SettlementInput snapshot = input.Clone();
@@ -49,7 +48,7 @@ internal sealed record RollupXSettlementInput(PostBatch Batch, NativeStream Stre
                 BlobStream.Unpack(snapshot.Blobs[i].Span, logical.AsSpan(i * BlobStream.DataBytesPerBlob, BlobStream.DataBytesPerBlob));
             }
             NativeStream stream = NativeStream.Decode(logical, context.RollupId);
-            OperationsPayload operations = OperationsPayload.Decode(stream.Operations, transactionDecoder ?? TxDecoder.Instance);
+            OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
             Hash256[] hashes = new Hash256[count];
             for (int i = 0; i < count; i++)
             {

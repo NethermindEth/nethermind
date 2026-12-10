@@ -19,7 +19,7 @@ internal static class SystemTransactions
         Value = value,
         Data = data ?? Array.Empty<byte>(),
         SenderAddress = Address.SystemUser,
-        GasLimit = gasLimit == 0 ? EezChainRules.RollupXSystemTxGasCap : gasLimit,
+        GasLimit = gasLimit == 0 ? EezChainRules.SystemTxGasCap : gasLimit,
         ExtensionData = source ?? Keccak.Compute("native source"),
     };
 }

@@ -10,8 +10,5 @@ namespace Nethermind.State.Proofs;
 public sealed partial class TxTrie
 {
     internal static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel) =>
-        CalculateRoot(transactions, new TransactionEncoder(_txDecoder), canBeParallel);
-
-    private static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, TransactionEncoder encoder, bool canBeParallel) =>
-        new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, encoder).Calculate(canBeParallel: false);
+        new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default).Calculate(canBeParallel: false);
 }

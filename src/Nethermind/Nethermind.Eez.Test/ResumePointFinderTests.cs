@@ -124,6 +124,17 @@ public class ResumePointFinderTests
     }
 
     [Test]
+    public async Task FindSyncTarget_CommitmentsAfterFinality_TargetsTheLastOneWithTheFinalizedOneAsFinalized()
+    {
+        Finalized(60);
+        Latest(100);
+        Settlements(Settled(90, 0, 0, 9), Settled(80, 0, 0, 8) with { BlockHash = Keccak.Compute("reorganized L1 block 80") },
+            Settled(50, 0, 0, 7), Settled(40, 0, 0, 5));
+        Assert.That(await Finder(scanBlocks: 100).FindSyncTarget(CancellationToken.None), Is.EqualTo((L2(9), L2(7))),
+            "the head follows L1 as a consensus client's head does, so the snap sync pivot stays inside the state peers serve");
+    }
+
+    [Test]
     public void FindSyncTarget_FinalizedCommitmentOnAnotherL1Block_Throws()
     {
         Finalized(100);
@@ -167,8 +178,14 @@ public class ResumePointFinderTests
     private void L1Block(ulong number, ulong timestamp, Hash256 mixHash) =>
         _l1.GetBlockByNumber(number, Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = number, Hash = L1Hash(number), Timestamp = timestamp, MixHash = mixHash });
 
-    private void Finalized(ulong number) =>
+    private void Finalized(ulong number)
+    {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = number, Hash = L1Hash(number), MixHash = Keccak.Zero });
+        Latest(number);
+    }
+
+    private void Latest(ulong number) =>
+        _l1.GetLatestBlock(Arg.Any<CancellationToken>()).Returns(new EezL1Block { Number = number, Hash = L1Hash(number), MixHash = Keccak.Zero });
 
     private Hash256 L2(ulong number) => _l2.FindHeader(number)!.Hash!;
 

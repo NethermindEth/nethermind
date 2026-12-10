@@ -25,6 +25,24 @@ node. A changed upstream boundary or a new upstream test without an observation 
 
 The `conformance` job runs `Nethermind.Eez.Test` with the test vectors of the selected upstream sources.
 
+## Publish a role executable
+
+Run these commands from the repository root with .NET 11:
+
+```sh
+dotnet publish src/Nethermind/Nethermind.Runner -c Release -p:EezRole=Composer
+dotnet publish src/Nethermind/Nethermind.Runner -c Release -p:EezRole=Sequencer
+```
+
+The output is under `src/Nethermind/artifacts/publish/<executable>/release/`.
+Keep the publish directories separate. Each launcher uses the `nethermind.dll`, plugins and other files in its own directory.
+Use individual data directories and configure separate ports when running multiple instances on one host.
+
+- Run `nethermind-eez-composer --config /path/to/rollupx-composer.json` with `Eez.Enabled`, `Eez.FollowerEnabled` and
+  `Eez.ComposerEnabled` enabled. The composer follows a RollupX chain sequenced by another node and settles its blocks.
+- Run `nethermind-eez-sequencer --config /path/to/rollup0-sequencer.json` with `Eez.Enabled`, `Eez.FollowerEnabled` and
+  `Eez.SequencerEnabled` enabled. The Rollup0 sequencer runs its composer in the same process.
+
 ## Run it manually
 
 ```sh

@@ -7,7 +7,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -57,7 +56,7 @@ public class CandidatePrefixTests
         List<int> plan = [EezTransactionCheckpoint.PreExecution];
         for (int index = 0; index < TransactionCount; index += stride) plan.Add(index);
         if (plan[^1] != TransactionCount - 1) plan.Add(TransactionCount - 1);
-        using CandidatePrefix prefix = new(spec, TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
+        using CandidatePrefix prefix = new(spec, TransactionCount);
         foreach (int checkpoint in plan)
         {
             int count = checkpoint + 1;
@@ -86,7 +85,7 @@ public class CandidatePrefixTests
 
         IReceiptSpec spec = Substitute.For<IReceiptSpec>();
         spec.IsEip658Enabled.Returns(true);
-        using CandidatePrefix prefix = new(spec, transactions.Length, EezChainRules.Rollup0.TransactionDecoder);
+        using CandidatePrefix prefix = new(spec, transactions.Length);
         prefix.Extend(transactions, receipts, cachedKeys);
         prefix.Extend(transactions, receipts, transactions.Length);
         using IDisposable scope = Assert.EnterMultipleScope();
@@ -97,7 +96,7 @@ public class CandidatePrefixTests
     [Test]
     public void Extend_ShorterOrBeyondTheBlock_IsRejected()
     {
-        using CandidatePrefix prefix = new(Substitute.For<IReceiptSpec>(), TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
+        using CandidatePrefix prefix = new(Substitute.For<IReceiptSpec>(), TransactionCount);
         prefix.Extend(_transactions, _receipts, 2);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(() => prefix.Extend(_transactions, _receipts, 1), Throws.TypeOf<ArgumentOutOfRangeException>(), "a prefix cannot shrink");

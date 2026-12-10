@@ -108,7 +108,7 @@ internal sealed class NativeOfflineFinalizer
                 predecessor.AnchorNumber == 0 && parentHash != _profile.Genesis.GenesisHash) throw Rejected();
             ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
             RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1, offline, eligibility,
-                cancellation, batch, _profile.Genesis.Rules.TransactionDecoder);
+                cancellation, batch);
             return new(operation, terminalInput, history, offline, input, eligibility, predecessor.AnchorNumber, parentHash);
         }
         catch (EezAbiException)
@@ -181,12 +181,12 @@ internal sealed class NativeOfflineFinalizer
     {
         cancellation.ThrowIfCancellationRequested();
         EezStatelessExecutor executor = history.CreateExecutor(_profile.Genesis, _logs);
-        Block terminal = executor.DecodeBlock(rlp);
+        Block terminal = EezStatelessExecutor.DecodeBlock(rlp);
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(terminal);
         EezStatelessBlockResult result = executor.ExecuteBlock(terminal, witness, plan.Positions.ToArray());
         if (result.Block.Number != block.Number || result.Hash.ValueHash256 != block.Hash ||
             result.Block.ParentHash?.ValueHash256 != block.ParentHash || result.PreStateRoot.ValueHash256 != block.PreStateRoot ||
-            !StreamingBlockExecutor.MatchesEncoding(_profile.Genesis.Rules.BlockDecoder, result.Block, rlp)) throw Rejected();
+            !StreamingBlockExecutor.MatchesEncoding(result.Block, rlp)) throw Rejected();
         return result;
     }
 

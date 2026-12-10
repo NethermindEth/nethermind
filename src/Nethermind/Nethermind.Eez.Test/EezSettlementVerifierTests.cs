@@ -128,6 +128,7 @@ public class EezSettlementVerifierTests
     }
 
     [Test]
+    [NonParallelizable]
     public void Verify_EffectBeforeTheSettlingBlock_Throws()
     {
         SyncSettlementFixture fixture = new();
@@ -187,7 +188,7 @@ public class EezSettlementVerifierTests
     {
         EezStatelessExecutor executor = new(Spec.Value, EezChainRules.Rollup0, LimboLogs.Instance);
         EezStatelessBlock[] blocks = Enumerable.Range(79, 6).Select(static n => StatelessFixtures.ReadBlock(Window84, $"block-{n}.rlp.hex", $"witness-{n}.json")).ToArray();
-        return executor.Execute(blocks, SettlingBlock.CheckpointsOf(executor.DecodeBlock(blocks[^1].Rlp)));
+        return executor.Execute(blocks, SettlingBlock.CheckpointsOf(EezStatelessExecutor.DecodeBlock(blocks[^1].Rlp)));
     }
 
     private static JsonElement Oracle() => StatelessFixtures.ReadJson(Window84, "oracle.json");

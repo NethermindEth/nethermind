@@ -44,7 +44,7 @@ public sealed class SettlementCheck
             throw new EezStatelessException(EezStatelessFailure.Rejected, $"The window has {blocks.Count} blocks for {claims.Count} claims.");
         }
 
-        Block settling = _executor.DecodeBlock(blocks[^1].Rlp);
+        Block settling = EezStatelessExecutor.DecodeBlock(blocks[^1].Rlp);
         int[] checkpoints = SettlingBlock.CheckpointsOf(settling);
         EnsureEffectCountCanMatch(postBatchCalldata, checkpoints.Length - 1);
         EezStatelessBlockResult[] executed = _executor.Execute(blocks, checkpoints);

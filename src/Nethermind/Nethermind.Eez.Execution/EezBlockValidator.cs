@@ -7,7 +7,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution;
@@ -21,8 +20,7 @@ public class EezBlockValidator(
     IUnclesValidator unclesValidator,
     ISpecProvider specProvider,
     ILogManager logManager,
-    EezChainRules? rules = null) : BlockValidator(txValidator, headerValidator, unclesValidator, specProvider, logManager,
-        rules?.TransactionDecoder ?? TxDecoder.Instance, rules?.BlockDecoder)
+    EezChainRules? rules = null) : BlockValidator(txValidator, headerValidator, unclesValidator, specProvider, logManager)
 {
     internal const string ConsensusLayerFieldsNotAllowed = "EEZ L2 header cannot commit to beacon roots, consensus requests or mining rewards.";
     internal const string BlobTransactionNotAllowed = "EEZ L2 blocks cannot contain blob transactions.";

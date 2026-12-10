@@ -302,7 +302,7 @@ public partial class RollupXBatchDerivationTests
         JsonElement recorded = fixture.RootElement;
         EezSettlementContext context = Context with { ChainId = 696990 };
         NativeStream stream = NativeStream.Decode(BlobStream.Unpack(blobs), RollupId);
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, Rules.TransactionDecoder);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
         NativeLiveSource source = new(context.ChainId, TestItem.KeccakB.ValueHash256);
 
@@ -404,7 +404,7 @@ public partial class RollupXBatchDerivationTests
         return EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], []));
     }
 
-    private static Transaction DecodeTransaction(byte[] encoded) => Rules.TransactionDecoder.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
+    private static Transaction DecodeTransaction(byte[] encoded) => TxDecoder.Instance.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
 
     private static ValueHash256 CallHash(StreamMessage.Call call, ulong source) =>
         CrossChainCallHash.Compute(false, call.From, source, call.To, call.ToChain, call.Value, 0, call.Data.Span);
@@ -428,7 +428,7 @@ public partial class RollupXBatchDerivationTests
     {
         byte[] operations = OperationsPayload.Encode([new OperationsRun(6, Address.Zero, ReadOnlyMemory<byte>.Empty, [])], version);
         NativeStream stream = NativeStream.Decode(NativeStream.Encode(RollupId, operations, messages), RollupId);
-        return NativeTransactions.Parse(stream.Messages, Context, OperationsPayload.Decode(stream.Operations, Rules.TransactionDecoder).Version);
+        return NativeTransactions.Parse(stream.Messages, Context, OperationsPayload.Decode(stream.Operations).Version);
     }
 
     private static byte[][] Derive(StreamMessage[] messages, ProducingSlice? applied = null, OperationsVersion version = OperationsVersion.V0)

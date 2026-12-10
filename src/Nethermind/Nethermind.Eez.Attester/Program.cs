@@ -18,6 +18,7 @@ using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Attester;
 
@@ -83,6 +84,7 @@ public static class Program
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
+        EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
         await StreamingProfile.Select(rules).InitializeAsync();
         EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
 

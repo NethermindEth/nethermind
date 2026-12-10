@@ -27,16 +27,15 @@ internal sealed class StreamingBlockExecutor
     private readonly EezStatelessExecutor? _executor;
     private readonly NativeStreamingProfile? _nativeProfile;
     private readonly ILogManager _logs;
-    private readonly BlockDecoder _decoder;
+    private static readonly BlockDecoder Decoder = new();
 
     internal StreamingBlockExecutor(ISpecProvider specProvider, EezChainRules rules, ILogManager logManager)
     {
         _executor = new EezStatelessExecutor(specProvider, rules, logManager);
         _logs = logManager;
-        _decoder = rules.BlockDecoder;
     }
 
-    internal StreamingBlockExecutor(NativeStreamingProfile nativeProfile, ILogManager logs) => (_nativeProfile, _logs, _decoder) = (nativeProfile, logs, nativeProfile.Genesis.Rules.BlockDecoder);
+    internal StreamingBlockExecutor(NativeStreamingProfile nativeProfile, ILogManager logs) => (_nativeProfile, _logs) = (nativeProfile, logs);
 
     internal ExecutedStreamingBlock Execute(SessionOperation operation, CancellationToken cancellation)
     {
@@ -74,7 +73,7 @@ internal sealed class StreamingBlockExecutor
         if (result.Block.Number != block.Number || !result.Hash.Bytes.SequenceEqual(block.Hash.Span) ||
             !result.Parent.Hash!.Bytes.SequenceEqual(block.ParentHash.Span) ||
             !result.PreStateRoot.Bytes.SequenceEqual(operation.PreStateRoot.Span) ||
-            !MatchesEncoding(_decoder, result.Block, block.Rlp.Span))
+            !MatchesEncoding(result.Block, block.Rlp.Span))
         {
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "executed block differs from admitted block"));
         }
@@ -115,9 +114,9 @@ internal sealed class StreamingBlockExecutor
         return list;
     }
 
-    internal static bool MatchesEncoding(BlockDecoder decoder, Block block, ReadOnlySpan<byte> expected)
+    internal static bool MatchesEncoding(Block block, ReadOnlySpan<byte> expected)
     {
-        using ArrayPoolSpan<byte> encoded = decoder.EncodeToArrayPoolSpan(block);
+        using ArrayPoolSpan<byte> encoded = Decoder.EncodeToArrayPoolSpan(block);
         return ((ReadOnlySpan<byte>)encoded).SequenceEqual(expected);
     }
 }

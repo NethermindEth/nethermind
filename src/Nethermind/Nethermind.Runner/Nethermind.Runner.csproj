@@ -16,6 +16,24 @@
     <UserSecretsId>03db39d0-4200-473e-9ff8-4a48d496381f</UserSecretsId>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(EezRole)' == 'Composer'">
+    <DefineConstants>$(DefineConstants);EEZ_COMPOSER</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EezRole)' == 'Sequencer'">
+    <DefineConstants>$(DefineConstants);EEZ_SEQUENCER</DefineConstants>
+  </PropertyGroup>
+
+  <Target Name="ValidateEezRole" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(EezRole)' != ''">
+    <Error Condition="'$(EezRole)' != 'Composer' And '$(EezRole)' != 'Sequencer'" Text="EezRole must be Composer or Sequencer." />
+    <Error Condition="'$(UseAppHost)' != 'true'" Text="Publishing an EEZ role requires UseAppHost=true." />
+  </Target>
+
+  <Target Name="NameEezExecutable" AfterTargets="Publish" Condition="'$(EezExecutableName)' != ''">
+    <Move SourceFiles="$([System.IO.Path]::Combine('$(PublishDir)', '$(AssemblyName)$(_NativeExecutableExtension)'))"
+          DestinationFiles="$([System.IO.Path]::Combine('$(PublishDir)', '$(EezExecutableName)$(_NativeExecutableExtension)'))" />
+  </Target>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.Runner.Test" />
   </ItemGroup>

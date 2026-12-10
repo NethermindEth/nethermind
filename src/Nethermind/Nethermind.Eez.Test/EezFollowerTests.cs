@@ -15,7 +15,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Network;
@@ -128,34 +127,31 @@ public class EezFollowerTests
 
     /// <summary>
     /// A node set to snap sync boots without a processed safe head:
-    /// 1. the follower points it at the last commitment of a finalized L1 block, the commitment before it as finalized;
+    /// 1. the follower points it at the last rollup commitment on L1, the last commitment of a finalized L1 block as finalized;
     /// 2. while the node syncs, the follower does not boot and moves no head;
-    /// 3. each retry points the node at the last commitment L1 finalized by then;
+    /// 3. each retry points the node at the last commitment L1 holds by then;
     /// 4. once the node holds the commitment, the follower resumes from it.
     /// </summary>
     [Test]
-    public async Task Boot_SnapSyncWithoutProcessedSafeHead_SyncsToTheLastFinalizedCommitmentFirst()
+    public async Task Boot_SnapSyncWithoutProcessedSafeHead_SyncsToTheLastCommitmentFirst()
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
-        EezL1Log superseded = SettledRoot(SettlingL1Block, 3);
-        EezL1Log last = SettledRoot(SettlingL1Block, 4) with { TransactionIndex = 1 };
-        EezL1Log newer = SettledRoot(SettlingL1Block + 1, 5);
+        List<EezL1Log> logs = [SettledRoot(2, 2), SettledRoot(SettlingL1Block, 3), SettledRoot(SettlingL1Block, 4) with { TransactionIndex = 1 }];
         SettledRootLogs().Returns(call =>
         [
-            .. new[] { SettledRoot(2, 2), superseded, last, newer }.Where(log =>
-                log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+            .. logs.Where(log => log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
         ]);
         _engine.Syncing = true;
         _follower = Follower(_engine, snapSync: true);
         bool whileSyncing = await _follower.TryBoot(CancellationToken.None);
         bool forkchoicesWhileSyncing = _engine.Forkchoices.Count != 0;
-        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block + 1));
+        logs.Add(SettledRoot(SettlingL1Block + 1, 5));
         _engine.Syncing = false;
         bool synced = await _follower.TryBoot(CancellationToken.None);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That((whileSyncing, forkchoicesWhileSyncing, synced), Is.EqualTo((false, false, true)));
         Assert.That(_engine.Syncs, Is.EqualTo(new[] { (L2(4).Hash, L2(2).Hash), (L2(5).Hash, L2(4).Hash) }),
-            "the node syncs to the last commitment of the finalized L1 block, and a retry to the one L1 finalized since");
+            "the node syncs to the last commitment on L1 with the last finalized one as finalized, and a retry to the newer commitment");
     }
 
     [TestCase(false, TestName = "Boot_SnapSyncWithProcessedSafeHead_ResumesWithoutSyncing")]
@@ -178,6 +174,34 @@ public class EezFollowerTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(booted, Is.Not.EqualTo(unprocessed));
         Assert.That(_engine.Syncs, Has.Count.EqualTo(unprocessed ? 1 : 0));
+    }
+
+    /// <summary>
+    /// A snap synced node holds state only from the head it synced to:
+    /// 1. an L1 reorganization drops the settlement of that head, so the last settlement names an unprocessed block;
+    /// 2. the follower does not boot and moves no head, since the node has no state there;
+    /// 3. once L1 settles the processed head again, the follower resumes from it.
+    /// </summary>
+    [Test]
+    public async Task Boot_SnapSyncedHeadSettlementReorganizedOut_WaitsForAProcessedSettlement()
+    {
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
+        List<EezL1Log> logs = [SettledRoot(2, 2)];
+        SettledRootLogs().Returns(call =>
+        [
+            .. logs.Where(log => log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+        ]);
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: L2(4).Hash!);
+        _chain.FindLevel(2)!.MainChainBlock!.WasProcessed = false;
+        _follower = Follower(_engine, snapSync: true);
+        bool beforeSettlement = await _follower.TryBoot(CancellationToken.None);
+        bool forkchoicesBefore = _engine.Forkchoices.Count != 0;
+        logs.Add(SettledRoot(4, 4));
+        bool afterSettlement = await _follower.TryBoot(CancellationToken.None);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((beforeSettlement, forkchoicesBefore, afterSettlement), Is.EqualTo((false, false, true)));
+        Assert.That(_engine.Syncs, Is.Empty, "the node keeps the state it synced");
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash), "the follower resumes from the processed settlement");
     }
 
     [Test]
@@ -210,12 +234,12 @@ public class EezFollowerTests
     public async Task Boot_SnapSyncSettlementL1DoesNotHold_RetriesWithoutSyncing(bool outsideRange)
     {
         _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(L1Block(SettlingL1Block));
-        EezL1Log suspect = outsideRange ? SettledRoot(4, 5) : SettledRoot(SettlingL1Block, 4) with { BlockHash = TestItem.KeccakD };
+        EezL1Log suspect = outsideRange ? SettledRoot(4, 5) with { BlockNumber = 6 } : SettledRoot(SettlingL1Block, 4) with { BlockHash = TestItem.KeccakD };
         SettledRootLogs().Returns([SettledRoot(2, 2), suspect]);
         _follower = Follower(_engine, snapSync: true);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(await _follower.TryBoot(CancellationToken.None), Is.False);
-        Assert.That(_engine.Syncs, Is.Empty, "the node syncs only to a commitment finalized L1 holds");
+        Assert.That(_engine.Syncs, Is.Empty, "the node syncs only to a commitment L1 holds");
     }
 
     [Test]
@@ -602,11 +626,7 @@ public class EezFollowerTests
     private SequencerHeadPublisher Publisher(List<byte[]> published) =>
         new(HeadCodec(), published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), RollupId, Timestamper.Default, LimboLogs.Instance);
 
-    private static SequencerHeadCodec HeadCodec()
-    {
-        EezChainRules rules = EezChainRules.Rollup0;
-        return new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address, rules.TransactionDecoder);
-    }
+    private static SequencerHeadCodec HeadCodec() => new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address);
 
     private Task<SettledHead> Settled(CallInfo call, ulong l2Block)
     {

@@ -22,8 +22,8 @@ namespace Nethermind.Eez.Execution;
 /// </summary>
 /// <remarks>
 /// The mint happens in <see cref="PayValue"/>, which the base processor runs after it snapshots state for the
-/// call, so a reverted or halted call discards the mint while gas use remains. Legacy envelopes advance
-/// the system nonce; native envelopes never change it.
+/// call, so a reverted or halted call discards the mint while gas use remains. Native envelopes never change
+/// the system nonce.
 /// </remarks>
 public sealed class EezTransactionProcessor(
     EezChainRules rules,

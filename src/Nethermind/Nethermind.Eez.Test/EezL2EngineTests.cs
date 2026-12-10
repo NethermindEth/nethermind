@@ -94,6 +94,14 @@ public class EezL2EngineTests
         Assert.DoesNotThrow(_l2.EnsureSoleDriver, "a syncing node applies the finalized and safe hashes before it holds the head");
     }
 
+    [Test]
+    public async Task EnsureSoleDriver_AnotherClientMovedTheHeadAfterTheSyncCompleted_Throws()
+    {
+        await _l2.SyncTo(Head.Hash!, Finalized);
+        Applied(Build.A.Block.WithNumber(8).TestObject, Head.Hash!, Finalized);
+        Assert.Throws<EezFollowerException>(_l2.EnsureSoleDriver, "once the node holds the head, only the forkchoice the follower sent is its own");
+    }
+
     [TestCase(true, false, TestName = "EnsureSoleDriver_AnotherClientMovedTheSafeHeadDuringSync_Throws")]
     [TestCase(false, true, TestName = "EnsureSoleDriver_AnotherClientMovedTheFinalizedHeadDuringSync_Throws")]
     public async Task EnsureSoleDriver_ForeignForkchoiceDuringSync_Throws(bool foreignSafe, bool foreignFinalized)

@@ -59,7 +59,7 @@ public partial class EezSystemTxDecoderTests
         byte[] encoded = NativeCanonicalVector;
         Transaction tx = DecodeNative(encoded);
         Assert.That((new NativeDecoder().Encode(tx, RlpBehaviors.SkipTypedWrapping), tx.ChainId, tx.GasLimit, tx.To, tx.Value, tx.Data.ToArray()),
-            Is.EqualTo((encoded, 1UL, EezChainRules.RollupXSystemTxGasCap, EezConstants.RollupXEezl2Address, UInt256.Zero, new byte[] { 1, 2, 3, 4 })));
+            Is.EqualTo((encoded, 1UL, EezChainRules.SystemTxGasCap, EezConstants.RollupXEezl2Address, UInt256.Zero, new byte[] { 1, 2, 3, 4 })));
     }
 
     private static IEnumerable<TestCaseData> MalformedNativeFields()

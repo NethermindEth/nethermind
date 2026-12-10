@@ -13,6 +13,8 @@ namespace Nethermind.Eez.Execution;
 public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(EezConstants.NativeSystemTxType, transactionFactory)
 {
+    private static readonly RlpLimit DataRlpLimit = RlpLimit.For<Transaction>(30 * 1024 * 1024, nameof(Transaction.Data));
+
     public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
@@ -27,7 +29,6 @@ public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Tran
         }
         if (transaction!.To != executionManager)
             throw new RlpReaderException("Native system transaction destination is invalid.");
-        transaction.To = executionManager;
     }
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
@@ -67,8 +68,8 @@ public sealed class EezNativeSystemTxDecoder(Address executionManager, Func<Tran
         if (transaction.ChainId is null || transaction.GetEezSourceHash() is null)
             throw new RlpReaderException("Native system transaction chain ID and source hash are required.");
         if (executionManager is not null && transaction.To != executionManager)
-            throw new RlpReaderException("Native system transaction destination or value is invalid.");
-        if (transaction.GasLimit > EezChainRules.RollupXSystemTxGasCap)
+            throw new RlpReaderException("Native system transaction destination is invalid.");
+        if (transaction.GasLimit > EezChainRules.SystemTxGasCap)
             throw new RlpReaderException("Native system transaction exceeds its gas cap.");
     }
 
