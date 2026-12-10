@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using System.Security.Cryptography;
+using Ethereum.PostQuantum;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -23,8 +24,8 @@ public class ManagedLeanSphincsVerifierTests
     }
 
     /// <summary>The standard-profile vector of <c>formal/Tests/Spec.lean</c> (seed 80…9f, message a0…c3) and a vector of
-    /// <c>evm/sphincs.py</c> (seed 0^32, message 00…23), both at lean-sphincs 164608f: the signer makes them and the
-    /// verifier accepts them.</summary>
+    /// <c>evm/sphincs.py</c> (seed 0^32, message 00…23), both at lean-sphincs 164608f: the signer makes them, and the
+    /// verifier and leanVM's native one accept them.</summary>
     [TestCase(0x80, 0xa0, "44912ee3d24337b15f6a4a72f5a7660a52498f47d487be44cb276ae40de787f98b48a2d3",
         "c4695ca32e892dea01f77d1535bed0482204c3f65590545935a49e7d98fbca85")]
     [TestCase(-1, 0x00, "bfa620a555fbb192a36d609f2004d659b720b63e4d20df2634c6115701c4ffffa4897b29",
@@ -40,6 +41,7 @@ public class ManagedLeanSphincsVerifierTests
             Assert.That(key.ToHexString(), Is.EqualTo(publicKey));
             Assert.That(SHA256.HashData(signature).ToHexString(), Is.EqualTo(signatureSha256));
             Assert.That(ManagedLeanSphincsVerifier.Instance.Verify(key, message, signature), Is.True);
+            Assert.That(LeanPq.SphincsVerify(key, message, signature), Is.True);
         }
     }
 

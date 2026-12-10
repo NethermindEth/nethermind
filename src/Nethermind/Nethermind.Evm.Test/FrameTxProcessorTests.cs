@@ -617,7 +617,7 @@ public partial class FrameTxProcessorTests
             new CacheCodeInfoRepository(_stateProvider, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.LeanSphincsPlaceholderProof(TestItem.KeccakB.Bytes),
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes),
             SelfVerifyFrame());
 
         Assert.That(() => Process(processor, tx), Throws.TypeOf<NativeLeanBackendException>());

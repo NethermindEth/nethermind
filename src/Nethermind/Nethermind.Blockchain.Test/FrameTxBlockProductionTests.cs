@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using Autofac;
+using Ethereum.PostQuantum;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -14,7 +15,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Crypto;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -256,14 +256,18 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>The node's leanSPHINCS protocol verifier accepts a real witness and rejects a tampered one.</summary>
+    /// <summary>The node's managed leanSPHINCS verifier accepts a witness of leanVM's native signer and rejects a tampered one.</summary>
     [Test]
-    public void LeanSphincs_claim_is_verified_by_the_managed_verifier([Values] bool tampered)
+    public void LeanSphincs_claim_by_the_native_signer_is_verified_by_the_managed_verifier([Values] bool tampered)
     {
-        byte[] input = LeanSphincsTestSigner.ProofData(TestItem.KeccakA.BytesToArray(), TestItem.KeccakB.ValueHash256);
-        if (tampered) input[^1] ^= 1;
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] publicKey = key.GetPublicKey();
+        byte[] signature = key.Sign([.. message, 0, 0, 0, 0]);
+        if (tampered) signature[^1] ^= 1;
 
-        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(input, Eip8141Prototype.Instance);
+        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(
+            FrameTxTestFrames.ProofData(Keccak.Compute(publicKey).Bytes, message, [.. publicKey, .. signature]), Eip8141Prototype.Instance);
 
         Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }

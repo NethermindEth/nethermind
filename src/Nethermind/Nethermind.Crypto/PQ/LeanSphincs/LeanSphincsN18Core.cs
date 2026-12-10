@@ -109,13 +109,9 @@ internal static class LeanSphincsN18Core
     /// </summary>
     internal static uint SplitDigest(ReadOnlySpan<byte> hash, Span<int> indices)
     {
-        // Four groups of 40 bits, four 10-bit indices each.
-        for (int group = 0; group < 4; group++)
-        {
-            ulong bits = 0;
-            for (int j = 0; j < 5; j++) bits = (bits << 8) | hash[5 * group + j];
-            for (int t = 0; t < 4; t++) indices[4 * group + t] = (int)(bits >> (30 - 10 * t)) & ((1 << A) - 1);
-        }
+        // Index t starts at bit 10t, at most 6 bits into its first byte, so two bytes hold it.
+        for (int t = 0; t < K; t++)
+            indices[t] = ((hash[A * t >> 3] << 8 | hash[(A * t >> 3) + 1]) >> (6 - (A * t & 7))) & ((1 << A) - 1);
         uint high = ((uint)hash[20] << 16 | (uint)hash[21] << 8 | hash[22]) & ((1u << 23) - 1);
         return high << 5 | (uint)(hash[23] & 31);
     }
