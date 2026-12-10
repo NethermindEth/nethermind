@@ -32,11 +32,24 @@ public sealed class PortfolioViewerConfigurer(
     ILogFinder logFinder, IBlockFinder blockFinder, ISpecProvider specProvider, ILogManager logManager,
     IJsonRpcConfig jsonRpcConfig, IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
+    private readonly ILogger _logger = logManager.GetClassLogger<PortfolioViewerConfigurer>();
+    private readonly IJsonRpcUrlCollection _allUrls = new JsonRpcUrlCollection(NullLogManager.Instance, jsonRpcConfig, initConfig.WebSocketsEnabled);
+    private int _missingHttpWarningLogged;
+
+    private bool HasUnauthenticatedHttpUrl => _allUrls.Values.Any(static url =>
+        !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http));
+
     public void Configure(IServiceCollection services) => ConfigureCore(services);
 
     public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
     {
-        if (!urlCollection.Values.Any(static url => !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http))) return;
+        if (!urlCollection.Values.Any(static url => !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http)))
+        {
+            if (!HasUnauthenticatedHttpUrl && _logger.IsWarn && Interlocked.Exchange(ref _missingHttpWarningLogged, 1) == 0)
+                _logger.Warn("Portfolio Viewer is enabled but no unauthenticated HTTP JSON-RPC endpoint is configured; it will not be served.");
+
+            return;
+        }
 
         ConfigureCore(services);
     }
@@ -48,7 +61,7 @@ public sealed class PortfolioViewerConfigurer(
         services.AddSingleton(logManager);
         // The host's URL collection holds only its own listeners; exclude every port of this node from sibling probes.
         services.AddSingleton<ISiblingNodeRegistry>(_ => new SiblingNodeRegistry(
-            config, new JsonRpcUrlCollection(NullLogManager.Instance, jsonRpcConfig, initConfig.WebSocketsEnabled), logManager));
+            config, _allUrls, logManager));
         services.AddSingleton<IDetectionCache>(cache);
         services.AddSingleton<IPinnedCidStore>(new PinnedCidStore(initConfig.BaseDbPath, logManager));
         services.AddSingleton<IDetectionScanner>(new DetectionScanner(scheduler, logFinder, blockFinder, cache, logManager, specProvider.ChainId, historyPruner));

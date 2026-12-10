@@ -25,6 +25,7 @@ using Nethermind.Core.Authentication;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Hosting;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Runner.JsonRpc;
@@ -71,8 +72,10 @@ namespace Nethermind.Runner.Ethereum
         private readonly IMainProcessingContext _mainProcessingContext = mainProcessingContext;
         private readonly DataFeedFactory _dataFeedFactory = new(txPool, specProvider, receiptFinder, blockTree, syncPeerPool, mainProcessingContext, logManager);
         private readonly Lock _lifecycleLock = new();
+        private static readonly TimeSpan HostShutdownWarningTimeout = TimeSpan.FromSeconds(75);
         private int _disposed;
         private bool _startAttempted;
+        private Task? _disposalTask;
 
         internal TimeProvider DisposalTimeProvider { get; init; } = TimeProvider.System;
 
@@ -110,8 +113,8 @@ namespace Nethermind.Runner.Ethereum
             {
                 IJsonRpcUrlCollection publicUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => !url.IsAuthenticated));
                 IJsonRpcUrlCollection engineUrls = new ScopedJsonRpcUrlCollection(_jsonRpcUrlCollection.Values.Where(static url => url.IsAuthenticated));
-                webApp = listenUrls.Length > 0 ? BuildHost(listenUrls, publicUrls, isEngine: false) : null;
-                engineWebApp = engineListenUrls.Length > 0 ? BuildHost(engineListenUrls, engineUrls, isEngine: true) : null;
+                engineWebApp = engineListenUrls.Length > 0 ? BuildHost(engineListenUrls, engineUrls, isEngine: true, configureLegacyServices: listenUrls.Length == 0) : null;
+                webApp = listenUrls.Length > 0 ? BuildHost(listenUrls, publicUrls, isEngine: false, configureLegacyServices: true) : null;
 
                 lock (_lifecycleLock)
                 {
@@ -170,10 +173,11 @@ namespace Nethermind.Runner.Ethereum
         /// <remarks>
         /// The engine URLs get a server of their own. Block processing, its pre-warming and public JSON-RPC load fill
         /// the shared thread pool queue exactly when the consensus client calls engine_newPayload and engine_getBlobs.
-        /// Kestrel's inline scheduling preference is enabled for all authenticated URLs to reduce scheduling hops.
+        /// Kestrel's inline scheduling preference is enabled only for an isolated configured EnginePort to reduce
+        /// scheduling hops without affecting mixed or shared listeners.
         /// Public JSON-RPC keeps the thread pool, where a slow call cannot hold up other connections on the same I/O thread.
         /// </remarks>
-        private WebHost BuildHost(string[] listenUrls, IJsonRpcUrlCollection urlCollection, bool isEngine)
+        private WebHost BuildHost(string[] listenUrls, IJsonRpcUrlCollection urlCollection, bool isEngine, bool configureLegacyServices)
         {
             WebApplicationBuilder builder = JsonRpcHosting.CreateBuilder(new WebApplicationOptions
             {
@@ -199,13 +203,13 @@ namespace Nethermind.Runner.Ethereum
             {
                 if (configurer is IJsonRpcServiceConfigurerWithUrlCollection hostScopedConfigurer)
                     hostScopedConfigurer.Configure(services, urlCollection);
-                else
+                else if (configureLegacyServices)
                     configurer.Configure(services);
             }
             services.AddSingleton<ApplicationLifetime>();
             // WebHost drives only this lifetime, so services that resolve the interface (e.g. the WebSocket pipeline) see shutdown.
             services.Replace(ServiceDescriptor.Singleton<IHostApplicationLifetime>(static provider => provider.GetRequiredService<ApplicationLifetime>()));
-            if (isEngine)
+            if (isEngine && IsDedicatedEngineHost(urlCollection))
             {
                 services.Configure<SocketTransportOptions>(static options => options.UnsafePreferInlineScheduling = true);
             }
@@ -225,39 +229,97 @@ namespace Nethermind.Runner.Ethereum
             return new WebHost(webApp.Services, webApp.Configuration, startup, _logManager);
         }
 
-        public async ValueTask DisposeAsync()
+        private bool IsDedicatedEngineHost(IJsonRpcUrlCollection urlCollection)
+        {
+            IJsonRpcConfig jsonRpcConfig = _configurationProvider.GetConfig<IJsonRpcConfig>();
+            if (jsonRpcConfig.EnginePort is not int enginePort ||
+                string.IsNullOrWhiteSpace(jsonRpcConfig.EngineHost) ||
+                enginePort == jsonRpcConfig.Port ||
+                urlCollection.Count != 1)
+            {
+                return false;
+            }
+
+            JsonRpcUrl url = urlCollection.Values.Single();
+            return url.IsAuthenticated &&
+                url.Port == enginePort &&
+                string.Equals(url.Host, jsonRpcConfig.EngineHost, StringComparison.OrdinalIgnoreCase) &&
+                url.RpcEndpoint.HasFlag(RpcEndpoint.Http);
+        }
+
+        public ValueTask DisposeAsync()
         {
             WebHost? webApp;
             WebHost? engineWebApp;
+            TaskCompletionSource disposalCompletion;
             lock (_lifecycleLock)
             {
-                if (Volatile.Read(ref _disposed) == 1) return;
+                if (_disposalTask is not null || Volatile.Read(ref _disposed) == 1)
+                {
+                    return _disposalTask is null ? default : new ValueTask(_disposalTask);
+                }
 
                 _disposed = 1;
                 webApp = _webApp;
                 engineWebApp = _engineWebApp;
                 _webApp = null;
                 _engineWebApp = null;
+
+                disposalCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposalTask = disposalCompletion.Task;
             }
 
-            _dataFeedFactory.Stop();
-            await DisposeHostsAsync(webApp, engineWebApp);
+            // Publish the completion task before Stop can invoke callbacks that re-enter this runner.
+            _ = CompleteDisposalAsync(webApp, engineWebApp, disposalCompletion);
+            return new ValueTask(disposalCompletion.Task);
         }
 
-        private async Task DisposeUnpublishedHostsAsync(WebHost? webApp, WebHost? engineWebApp)
+        private async Task CompleteDisposalAsync(WebHost? webApp, WebHost? engineWebApp, TaskCompletionSource disposalCompletion)
         {
-            bool stopDataFeed = false;
+            try
+            {
+                _dataFeedFactory.Stop();
+            }
+            catch (Exception exception)
+            {
+                if (_logger.IsError) _logger.Error("Error when stopping JSON RPC data feed", exception);
+            }
+
+            try
+            {
+                await DisposeHostsAsync(webApp, engineWebApp);
+            }
+            catch (Exception exception)
+            {
+                if (_logger.IsError) _logger.Error("Error when stopping JSON RPC service", exception);
+            }
+
+            disposalCompletion.TrySetResult();
+        }
+
+        private Task DisposeUnpublishedHostsAsync(WebHost? webApp, WebHost? engineWebApp)
+        {
+            TaskCompletionSource? disposalCompletion = null;
             lock (_lifecycleLock)
             {
                 if (Volatile.Read(ref _disposed) == 0)
                 {
                     _disposed = 1;
-                    stopDataFeed = true;
+                    disposalCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _disposalTask = disposalCompletion.Task;
                 }
             }
 
-            if (stopDataFeed) _dataFeedFactory.Stop();
-            await DisposeHostsAsync(webApp, engineWebApp);
+            if (disposalCompletion is null)
+            {
+                // A concurrent root disposal owns the published hosts. These hosts were never published and must
+                // still be disposed here, without waiting on the other cleanup task.
+                return DisposeHostsAsync(webApp, engineWebApp);
+            }
+
+            // Publish the completion before Stop can invoke callbacks that re-enter this runner.
+            _ = CompleteDisposalAsync(webApp, engineWebApp, disposalCompletion);
+            return disposalCompletion.Task;
         }
 
         private async Task DisposeHostsAsync(WebHost? webApp, WebHost? engineWebApp)
@@ -267,13 +329,15 @@ namespace Nethermind.Runner.Ethereum
             try
             {
                 // WebHost gives Kestrel and workers a 60-second drain; allow that to finish before the runner caller returns.
-                await cleanupTask.WaitAsync(TimeSpan.FromSeconds(75), DisposalTimeProvider);
-                if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
+                await cleanupTask.WaitAsync(HostShutdownWarningTimeout, DisposalTimeProvider);
             }
             catch (TimeoutException)
             {
-                if (_logger.IsWarn) _logger.Warn("JSON RPC service shutdown is still in progress; cleanup continues in the background.");
+                if (_logger.IsWarn) _logger.Warn($"JSON RPC service shutdown exceeded {HostShutdownWarningTimeout.TotalSeconds:0} seconds; waiting for host cleanup to finish.");
+                await cleanupTask;
             }
+
+            if (_logger.IsInfo) _logger.Info("JSON RPC service stopped");
         }
 
         private async Task DisposeHostAsync(WebHost? webApp)

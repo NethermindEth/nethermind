@@ -7,9 +7,10 @@ namespace Nethermind.Api.Extensions
 {
     /// <summary>Registers services used by a JSON-RPC web host.</summary>
     /// <remarks>
-    /// <see cref="Configure(IServiceCollection)"/> is called once for each JSON-RPC web host. Existing
-    /// implementations remain compatible; implementations that need to distinguish the public and authenticated
-    /// hosts can also implement <see cref="IJsonRpcServiceConfigurerWithUrlCollection"/>.
+    /// <see cref="Configure(IServiceCollection)"/> is called once per JSON-RPC runner. When both public and
+    /// authenticated hosts are configured, it runs for the public host; when only the authenticated host exists,
+    /// it runs there. Implementations that need one registration per host can instead implement
+    /// <see cref="IJsonRpcServiceConfigurerWithUrlCollection"/>.
     /// </remarks>
     public interface IJsonRpcServiceConfigurer
     {
