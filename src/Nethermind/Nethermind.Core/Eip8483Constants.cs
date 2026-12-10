@@ -18,6 +18,9 @@ namespace Nethermind.Core;
 /// </remarks>
 public static class Eip8483Constants
 {
+    public const string PqValidatorRegistrationContractAddressKey = "VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
+    public const string PqBuilderRegistrationContractAddressKey = "BUILDER_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS";
+
     // 0x00001d5A7FefeD30F9D0C889bC8C7936b6a96258
     public static readonly Address PqValidatorRegistrationRequestPredeployAddress = new((ReadOnlySpan<byte>)[0x00, 0x00, 0x1d, 0x5a, 0x7f, 0xef, 0xed, 0x30, 0xf9, 0xd0, 0xc8, 0x89, 0xbc, 0x8c, 0x79, 0x36, 0xb6, 0xa9, 0x62, 0x58]);
 
