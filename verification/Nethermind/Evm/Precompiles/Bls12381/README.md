@@ -74,9 +74,8 @@ will state their output as `encodeG1` and `encodeG2`, given contracts for blst's
 
 ## Spec pins
 
-- `Specs/EthLib/` holds 28 modules of [ethereum/EthLib](https://github.com/ethereum/EthLib) at
-  `c30c67f837a0c6f3d042b68d432ff3afec8b9efd`, copied verbatim under its licence (CC0-1.0,
-  `Specs/EthLib/LICENSE`). They import only Lean core and build on 4.35.0.
+- The spec is `EthLib.Execution.Evm.Precompiles.Bls12381.Encoding` and its imports, from the shared
+  EthLib copy pinned in [verification/README.md](../../../../README.md); none of them is patched.
 - The test vectors are `tests/prague/eip2537_bls_12_381_precompiles/vectors` of
   ethereum/execution-specs at `e670cb14e7f4517bc31899624f8b438353b70437`.
 
