@@ -630,13 +630,14 @@ public partial class BeaconSyncOrchestratorTests
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
         harness.Engine.OnCall = cts.Cancel;
         await Assert.CatchAsync<OperationCanceledException>(() => harness.Orchestrator.RunAsync(new ForkedBeaconState.OfFulu(genesis.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(genesis.Chain.AnchorBlock), genesis.Chain.AnchorRoot, cts.Token));
-        HeadView head = genesis.Importer.ComputeHead();
+        harness.Importer.Head = genesis.Importer.ComputeHead();
+        await harness.Orchestrator.RunHeadStepAsync(CancellationToken.None);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(genesis.Chain.AnchorBlock.Message!.Body!.ExecutionPayload!.BlockHash, Is.EqualTo(Hash256.Zero), "fixture: the genesis block carries a default payload");
         Assert.That(genesisHash, Is.Not.EqualTo(Hash256.Zero), "fixture: the genesis state names the execution genesis block");
-        Assert.That(harness.Engine.FcuCalls, Is.EqualTo(new[] { (genesisHash, genesisHash, genesisHash) }), "the engine kick");
-        Assert.That((head.HeadExecutionHash, head.SafeExecutionHash, head.FinalizedExecutionHash), Is.EqualTo((genesisHash, genesisHash, genesisHash)), "the head step");
+        // fast-confirmation.md get_safe_execution_block_hash reads the confirmed block's own payload hash, which is zero at genesis.
+        Assert.That(harness.Engine.FcuCalls, Is.EqualTo(new[] { (genesisHash, genesisHash, genesisHash), (genesisHash, Hash256.Zero, Hash256.Zero) }), "the engine kick, then the head step");
     }
 
     [Test]

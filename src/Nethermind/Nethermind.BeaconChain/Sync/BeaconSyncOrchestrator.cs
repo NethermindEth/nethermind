@@ -2928,7 +2928,9 @@ public sealed class BeaconSyncOrchestrator(
     {
         token.ThrowIfCancellationRequested();
         Hash256 finalized = head.FinalizedExecutionHash ?? _anchorExecutionHash;
-        ForkchoiceHashes sent = new(headExec, head.SafeExecutionHash ?? finalized, finalized);
+        // A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.
+        Hash256 sentHead = headExec == Hash256.Zero && head.HeadRoot == _anchorRoot ? _anchorExecutionHash : headExec;
+        ForkchoiceHashes sent = new(sentHead, head.SafeExecutionHash ?? finalized, finalized);
         long now = slotClock.UnixMilliseconds;
         if (_lastForkchoice is { } last && last.Hashes == sent && last.Status.Status != PayloadStatus.Invalid
             && now - last.SentAtMs < (long)ForkchoiceResendInterval.TotalMilliseconds)

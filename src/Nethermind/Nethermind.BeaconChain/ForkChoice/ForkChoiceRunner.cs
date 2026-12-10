@@ -282,8 +282,7 @@ public sealed class ForkChoiceRunner
             anchorBlock.ProposerIndex,
             SszRoots.HashTreeRoot(anchorBlock),
             anchorBlock.StateRoot!,
-            // The genesis block carries a default payload, so its execution hash is only in the state.
-            anchorState.LatestExecutionPayloadHeader?.BlockHash,
+            anchorBlock.Body?.ExecutionPayload?.BlockHash,
             IsGloas: false);
     }
 
