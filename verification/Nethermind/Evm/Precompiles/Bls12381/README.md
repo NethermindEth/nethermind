@@ -57,7 +57,7 @@ returns `false` unless the product is one.
 
 ## Not yet proved
 
-LeanCIL's pin `b3e1a935` cannot extract the rest of the file yet:
+The pinned LeanCIL cannot extract the rest of the file yet:
 
 - `UpdateFg`, `UpdateDe` and `PrimeFieldInverse.DivSteps` use `Int128` arithmetic,
   `Math.BigMul`, `long.CreateTruncating` and `BitOperations.TrailingZeroCount(long)`.
