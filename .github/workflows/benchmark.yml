@@ -285,6 +285,10 @@ jobs:
               sleep 1
             done
             test -s "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json"
+            native_exit=0
+            timeout --signal=TERM --kill-after=10s 90s sudo -n "$(command -v dotnet)" "${RUNNER_TEMP}/pk64-heap-capture/bin/Release/net11.0/HeapCapture.dll" \
+              "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" "$NETHERMIND_PK64_EVIDENCE/native-attribution" --native-only > "$NETHERMIND_PK64_EVIDENCE/native-attribution.log" 2>&1 || native_exit=$?
+            cat "$NETHERMIND_PK64_EVIDENCE/native-attribution.log"
             heap_exit=0
             timeout --signal=TERM --kill-after=10s 150s dotnet "${RUNNER_TEMP}/pk64-heap-capture/bin/Release/net11.0/HeapCapture.dll" \
               "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" "$NETHERMIND_PK64_EVIDENCE/heap-retention" || heap_exit=$?
@@ -297,7 +301,7 @@ jobs:
             pressure_guard_pid=""
             cat "$NETHERMIND_PK64_EVIDENCE/capture.log"
             test ! -s "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json"
-            (( heap_exit == 0 && capture_exit == 0 ))
+            (( native_exit == 0 && heap_exit == 0 && capture_exit == 0 ))
             test -s "$NETHERMIND_PK64_EVIDENCE/heap-retention/HEAP-CAPTURE-COMPLETE.json"
           else
             "${capture[@]}" 2>&1 | tee "$NETHERMIND_PK64_EVIDENCE/capture.log"
@@ -322,6 +326,7 @@ jobs:
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/*.json
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/managed-process-memory.jsonl
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/heap-retention/
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/native-attribution/
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/analysis/
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/packed-history-evidence-*/proof.json
             ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/packed-history-evidence-*/samples.jsonl

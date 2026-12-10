@@ -6,8 +6,10 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nethermind.Tools.ProfilingMcp.Memory;
+using Nethermind.Tools.ProfilingMcp.Native;
+using NativeMaps = Nethermind.Tools.ProfilingMcp.Native.NativeMemory;
 
-if (args.Length != 2) throw new ArgumentException("Expected ready-marker and output directory");
+if (args.Length is < 2 or > 3 || (args.Length == 3 && args[2] != "--native-only")) throw new ArgumentException("Expected ready-marker, output directory and optional --native-only");
 string marker = Path.GetFullPath(args[0]);
 string output = Path.GetFullPath(args[1]);
 Directory.CreateDirectory(output);
@@ -20,6 +22,40 @@ if (!command.Contains("pk64-memory-repro/output/Repro.dll", StringComparison.Ord
     throw new InvalidOperationException("Refusing a process other than the owned diagnostic wrapper");
 DateTime started = target.StartTime.ToUniversalTime();
 DateTime begin = DateTime.UtcNow;
+if (args.Length == 3)
+{
+    try
+    {
+        string[] smaps = File.ReadAllLines($"/proc/{pid}/smaps");
+        File.WriteAllLines(Path.Combine(output, "native-smaps.txt"), smaps);
+        IReadOnlyList<Mapping> mappings = NativeMaps.ParseSmaps(smaps);
+        (IReadOnlyList<KnownRange> Ranges, long GcCommitted)? runtime = NativeMaps.RuntimeRanges(pid);
+        if (runtime is null || !runtime.Value.Ranges.Any(range => range.Label.StartsWith(NativeMaps.GcPrefix, StringComparison.Ordinal)))
+            throw new InvalidOperationException("Runtime GC ranges unavailable: refusing to classify the anonymous remainder as native memory");
+        List<KnownRange> known = [.. runtime.Value.Ranges, .. NativeMaps.ThreadStackRanges(pid, mappings), .. NativeMaps.MallocMmappedRanges(pid, mappings)];
+        IReadOnlyList<MemoryShare> shares = NativeMaps.Attribute(mappings, known);
+        IReadOnlyList<MemoryCategory> categories = NativeMaps.Categorize(shares);
+        using Process afterNative = Process.GetProcessById(pid);
+        if (afterNative.StartTime.ToUniversalTime() != started) throw new InvalidOperationException("Native capture target PID changed");
+        File.WriteAllText(Path.Combine(output, "native-known-ranges.json"), JsonSerializer.Serialize(known));
+        File.WriteAllText(Path.Combine(output, "native-memory-shares.json"), JsonSerializer.Serialize(shares));
+        File.WriteAllText(Path.Combine(output, "native-memory-categories.json"), JsonSerializer.Serialize(categories));
+        File.WriteAllText(Path.Combine(output, "native-memory-report.html"), (string)typeof(HeapSnapshot).Assembly.GetType("Nethermind.Tools.ProfilingMcp.Native.MemoryReport", throwOnError: true)!.GetMethod("Render", BindingFlags.Static | BindingFlags.Public)!.Invoke(null, [$"Owned PK64 process {pid}", shares, (long?)runtime.Value.GcCommitted])!);
+        File.WriteAllText(Path.Combine(output, "NATIVE-CAPTURE-COMPLETE.json"), JsonSerializer.Serialize(new
+        {
+            processID = pid, processStartUTC = started, beginUTC = begin, endUTC = DateTime.UtcNow,
+            runtimeGcRangesRead = true, runtime.Value.GcCommitted,
+            mappingRss = mappings.Sum(mapping => mapping.Rss), categoryRss = categories.Sum(category => category.Rss),
+            scope = "Existing ProfilingMcp NativeMemory/ClrMD address-range attribution, non-suspending, BEFORE induced GC. Mixed-mapping residency is apportioned by address extent; other anonymous remains unassigned to an allocator. NOT native allocation stacks or RSS-minus-committed proof"
+        }));
+    }
+    catch (Exception error)
+    {
+        File.WriteAllText(Path.Combine(output, "NATIVE-CAPTURE-FAILED.json"), JsonSerializer.Serialize(new { processID = pid, utc = DateTime.UtcNow, error = error.ToString() }));
+        throw;
+    }
+    return;
+}
 File.WriteAllText(Path.Combine(output, "FORCED-GC-WINDOW-START.json"), JsonSerializer.Serialize(new { processID = pid, processStartUTC = started, utc = begin, scope = "Separate forced blocking GC heap/root capture, NOT natural memory or performance evidence" }));
 
 try
