@@ -87,12 +87,19 @@ public abstract class ContractDataStoreTests
         Block secondBlock = Build.A.Block.WithHeader(Build.A.BlockHeader.WithNumber(3).WithHash(TestItem.KeccakB).WithParentHash(TestItem.KeccakC).TestObject).TestObject;
         Address[] expected = { TestItem.AddressB };
         testCase.DataContract.GetAllItemsFromBlock(secondBlock.Header).Returns(expected);
+        testCase.DataContract.TryGetItemsChangedFromBlock(secondBlock.Header, Arg.Any<TxReceipt[]>(), out Arg.Any<IEnumerable<Address>>())
+            .Returns(static x =>
+            {
+                x[2] = new[] { TestItem.AddressC };
+                return true;
+            });
 
         testCase.ContractDataStore.GetItemsFromContractAtBlock(blockHeader);
         testCase.BlockTree.NewHeadBlock += Raise.EventWith(new BlockEventArgs(secondBlock));
-        await ((ContractDataStore<Address>)testCase.ContractDataStore).LatestRefreshTask;
+        ContractDataStore<Address> store = (ContractDataStore<Address>)testCase.ContractDataStore;
+        await store.LatestRefreshTask;
 
-        Assert.That(testCase.ContractDataStore.GetItemsFromContractAtBlock(secondBlock.Header), Is.EquivalentTo(expected.Cast<object>()));
+        Assert.That(store.Collection.GetSnapshot(), Is.EquivalentTo(expected));
     }
 
     [Test]
@@ -121,7 +128,7 @@ public abstract class ContractDataStoreTests
     }
 
     [Test]
-    public void returns_data_from_getAll_on_non_consecutive_with_not_incremental_changes_if_genesis()
+    public async Task returns_data_from_getAll_on_non_consecutive_with_not_incremental_changes_if_genesis()
     {
         TestCase<Address> testCase = BuildTestCase<Address>();
         testCase.DataContract.IncrementalChanges.Returns(false);
@@ -129,6 +136,7 @@ public abstract class ContractDataStoreTests
         Address[] expected = { TestItem.AddressB };
         testCase.DataContract.GetAllItemsFromBlock(block.Header).Returns(expected);
         testCase.BlockTree.NewHeadBlock += Raise.EventWith(new BlockEventArgs(block));
+        await ((ContractDataStore<Address>)testCase.ContractDataStore).LatestRefreshTask;
         Assert.That(testCase.ContractDataStore.GetItemsFromContractAtBlock(block.Header), Is.EquivalentTo(expected.Cast<object>()));
     }
 
