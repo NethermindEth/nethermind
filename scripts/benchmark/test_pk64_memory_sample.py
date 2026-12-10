@@ -1,5 +1,6 @@
 import datetime as dt
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -79,6 +80,94 @@ class MemorySampleTests(unittest.TestCase):
                     else:
                         SAMPLER.main()
                 self.assertEqual(len(output.read_text().splitlines()), int(qualified))
+
+    def test_native_marker_pins_exact_identity_and_raw_command_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            process = root / 'proc/123'
+            process.mkdir(parents=True)
+            stat = '123 (name with spaces) ' + ' '.join(['0'] * 19 + ['987'])
+            (process / 'stat').write_text(stat)
+            command = b'/nethermind/Nethermind.Runner\x00--config\x00owned\x00'
+            (process / 'cmdline').write_bytes(command)
+            container_id = 'b' * 64
+            name = 'expb-executor-owned-nethermind'
+            image = 'sha256:' + 'a' * 64
+            created_after = '2026-12-10T10:00:00Z'
+            container = {'Id': container_id, 'Name': '/' + name, 'Image': image,
+                         'Created': '2026-12-10T10:01:00Z', 'Config': {'Labels': {'expb': 'true'}},
+                         'State': {'Pid': 123, 'Running': True}}
+            value = {'processStartTicks': '987', 'statusBytes': {'VmRSS': 8192}}
+            pinned = (container_id, 123, '987')
+            marker = root / 'NATIVE-READY.json'
+            SAMPLER.write_native_ready(marker, container, name, image, created_after, pinned, value, root / 'proc')
+            actual = json.loads(marker.read_text())
+            utc = actual.pop('utc')
+            self.assertIsNotNone(dt.datetime.fromisoformat(utc).tzinfo)
+            self.assertEqual(actual, {'processID': 123, 'processStartTicks': '987', 'containerID': container_id,
+                                     'containerName': name, 'imageID': image, 'createdAfter': created_after,
+                                     'commandSHA256': hashlib.sha256(command).hexdigest(), 'WorkingSet64': 8192,
+                                     'nativeOnly': True})
+            self.assertFalse(marker.with_name(marker.name + '.tmp').exists())
+            for changed in ['start', 'container', 'image', 'stopped']:
+                with self.subTest(changed=changed):
+                    changed_container = dict(container, State=dict(container['State']))
+                    (process / 'stat').write_text(stat)
+                    if changed == 'start':
+                        (process / 'stat').write_text(stat.removesuffix('987') + '988')
+                    elif changed == 'container':
+                        changed_container['Id'] = 'c' * 64
+                    elif changed == 'image':
+                        changed_container['Image'] = 'sha256:' + 'c' * 64
+                    else:
+                        changed_container['State']['Running'] = False
+                    refused = root / 'REFUSED.json'
+                    with self.assertRaises(AssertionError):
+                        SAMPLER.write_native_ready(refused, changed_container, name, image, created_after, pinned, value, root / 'proc')
+                    self.assertFalse(refused.exists())
+
+    def test_native_delay_bounds(self):
+        for value in ['1', '20', '300']:
+            self.assertEqual(SAMPLER.native_delay(value), int(value))
+        for value in ['0', '-1', '301']:
+            with self.subTest(value=value), self.assertRaises(SAMPLER.argparse.ArgumentTypeError):
+                SAMPLER.native_delay(value)
+
+    def test_native_ready_is_opt_in_delayed_and_emitted_once(self):
+        name = 'expb-executor-owned-nethermind'
+        image = 'sha256:' + 'a' * 64
+        container = {'Id': 'b' * 64, 'Name': '/' + name, 'Image': image,
+                     'Created': '2026-12-10T10:01:00Z', 'Config': {'Labels': {'expb': 'true'}},
+                     'State': {'Pid': 123, 'Running': True}}
+        observed = {'processStartTicks': '987', 'statusBytes': {'VmRSS': 1},
+                    'hostMemoryBytes': {'MemAvailable': 100 * 1024**3}}
+        for enabled in [False, True]:
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / 'memory.jsonl'
+                marker = Path(temporary) / 'NATIVE-READY.json'
+                args = ['sampler', '--container', name, '--image-id', image,
+                        '--created-after', '2026-12-10T10:00:00Z', '--output', str(output), '--max-seconds', '10']
+                if enabled:
+                    args += ['--native-ready-file', str(marker), '--native-after-seconds', '2']
+                clock = [0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                calls = []
+                with patch('sys.argv', args), patch.object(SAMPLER.subprocess, 'run', return_value=SimpleNamespace(
+                        returncode=0, stdout=json.dumps([container]))), patch.object(SAMPLER, 'sample',
+                        side_effect=[dict(observed) for _ in range(4)] + [ProcessLookupError('exited')]), \
+                        patch.object(SAMPLER.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(SAMPLER.time, 'sleep', side_effect=sleep), \
+                        patch.object(SAMPLER, 'write_native_ready', side_effect=lambda *args: calls.append((clock[0], args))):
+                    SAMPLER.main()
+                self.assertEqual(len(output.read_text().splitlines()), 4)
+                if enabled:
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(calls[0][0], 2)
+                    self.assertEqual(calls[0][1][:6], (marker, container, name, image, '2026-12-10T10:00:00Z', (container['Id'], 123, '987')))
+                else:
+                    self.assertEqual(calls, [])
+                    self.assertFalse(marker.exists())
 
     def test_wrong_image_or_stale_container_is_refused(self):
         marker = dt.datetime.fromisoformat('2026-12-10T10:00:00+00:00')

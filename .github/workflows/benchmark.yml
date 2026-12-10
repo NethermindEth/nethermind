@@ -89,7 +89,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-manifest-identity' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-manifest-identity' && inputs.filter != 'pk64-memory-native-tool' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -120,6 +120,44 @@ jobs:
           path: ${{ runner.temp }}/pk64-source-qualification
           retention-days: 14
           if-no-files-found: error
+  memory-native-tool:
+    name: Build isolated read-only native diagnostic tool
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-native-tool'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Publish existing native mapping helper with a private runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="${RUNNER_TEMP}/pk64-native-tool-build"
+          mkdir -p "$tool"
+          cp scripts/benchmark/pk64-heap-capture/Program.cs "$tool/Program.cs"
+          project="${GITHUB_WORKSPACE}/tools/ProfilingMcp/Nethermind.Tools.ProfilingMcp/Nethermind.Tools.ProfilingMcp.csproj"
+          cat > "$tool/NativeCapture.csproj" <<EOF
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup><ProjectReference Include="$project" /><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" /><PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.0" /></ItemGroup></Project>
+          EOF
+          dotnet publish "$tool/NativeCapture.csproj" -c Release -r linux-x64 --self-contained true -m:2 -p:UseSharedCompilation=false -o "$tool/published" 2>&1 | tee "$tool/build.log"
+          git rev-parse HEAD > "$tool/published/tool-source-revision.txt"
+          (cd "$tool/published" && sha256sum NativeCapture NativeCapture.dll > tool-sha256.txt)
+          tar -czf "${RUNNER_TEMP}/pk64-native-tool.tar.gz" -C "$tool/published" .
+      - name: Upload only isolated diagnostic tool and compiler log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-native-tool-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/pk64-native-tool.tar.gz
+            ${{ runner.temp }}/pk64-native-tool-build/build.log
+          retention-days: 7
+          if-no-files-found: error
+
   memory-analysis:
     name: Analyze existing memory capture (${{ matrix.arm }})
     if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-analyze' || inputs.filter == 'pk64-memory-manifest-identity')

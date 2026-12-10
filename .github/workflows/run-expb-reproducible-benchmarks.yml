@@ -32,6 +32,11 @@ on:
           - auto
           - engine-api
         default: auto
+      pk64_native_tool_run_id:
+        description: Optional owned diagnostic tool artifact run for a non-suspending native map probe (single amd64 EventPipe diagnostics only).
+        required: false
+        default: ''
+        type: string
       expb_repo:
         description: execution-payloads-benchmarks repository in owner/repo format
         required: false
@@ -970,6 +975,7 @@ jobs:
       MEASUREMENT_MODE: ${{ needs.resolve.outputs.measurement_mode }}
       CLIENT: ${{ needs.resolve.outputs.client }}
       MEASUREMENT_SOURCE: ${{ needs.resolve.outputs.measurement_source }}
+      PK64_NATIVE_TOOL_RUN_ID: ${{ inputs.pk64_native_tool_run_id }}
     steps:
       - name: Check out profiling validation scripts
         if: needs.resolve.outputs.perf == 'true' || contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=')
@@ -1299,6 +1305,30 @@ jobs:
           sparse-checkout: scripts/benchmark
           persist-credentials: false
 
+      - name: Download isolated owned native diagnostic tool
+        if: inputs.pk64_native_tool_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.pk64_native_tool_run_id }}
+          name: pk64-native-tool-${{ inputs.pk64_native_tool_run_id }}
+          path: ${{ runner.temp }}/pk64-native-package
+      - name: Prepare isolated native diagnostic executable
+        if: inputs.pk64_native_tool_run_id != ''
+        shell: bash
+        env:
+          DIAGNOSTIC_ENV: ${{ needs.resolve.outputs.expb_env }}
+        run: |
+          set -euo pipefail
+          [[ "$PK64_NATIVE_TOOL_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ '${{ inputs.arch }}' == amd64 && '${{ inputs.client }}' == nethermind ]]
+          [[ "$DIAGNOSTIC_ENV" == *EXPB_DOTNET_TRACE_PROFILE=* && "$DIAGNOSTIC_ENV" == *EXPB_PK64_AUTHORITY_DEADLINE_UTC=* ]]
+          mkdir -p "${RUNNER_TEMP}/pk64-native-tool"
+          tar -xzf "${RUNNER_TEMP}/pk64-native-package/pk64-native-tool.tar.gz" -C "${RUNNER_TEMP}/pk64-native-tool"
+          test -x "${RUNNER_TEMP}/pk64-native-tool/NativeCapture"
+          (cd "${RUNNER_TEMP}/pk64-native-tool" && sha256sum -c tool-sha256.txt)
+          cat "${RUNNER_TEMP}/pk64-native-tool/tool-source-revision.txt" "${RUNNER_TEMP}/pk64-native-tool/tool-sha256.txt"
+
       - name: Prepare optional PK64 benchmark finality model
         if: contains(needs.resolve.outputs.expb_env, 'EXPB_PK64_FINALITY_STEP=')
         id: pk64-finality
@@ -1517,6 +1547,7 @@ jobs:
           expb_pid=""
           disk_guard_pid=""
           memory_sampler_pid=""
+          native_probe_pid=""
           : > "${RAW_RUN_LOG}"
 
           # Export caller-provided expb env tuning (comma- or newline-separated KEY=VALUE;
@@ -1540,6 +1571,10 @@ jobs:
           fi
 
           on_terminate() {
+            if [[ -n "${native_probe_pid:-}" ]]; then
+              kill -TERM "${native_probe_pid}" 2>/dev/null || true
+              wait "${native_probe_pid}" 2>/dev/null || true
+            fi
             if [[ -n "${memory_sampler_pid:-}" ]]; then
               kill -TERM "${memory_sampler_pid}" 2>/dev/null || true
               wait "${memory_sampler_pid}" 2>/dev/null || true
@@ -1649,8 +1684,20 @@ jobs:
             image_id="$(docker image inspect --format '{{.Id}}' "${NETHERMIND_IMAGE}")"
             sampler_prefix=()
             if (( EUID != 0 )); then sampler_prefix=(sudo -n); fi
-            "${sampler_prefix[@]}" python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --abort-file "${memory_output}/SAFETY-ABORT.json" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
+            native_flags=()
+            if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
+              mkdir -p "$memory_output"
+              cp "${RUNNER_TEMP}/pk64-native-tool/tool-source-revision.txt" "${RUNNER_TEMP}/pk64-native-tool/tool-sha256.txt" "$memory_output/"
+              native_flags+=(--native-ready-file "$memory_output/NATIVE-READY.json" --native-after-seconds 20)
+            fi
+            "${sampler_prefix[@]}" python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py" "${native_flags[@]}"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --abort-file "${memory_output}/SAFETY-ABORT.json" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
             memory_sampler_pid=$!
+            if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
+              "${sampler_prefix[@]}" bash "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-native-probe.sh" \
+                "${RUNNER_TEMP}/pk64-native-tool/NativeCapture" "$memory_output/NATIVE-READY.json" "$memory_output/native-probe" "$expb_pid" \
+                > "$memory_output/native-probe.log" 2>&1 &
+              native_probe_pid=$!
+            fi
           fi
           if [[ -n "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]]; then
             (
@@ -1722,6 +1769,16 @@ jobs:
               expb_exit_code=1
             fi
             [[ -s "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/process.jsonl" ]] || expb_exit_code=1
+          fi
+          if [[ -n "$native_probe_pid" ]]; then
+            native_exit=0
+            wait "$native_probe_pid" || native_exit=$?
+            if (( native_exit != 0 )); then
+              echo "Owned non-suspending native probe failed with exit ${native_exit}."
+              cat "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/native-probe.log"
+              expb_exit_code=1
+            fi
+            test -s "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/native-probe/capture/NATIVE-CAPTURE-COMPLETE.json" || expb_exit_code=1
           fi
           rm -f "${fifo}"
           wait "${tee_pid}"
@@ -2257,6 +2314,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
+            rm -rf "${RUNNER_TEMP}/pk64-native-tool" "${RUNNER_TEMP}/pk64-native-package"
+          fi
 
           # Always remove the deterministic rendered config path
           rm -f "${RUNNER_TEMP}/rendered-expb-config.yaml" || true
