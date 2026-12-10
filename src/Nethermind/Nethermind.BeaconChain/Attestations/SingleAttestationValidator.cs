@@ -15,6 +15,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
@@ -70,7 +71,10 @@ public sealed class SingleAttestationValidator(
     {
         long started = Stopwatch.GetTimestamp();
         AttestationCheck check = CheckRules(attestation, subnet, verifySignature);
-        Metrics.ObserveMicros(Metrics.BeaconChainSingleAttestationCheckMicros, started, StableStringLabel.Get(check.Validity.ToString()));
+        if (Metrics.BeaconChainSingleAttestationCheckMicros is not NoopMetricObserver)
+        {
+            Metrics.ObserveMicros(Metrics.BeaconChainSingleAttestationCheckMicros, started, StableStringLabel.Get(check.Validity.ToString()));
+        }
         return check;
     }
 
