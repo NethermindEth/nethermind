@@ -685,6 +685,7 @@ namespace Nethermind.Evm.TransactionProcessing
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void TraceSimpleTransferActionStart(Transaction tx, Address recipient, ITxTracer tracer, in UInt256 value, in TGasPolicy gasAvailable)
         {
+            tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
             tracer.ReportAction(
                 TGasPolicy.GetRemainingGas(in gasAvailable),
                 value,
@@ -705,6 +706,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (!tracer.IsTracingActions) return;
 
             bool isContractCreation = tx.IsContractCreation;
+            tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
             tracer.ReportAction(
                 TGasPolicy.GetRemainingGas(in gasAvailable),
                 env.Value,
@@ -1599,6 +1601,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     {
                         if (Logger.IsTrace) Logger.Trace("Restoring state from before transaction");
                         WorldState.Restore(snapshot);
+                        if (tracer.IsTracingActions) tracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gasAvailable));
                         substate = new TransactionSubstate(EvmExceptionType.TransactionCollision, tracer.IsTracing);
                         TGasPolicy collisionIntrinsicGasStandard = gas.Standard;
                         gasConsumed = RefundOnContractCollision(

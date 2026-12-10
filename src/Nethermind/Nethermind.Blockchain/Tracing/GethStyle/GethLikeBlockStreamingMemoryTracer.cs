@@ -21,7 +21,8 @@ public sealed class GethLikeBlockStreamingMemoryTracer(
     Utf8JsonWriter writer,
     PipeWriter? pipeWriter,
     CancellationToken cancellationToken,
-    long destroyRefund = 0)
+    long destroyRefund = 0,
+    bool isEip8037Enabled = false)
     : BlockTracerBase<GethLikeTxTrace, GethLikeTxDirectStreamingTracer>(options.TxHash), IDisposable
 {
     private GethLikeTxDirectStreamingTracer? _reusableTxTracer;
@@ -31,7 +32,7 @@ public sealed class GethLikeBlockStreamingMemoryTracer(
         options.ResolveTimeout();
         if (_reusableTxTracer is null)
         {
-            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, options, writer, pipeWriter, cancellationToken, destroyRefund: destroyRefund);
+            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, options, writer, pipeWriter, cancellationToken, destroyRefund: destroyRefund, isEip8037Enabled: isEip8037Enabled);
         }
         else
         {

@@ -26,6 +26,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
     private readonly PipeWriter? _pipeWriter;
     private readonly CancellationToken _cancellationToken;
     private readonly long _destroyRefund;
+    private readonly bool _isEip8037Enabled;
     private bool _innerEnvelopeOpen;
     private bool _isDisposed;
     private Hash256? _currentTxHash;
@@ -36,7 +37,8 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         Utf8JsonWriter writer,
         PipeWriter? pipeWriter,
         CancellationToken cancellationToken,
-        long destroyRefund = 0)
+        long destroyRefund = 0,
+        bool isEip8037Enabled = false)
         : base(options.TxHash)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -46,6 +48,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
         _destroyRefund = destroyRefund;
+        _isEip8037Enabled = isEip8037Enabled;
     }
 
     protected override GethLikeTxDirectStreamingTracer OnStart(Transaction? tx)
@@ -59,7 +62,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _currentTxHash = tx?.Hash;
         if (_reusableTxTracer is null)
         {
-            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken, destroyRefund: _destroyRefund);
+            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken, destroyRefund: _destroyRefund, isEip8037Enabled: _isEip8037Enabled);
         }
         else
         {
@@ -74,6 +77,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
 
         _writer.WriteEndArray();
         _writer.WriteNumber("gas"u8, trace.Gas);
+        GethLikeTxTraceConverter.WriteTwoDimensionalGas(_writer, trace);
         _writer.WritePropertyName("failed"u8);
         _writer.WriteBooleanValue(trace.Failed);
         _writer.WritePropertyName("returnValue"u8);

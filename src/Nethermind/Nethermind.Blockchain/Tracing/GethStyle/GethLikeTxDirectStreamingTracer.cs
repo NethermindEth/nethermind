@@ -30,7 +30,7 @@ namespace Nethermind.Blockchain.Tracing.GethStyle;
 /// a large memory or storage dump, so a slow reader holds execution back instead of letting the response
 /// buffer grow with the size of each entry.
 /// </remarks>
-public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOperationGasCost, ITraceOperationStart, ITxTracer
+public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOperationGasCost, ITraceOperationStart, ITraceOperationStateGas, ITxTracer
 {
     internal const int DefaultFlushThresholdBytes = 1024 * 1024;
     private const int EvmWordSize = EvmPooledMemory.WordSize;
@@ -51,6 +51,8 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
     private bool _pendingUndefined;
     private ulong _pendingGas;
     private ulong _pendingGasCost;
+    private long _pendingStateGasCost;
+    private ulong _pendingStateGasReservoir;
     private int _pendingDepth;
     private string? _pendingError;
     private long _pendingRefund;
@@ -89,8 +91,9 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         PipeWriter? pipeWriter,
         CancellationToken cancellationToken,
         int flushThresholdBytes = DefaultFlushThresholdBytes,
-        long destroyRefund = 0)
-        : base(options, destroyRefund)
+        long destroyRefund = 0,
+        bool isEip8037Enabled = false)
+        : base(options, destroyRefund, isEip8037Enabled)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(flushThresholdBytes);
@@ -119,6 +122,8 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _pendingUndefined = false;
         _pendingGas = 0;
         _pendingGasCost = 0;
+        _pendingStateGasCost = 0;
+        _pendingStateGasReservoir = 0;
         _pendingDepth = 0;
         _pendingError = null;
         _pendingRefund = 0;
@@ -163,6 +168,8 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _pendingUndefined = false;
         _pendingGas = gas;
         _pendingGasCost = 0;
+        _pendingStateGasCost = 0;
+        _pendingStateGasReservoir = 0;
         _pendingDepth = env.GetGethTraceDepth();
         _immediate = ReadEip8024Immediate(opcode, pc, in env);
         _pendingError = null;
@@ -193,6 +200,20 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
             _pendingGasCost = gasCost;
             _gasCostAlreadySet = true;
         }
+    }
+
+    /// <inheritdoc/>
+    public void ReportOperationStateGasReservoir(ulong reservoir)
+    {
+        if (_hasPendingOpcode)
+            _pendingStateGasReservoir = reservoir;
+    }
+
+    /// <inheritdoc/>
+    public void ReportOperationStateGasCost(long stateGasCost)
+    {
+        if (_hasPendingOpcode)
+            _pendingStateGasCost = stateGasCost;
     }
 
     /// <inheritdoc/>
@@ -242,6 +263,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
         _pendingError ??= GetStepError(error, _pendingOpcode, _immediate, _stackHead, _stackFailure, _pendingGas,
             _calculatedGasCost, _gasError);
         _pendingGasCost = 0;
+        _pendingStateGasCost = 0;
     }
 
     public override void SetOperationMemorySize(ulong newSize)
@@ -373,6 +395,8 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
             _writer.WriteString("op"u8, OpcodeJsonNames.Get(_pendingOpcode));
         _writer.WriteNumber("gas"u8, _pendingGas);
         _writer.WriteNumber("gasCost"u8, _pendingGasCost);
+        if (_pendingStateGasCost != 0) _writer.WriteNumber("stateGasCost"u8, _pendingStateGasCost);
+        if (_pendingStateGasReservoir != 0) _writer.WriteNumber("stateGasReservoir"u8, _pendingStateGasReservoir);
         _writer.WriteNumber("depth"u8, _pendingDepth);
 
         if (_pendingRefund != 0) _writer.WriteNumber("refund"u8, _pendingRefund);

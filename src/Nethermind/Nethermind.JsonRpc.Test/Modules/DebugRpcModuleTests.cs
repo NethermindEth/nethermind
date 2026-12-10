@@ -1046,6 +1046,111 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    /// <remarks>The calls and the expected values are those of the execution-apis fixture <c>debug_traceCall/trace-call-state-gas-refill</c>.</remarks>
+    [Test]
+    public async Task Debug_traceCall_struct_logs_report_state_gas([Values] bool stream, [Values] bool amsterdam)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = stream })
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(amsterdam ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false }));
+        object call = new { from = TestItem.AddressA.ToString(), to = "0x00000000000000000000000000000000000000c1", gas = "0x100000" };
+        Dictionary<string, object> overrides = new()
+        {
+            ["0x00000000000000000000000000000000000000c1"] = new { code = "0x6000600060006000600060c262040000f1506000600060006000600060c262040000f15000" },
+            ["0x00000000000000000000000000000000000000c2"] = new { code = "0x6001541560015500" }
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest", new { stateOverrides = overrides });
+
+        JToken result = JToken.Parse(response)["result"]!;
+        JToken[] logs = [.. result["structLogs"]!];
+        int[] sstores = [.. Enumerable.Range(0, logs.Length).Where(i => (string?)logs[i]["op"] == "SSTORE")];
+        long?[] stateGasCosts = [.. logs.Select(static l => (long?)l["stateGasCost"])];
+        long?[] reservoirs = [.. logs.Select(static l => (long?)l["stateGasReservoir"])];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool)result["failed"]!, Is.False, response);
+            Assert.That(sstores, Has.Length.EqualTo(2));
+            if (amsterdam)
+            {
+                Assert.That((long)result["gas"]!, Is.EqualTo(24452));
+                Assert.That((long?)result["regularGasUsed"], Is.EqualTo(30564));
+                Assert.That((long?)result["stateGasUsed"], Is.Zero);
+                Assert.That((long?)result["gasRefund"], Is.EqualTo(6112));
+                Assert.That(stateGasCosts.Index().Where(static c => c.Item is not null),
+                    Is.EqualTo(new (int, long?)[] { (sstores[0], 97920), (sstores[1], -97920) }));
+                Assert.That(reservoirs.Index().Where(static r => r.Item is not null),
+                    Is.EqualTo(new (int, long?)[] { (sstores[1] + 1, 97920) }));
+            }
+            else
+            {
+                Assert.That(result["regularGasUsed"] ?? result["stateGasUsed"] ?? result["gasRefund"], Is.Null);
+                Assert.That(stateGasCosts, Is.All.Null);
+                Assert.That(reservoirs, Is.All.Null);
+            }
+        }
+    }
+
+    /// <remarks>The calls and the expected values are those of the execution-apis fixture <c>debug_traceCall/calltracer-nested-state-gas-spill</c>.</remarks>
+    [Test]
+    public async Task Debug_traceCall_callTracer_reports_state_gas_reservoir([Values] bool amsterdam)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(amsterdam ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false }));
+        object call = new { from = TestItem.AddressA.ToString(), to = "0x00000000000000000000000000000000000000c1", gas = "0x100000" };
+        Dictionary<string, object> overrides = new()
+        {
+            ["0x00000000000000000000000000000000000000c1"] = new { code = "0x5f5f5f5f5f60c25af15000" },
+            ["0x00000000000000000000000000000000000000c2"] = new { code = "0x600160015500" }
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+            new { stateOverrides = overrides, tracer = "callTracer" });
+
+        JToken result = JToken.Parse(response)["result"]!;
+        JToken child = result["calls"]![0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            if (amsterdam)
+            {
+                Assert.That((string?)result["gasUsed"], Is.EqualTo("0x1f42b"));
+                Assert.That((string?)result["regularGasUsed"], Is.EqualTo("0x75ab"));
+                Assert.That((string?)result["stateGasUsed"], Is.EqualTo("0x17e80"));
+                Assert.That((string?)result["stateGasReservoir"], Is.EqualTo("0x0"));
+                Assert.That((string?)child["gas"], Is.EqualTo("0xf7abb"));
+                Assert.That((string?)child["gasUsed"], Is.EqualTo("0x1adca"));
+                Assert.That((string?)child["stateGasReservoir"], Is.EqualTo("0x0"));
+            }
+            else
+            {
+                Assert.That(result["stateGasReservoir"] ?? child["stateGasReservoir"], Is.Null, response);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceBlockByNumber_struct_logs_report_gas_dimensions([Values] bool stream, [Values] bool amsterdam)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = stream })
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(amsterdam ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false }));
+        await AddTraceCallPrefixTransfers(chain, 2);
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceBlockByNumber", "latest");
+
+        JToken[] results = [.. JToken.Parse(response)["result"]!.Select(static t => t["result"]!)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(results, Has.Length.EqualTo(2), response);
+            foreach (JToken result in results)
+            {
+                Assert.That((long?)result["regularGasUsed"], Is.EqualTo(amsterdam ? (long?)result["gas"] : null));
+                Assert.That((long?)result["stateGasUsed"], Is.EqualTo(amsterdam ? 0 : null));
+                Assert.That((long?)result["gasRefund"], Is.EqualTo(amsterdam ? 0 : null));
+            }
+        }
+    }
+
     private sealed class CountingExecutionRequestsProcessor(IExecutionRequestsProcessor inner, Action onProcess) : IExecutionRequestsProcessor
     {
         public void ProcessExecutionRequests(Block block, IWorldState state, TxReceipt[] receipts, IReleaseSpec spec)

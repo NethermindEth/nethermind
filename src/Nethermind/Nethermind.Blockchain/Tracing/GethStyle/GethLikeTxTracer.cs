@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
@@ -14,10 +15,13 @@ namespace Nethermind.Blockchain.Tracing.GethStyle;
 public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOperationStorage
 {
     private readonly RefundTracker? _refundTracker;
+    private readonly bool _isEip8037Enabled;
 
-    protected GethLikeTxTracer(GethTraceOptions options, long? destroyRefund = null)
+    protected GethLikeTxTracer(GethTraceOptions options, long? destroyRefund = null, bool isEip8037Enabled = false)
     {
         ArgumentNullException.ThrowIfNull(options);
+
+        _isEip8037Enabled = isEip8037Enabled;
 
         if (destroyRefund.HasValue)
             _refundTracker = new(destroyRefund.Value);
@@ -44,14 +48,24 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     protected long CurrentRefund => _refundTracker?.Refund ?? 0;
 
     public override void MarkAsSuccess(
-        Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null) =>
+        Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
+    {
         Trace.ReturnValue = output;
+        SetTwoDimensionalGas(in gasSpent);
+    }
 
     public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
     {
         Trace.Failed = true;
         Trace.Gas = gasSpent.SpentGas;
         Trace.ReturnValue = output ?? [];
+        SetTwoDimensionalGas(in gasSpent);
+    }
+
+    private void SetTwoDimensionalGas(in GasConsumed gasSpent)
+    {
+        if (_isEip8037Enabled)
+            Trace.Eip8037Gas = new TwoDimensionalGas(gasSpent.EffectiveBlockGas, gasSpent.BlockStateGas, gasSpent.GasRefund);
     }
 
     // Geth reports a failed depth or balance precheck only in the rejected action's exit, not on its opcode.
@@ -203,7 +217,7 @@ public abstract class GethLikeTxTracer : TxTracer, ITraceImplicitStop, ITraceOpe
     public virtual GethLikeTxTrace BuildResult() => Trace;
 }
 
-public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? destroyRefund = null) : GethLikeTxTracer(options, destroyRefund), ITraceOperationGasCost, ITraceOperationStart where TEntry : GethTxTraceEntry, new()
+public abstract class GethLikeTxTracer<TEntry>(GethTraceOptions options, long? destroyRefund = null, bool isEip8037Enabled = false) : GethLikeTxTracer(options, destroyRefund, isEip8037Enabled), ITraceOperationGasCost, ITraceOperationStart where TEntry : GethTxTraceEntry, new()
 {
     protected TEntry? CurrentTraceEntry { get; set; }
 
