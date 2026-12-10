@@ -445,6 +445,31 @@ public class ExecutionPayloadTests
         }
     }
 
+    [TestCase(0, false)]
+    [TestCase(1, true)]
+    public void TryGetBlock_refuses_withdrawals_over_the_block_body_limit(int overLimit, bool expectedRefused)
+    {
+        Withdrawal[] withdrawals = new Withdrawal[BlockBodyDecoder.WithdrawalsCountLimit.Limit + overLimit];
+        Array.Fill(withdrawals, new Withdrawal { Address = TestItem.AddressA, AmountInGwei = 1 });
+        ExecutionPayload payload = new PresetWithdrawalsRootPayload { Transactions = [], Withdrawals = withdrawals };
+
+        Result<Block> block = payload.TryGetBlock();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.IsError, Is.EqualTo(expectedRefused));
+            if (expectedRefused)
+            {
+                Assert.That(block.Error, Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"));
+            }
+        }
+    }
+
+    private sealed class PresetWithdrawalsRootPayload : ExecutionPayload
+    {
+        protected override Hash256? BuildWithdrawalsRoot() => Keccak.EmptyTreeHash;
+    }
+
     [Test]
     public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
     {
