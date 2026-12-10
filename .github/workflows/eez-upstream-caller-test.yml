@@ -60,7 +60,7 @@ jobs:
     uses: eez-association/eez-rollupX/.github/workflows/kurtosis-e2e.yml@43a416bee8c164a9b552a75a392b0283cef8efb0
     with:
       source-repository: eez-association/eez-rollupX
-      source-sha: 43a416bee8c164a9b552a75a392b0283cef8efb0
+      source-sha: 0097eca92f83a2ae6754ccc17977fff0261bd961
       runtime-ref: ghcr.io/eez-association/eez-rollupx-ci-runtime@sha256:20e05a7cecf9007fbf6eaa5a413eb2db8891336ad9b6e08c85cb734eafc36b7a
       scenarios: '["waves-basic", "waves-mixed-pure", "waves-state-chaining", "protocol-1-of-3", "protocol-2-of-3", "protocol-3-of-3", "faults", "recovery", "composer"]'
       forge-build-threads: "0"
@@ -78,7 +78,7 @@ jobs:
     uses: eez-association/eez-rollupX/.github/workflows/native-e2e.yml@43a416bee8c164a9b552a75a392b0283cef8efb0
     with:
       source-repository: eez-association/eez-rollupX
-      source-sha: 43a416bee8c164a9b552a75a392b0283cef8efb0
+      source-sha: 0097eca92f83a2ae6754ccc17977fff0261bd961
       tests-ref: ghcr.io/eez-association/eez-rollupx-ci-tests@sha256:36b4c286dcddf77ee7c4b32d4e257f2893be56a5e9b97ed6f1fe0d33daf39157
       tests: '["test(=cross_chain::attestation_quorum::two_of_three_settle_while_an_admitted_member_is_still_suspended)"]'
       external-proof-signer-image: nethermind:eez-prover
@@ -93,7 +93,7 @@ jobs:
     uses: eez-association/eez-rollupX/.github/workflows/native-e2e.yml@43a416bee8c164a9b552a75a392b0283cef8efb0
     with:
       source-repository: eez-association/eez-rollupX
-      source-sha: 43a416bee8c164a9b552a75a392b0283cef8efb0
+      source-sha: 0097eca92f83a2ae6754ccc17977fff0261bd961
       tests-ref: ghcr.io/eez-association/eez-rollupx-ci-tests@sha256:36b4c286dcddf77ee7c4b32d4e257f2893be56a5e9b97ed6f1fe0d33daf39157
       tests: >-
         ["test(=queue_reorg::imported_history_reorg_recovers_twenty_ordinary_transactions_without_settlement)",
