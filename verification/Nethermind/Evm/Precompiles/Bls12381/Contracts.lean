@@ -19,8 +19,7 @@ def fieldValue (words : List W64) : Nat := wordsValue (words.map fun word => ⟨
     1 to `MaxBatches = 18` batches, so that the cap alone ends the loop: it writes only
     the 48 bytes at `inverse` and returns `false` for zero; when it returns `false`, `inverse` is
     unchanged; when it returns `true`, `inverse` holds the inverse of `value` modulo `p`, as
-    integers. `Divsteps.correct` is this
-    contract's arithmetic. -/
+    integers. `Divsteps.correct` is this contract's arithmetic. -/
 def tryInvertPlainContract : MethodContract (Reference × Reference × List W64 × W32) W32 where
   args input := [.reference (.address input.1), .reference (.address input.2.1),
     .scalar (.i32 input.2.2.2)]
