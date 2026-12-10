@@ -66,7 +66,7 @@ public class GuestLeanSphincsVerifierTests
         __attribute__((visibility("default"))) long keccak_f_call_count(void) { return calls; }
         """;
 
-    /// <summary>829 for the signature, whatever its bits, and one for <c>keccak256(pk)</c>.</summary>
+    /// <summary>829 for a signature that reaches the root, and one for <c>keccak256(pk)</c>.</summary>
     private const long PermutationsPerVerify = 830;
 
     private nint _stub;
