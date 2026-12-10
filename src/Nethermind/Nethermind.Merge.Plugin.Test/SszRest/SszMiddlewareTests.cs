@@ -180,7 +180,6 @@ public class SszMiddlewareTests
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
         new TestCaseData(Bogota.Instance, "bogota"),
-        new TestCaseData(BogotaDevnet2.Instance, "bogota"),
         new TestCaseData(Eip8369Prototype.Instance, "eip8369prototype"),
     ];
 
