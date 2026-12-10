@@ -44,13 +44,40 @@ public class PackedHistoryReaderTests
     }
 
     [Test]
-    public void Native_codec_roundtrips_and_rejects_truncation([Values(1, 128, 4096)] int count)
+    public void Native_codec_roundtrips_and_rejects_truncation([Values(1, 127, 128, 129, 4096)] int count)
     {
         ulong[] ids = Enumerable.Range(0, count).Select(i => (1ul << 16) + (ulong)i * (uint)(int.MaxValue / count)).ToArray();
         byte[] encoded = PackedHistoryFixture.Encode(ids);
-        Assert.That(PackedHistoryReader.Decode(encoded), Is.EqualTo(ids));
+        ulong[] decoded = PackedHistoryReader.Decode(encoded);
+        ulong[] otherIds = ids.Select(id => id + (1ul << 32)).ToArray();
+        ulong[] otherDecoded = PackedHistoryReader.Decode(PackedHistoryFixture.Encode(otherIds));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded, Is.EqualTo(ids));
+            Assert.That(otherDecoded, Is.EqualTo(otherIds));
+        }
         Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode(encoded[..^1]));
         Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode([.. encoded, 0]));
+        Assert.That(PackedHistoryReader.Decode(encoded), Is.EqualTo(ids));
+    }
+
+    [Test]
+    public void Native_codec_decode_reuses_bounded_scratch_after_warmup()
+    {
+        const int iterations = 32;
+        ulong[] ids = Enumerable.Range(0, PackedHistoryReader.ChunkCount).Select(i => (1ul << 16) | (uint)i).ToArray();
+        byte[] encoded = PackedHistoryFixture.Encode(ids);
+        PackedHistoryReader.Decode(encoded);
+        PackedHistoryReader.Decode(encoded);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ulong[] decoded = [];
+        for (int i = 0; i < iterations; i++) decoded = PackedHistoryReader.Decode(encoded);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded, Is.EqualTo(ids));
+            Assert.That(allocated, Is.LessThan(iterations * (ids.Length * sizeof(ulong) + 128L) + 65536));
+        }
     }
 
     [Test]

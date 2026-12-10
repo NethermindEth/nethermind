@@ -54,7 +54,7 @@ public class PackedHistoryFinalizedIndexTests
     }
 
     [Test]
-    public void Batch_merges_an_address_tail_once_and_syncs_once([Values(0, 1, 3000)] int positions)
+    public void Batch_merges_an_address_tail_once_and_syncs_once([Values(0, 1, 3000, 4096)] int positions)
     {
         using FaultColumns db = new();
         using PackedHistoryFinalizedIndex index = new(db, Anchor);
