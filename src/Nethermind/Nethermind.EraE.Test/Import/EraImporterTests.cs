@@ -607,7 +607,7 @@ public class EraImporterTests
                     {
                         archiveReads++;
                         cts.Cancel();
-                        return Task.FromResult(sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded));
+                        return Task.FromResult<(Block?, UInt256?)>((sourceTree.FindBlock(number, BlockTreeLookupOptions.TotalDifficultyNotNeeded), null));
                     },
                     cts.Token),
                 Throws.InstanceOf<OperationCanceledException>());

@@ -27,7 +27,7 @@ public static class KnownHeaders
     /// <summary>
     /// Verifies that archive blocks at heights with no local header are ancestors of the nearest local header above them.
     /// </summary>
-    public static async Task EnsureHeaderlessHeightsLinkToKnownHeaders(IBlockTree blockTree, ulong from, ulong to, Func<ulong, Task<Block?>> readArchiveBlock, CancellationToken cancellation)
+    public static async Task EnsureHeaderlessHeightsLinkToKnownHeaders(IBlockTree blockTree, ulong from, ulong to, Func<ulong, Task<(Block? Block, UInt256? TotalDifficulty)>> readArchiveBlock, CancellationToken cancellation)
     {
         ulong highestKnown = Math.Max(blockTree.BestKnownNumber, blockTree.BestKnownBeaconNumber);
         ulong scanTo = Math.Min(to, highestKnown);
@@ -55,8 +55,8 @@ public static class KnownHeaders
             if (lowestWithoutHeader is null)
                 continue;
 
-            Block anchor = await ReadBlock(readArchiveBlock, number);
-            EnsureMatch(blockTree, anchor, null);
+            (Block anchor, UInt256? anchorTotalDifficulty) = await ReadBlock(readArchiveBlock, number);
+            EnsureMatch(blockTree, anchor, anchorTotalDifficulty);
             await EnsureAncestors(number, [anchor.ParentHash!], lowestWithoutHeader.Value, readArchiveBlock, cancellation);
             lowestWithoutHeader = null;
         }
@@ -70,13 +70,13 @@ public static class KnownHeaders
         await EnsureAncestors(to + 1, StoredParents(blockTree, levelAbove, to + 1), lowestWithoutHeader.Value, readArchiveBlock, cancellation);
     }
 
-    private static async Task EnsureTopLinksToKnownHeaders(IBlockTree blockTree, ulong from, ulong to, ulong highestKnown, Func<ulong, Task<Block?>> readArchiveBlock)
+    private static async Task EnsureTopLinksToKnownHeaders(IBlockTree blockTree, ulong from, ulong to, ulong highestKnown, Func<ulong, Task<(Block? Block, UInt256? TotalDifficulty)>> readArchiveBlock)
     {
         ulong first = highestKnown + 1;
         if (first < from || first > to || blockTree.FindLevel(highestKnown) is not { BlockInfos.Length: > 0 } level)
             return;
 
-        Block block = await ReadBlock(readArchiveBlock, first);
+        Block block = (await ReadBlock(readArchiveBlock, first)).Block;
         foreach (BlockInfo info in Expected(level))
         {
             if (info.BlockHash == block.ParentHash)
@@ -85,7 +85,7 @@ public static class KnownHeaders
         throw new EraImportException($"Unknown parent for block {first} in archive: parent hash {block.ParentHash} does not match the header already known at {highestKnown}.");
     }
 
-    private static async Task EnsureBeaconGapLinksToBeaconHeaders(IBlockTree blockTree, ulong from, ulong to, ulong scanTo, Func<ulong, Task<Block?>> readArchiveBlock, CancellationToken cancellation)
+    private static async Task EnsureBeaconGapLinksToBeaconHeaders(IBlockTree blockTree, ulong from, ulong to, ulong scanTo, Func<ulong, Task<(Block? Block, UInt256? TotalDifficulty)>> readArchiveBlock, CancellationToken cancellation)
     {
         if (blockTree.LowestInsertedBeaconHeader is not { } lowestBeacon)
             return;
@@ -98,7 +98,7 @@ public static class KnownHeaders
         if (anchorNumber > to + 1)
         {
             if (gapStart <= to)
-                EnsureLinksToBestKnown(blockTree, gapStart, [(await ReadBlock(readArchiveBlock, gapStart)).ParentHash!]);
+                EnsureLinksToBestKnown(blockTree, gapStart, [(await ReadBlock(readArchiveBlock, gapStart)).Block.ParentHash!]);
             return;
         }
 
@@ -108,8 +108,8 @@ public static class KnownHeaders
         ICollection<Hash256> expectedHashes;
         if (anchorNumber <= to)
         {
-            Block anchor = await ReadBlock(readArchiveBlock, anchorNumber);
-            EnsureMatch(blockTree, anchor, null);
+            (Block anchor, UInt256? anchorTotalDifficulty) = await ReadBlock(readArchiveBlock, anchorNumber);
+            EnsureMatch(blockTree, anchor, anchorTotalDifficulty);
             expectedHashes = [anchor.ParentHash!];
         }
         else
@@ -149,14 +149,14 @@ public static class KnownHeaders
         return parents;
     }
 
-    private static async Task<ICollection<Hash256>> EnsureAncestors(ulong anchorNumber, ICollection<Hash256> expectedHashes, ulong lowest, Func<ulong, Task<Block?>> readArchiveBlock, CancellationToken cancellation)
+    private static async Task<ICollection<Hash256>> EnsureAncestors(ulong anchorNumber, ICollection<Hash256> expectedHashes, ulong lowest, Func<ulong, Task<(Block? Block, UInt256? TotalDifficulty)>> readArchiveBlock, CancellationToken cancellation)
     {
         Hash256? expected = null;
         for (ulong number = anchorNumber - 1; number >= lowest; number--)
         {
             cancellation.ThrowIfCancellationRequested();
 
-            Block block = await ReadBlock(readArchiveBlock, number);
+            Block block = (await ReadBlock(readArchiveBlock, number)).Block;
             if (expected is null ? !expectedHashes.Contains(block.Hash!) : block.Hash != expected)
                 throw new EraVerificationException($"Block {number} hash {block.Hash} in archive is not an ancestor of the header already known at {anchorNumber}.");
             expected = block.ParentHash!;
@@ -165,11 +165,12 @@ public static class KnownHeaders
         return expected is null ? expectedHashes : [expected];
     }
 
-    private static async Task<Block> ReadBlock(Func<ulong, Task<Block?>> readArchiveBlock, ulong number)
+    private static async Task<(Block Block, UInt256? TotalDifficulty)> ReadBlock(Func<ulong, Task<(Block? Block, UInt256? TotalDifficulty)>> readArchiveBlock, ulong number)
     {
-        Block block = await readArchiveBlock(number) ?? throw new EraImportException($"Block {number} not found in archive.");
+        (Block? found, UInt256? totalDifficulty) = await readArchiveBlock(number);
+        Block block = found ?? throw new EraImportException($"Block {number} not found in archive.");
         return block.Number == number
-            ? block
+            ? (block, totalDifficulty)
             : throw new EraImportException($"Unexpected block number {block.Number} in archive, expected {number}.");
     }
 

@@ -106,7 +106,13 @@ public sealed class EraImporter(
             suggestFromBlock = ulong.MaxValue;
 
         await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
-            async number => (await eraStore.FindBlockAndReceipts(number, cancellation: cancellation)).Item1, cancellation);
+            async number =>
+            {
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                body?.Dispose();
+                return (block, totalDifficulty);
+            },
+            cancellation);
 
         // Align to era boundary for parallel section
         ulong nextEraStart = eraStore.NextEraStart(blockNumber);

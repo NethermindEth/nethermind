@@ -130,7 +130,13 @@ public class EraImporter(
         }
 
         await KnownHeaders.EnsureHeaderlessHeightsLinkToKnownHeaders(blockTree, from, to,
-            async number => (await eraStore.FindBlockAndReceipts(number, cancellation: cancellation)).Item1, cancellation);
+            async number =>
+            {
+                (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? _, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(number, cancellation: cancellation);
+                body?.Dispose();
+                return (block, totalDifficulty);
+            },
+            cancellation);
 
         // I wish I could say that EraStore can be run used in parallel in any way you like but I could not make it so.
         // This makes the `blockNumber` aligned to era file boundary so that when running parallel, each thread does not
