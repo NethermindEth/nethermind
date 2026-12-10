@@ -103,9 +103,7 @@ public struct ReceiptRecoveryBlock
         Hash256? transactionHash = transaction.Hash;
         if (transactionHash is null)
         {
-            transaction.Hash = transactionHash = transaction.Type == TxType.FrameTx
-                ? FrameTxHash.Compute(transaction)
-                : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
+            transaction.Hash = transactionHash = FrameTxHash.ComputeAnyType(transaction);
         }
 
         return transactionHash;

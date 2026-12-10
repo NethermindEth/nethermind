@@ -17,6 +17,13 @@ public static class FrameTxHash
     /// <summary>The identifying hash of <paramref name="transaction"/>, a frame transaction.</summary>
     public static Hash256 Compute(Transaction transaction) => new(ComputeValue(transaction));
 
+    /// <summary>The hash of <paramref name="transaction"/> of any type: <see cref="Compute(Transaction)"/> for a frame
+    /// transaction, otherwise that of its encoding.</summary>
+    public static Hash256 ComputeAnyType(Transaction transaction) =>
+        transaction.Type == TxType.FrameTx
+            ? Compute(transaction)
+            : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
+
     /// <inheritdoc cref="Compute(Transaction)"/>
     public static ValueHash256 ComputeValue(Transaction transaction) => FrameTxSsz<Sha256SszTreeHasher>.ComputeTxHash(transaction);
 
