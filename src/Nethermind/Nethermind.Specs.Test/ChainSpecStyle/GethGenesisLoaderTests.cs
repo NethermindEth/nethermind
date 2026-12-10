@@ -1286,10 +1286,10 @@ public class GethGenesisLoaderTests
             string.Join("\n", mismatches));
     }
 
-    // Neither label carries Prague, yet each turns on a request EIP: EIP-8483 itself, and EIP-8282 with Amsterdam.
+    // Each label turns on a request EIP: Prague through EIP-6110/7002/7251, EIP-8483 itself, and EIP-8282 with Amsterdam.
     [Test]
-    public void Genesis_requests_hash_follows_request_activation_without_prague(
-        [Values("eip8483PrototypeTime", "amsterdamTime")] string label,
+    public void Genesis_requests_hash_follows_request_activation(
+        [Values("pragueTime", "eip8483PrototypeTime", "amsterdamTime")] string label,
         [Values(0UL, 1UL)] ulong transitionTimestamp)
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": {transitionTimestamp}", timestamp: 0);
