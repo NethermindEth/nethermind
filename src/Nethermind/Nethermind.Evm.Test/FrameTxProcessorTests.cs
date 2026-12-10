@@ -924,12 +924,12 @@ public partial class FrameTxProcessorTests
 
     private static readonly Address SetDelegateTarget = TestItem.AddressF;
 
-    /// <summary>EIP-8141 <c>setDelegate(address)</c> calldata, left-padding <paramref name="delegateAddress"/> to 32 bytes.</summary>
+    /// <summary>EIP-8141 set-delegate data: <c>SET_DELEGATE_SELECTOR || delegate</c>, not ABI-encoded.</summary>
     private static byte[] SetDelegateData(Address delegateAddress)
     {
         byte[] data = new byte[Eip8141Constants.SetDelegateDataLength];
         BinaryPrimitives.WriteUInt32BigEndian(data, Eip8141Constants.SetDelegateSelector);
-        delegateAddress.Bytes.CopyTo(data.AsSpan(Eip8141Constants.SetDelegateDataLength - Address.Size));
+        delegateAddress.Bytes.CopyTo(data.AsSpan(sizeof(uint)));
         return data;
     }
 
@@ -987,9 +987,9 @@ public partial class FrameTxProcessorTests
     {
         /// <summary>One byte past <c>SET_DELEGATE_DATA_LENGTH</c>: reverts.</summary>
         LongData,
-        /// <summary>A non-zero padding byte above the address: reverts.</summary>
-        DirtyPadding,
-        /// <summary>The zero delegate: halts.</summary>
+        /// <summary>One byte short of <c>SET_DELEGATE_DATA_LENGTH</c>, as an ABI-encoded address would not be: reverts.</summary>
+        ShortData,
+        /// <summary>The zero delegate: reverts.</summary>
         ZeroDelegate,
         /// <summary>A state budget below the indicator's state gas, with no execution gas to spill into: halts.</summary>
         StateGasShort,
@@ -999,9 +999,9 @@ public partial class FrameTxProcessorTests
 
     // A revert consumes only the entry access, a halt all of the frame's execution gas; neither keeps state gas.
     [TestCase(SetDelegateRefusal.LongData, Eip8038Constants.WarmAccess)]
-    [TestCase(SetDelegateRefusal.DirtyPadding, Eip8038Constants.WarmAccess)]
-    [TestCase(SetDelegateRefusal.ZeroDelegate, 200_000UL)]
-    [TestCase(SetDelegateRefusal.StateGasShort, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas)]
+    [TestCase(SetDelegateRefusal.ShortData, Eip8038Constants.WarmAccess)]
+    [TestCase(SetDelegateRefusal.ZeroDelegate, Eip8038Constants.WarmAccess)]
+    [TestCase(SetDelegateRefusal.StateGasShort, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas)]
     [TestCase(SetDelegateRefusal.BatchPartnerReverts, null)]
     public void Execute_SetDelegateRefused_LeavesTheSenderCodeless(SetDelegateRefusal refusal, ulong? frameGasUsed)
     {
@@ -1011,10 +1011,10 @@ public partial class FrameTxProcessorTests
         DeployContract(reverter, Prepare.EvmCode.REVERT(0, 0).Done);
         byte[] data = SetDelegateData(refusal == SetDelegateRefusal.ZeroDelegate ? Address.Zero : SetDelegateTarget);
         if (refusal == SetDelegateRefusal.LongData) data = [.. data, 0];
-        if (refusal == SetDelegateRefusal.DirtyPadding) data[sizeof(uint)] = 1;
-        // Exactly the entry access plus SETSELFDELEGATE_GAS, so a short state budget cannot spill into execution gas.
+        if (refusal == SetDelegateRefusal.ShortData) data = data[..^1];
+        // Exactly the entry access plus SETSELFDELEGATE_WRITE_GAS, so a short state budget cannot spill into execution gas.
         TxFrame setDelegate = refusal == SetDelegateRefusal.StateGasShort
-            ? new(FrameMode.Sender, FrameFlags.None, target: null, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas,
+            ? new(FrameMode.Sender, FrameFlags.None, target: null, Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas,
                 (ulong)GasCostOf.PerAuthBaseState - 1, UInt256.Zero, data)
             : Frame(FrameMode.Sender, FrameFlags.AtomicBatch, data: data);
         FrameReceiptTracer tracer = new();
@@ -1033,7 +1033,7 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    // SETSELFDELEGATE_GAS and the new indicator's EIP-8037 state gas on top of the frame's entry access, plus the
+    // SETSELFDELEGATE_WRITE_GAS, not the instruction's access cost, and the new indicator's EIP-8037 state gas on top of the frame's entry access, plus the
     // sender's account when it does not exist yet, which only a sponsor approving payment later allows.
     [Test]
     public void Execute_SetDelegateFromCodelessSender_ChargesSetSelfDelegateAndStateGas([Values] bool senderExists)
@@ -1057,7 +1057,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateGas), "execution gas");
+            Assert.That(tracer.FrameReceipts![2].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "execution gas");
             Assert.That(tracer.FrameReceipts[2].StateGasUsed,
                 Is.EqualTo((ulong)(GasCostOf.PerAuthBaseState + (senderExists ? 0 : GasCostOf.NewAccountState))), "state gas");
             Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.Zero, "payment approval creates no account");

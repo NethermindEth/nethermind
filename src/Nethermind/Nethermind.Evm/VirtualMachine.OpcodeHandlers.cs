@@ -769,7 +769,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         // if (spec.IsEip8298Enabled)
         //     lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
         if (spec.IsEip7851Enabled)
-            lookup[(int)Instruction.SETSELFDELEGATE] = OpcodeHandler<SetSelfDelegateOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.SETSELFDELEGATE] = TerminatingOpcodeHandler<SetSelfDelegateOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
     }
 
     private static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>

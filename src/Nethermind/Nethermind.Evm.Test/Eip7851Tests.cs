@@ -69,15 +69,15 @@ public class Eip7851Tests : VirtualMachineTestsBase
     private static UInt256 Word(TestAllTracerWithOutput result, int index) => new(result.ReturnValue.AsSpan(index * 32, 32), true);
 
     [Test]
-    public void SetSelfDelegate_PushesOneContinuesAndWritesAfterTheTransaction([Values(EcdsaEnabled, EcdsaDisabled)] byte form)
+    public void SetSelfDelegate_ExitsLikeReturnWithEmptyDataAndWritesAfterTheTransaction([Values(EcdsaEnabled, EcdsaDisabled)] byte form)
     {
-        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).MSTORE(0).Return(32, 0).Done);
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).PushData(0xaa).MSTORE(0).Return(32, 0).Done);
         byte[] delegation = Delegation(form, Wallet);
         Deploy(Helper, delegation);
 
         TestAllTracerWithOutput result = Execute(Prepare.EvmCode
             .Call(Helper, 50_000).MSTORE(0)
-            .RETURNDATACOPY(32, 0, 32)
+            .RETURNDATASIZE().MSTORE(32)
             .EXTCODEHASH(Helper).MSTORE(64)
             .Return(96, 0).Done);
 
@@ -85,29 +85,25 @@ public class Eip7851Tests : VirtualMachineTestsBase
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Assert.That(Word(result, 0), Is.EqualTo(UInt256.One), "call result");
-            Assert.That(Word(result, 1), Is.EqualTo(UInt256.One), "pushed result");
+            Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "return data size");
             Assert.That(result.ReturnValue.AsSpan(64, 32).ToArray(), Is.EqualTo(Keccak.Compute(delegation).BytesToArray()), "code hash inside the transaction");
             AssertCode(Helper, Delegation(EcdsaDisabled, NewDelegate));
         }
     }
 
     [Test]
-    public void SetSelfDelegate_ZeroDelegate_PushesZeroAndContinuesWithoutAWrite()
+    public void SetSelfDelegate_ZeroDelegate_HaltsWithoutAWrite()
     {
-        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(Address.Zero).MSTORE(0).Return(32, 0).Done);
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(Address.Zero).STOP().Done);
         byte[] delegation = Delegation(EcdsaEnabled, Wallet);
         Deploy(Helper, delegation);
 
-        TestAllTracerWithOutput result = Execute(Prepare.EvmCode
-            .Call(Helper, 50_000).MSTORE(0)
-            .RETURNDATACOPY(32, 0, 32)
-            .Return(64, 0).Done);
+        TestAllTracerWithOutput result = Execute(Prepare.EvmCode.Call(Helper, 50_000).MSTORE(0).Return(32, 0).Done);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(Word(result, 0), Is.EqualTo(UInt256.One), "call result");
-            Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "pushed result");
+            Assert.That(Word(result, 0), Is.EqualTo(UInt256.Zero), "call result");
             AssertCode(Helper, delegation);
         }
     }
@@ -195,19 +191,18 @@ public class Eip7851Tests : VirtualMachineTestsBase
     [Test]
     public void SetSelfDelegate_FromReentrantCall_LaterCallsInTheTransactionRunTheOldDelegate()
     {
-        const byte oldDelegateMarker = 0xaa;
         Deploy(NewDelegate, Prepare.EvmCode.PushData(0xbb).MSTORE(0).Return(32, 0).Done);
         byte[] body = Prepare.EvmCode
             .CallWithInput(Recipient, 50_000, [1]).POP()
             .CallWithInput(Recipient, 50_000, [1]).POP()
-            .RETURNDATACOPY(0, 0, 32)
+            .RETURNDATASIZE().MSTORE(0)
             .EXTCODEHASH(Recipient).MSTORE(32)
             .Return(64, 0).Done;
         const int headLength = 4;
         byte[] head = Prepare.EvmCode.CALLDATASIZE().PushData((byte)(headLength + body.Length)).Op(Instruction.JUMPI).Done;
         Assert.That(head.Length, Is.EqualTo(headLength));
         byte[] walletCode = [.. head, .. body, (byte)Instruction.JUMPDEST,
-            .. Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).POP().PushData(oldDelegateMarker).MSTORE(0).Return(32, 0).Done];
+            .. Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done];
         Deploy(Wallet, walletCode);
         byte[] delegation = Delegation(EcdsaEnabled, Wallet);
 
@@ -216,27 +211,55 @@ public class Eip7851Tests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(Word(result, 0), Is.EqualTo((UInt256)oldDelegateMarker), "later call ran the old delegate");
+            Assert.That(Word(result, 0), Is.EqualTo(UInt256.Zero), "later call ran the old delegate, not the new one that returns a word");
             Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(delegation).BytesToArray()), "code hash inside the transaction");
             AssertCode(Recipient, Delegation(EcdsaDisabled, NewDelegate));
         }
     }
 
-    [Test]
-    public void SetSelfDelegate_ChargesSetSelfDelegateGas()
+    [TestCase(EcdsaEnabled, true, Eip7851Constants.SetSelfDelegateAccessGas + Eip7851Constants.SetSelfDelegateWriteGas, TestName = "SetSelfDelegate_OverEcdsaEnabledIndicator_ChargesTheWrite")]
+    [TestCase(EcdsaDisabled, true, Eip7851Constants.SetSelfDelegateAccessGas + Eip7851Constants.SetSelfDelegateWriteGas, TestName = "SetSelfDelegate_OverAnotherDelegate_ChargesTheWrite")]
+    [TestCase(EcdsaDisabled, false, Eip7851Constants.SetSelfDelegateAccessGas, TestName = "SetSelfDelegate_OfTheHeldIndicator_ChargesOnlyTheAccess")]
+    public void SetSelfDelegate_ChargesAccessAndWriteGas(byte form, bool newDelegate, ulong charge)
     {
-        // Same pushes either way; the baseline's POP costs Base where the instruction costs SETSELFDELEGATE_GAS.
-        Deploy(Helper, Prepare.EvmCode.PushData(NewDelegate).POP().STOP().Done);
-        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done);
+        Address target = newDelegate ? NewDelegate : Helper;
+        Deploy(Helper, Prepare.EvmCode.PushData(target).POP().STOP().Done);
 
-        TestAllTracerWithOutput baseline = Execute(Delegation(EcdsaEnabled, Helper));
-        TestAllTracerWithOutput result = Execute(Delegation(EcdsaEnabled, Wallet));
+        TestAllTracerWithOutput baseline = Execute(Delegation(form, Helper));
+        Deploy(Helper, Prepare.EvmCode.SETSELFDELEGATE(target).Done);
+        TestAllTracerWithOutput result = Execute(Delegation(form, Helper));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(result.GasSpent - baseline.GasSpent, Is.EqualTo(Eip7851Constants.SetSelfDelegateGas - GasCostOf.Base));
+            Assert.That(result.GasSpent - baseline.GasSpent, Is.EqualTo(charge - GasCostOf.Base));
+        }
+    }
+
+    [TestCase(true, Eip7851Constants.SetSelfDelegateWriteGas, TestName = "SetSelfDelegate_OfThePendingIndicator_ChargesOnlyTheAccess")]
+    [TestCase(false, 2 * Eip7851Constants.SetSelfDelegateWriteGas, TestName = "SetSelfDelegate_BackToTheHeldIndicator_ChargesTheWriteAgain")]
+    public void SetSelfDelegate_SecondCall_ComparesWithThePendingIndicator(bool sameDelegate, ulong writeCharges)
+    {
+        byte[] setFromCalldata = Prepare.EvmCode.PushData(0).Op(Instruction.CALLDATALOAD).Op(Instruction.SETSELFDELEGATE).Done;
+        byte[] popCalldata = Prepare.EvmCode.PushData(0).Op(Instruction.CALLDATALOAD).Op(Instruction.POP).STOP().Done;
+        Deploy(Helper, Delegation(EcdsaDisabled, Wallet));
+        byte[] outer = Prepare.EvmCode
+            .CallWithInput(Helper, 50_000, Bytes.PadLeft(NewDelegate.Bytes, 32)).POP()
+            .CallWithInput(Helper, 50_000, Bytes.PadLeft((sameDelegate ? NewDelegate : Wallet).Bytes, 32)).POP()
+            .STOP().Done;
+
+        Deploy(Wallet, popCalldata);
+        TestAllTracerWithOutput baseline = Execute(outer);
+        Deploy(Wallet, setFromCalldata);
+        TestAllTracerWithOutput result = Execute(outer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(baseline.StatusCode, Is.EqualTo(StatusCode.Success), baseline.Error);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(result.GasSpent - baseline.GasSpent, Is.EqualTo(2 * (Eip7851Constants.SetSelfDelegateAccessGas - GasCostOf.Base) + writeCharges));
+            AssertCode(Helper, Delegation(EcdsaDisabled, sameDelegate ? NewDelegate : Wallet));
         }
     }
 

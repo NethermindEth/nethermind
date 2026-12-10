@@ -19,8 +19,11 @@ public static class Eip7851Constants
     /// </summary>
     public static ReadOnlySpan<byte> DelegationHeader => _delegationHeader.AsSpan();
 
-    /// <summary>The <c>SETSELFDELEGATE</c> charge, levied on every execution attempt.</summary>
-    public const ulong SetSelfDelegateGas = 9_500;
+    /// <summary><c>SETSELFDELEGATE_ACCESS_GAS</c>: EIP-8038 <c>WARM_ACCESS</c>, levied on every execution attempt.</summary>
+    public const ulong SetSelfDelegateAccessGas = 100;
+
+    /// <summary><c>SETSELFDELEGATE_WRITE_GAS</c>: EIP-8038 <c>ACCOUNT_WRITE</c>, levied when a new indicator is recorded and never returned.</summary>
+    public const ulong SetSelfDelegateWriteGas = 9_000;
 
     /// <summary>Whether <paramref name="code"/> is exactly an ECDSA-disabled delegation, <c>0xef0101 || delegate_address</c>.</summary>
     public static bool IsEcdsaDisabledDelegatedCode(ReadOnlySpan<byte> code) =>

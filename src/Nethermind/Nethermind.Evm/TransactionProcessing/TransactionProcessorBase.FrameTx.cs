@@ -1201,30 +1201,28 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     /// applies EIP-7851 <c>SETSELFDELEGATE</c> for the sender, giving it an ECDSA-disabled delegation.
     /// </summary>
     /// <remarks>
-    /// Reverts on malformed data or when the transaction does not prove the SECP256K1 claim of the sender over its
-    /// signature hash, as HASCLAIM tests it. A zero delegate or a charge its pool cannot cover halts exceptionally.
-    /// Charges <c>SETSELFDELEGATE_GAS</c>, the state gas of the new 23-byte indicator and, if the sender does not exist
+    /// Reverts on data that is not the selector and a 20-byte non-zero delegate, or when the transaction does not prove
+    /// the SECP256K1 claim of the sender over its signature hash, as HASCLAIM tests it. A charge its pool cannot cover
+    /// halts exceptionally. Charges <c>SETSELFDELEGATE_WRITE_GAS</c>, the state gas of the new 23-byte indicator and, if the sender does not exist
     /// yet, of its account. The delegate is not accessed, and the self-transfer of the frame's value changes no balance.
     /// </remarks>
     /// <param name="frameGas">The frame's gas, its entry charges already taken.</param>
     private TransactionSubstate ExecuteDefaultSetDelegate(TxFrame frame, Address sender, FrameTxContext frameContext, IReleaseSpec spec, TGasPolicy frameGas, bool isTracingInstructions, out ulong gasUsed, out long stateGasUsed)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        const int addressOffset = Eip8141Constants.SetDelegateDataLength - Address.Size;
         EvmExceptionType outcome = EvmExceptionType.None;
         if (data.Length != Eip8141Constants.SetDelegateDataLength
-            || data[sizeof(uint)..addressOffset].ContainsAnyExcept((byte)0)
+            || !data[sizeof(uint)..].ContainsAnyExcept((byte)0)
             || !frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, sender, frameContext.SigHash))
         {
             outcome = EvmExceptionType.Revert;
         }
         else
         {
-            Address delegateAddress = new(data[addressOffset..]);
+            Address delegateAddress = new(data[sizeof(uint)..]);
             long stateCost = TGasPolicy.GetPerAuthBaseStateCost()
                 + (WorldState.IsDeadAccount(sender) ? TGasPolicy.GetNewAccountStateCost() : 0);
-            if (delegateAddress == Address.Zero) outcome = EvmExceptionType.BadInstruction;
-            else if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateGas)
+            if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateWriteGas)
                 || !TGasPolicy.TryConsumeStateGas(ref frameGas, stateCost)
                 // EIP-8279: inert until frame transactions carry a BAL meter.
                 || VirtualMachine.TxExecutionContext.BalDataMeter?.TryMeter(Eip8279Constants.DelegationCodeBytes) == false) outcome = EvmExceptionType.OutOfGas;
