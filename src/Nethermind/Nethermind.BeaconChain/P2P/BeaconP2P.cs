@@ -24,6 +24,7 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
@@ -820,6 +821,10 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         catch (Exception e) when (!token.IsCancellationRequested && NameFailure(e, session, cts, timing, Stopwatch.GetElapsedTime(startedAt)) is { } named)
         {
             throw named;
+        }
+        finally
+        {
+            Metrics.ObserveMicros(Metrics.BeaconChainReqRespOutboundMicros, startedAt, StableStringLabel.Get(typeof(TProtocol).Name));
         }
     }
 
