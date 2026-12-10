@@ -70,27 +70,67 @@ squeeze at the spec level only.
 ## zkEVM guest sponge (in progress)
 
 `KeccakHash.zkevm.cs`'s `Sponge(ref ulong lane, byte* data, nuint length)` absorbs straight into
-the zkVM's Keccak-f[1600] accelerator. No gate checks it yet; what exists:
+the zkVM's Keccak-f[1600] accelerator. Work in progress: the gate `KeccakSponge-zkevm` and its
+theorem `sponge_fixed_holds` are not written yet, so `gates.json` does not list it. Once it passes,
+it reports `verified-assuming`, because the accelerator's contract is assumed (below).
 
-- `SpongeZkevm.lean` (spec, no extraction): the words the guest XORs into the last block
-  (`tailWord`, then `lastPad` into lane 16) are the padded block's (`padBlock_word`, the `0x81`
-  collapse included); `PaddedLastWord`'s shift trick computes the last word (`paddedLastWord_eq`);
-  the padded message's words are the message's for whole blocks (`padBits_whole`, `padBits_last`).
-- `Gates/SpongeZkevm/Lanes.lean`: contracts of the leaf callees with every guest flag off (the five
-  flag getters, `CanXorin`, `ReadLane`).
-- `../../../../Contracts/`: the accelerator's assumed contract. `Accelerators.KeccakF(ref ulong)`
-  reaches a P/Invoke, so its `keccakF` contract (a ref to 25 little-endian lanes, writable, permuted
-  in place by `keccakF1600`, nothing else written, no fault) is exported as an assumption
-  (`accelerators.export.json`, sidecar `Nethermind.Zkvm.Abstractions.leancil.contracts`). The
-  interface module restates leanVM's `keccakF1600` verbatim: an interface may import only LeanCIL
-  and other interface modules, and must lie outside this package's source roots.
+**Intended statement (first length class).** For `length` 20, 32 or 64: `Sponge` does not fault.
+It writes only the 200-byte state at `lane`. The state it leaves is leanVM's Keccak-256 sponge
+state after absorbing the padded message, so lanes 0 to 3 are the digest. Every other length is
+excluded by an explicit hypothesis until its class is proved. The other classes are: other lengths
+below 136, exactly 136, 136 to 271, 532, and the general multi-block path.
+
+**What is proved, with every guest flag off:**
+
+- `SpongeZkevm.lean` (spec, no extraction). The words the guest XORs into the last block
+  (`tailWord`, then `lastPad` into lane 16) are the padded block's (`padBlock_word`, including the
+  `0x81` collapse). `PaddedLastWord`'s shift trick computes the last word (`paddedLastWord_eq`).
+  The padded message's words are the message's for whole blocks (`padBits_whole`, `padBits_last`).
+- `Gates/SpongeZkevm/Lanes.lean`: the flag getters, `CanXorin`, `ReadLane`.
+- `Gates/SpongeZkevm/Zero.lean`: `ZeroCapacity` and `ZeroState`.
+- `Gates/SpongeZkevm/Absorb.lean`: `AbsorbLane`, both the overwrite and the XOR branch.
+- `Gates/SpongeZkevm/Short.lean`: `PaddedLastWord`. Its pointer `sub` step uses a hand-written step
+  lemma (`step_sub_eight`), because LeanCIL has no stepping lemma for `sub` on a reference.
+- `Gates/SpongeZkevm/ShortFixed.lean`: `ShortMessageLane`.
 
 The proof covers the IL with every guest flag off (`ZiskFlag`, `AirbenderFlag`, `OpenVmFlag`,
-`Sp1Flag`, `StrictAlignmentFlag`); the flag-on paths (DMA copies, `Xorin`, Airbender's native sponge,
-aligned partial reads) are not covered. For `136 <= length < 272` the method forms
-`lastPair = lastBlock - 136`, which lies before `data`'s allocation unless `data` starts at least
-`272 - length` bytes into it; the memory model faults forming it, so the contract will require that
-offset.
+`Sp1Flag`, `StrictAlignmentFlag`). The flag-on paths are not covered: DMA copies, `Xorin`,
+Airbender's native sponge, and aligned partial reads.
+
+**Preconditions and the real inputs they exclude:**
+
+- *End reference formable.* `PaddedLastWord` takes `data + length`. When the message ends exactly at
+  its allocation's end, that is a one-past-the-end pointer. The memory model accepts it only if
+  forming it succeeds, so the contract states it. It excludes no input the runtime accepts.
+- *`lastPair` offset (`136 <= length < 272` only).* The method forms
+  `lastPair = data + length - 272`, which lies before `data` unless `data` starts at least
+  `272 - length` bytes into its allocation. The memory model faults when forming an out-of-range
+  pointer, but .NET does not: the pointer is only compared, never dereferenced. So the contract
+  requires that offset. This is a limit of the model, not a fault in the code. It excludes messages
+  of 136 to 271 bytes that sit within `272 - length` bytes of the start of their allocation.
+  It does not affect the fixed-length class.
+
+**The accelerator assumption.** `Accelerators.KeccakF(ref ulong)` reaches a P/Invoke, so its
+`keccakF` contract is exported as an assumption from `../../../../Contracts/`. The contract says
+the call permutes the 25 little-endian lanes at the reference in place with `keccakF1600`, writes
+nothing else and does not fault. The interface module restates leanVM's `keccakF1600` verbatim.
+An interface may import only LeanCIL and other interface modules, and must lie outside this
+package's source roots. To regenerate the sidecar after the accelerators or LeanCIL change:
+
+1. `dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:EnableZkEvm=true -p:ArtifactsPath=$PWD/src/Nethermind/artifacts-zkevm -p:ContinuousIntegrationBuild=true`
+2. In `verification/Contracts`:
+   `leancil export-contracts accelerators.export.json --output Nethermind.Zkvm.Abstractions.leancil.contracts`
+3. Copy the sidecar's `implementationSha256` and its interface digest into the gate's
+   `importSha256` and `importInterfaceSha256` in `gates.json`.
+
+The verification-gates workflow re-exports the sidecar from its own zkEVM build (job "Check the
+accelerator sidecar") and fails if the committed sidecar's `implementationSha256` or interface
+digest differs. The fresh sidecar is uploaded as the `verification-sidecar-*` artifact, ready to
+commit.
+
+**Pins.** `lakefile.toml` and `Contracts/lakefile.toml` pin LeanCIL `7c6bc205`, branch
+`integration/nethermind-zkevm-glue`. It integrates open LeanCIL PRs #762, #764, #777 and #778, and
+moves to main once they merge.
 
 ## Assumptions
 

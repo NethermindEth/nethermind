@@ -11,6 +11,7 @@ on:
       - src/Nethermind/Directory.Packages.props
       - src/Nethermind/Nethermind.Core/Nethermind.Core.csproj
       - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
+      - src/Nethermind/Nethermind.Zkvm.Abstractions/**
       - verification/**
   push:
     branches: [master]
@@ -54,7 +55,7 @@ jobs:
         run: |
           echo "gates=$(jq --compact-output '[.gates[].name]' verification/gates.json)" >> "$GITHUB_OUTPUT"
           # Each gate's assembly is `../src/Nethermind/artifacts/bin/<project>/release/<project>.dll`.
-          projects=$(jq -r '[.defaults.assembly, .gates[].assembly] | map(select(. != null)) | unique | .[]' \
+          projects=$(jq -r '[.defaults.assembly, .gates[].assembly] | map(select(. != null and test("/artifacts/bin/"))) | unique | .[]' \
             verification/gates.json | sed -E 's|.*/artifacts/bin/([^/]+)/release/.*|\1|' | sort -u | xargs)
           echo "projects=$projects" >> "$GITHUB_OUTPUT"
 
@@ -68,6 +69,12 @@ jobs:
           for project in $PROJECTS; do
             dotnet build "src/Nethermind/$project/$project.csproj" -c release
           done
+
+      # The zkVM guest build of Nethermind.Core, kept apart from the regular build of the same project.
+      - name: Build the zkEVM guest assemblies
+        run: |
+          dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release \
+            -p:EnableZkEvm=true -p:ContinuousIntegrationBuild=true -p:ArtifactsPath="$GITHUB_WORKSPACE/src/Nethermind/artifacts-zkevm"
 
       - name: Cache Lean toolchain
         uses: actions/cache@v5
@@ -112,6 +119,8 @@ jobs:
         run: |
           builds=()
           for project in $PROJECTS; do builds+=("src/Nethermind/artifacts/bin/$project/release"); done
+          builds+=(src/Nethermind/artifacts-zkevm/bin/Nethermind.Core/release
+            src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release)
           tar -czf "$RUNNER_TEMP/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" "${builds[@]}" \
             -C "$RUNNER_TEMP" leancil-tool
 
@@ -165,7 +174,8 @@ jobs:
 
       - name: Unpack gate inputs
         run: |
-          tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" src/Nethermind/artifacts/bin
+          tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" src/Nethermind/artifacts/bin \
+            src/Nethermind/artifacts-zkevm/bin
           tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$RUNNER_TEMP" leancil-tool
           echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
 
@@ -187,3 +197,72 @@ jobs:
             verification/Generated
           if-no-files-found: ignore
           retention-days: 14
+
+  # The accelerator sidecar binds the gate's import to the exact zkEVM build of the accelerators. Re-export it
+  # from that build and fail if the committed one differs, so a stale sidecar is caught here, with the fresh one
+  # uploaded for committing.
+  sidecar:
+    name: Check the accelerator sidecar
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Restore Lean toolchain
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.elan
+          key: *elan-key
+
+      - name: Install elan
+        run: *install-elan
+
+      - name: Fetch Lean packages
+        working-directory: verification/Contracts
+        run: lake resolve-deps
+
+      - name: Download gate inputs
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.inputs-artifact-id }}
+          path: ${{ runner.temp }}/gate-inputs
+          merge-multiple: true
+
+      - name: Unpack gate inputs
+        run: |
+          tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" src/Nethermind/artifacts-zkevm/bin
+          tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$RUNNER_TEMP" leancil-tool
+          echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
+
+      - name: Export the sidecar
+        run: |
+          mkdir -p "$RUNNER_TEMP/sidecar"
+          leancil export-contracts verification/Contracts/accelerators.export.json \
+            --output "$RUNNER_TEMP/sidecar/Nethermind.Zkvm.Abstractions.leancil.contracts"
+
+      - name: Upload the exported sidecar
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-sidecar-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sidecar
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Compare with the committed sidecar
+        run: |
+          committed=verification/Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts
+          exported="$RUNNER_TEMP/sidecar/Nethermind.Zkvm.Abstractions.leancil.contracts"
+          for field in implementationSha256 interfaceDigest; do
+            expected=$(jq -r ".$field" "$committed")
+            actual=$(jq -r ".$field" "$exported")
+            if [[ "$expected" != "$actual" ]]; then
+              echo "::error file=$committed::Stale sidecar: $field is $expected, the build exports $actual. Commit the uploaded sidecar and update gates.json (verification/Nethermind/Core/Crypto/Keccak/README.md)."
+              exit 1
+            fi
+          done

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "assembly": "../../src/Nethermind/artifacts/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll",
+  "assembly": "../../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll",
   "proofRoot": ".",
   "interface": [{ "module": "Nethermind.Zkvm.Abstractions.Accelerators", "source": "Nethermind/Zkvm/Abstractions/Accelerators.lean" }],
   "exports": [{
