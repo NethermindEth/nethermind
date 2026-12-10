@@ -5,7 +5,7 @@ defaultTargets = ["Specs", "EthLib", "Nethermind"]
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
-rev = "0877aa426c67e7fc37b06ca3117f811c1d288536"
+rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 
 # External specifications, vendored verbatim (see Specs/ and README.md).
 [[lean_lib]]
