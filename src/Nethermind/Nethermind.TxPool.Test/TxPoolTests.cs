@@ -5905,6 +5905,41 @@ namespace Nethermind.TxPool.Test
             Assert.That(results, Is.EqualTo(new[] { AcceptTxResult.Accepted, AcceptTxResult.Accepted, AcceptTxResult.FrameTxCodeDependencyLimitReached }));
         }
 
+        [Test]
+        public void Signer_recoveries_over_other_digests_cannot_fill_the_canonical_sighash_share()
+        {
+            IFrameTxPrefixSimulator simulator = Substitute.For<IFrameTxPrefixSimulator>();
+            _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxPendingPerDelegatingCode = 2, FrameTxMaxPendingPerSignerOtherDigest = 1 },
+                new TestSpecProvider(Eip8141Prototype.Instance), frameTxPrefixSimulator: simulator);
+            EnsureSenderBalance(TestItem.AddressD, UInt256.MaxValue);
+            PrivateKey[] senders = [TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC, TestItem.PrivateKeys[20], TestItem.PrivateKeys[21]];
+            foreach (PrivateKey sender in senders) EnsureSenderBalance(sender.Address, UInt256.MaxValue);
+
+            FrameTxCodeDependencyKind[] kinds =
+            [
+                FrameTxCodeDependencyKind.Signer,
+                FrameTxCodeDependencyKind.Signer,
+                FrameTxCodeDependencyKind.CanonicalSigner,
+                FrameTxCodeDependencyKind.CanonicalSigner,
+                FrameTxCodeDependencyKind.CanonicalSigner,
+            ];
+            AcceptTxResult[] results = new AcceptTxResult[senders.Length];
+            for (int i = 0; i < senders.Length; i++)
+            {
+                SimulatesAs(simulator, FrameTxSimulationResult.Accept(TestItem.AddressD, [new FrameTxCodeDependency(TestItem.AddressE, ValueKeccak.OfAnEmptyString, Kind: kinds[i])]));
+                results[i] = _txPool.SubmitTx(SponsoredFrameTx(senders[i], TestItem.PrivateKeyD), TxHandlingOptions.None);
+            }
+
+            Assert.That(results, Is.EqualTo(new[]
+            {
+                AcceptTxResult.Accepted,
+                AcceptTxResult.FrameTxCodeDependencyLimitReached,
+                AcceptTxResult.Accepted,
+                AcceptTxResult.Accepted,
+                AcceptTxResult.FrameTxCodeDependencyLimitReached,
+            }));
+        }
+
         // SETCODEFROM rewrites only the account it runs as, so proxies sharing bytecode do not share a budget.
         [Test]
         public void Frame_transactions_relying_on_distinct_accounts_with_the_same_delegating_code_are_capped_separately()
@@ -6186,7 +6221,7 @@ namespace Nethermind.TxPool.Test
         // in a real EVM here, so it is the tracer, not a stub, that names the signer the pool revalidates on.
         [TestCase(EcRecoverSignerChange.UnrelatedAccountGainsCode, true, true, false)]
         [TestCase(EcRecoverSignerChange.SignerGainsCode, true, false, true)]
-        [TestCase(EcRecoverSignerChange.SignerDelegates, true, true, true)]
+        [TestCase(EcRecoverSignerChange.SignerDelegates, true, true, false)]
         // Without EIP-8298 the signer is not a dependency: a code change there (infeasible on such a chain) goes unnoticed.
         [TestCase(EcRecoverSignerChange.SignerGainsCode, false, true, false)]
         [TestCase(EcRecoverSignerChange.SignerDelegates, false, true, false)]
@@ -6219,6 +6254,7 @@ namespace Nethermind.TxPool.Test
                 ? [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressF.Bytes]
                 : [(byte)Instruction.STOP];
             stateHead = WithCode(state, spec, stateHead, touched, code);
+            _stateProvider.InsertCode(code, touched);
             Block second = Build.A.Block.WithNumber(2).WithParent(first).TestObject;
             second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { touched };
             await RaiseBlockAddedToMainAndWaitForNewHead(second);
@@ -6235,7 +6271,7 @@ namespace Nethermind.TxPool.Test
         [Test]
         public void Verify_frame_recoveries_of_a_paymaster_signer_do_not_block_the_paymaster()
         {
-            int cap = new TxPoolConfig().FrameTxMaxPendingPerDelegatingCode;
+            int cap = new TxPoolConfig().FrameTxMaxPendingPerSignerOtherDigest;
             PrivateKey signer = TestItem.PrivateKeys[9];
             Address paymaster = TestItem.AddressE;
             Address[] fillers = TestItem.Addresses[20..(21 + cap)];
@@ -6269,7 +6305,7 @@ namespace Nethermind.TxPool.Test
                 (paymaster, OwnerCheckCode(signer, FrameFlags.ApprovePayment)),
                 (TestItem.AddressB, OwnerCheckCode(signer)),
             ];
-            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
+            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerSigner: 1);
 
             using (Assert.EnterMultipleScope())
             {
@@ -6286,7 +6322,7 @@ namespace Nethermind.TxPool.Test
             byte[] recoverAndApprove = [.. EcRecoverCode(signer), .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)];
             List<(Address, byte[])> accounts = [(TestItem.AddressA, recoverAndApprove), (TestItem.AddressB, recoverAndApprove)];
             if (withheld) accounts.Add((signer.Address, [(byte)Instruction.STOP]));
-            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerCode: 1);
+            using FrameTxPrefixSimulator simulator = CreatePoolWithEvmSimulator(Eip8151And8298SpecProvider(), accounts, maxPendingPerSigner: 1);
 
             using (Assert.EnterMultipleScope())
             {
@@ -6323,7 +6359,7 @@ namespace Nethermind.TxPool.Test
 
         /// <summary>A pool simulating prefixes in a real EVM, with each of <paramref name="accounts"/> holding its code and a
         /// balance in both the simulated and the pool's state.</summary>
-        private FrameTxPrefixSimulator CreatePoolWithEvmSimulator(ISpecProvider specProvider, IEnumerable<(Address Address, byte[] Code)> accounts, int? maxPendingPerCode = null)
+        private FrameTxPrefixSimulator CreatePoolWithEvmSimulator(ISpecProvider specProvider, IEnumerable<(Address Address, byte[] Code)> accounts, int? maxPendingPerSigner = null)
         {
             IWorldState state = TestWorldStateFactory.CreateForTest();
             BlockHeader stateHead = IWorldState.PreGenesis;
@@ -6336,7 +6372,7 @@ namespace Nethermind.TxPool.Test
 
             FrameTxPrefixSimulator simulator = EvmFrameTxPrefixSimulator(state, specProvider, () => stateHead);
             TxPoolConfig config = new() { FrameTxMaxVerifyGas = 0 };
-            if (maxPendingPerCode is int cap) config.FrameTxMaxPendingPerDelegatingCode = cap;
+            if (maxPendingPerSigner is int cap) config.FrameTxMaxPendingPerSignerOtherDigest = cap;
             _txPool = CreatePool(config, specProvider, frameTxPrefixSimulator: simulator);
             return simulator;
         }

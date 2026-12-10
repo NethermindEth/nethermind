@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.Trie;
 using Nethermind.TxPool;
@@ -144,7 +145,7 @@ public sealed class FrameTxPrefixSimulator(
 
             IReleaseSpec spec = specProvider.GetSpec(head);
             tracer = new FrameTxValidationTracer(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, scope.WorldState, spec, _timeout, _time, token, preempt,
-                maxVerifyGas: _maxVerifyGas, maxCodeDependencies: _maxCodeDependencies);
+                maxVerifyGas: _maxVerifyGas, maxCodeDependencies: _maxCodeDependencies, canonicalSigHash: FrameTxSigHash.ComputeValue(tx));
             ExecutionOptions opts = ExecutionOptions.FrameValidationPrefixOnly;
             if (signaturesPreValidated) opts |= ExecutionOptions.FrameSignaturesPreValidated;
             TransactionResult result = processor.Process(tx, tracer, opts);

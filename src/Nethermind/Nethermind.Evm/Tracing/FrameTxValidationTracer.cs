@@ -22,6 +22,8 @@ namespace Nethermind.Evm.Tracing;
 /// <see cref="Preempted"/> stays set.</param>
 /// <param name="maxCodeDependencies">The most distinct accounts <see cref="CodeDependencies"/> may hold; recording one
 /// more violates the prefix.</param>
+/// <param name="canonicalSigHash">The transaction's canonical signature hash, which decides the share an ecRecover signer
+/// takes in <see cref="CodeDependencies"/>; without it every signer counts as recovered over another digest.</param>
 public sealed class FrameTxValidationTracer(
     Address sender,
     Address expiryVerifier,
@@ -32,7 +34,8 @@ public sealed class FrameTxValidationTracer(
     CancellationToken token = default,
     Func<bool>? preempt = null,
     ulong maxVerifyGas = Eip8141Constants.MaxVerifyGas,
-    int maxCodeDependencies = int.MaxValue)
+    int maxCodeDependencies = int.MaxValue,
+    ValueHash256? canonicalSigHash = null)
     : TxTracer, ITxTracer, IFrameTxReceiptTracer, IFrameTxPrefixTracer, IInstructionTracingFilter
 {
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
@@ -315,22 +318,26 @@ public sealed class FrameTxValidationTracer(
     /// <remarks>EIP-8151 ecRecover returns the recovered account only while its code is empty or an EIP-7702 delegation,
     /// so the prefix depends on that account's code. Under EIP-8298 the account can change its own code by executing
     /// SETCODEFROM in its own context (an EOA through a 7702 delegation), so a returned account is recorded in
-    /// <see cref="CodeDependencies"/>, and the pool revalidates the transaction when a block touches the account.
+    /// <see cref="CodeDependencies"/> as a signer of its code class, and the pool revalidates the transaction when a block
+    /// moves the account out of that class.
     /// A withheld account is not recorded: it holds regular code, which SETCODEFROM can replace only with other regular
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
     /// keeps withholding it. A vouched account is returned but not recorded: a vouch adds no dependency, since it is a
     /// transient-storage write made inside the same transaction by the account itself or by a call target already checked.
     /// Without EIP-8298 nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
-    /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but
-    /// now applies to signing keys, so anyone holding one signature of a key can fill the slots that key has for verify
-    /// frames; a paymaster's pay frame uses a separate set of slots. tx.sender is exempt, its code hash being tracked already.</remarks>
-    public override void ReportPrecompileAccountRead(Address address)
+    /// EIP-6780. A recovery over the canonical signature hash is recorded apart from one over any other digest, since only
+    /// the key holder can produce the former while anyone holding one signature or the public key can produce the latter.
+    /// tx.sender is exempt, its code hash being tracked already.</remarks>
+    public override void ReportPrecompileAccountRead(Address address, in ValueHash256 digest)
     {
         if (Violated || !spec.IsEip8298Enabled || address == sender) return;
 
         ValueHash256 codeHash = state.GetCodeHash(address);
-        if (codeHash == ValueKeccak.OfAnEmptyString || state.IsDelegatedCode(in codeHash)) AddCodeDependency(address, codeHash);
+        if (codeHash != ValueKeccak.OfAnEmptyString && !state.IsDelegatedCode(in codeHash)) return;
+
+        FrameTxCodeDependencyKind kind = canonicalSigHash == digest ? FrameTxCodeDependencyKind.CanonicalSigner : FrameTxCodeDependencyKind.Signer;
+        AddCodeDependency(address, codeHash, kind);
     }
 
     void IFrameTxReceiptTracer.ReportFrameTxReceipt(Address payer, TxFrameReceipt[] frameReceipts)
@@ -387,18 +394,18 @@ public sealed class FrameTxValidationTracer(
             MutableCodeCache.Set(key, mutability);
         }
 
-        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash);
+        if (mutability == CodeMutability.ViaDelegation) AddCodeDependency(target, codeHash, FrameTxCodeDependencyKind.CodeHash);
         return mutability == CodeMutability.Direct;
     }
 
-    /// <summary>Records <paramref name="target"/> once, or violates the prefix when <c>maxCodeDependencies</c> other
-    /// accounts are recorded already.</summary>
-    private void AddCodeDependency(Address target, in ValueHash256 codeHash)
+    /// <summary>Records <paramref name="target"/> once per <paramref name="kind"/>, or violates the prefix when
+    /// <c>maxCodeDependencies</c> other dependencies are recorded already.</summary>
+    private void AddCodeDependency(Address target, in ValueHash256 codeHash, FrameTxCodeDependencyKind kind)
     {
         List<FrameTxCodeDependency> dependencies = _codeDependencies ??= [];
         foreach (FrameTxCodeDependency dependency in dependencies)
         {
-            if (dependency.Account == target) return;
+            if (dependency.Account == target && dependency.Kind == kind) return;
         }
 
         if (dependencies.Count >= maxCodeDependencies)
@@ -409,7 +416,7 @@ public sealed class FrameTxValidationTracer(
 
         // The pay frame is the last frame of a prefix the public mempool admits, so an account it shares with a verify
         // frame was already recorded there.
-        dependencies.Add(new FrameTxCodeDependency(target, codeHash, _inPaymasterFrame));
+        dependencies.Add(new FrameTxCodeDependency(target, codeHash, _inPaymasterFrame, kind));
     }
 
     internal enum CodeMutability : byte

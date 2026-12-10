@@ -22,6 +22,7 @@ namespace Nethermind.TxPool.Filters;
 /// reserves nothing against it: the exposure bound lapses while this node's own simulator is faulting.
 /// A gossiped transaction's simulation yields to block processing and to this node's block building, and is deferred.
 /// An accepted prefix's code dependencies (EIP-8298 targets, EIP-8151 ecRecover signers) are reserved against <paramref name="maxPendingPerCode"/>,
+/// signers recovered over a digest other than the canonical signature hash against <paramref name="maxPendingPerSignerOtherDigest"/>,
 /// with the slots of the pending transaction it replaces counted as free.</remarks>
 internal sealed class FrameTxSimulationFilter(
     IFrameTxPrefixSimulator? simulator,
@@ -30,7 +31,8 @@ internal sealed class FrameTxSimulationFilter(
     PendingCodeDependencyCache? codeDependencies = null,
     int maxPendingPerCode = 0,
     TxDistinctSortedPool? standardPool = null,
-    TxDistinctSortedPool? blobPool = null) : IIncomingTxFilter
+    TxDistinctSortedPool? blobPool = null,
+    int maxPendingPerSignerOtherDigest = 0) : IIncomingTxFilter
 {
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
     private readonly IReadOnlyStateProvider? _headState = headInfo?.ReadOnlyStateProvider;
@@ -86,7 +88,7 @@ internal sealed class FrameTxSimulationFilter(
                 {
                     Address? paymaster = _headState is null ? null : PendingCodeDependencyCache.SlotPaymaster(tx.Transaction, _headState);
                     MempoolTransaction? replaced = standardPool is null || blobPool is null ? null : PendingReplacement.Find(tx.Transaction, standardPool, blobPool);
-                    if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, paymaster, replaced?.Hash?.ValueHash256, maxPendingPerCode, out bool recorded))
+                    if (!codeDependencies.TryReserve(tx.Hash!.ValueHash256, result.CodeDependencies, paymaster, replaced?.Hash?.ValueHash256, maxPendingPerCode, maxPendingPerSignerOtherDigest, out bool recorded))
                     {
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxCodeDependencyLimitReached);
                         if (logger.IsTrace) logger.Trace($"Skipped adding frame transaction {tx.Hash}, an account its prefix relies on, whose code can change or that ecRecover returned, already has all its slots taken by other pending transactions or paymasters.");

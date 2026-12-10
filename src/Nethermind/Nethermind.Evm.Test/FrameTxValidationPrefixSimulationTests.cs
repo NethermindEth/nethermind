@@ -738,7 +738,7 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(result.TransactionExecuted, Is.EqualTo(signer.Approves || !eip8151), result.ErrorDescription);
             Assert.That(tracer.Payer, signer.Approves || !eip8151 ? Is.EqualTo(checker) : Is.Null);
             Assert.That(tracer.CodeDependencies, eip8151 && eip8298 && signer.Approves
-                ? Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.Compute(signer.Code), inPayFrame) })
+                ? Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.Compute(signer.Code), inPayFrame, FrameTxCodeDependencyKind.Signer) })
                 : Is.Empty);
         }
     }
@@ -803,7 +803,7 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.Payer, Is.EqualTo(Sender));
-            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString) }));
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer) }));
         }
     }
 
@@ -839,7 +839,7 @@ public class FrameTxValidationPrefixSimulationTests
         {
             Assert.That(tracer.ViolationReason, Is.Null);
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString) }));
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer) }));
         }
     }
 
@@ -868,8 +868,8 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.CodeDependencies, Is.EqualTo(new[]
             {
-                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString),
-                new FrameTxCodeDependency(second.Address, ValueKeccak.OfAnEmptyString),
+                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer),
+                new FrameTxCodeDependency(second.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer),
             }));
         }
     }
@@ -896,8 +896,53 @@ public class FrameTxValidationPrefixSimulationTests
             Assert.That(tracer.Payer, Is.EqualTo(Sponsor));
             Assert.That(tracer.CodeDependencies, Is.EqualTo(new[]
             {
-                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString),
-                new FrameTxCodeDependency(paymasterSigner.Address, ValueKeccak.OfAnEmptyString, InPaymasterFrame: true),
+                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer),
+                new FrameTxCodeDependency(paymasterSigner.Address, ValueKeccak.OfAnEmptyString, InPaymasterFrame: true, FrameTxCodeDependencyKind.Signer),
+            }));
+        }
+    }
+
+    [TestCase(true, FrameTxCodeDependencyKind.CanonicalSigner)]
+    [TestCase(false, FrameTxCodeDependencyKind.Signer)]
+    public void Simulate_SignerRecoveredOverTheCanonicalSigHash_TakesTheCanonicalShare(bool overCanonicalSigHash, FrameTxCodeDependencyKind expected)
+    {
+        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
+        DeployContract(Sender, OwnerCheckCode(OwnerKey, FrameFlags.ApproveExecutionAndPayment), 1.Ether);
+        ValueHash256 recoveredDigest = new(Eip8151Tests.CreateInput(OwnerKey).AsSpan(0, ValueHash256.MemorySize));
+        ValueHash256 canonicalSigHash = overCanonicalSigHash ? recoveredDigest : ValueKeccak.Compute("other"u8);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()), canonicalSigHash: canonicalSigHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[] { new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: expected) }));
+        }
+    }
+
+    [Test]
+    public void Simulate_SignerRecoveredOverTwoDigests_IsRecordedOncePerShare()
+    {
+        UseSpec(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8151Enabled = true, IsEip8298Enabled = true });
+        byte[] canonicalInput = Eip8151Tests.CreateInput(OwnerKey);
+        ValueHash256 canonicalSigHash = new(canonicalInput.AsSpan(0, ValueHash256.MemorySize));
+        ValueHash256 otherDigest = ValueKeccak.Compute("other"u8);
+        Signature otherSignature = new Ecdsa().Sign(OwnerKey, in otherDigest);
+        byte[] otherInput = new byte[128];
+        otherDigest.Bytes.CopyTo(otherInput);
+        otherInput[63] = (byte)otherSignature.V;
+        otherSignature.Bytes.CopyTo(otherInput.AsSpan(64));
+        DeployContract(Sender, [.. EcRecoverCode(canonicalInput), .. EcRecoverCode(otherInput), .. EcRecoverCode(canonicalInput), .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)], 1.Ether);
+
+        (TransactionResult result, FrameTxValidationTracer tracer) = Simulate(FrameTx(nonce: 0, SelfVerifyFrame()), canonicalSigHash: canonicalSigHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.CodeDependencies, Is.EqualTo(new[]
+            {
+                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.CanonicalSigner),
+                new FrameTxCodeDependency(OwnerKey.Address, ValueKeccak.OfAnEmptyString, Kind: FrameTxCodeDependencyKind.Signer),
             }));
         }
     }
@@ -1664,14 +1709,14 @@ public class FrameTxValidationPrefixSimulationTests
         return _transactionProcessor.Execute(tx, new BlockExecutionContext(block.Header, Spec), NullTxTracer.Instance);
     }
 
-    private (TransactionResult, FrameTxValidationTracer) Simulate(Transaction tx, ulong? slotNumber = null, ExecutionOptions extraOptions = ExecutionOptions.None)
+    private (TransactionResult, FrameTxValidationTracer) Simulate(Transaction tx, ulong? slotNumber = null, ExecutionOptions extraOptions = ExecutionOptions.None, ValueHash256? canonicalSigHash = null)
     {
-        FrameTxValidationTracer tracer = Tracer(tx);
+        FrameTxValidationTracer tracer = Tracer(tx, canonicalSigHash: canonicalSigHash);
         return (Run(tx, tracer, slotNumber, extraOptions), tracer);
     }
 
-    private FrameTxValidationTracer Tracer(Transaction tx, TimeSpan timeout = default, TimeProvider? time = null, int maxCodeDependencies = int.MaxValue) =>
-        new(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, timeout, time, maxCodeDependencies: maxCodeDependencies);
+    private FrameTxValidationTracer Tracer(Transaction tx, TimeSpan timeout = default, TimeProvider? time = null, int maxCodeDependencies = int.MaxValue, ValueHash256? canonicalSigHash = null) =>
+        new(tx.SenderAddress!, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, timeout, time, maxCodeDependencies: maxCodeDependencies, canonicalSigHash: canonicalSigHash);
 
     private TransactionResult Run(Transaction tx, FrameTxValidationTracer tracer, ulong? slotNumber = null, ExecutionOptions extraOptions = ExecutionOptions.None)
     {

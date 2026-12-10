@@ -559,14 +559,14 @@ public class CompositeTxTracer : ITxTracer, IInstructionTracingFilter, IFrameTxR
         }
     }
 
-    public void ReportPrecompileAccountRead(Address address)
+    public void ReportPrecompileAccountRead(Address address, in ValueHash256 digest)
     {
         for (int index = 0; index < _txTracers.Length; index++)
         {
             ITxTracer innerTracer = _txTracers[index];
             if (innerTracer.IsTracingActions)
             {
-                innerTracer.ReportPrecompileAccountRead(address);
+                innerTracer.ReportPrecompileAccountRead(address, in digest);
             }
         }
     }

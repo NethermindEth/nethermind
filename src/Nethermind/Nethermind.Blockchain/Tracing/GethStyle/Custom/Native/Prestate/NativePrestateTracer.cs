@@ -245,9 +245,9 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
 
     /// <remarks>EIP-8151: ecRecover reads the recovered account's code to decide its output. The VM reports it, so the
     /// account is found wherever a state override moved ecRecover, and only when the read happened.</remarks>
-    public override void ReportPrecompileAccountRead(Address address)
+    public override void ReportPrecompileAccountRead(Address address, in ValueHash256 digest)
     {
-        base.ReportPrecompileAccountRead(address);
+        base.ReportPrecompileAccountRead(address, in digest);
         LookupAccount(address);
     }
 

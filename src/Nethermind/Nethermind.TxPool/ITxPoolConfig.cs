@@ -46,6 +46,9 @@ public interface ITxPoolConfig : IConfig
     [ConfigItem(DefaultValue = "16", Description = "EIP-8298: the max pending frame transactions whose validation prefix relies on the same account, when that account's code can change through `DELEGATECALL` or `CALLCODE`, or when EIP-8151 `ecRecover` returned that account without a vouch. An account relied on only in the pay frame of a code-carrying paymaster other than the sender takes one slot per paymaster instead, in a separate set of this many slots, as that paymaster's own pending limit bounds its transactions. `0` to reject all such transactions.")]
     int FrameTxMaxPendingPerDelegatingCode { get; set; }
 
+    [ConfigItem(DefaultValue = "4", Description = "EIP-8151: the max pending frame transactions whose validation prefix relies on the same account returned by `ecRecover` over a digest other than the transaction's canonical signature hash. Recoveries over the canonical signature hash take a separate share of `FrameTxMaxPendingPerDelegatingCode` slots that other digests cannot use, since anyone holding one signature or the public key of a key can produce such a recovery. Pay-frame recoveries count once per paymaster, in a separate set of this many slots. `0` to reject all such transactions.")]
+    int FrameTxMaxPendingPerSignerOtherDigest { get; set; }
+
     [ConfigItem(DefaultValue = "8", Description = "EIP-8298: the max distinct accounts one frame transaction's validation prefix may rely on, counting accounts whose code can change through `DELEGATECALL` or `CALLCODE` and accounts EIP-8151 `ecRecover` returned without a vouch. A prefix relying on more is rejected. `0` to reject all such transactions.")]
     int FrameTxMaxCodeDependencies { get; set; }
 

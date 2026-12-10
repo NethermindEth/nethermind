@@ -413,7 +413,7 @@ namespace Nethermind.TxPool
             postHashFilters.Add(new FrameTxPayerFilter(_logger));
 
             // EIP-8141: after FrameTxPayerFilter, so the natively-resolved fast path bypasses it.
-            postHashFilters.Add(new FrameTxSimulationFilter(frameTxPrefixSimulator, _logger, _headInfo, _codeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, _transactions, _blobTransactions));
+            postHashFilters.Add(new FrameTxSimulationFilter(frameTxPrefixSimulator, _logger, _headInfo, _codeDependencies, _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, _transactions, _blobTransactions, _txPoolConfig.FrameTxMaxPendingPerSignerOtherDigest));
 
             // EIP-8141: must follow both resolvers — it prices whichever payer they recorded, and a
             // second registration would reserve every frame tx's cost twice.
@@ -745,16 +745,24 @@ namespace Nethermind.TxPool
             // own code hash only pins the designation.
             Address? delegated = resolveDelegation ? DelegationTargetOf(tx.SenderAddress!) : null;
             FrameTxCodeDependency[] codeDependencies = _codeDependencies.Get(tx.Hash!.ValueHash256);
-            AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + codeDependencies.Length];
+            int signerCount = 0;
+            foreach (FrameTxCodeDependency dependency in codeDependencies) if (dependency.IsSigner) signerCount++;
+            AddressAsKey[] accounts = new AddressAsKey[1 + (hasDistinctPayer ? 1 : 0) + (hasDistinctPaymaster ? 1 : 0) + (delegated is not null ? 1 : 0) + codeDependencies.Length - signerCount];
+            AddressAsKey[] signers = signerCount == 0 ? [] : new AddressAsKey[signerCount];
             int next = 0;
+            int nextSigner = 0;
             accounts[next++] = tx.SenderAddress!;
             if (hasDistinctPayer) accounts[next++] = payer!;
             if (hasDistinctPaymaster) accounts[next++] = paymaster!;
             if (delegated is not null) accounts[next++] = delegated;
-            foreach (FrameTxCodeDependency dependency in codeDependencies) accounts[next++] = dependency.Account;
+            foreach (FrameTxCodeDependency dependency in codeDependencies)
+            {
+                if (dependency.IsSigner) signers[nextSigner++] = dependency.Account;
+                else accounts[next++] = dependency.Account;
+            }
 
-            if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, accounts);
-            else _frameDependencies.Set(tx.Hash!.ValueHash256, accounts);
+            if (onlyIfTracked) _frameDependencies.Update(tx.Hash!.ValueHash256, accounts, signers);
+            else _frameDependencies.Set(tx.Hash!.ValueHash256, accounts, signers);
         }
 
         private static bool HasExpiryDeadline(Transaction tx) => tx.SupportsFrames && FrameTxValidation.TryGetExpiryDeadline(tx, out _);
@@ -873,6 +881,13 @@ namespace Nethermind.TxPool
             return Eip7702Constants.IsDelegatedCode(code)
                 ? new Address(code[Eip7702Constants.DelegationHeaderLength..])
                 : null;
+        }
+
+        private bool HasRejectedCodeClass(Address address)
+        {
+            if (!_accounts.TryGetAccount(address, out AccountStruct account) || !account.HasCode) return false;
+
+            return !Eip7702Constants.IsDelegatedCode(_headInfo.ReadOnlyStateProvider.GetCodeSpan(address));
         }
 
         private void OnHeadChange(object? sender, BlockReplacementEventArgs e)
@@ -1510,7 +1525,7 @@ namespace Nethermind.TxPool
             if (_frameDependencies.Count > 0)
             {
                 if (completeAccountChanges is null) _frameDependencies.CollectAll(_frameTxsToRevalidate);
-                else _frameDependencies.CollectAffected(completeAccountChanges, _frameTxsToRevalidate);
+                else _frameDependencies.CollectAffected(completeAccountChanges, _frameTxsToRevalidate, HasRejectedCodeClass);
             }
 
             // Carried from the previous head: a bound this node spent judged nothing, and a one-off change
@@ -1718,7 +1733,7 @@ namespace Nethermind.TxPool
                     }
                     payer = simulated.Payer;
                     // The prefix may now rely on different accounts whose code can change, re-judged against the cap.
-                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, PendingCodeDependencyCache.SlotPaymaster(tx, state), _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, out bool added)) return false;
+                    if (!_codeDependencies.TryUpdate(tx.Hash!.ValueHash256, simulated.CodeDependencies, PendingCodeDependencyCache.SlotPaymaster(tx, state), _txPoolConfig.FrameTxMaxPendingPerDelegatingCode, _txPoolConfig.FrameTxMaxPendingPerSignerOtherDigest, out bool added)) return false;
                     // An eviction that landed before the entry was added has already released, so release again.
                     if (added && !_transactions.ContainsKey(tx.Hash!.ValueHash256) && !_blobTransactions.ContainsKey(tx.Hash!.ValueHash256))
                     {

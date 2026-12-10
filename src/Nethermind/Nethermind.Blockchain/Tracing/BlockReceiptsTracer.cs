@@ -336,8 +336,8 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public void ReportActionRemainingGas(ulong gas) =>
         _currentTxTracer.ReportActionRemainingGas(gas);
 
-    public void ReportPrecompileAccountRead(Address address) =>
-        _currentTxTracer.ReportPrecompileAccountRead(address);
+    public void ReportPrecompileAccountRead(Address address, in ValueHash256 digest) =>
+        _currentTxTracer.ReportPrecompileAccountRead(address, in digest);
 
     public void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
         ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false) =>

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
@@ -17,8 +18,9 @@ namespace Nethermind.TxPool;
 internal sealed class FrameTxDependencyIndex
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<ValueHash256, AddressAsKey[]> _byTx = [];
+    private readonly Dictionary<ValueHash256, (AddressAsKey[] Accounts, AddressAsKey[] Signers)> _byTx = [];
     private readonly Dictionary<AddressAsKey, HashSet<ValueHash256>> _byAccount = [];
+    private readonly Dictionary<AddressAsKey, HashSet<ValueHash256>> _bySigner = [];
 
     public int Count
     {
@@ -26,9 +28,10 @@ internal sealed class FrameTxDependencyIndex
     }
 
     /// <summary>Indexes <paramref name="hash"/> under each of <paramref name="accounts"/>, replacing any earlier entry.</summary>
-    public void Set(ValueHash256 hash, AddressAsKey[] accounts)
+    /// <param name="signers">EIP-8151 signer dependencies, which affect the transaction only when their code class changes.</param>
+    public void Set(ValueHash256 hash, AddressAsKey[] accounts, AddressAsKey[]? signers = null)
     {
-        lock (_lock) SetLocked(hash, accounts);
+        lock (_lock) SetLocked(hash, accounts, signers ?? []);
     }
 
     /// <summary>Re-indexes <paramref name="hash"/> under <paramref name="accounts"/>, doing nothing if it is no longer tracked.</summary>
@@ -38,13 +41,13 @@ internal sealed class FrameTxDependencyIndex
     /// heads skip the absent transaction without cleaning up after it, and no removal is left to run.
     /// Membership stands in for entry identity because admission takes the pool's head read lock and revalidation
     /// its write lock, so the same hash cannot be re-admitted between a caller's read and its update.</remarks>
-    public void Update(ValueHash256 hash, AddressAsKey[] accounts)
+    public void Update(ValueHash256 hash, AddressAsKey[] accounts, AddressAsKey[]? signers = null)
     {
         lock (_lock)
         {
             if (!_byTx.ContainsKey(hash)) return;
 
-            SetLocked(hash, accounts);
+            SetLocked(hash, accounts, signers ?? []);
         }
     }
 
@@ -54,13 +57,17 @@ internal sealed class FrameTxDependencyIndex
     }
 
     /// <summary>Adds to <paramref name="into"/> every indexed transaction depending on a changed account.</summary>
-    public void CollectAffected(IReadOnlyList<AddressAsKey> changedAccounts, HashSet<ValueHash256> into)
+    /// <param name="signerClassChanged">Whether a changed account left the code class its signer dependencies recorded;
+    /// every signer dependency is affected when omitted.</param>
+    public void CollectAffected(IReadOnlyList<AddressAsKey> changedAccounts, HashSet<ValueHash256> into, Func<Address, bool>? signerClassChanged = null)
     {
         lock (_lock)
         {
             for (int i = 0; i < changedAccounts.Count; i++)
             {
                 if (_byAccount.TryGetValue(changedAccounts[i], out HashSet<ValueHash256>? hashes)) into.UnionWith(hashes);
+                if (_bySigner.TryGetValue(changedAccounts[i], out HashSet<ValueHash256>? signerHashes)
+                    && (signerClassChanged is null || signerClassChanged(changedAccounts[i]))) into.UnionWith(signerHashes);
             }
         }
     }
@@ -71,32 +78,44 @@ internal sealed class FrameTxDependencyIndex
         lock (_lock) into.UnionWith(_byTx.Keys);
     }
 
-    private void SetLocked(ValueHash256 hash, AddressAsKey[] accounts)
+    private void SetLocked(ValueHash256 hash, AddressAsKey[] accounts, AddressAsKey[] signers)
     {
         RemoveLocked(hash);
-        if (accounts.Length == 0) return;
+        if (accounts.Length == 0 && signers.Length == 0) return;
 
-        _byTx[hash] = accounts;
+        _byTx[hash] = (accounts, signers);
+        Add(_byAccount, accounts, hash);
+        Add(_bySigner, signers, hash);
+    }
+
+    private void RemoveLocked(ValueHash256 hash)
+    {
+        if (!_byTx.Remove(hash, out (AddressAsKey[] Accounts, AddressAsKey[] Signers) entry)) return;
+
+        Remove(_byAccount, entry.Accounts, hash);
+        Remove(_bySigner, entry.Signers, hash);
+    }
+
+    private static void Add(Dictionary<AddressAsKey, HashSet<ValueHash256>> index, AddressAsKey[] accounts, ValueHash256 hash)
+    {
         foreach (AddressAsKey account in accounts)
         {
-            if (!_byAccount.TryGetValue(account, out HashSet<ValueHash256>? hashes))
+            if (!index.TryGetValue(account, out HashSet<ValueHash256>? hashes))
             {
-                _byAccount[account] = hashes = [];
+                index[account] = hashes = [];
             }
 
             hashes.Add(hash);
         }
     }
 
-    private void RemoveLocked(ValueHash256 hash)
+    private static void Remove(Dictionary<AddressAsKey, HashSet<ValueHash256>> index, AddressAsKey[] accounts, ValueHash256 hash)
     {
-        if (!_byTx.Remove(hash, out AddressAsKey[]? accounts)) return;
-
         foreach (AddressAsKey account in accounts)
         {
-            if (_byAccount.TryGetValue(account, out HashSet<ValueHash256>? hashes) && hashes.Remove(hash) && hashes.Count == 0)
+            if (index.TryGetValue(account, out HashSet<ValueHash256>? hashes) && hashes.Remove(hash) && hashes.Count == 0)
             {
-                _byAccount.Remove(account);
+                index.Remove(account);
             }
         }
     }
