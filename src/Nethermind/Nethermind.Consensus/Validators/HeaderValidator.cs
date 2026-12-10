@@ -189,7 +189,12 @@ namespace Nethermind.Consensus.Validators
         {
             if (spec.IsEip1559Enabled)
             {
-                UInt256? expectedBaseFee = BaseFeeCalculator.Calculate(parent, spec);
+                if (!BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 expectedBaseFee))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.ToString(BlockHeader.Format.Short)}) incorrect base fee. Calculated base fee exceeds 2^256 - 1, Current base fee: {header.BaseFeePerGas} ");
+                    error = BlockErrorMessages.BaseFeePerGasOverflow;
+                    return false;
+                }
 
                 if (expectedBaseFee != header.BaseFeePerGas)
                 {

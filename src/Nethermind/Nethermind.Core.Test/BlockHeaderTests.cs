@@ -282,6 +282,52 @@ public class BlockHeaderTests
         Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(expected));
     }
 
+    [Test]
+    public void Eip_1559_CalculateBaseFee_divides_a_full_block_by_a_denominator_above_2_255()
+    {
+        UInt256 parentBaseFee = UInt256.One << 255;
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(parentBaseFee + UInt256.One);
+        releaseSpec.ElasticityMultiplier.Returns(5UL);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 75_000_000;
+        blockHeader.GasUsed = 75_000_000;
+        blockHeader.BaseFeePerGas = parentBaseFee;
+
+        Assert.That(BaseFeeCalculator.Calculate(blockHeader, releaseSpec), Is.EqualTo(parentBaseFee + 3));
+    }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void Eip_1559_TryCalculateBaseFee_fails_only_when_the_increase_passes_max_value(int parentBelowMaxValue, bool fits)
+    {
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(new DefaultBaseFeeCalculator());
+        releaseSpec.IsEip1559Enabled.Returns(true);
+        releaseSpec.ForkBaseFee.Returns(Eip1559Constants.DefaultForkBaseFee);
+        releaseSpec.BaseFeeMaxChangeDenominator.Returns(UInt256.MaxValue);
+        releaseSpec.ElasticityMultiplier.Returns(Eip1559Constants.DefaultElasticityMultiplier);
+
+        BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
+        blockHeader.Number = 2001;
+        blockHeader.GasLimit = 30_000_000;
+        blockHeader.GasUsed = 15_000_001;
+        blockHeader.BaseFeePerGas = UInt256.MaxValue - (UInt256)parentBelowMaxValue;
+
+        bool result = BaseFeeCalculator.TryCalculate(blockHeader, releaseSpec, out UInt256 baseFee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(fits));
+            Assert.That(baseFee, Is.EqualTo(UInt256.MaxValue));
+        }
+    }
+
     [TestCaseSource(nameof(HasBodyTestSource))]
     public void Should_have_empty_body_as_expected((BlockHeader Header, bool HasBody) fixture) =>
         Assert.That(fixture.Header.HasBody, Is.EqualTo(fixture.HasBody));

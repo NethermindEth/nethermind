@@ -10,6 +10,16 @@ namespace Nethermind.Core;
 public interface IBaseFeeCalculator
 {
     UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559);
+
+    /// <summary>
+    /// Outputs the value <see cref="Calculate"/> returns, and returns <see langword="false"/> when the exact base fee
+    /// exceeds <see cref="UInt256.MaxValue"/>, so no header can carry it.
+    /// </summary>
+    bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 baseFee)
+    {
+        baseFee = Calculate(parent, specFor1559);
+        return true;
+    }
 }
 
 /// <summary>
@@ -19,7 +29,14 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
 {
     public UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559)
     {
-        UInt256 expectedBaseFee = parent.BaseFeePerGas;
+        TryCalculate(parent, specFor1559, out UInt256 expectedBaseFee);
+        return expectedBaseFee;
+    }
+
+    public bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 expectedBaseFee)
+    {
+        bool fits = true;
+        expectedBaseFee = parent.BaseFeePerGas;
         if (specFor1559.IsEip1559Enabled)
         {
             UInt256 parentBaseFee = parent.BaseFeePerGas;
@@ -43,7 +60,10 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
                     ScaleByGasRatio(parentBaseFee, gasDelta, parentGasTarget, specFor1559.BaseFeeMaxChangeDenominator),
                     UInt256.One);
                 if (UInt256.AddOverflow(parentBaseFee, feeDelta, out expectedBaseFee))
+                {
                     expectedBaseFee = UInt256.MaxValue;
+                    fits = false;
+                }
             }
             else
             {
@@ -55,6 +75,7 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             if (isForkBlockNumber)
             {
                 expectedBaseFee = specFor1559.ForkBaseFee;
+                fits = true;
             }
 
             if (specFor1559.Eip1559BaseFeeMinValue.HasValue)
@@ -63,7 +84,7 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
             }
         }
 
-        return expectedBaseFee;
+        return fits;
     }
 
     /// <summary>
@@ -128,4 +149,8 @@ public static class BaseFeeCalculator
 {
     public static UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559) =>
         specFor1559.BaseFeeCalculator.Calculate(parent, specFor1559);
+
+    /// <inheritdoc cref="IBaseFeeCalculator.TryCalculate"/>
+    public static bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 baseFee) =>
+        specFor1559.BaseFeeCalculator.TryCalculate(parent, specFor1559, out baseFee);
 }
