@@ -61,37 +61,17 @@ theorem holds : contract.Holds Extracted.program 0 := by
     dsimp only [contract]
     rw [Gas.of_below frameLeaveBelow _ old]
     rw [atEntry] at *
-    have w2 := word_after_write (view := ⟨r, 56⟩) written_2
-    have w1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have w0 := word_after_write (view := ⟨r, 56⟩) written
+    have w2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
+    have w1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
+    have w0 := Gas.words_after_write (view := ⟨r, 56⟩) written
     have wl := (⟨r, 56⟩ : ArgumentView).word_below walkBelow old
     simp only [word_zero, word_drop] at w0 w1 w2
     unfold Gas.repay
     dsimp only
     rw [ite_eq_right (by unfold smin; exact Int.not_le.mpr ‹_›)]
     simp only [Gas.of, Gas.mk.injEq]
-    have w2_0 := w2 0 (by decide) (by decide)
-    have w2_8 := w2 8 (by decide) (by decide)
-    have w2_16 := w2 16 (by decide) (by decide)
-    have w2_24 := w2 24 (by decide) (by decide)
-    have w2_32 := w2 32 (by decide) (by decide)
-    have w2_40 := w2 40 (by decide) (by decide)
-    have w1_0 := w1 0 (by decide) (by decide)
-    have w1_8 := w1 8 (by decide) (by decide)
-    have w1_16 := w1 16 (by decide) (by decide)
-    have w1_24 := w1 24 (by decide) (by decide)
-    have w1_32 := w1 32 (by decide) (by decide)
-    have w1_40 := w1 40 (by decide) (by decide)
-    have w0_0 := w0 0 (by decide) (by decide)
-    have w0_8 := w0 8 (by decide) (by decide)
-    have w0_16 := w0 16 (by decide) (by decide)
-    have w0_24 := w0 24 (by decide) (by decide)
-    have w0_32 := w0 32 (by decide) (by decide)
-    have w0_40 := w0 40 (by decide) (by decide)
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    all_goals simp only [w2_0, w2_8, w2_16, w2_24, w2_32, w2_40, w1_0, w1_8, w1_16, w1_24, w1_32,
-      w1_40, w0_0, w0_8, w0_16, w0_24, w0_32, w0_40, wl, smin, ite_true, ite_false,
-      Nat.reduceEqDiff]
+    all_goals simp only [w2, w1, w0, wl, smin, ite_true, ite_false, Nat.reduceEqDiff]
     all_goals rfl
   · cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     refine ⟨frameConfined, (), rfl, ?_⟩

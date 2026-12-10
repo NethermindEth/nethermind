@@ -64,22 +64,11 @@ theorem holds : contract.Holds Extracted.program 0 := by
   rw [Gas.of_below lastCallBelow ⟨c, 56⟩ oldC] at *
   have wlP := (⟨p, 56⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldP
   have wlC := (⟨c, 56⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldC
-  have wp0 := word_after_write (view := ⟨p, 56⟩) written
-  have wp0_0 := wp0 0 (by simp) (by omega)
-  have wp0_8 := wp0 8 (by simp) (by omega)
-  have wp0_16 := wp0 16 (by simp) (by omega)
-  have wp0_24 := wp0 24 (by simp) (by omega)
-  have wp0_32 := wp0 32 (by simp) (by omega)
-  have wp0_40 := wp0 40 (by simp) (by omega)
-  have wc0_0 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 0 (by simp)
-  have wc0_8 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 8 (by simp)
-  have wc0_16 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 16 (by simp)
-  have wc0_24 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 24 (by simp)
-  have wc0_32 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 32 (by simp)
-  have wc0_40 := word_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega)) 40 (by simp)
+  have wp0 := Gas.words_after_write (view := ⟨p, 56⟩) written
+  have wc0 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega))
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.restoreChildOnHalt, Gas.mk.injEq]
-  simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wc0_0, wc0_8, wc0_16, wc0_24, wc0_32, wc0_40, wlP, wlC, ite_true, ite_false, Nat.reduceEqDiff]
+  simp only [wp0, wc0, wlP, wlC, ite_true, ite_false, Nat.reduceEqDiff]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-- `RestoreChildStateGasOnHalt` merges a halted child into the parent as `Gas.restoreChildOnHalt` does. -/

@@ -29,6 +29,34 @@ theorem Gas.of_below {watermark : Nat} {before after : Memory}
     (old : view.reference.allocation < watermark) : Gas.of view after = Gas.of view before := by
   simp only [Gas.of, view.word_below preserved old]
 
+/-- After an eight-byte store at an aligned byte `at'` of a view, each of its fields is the stored
+    word if the store landed on it and is unchanged otherwise. -/
+theorem Gas.words_after_write {memory after : Memory} {view : ArgumentView} {word : CIL.W64}
+    {at' : Nat}
+    (written : write memory { view.reference with offset := view.reference.offset + at' }
+      (numberBytes word.toNat 8) 1 = .ok after)
+    (aligned : at' % 8 = 0 := by omega) (wide : 48 ≤ view.width := by simp) :
+    view.word after 0 = (if 0 = at' then word else view.word memory 0) ∧
+    view.word after 8 = (if 8 = at' then word else view.word memory 8) ∧
+    view.word after 16 = (if 16 = at' then word else view.word memory 16) ∧
+    view.word after 24 = (if 24 = at' then word else view.word memory 24) ∧
+    view.word after 32 = (if 32 = at' then word else view.word memory 32) ∧
+    view.word after 40 = (if 40 = at' then word else view.word memory 40) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> exact word_after_write written _ (by omega) (by omega)
+
+/-- An eight-byte store apart from a view leaves each of its fields unchanged. -/
+theorem Gas.words_after_write_apart {memory after : Memory} {view : ArgumentView}
+    {target : Reference} {word : CIL.W64}
+    (written : write memory target (numberBytes word.toNat 8) 1 = .ok after)
+    (apart : view.reference.allocation ≠ target.allocation ∨
+      view.reference.offset + view.width ≤ target.offset ∨
+      target.offset + 8 ≤ view.reference.offset)
+    (wide : 48 ≤ view.width := by simp) :
+    view.word after 0 = view.word memory 0 ∧ view.word after 8 = view.word memory 8 ∧
+    view.word after 16 = view.word memory 16 ∧ view.word after 24 = view.word memory 24 ∧
+    view.word after 32 = view.word memory 32 ∧ view.word after 40 = view.word memory 40 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> exact word_after_write_apart written apart _ (by omega)
+
 /-- The stepper names the fields at 32 and 40 by their index among the seven words. -/
 theorem offset4 : 8 * ((4 : Fin 7) : Nat) = 32 := rfl
 theorem offset5 : 8 * ((5 : Fin 7) : Nat) = 40 := rfl

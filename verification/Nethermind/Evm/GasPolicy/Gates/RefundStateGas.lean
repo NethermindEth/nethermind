@@ -72,68 +72,26 @@ theorem holds : contract.Holds Extracted.program 0 := by
   all_goals have wb := fun {X : Memory} (h : MemoryBelow memory.nextIdentity memory X) o =>
     (⟨r, 56⟩ : ArgumentView).word_below h old o
   · subst ‹track = true›
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
-    have wp2 := word_after_write (view := ⟨r, 56⟩) written_2
-    have wp2_0 := wp2 0 (by simp) (by omega)
-    have wp2_8 := wp2 8 (by simp) (by omega)
-    have wp2_16 := wp2 16 (by simp) (by omega)
-    have wp2_24 := wp2 24 (by simp) (by omega)
-    have wp2_32 := wp2 32 (by simp) (by omega)
-    have wp2_40 := wp2 40 (by simp) (by omega)
-    have wp3 := word_after_write (view := ⟨r, 56⟩) written_3
-    have wp3_0 := wp3 0 (by simp) (by omega)
-    have wp3_8 := wp3 8 (by simp) (by omega)
-    have wp3_16 := wp3 16 (by simp) (by omega)
-    have wp3_24 := wp3 24 (by simp) (by omega)
-    have wp3_32 := wp3 32 (by simp) (by omega)
-    have wp3_40 := wp3 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
+    have wp2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
+    have wp3 := Gas.words_after_write (view := ⟨r, 56⟩) written_3
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp (disch := assumption) only [wb] at *
     simp only [Gas.of, Gas.refundStateGas, Gas.mk.injEq]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, wp2_0, wp2_8, wp2_16, wp2_24, wp2_32, wp2_40, wp3_0, wp3_8, wp3_16, wp3_24, wp3_32, wp3_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, wp2, wp3, ite_true, ite_false, Nat.reduceEqDiff]
     try simp (disch := assumption) only [wb]
     try simp only [Gas.netSpill, smin, smax, ite_true, ite_false, Bool.false_eq_true, BitVec.toInt_zero]
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
   · simp only [Bool.not_eq_true] at ‹¬track = true›
     subst ‹track = false›
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
-    have wp2 := word_after_write (view := ⟨r, 56⟩) written_2
-    have wp2_0 := wp2 0 (by simp) (by omega)
-    have wp2_8 := wp2 8 (by simp) (by omega)
-    have wp2_16 := wp2 16 (by simp) (by omega)
-    have wp2_24 := wp2 24 (by simp) (by omega)
-    have wp2_32 := wp2 32 (by simp) (by omega)
-    have wp2_40 := wp2 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
+    have wp2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp (disch := assumption) only [wb] at *
     simp only [Gas.of, Gas.refundStateGas, Gas.mk.injEq]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, wp2_0, wp2_8, wp2_16, wp2_24, wp2_32, wp2_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, wp2, ite_true, ite_false, Nat.reduceEqDiff]
     try simp (disch := assumption) only [wb]
     try simp only [Gas.netSpill, smin, smax, ite_true, ite_false, Bool.false_eq_true, BitVec.toInt_zero]
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl

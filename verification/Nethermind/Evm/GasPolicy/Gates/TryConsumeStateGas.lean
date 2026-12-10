@@ -72,16 +72,10 @@ theorem raw_holds : rawContract.Holds Extracted.program 2 := by
   have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   refine ⟨Confined.write_offset written (by simp [numberBytes]), (), rfl, storedCall, ?_⟩
-  have wp0 := word_after_write (view := ⟨r, 56⟩) written
-  have wp0_0 := wp0 0 (by simp) (by omega)
-  have wp0_8 := wp0 8 (by simp) (by omega)
-  have wp0_16 := wp0 16 (by simp) (by omega)
-  have wp0_24 := wp0 24 (by simp) (by omega)
-  have wp0_32 := wp0 32 (by simp) (by omega)
-  have wp0_40 := wp0 40 (by simp) (by omega)
+  have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.mk.injEq]
-  simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, ite_true, ite_false, Nat.reduceEqDiff]
+  simp only [wp0, ite_true, ite_false, Nat.reduceEqDiff]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-- `TryConsume`: subtracts `cost` from `Value` when it is enough, and says whether it was. -/
@@ -175,30 +169,12 @@ theorem holds : contract.Holds Extracted.program 0 := by
     rw [if_neg (by simpa using notLt)] at callGas
     simp only [Gas.of, Gas.mk.injEq] at callGas
     obtain ⟨c0, c8, c16, c24, c32, c40⟩ := callGas
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
-    have wp2 := word_after_write (view := ⟨r, 56⟩) written_2
-    have wp2_0 := wp2 0 (by simp) (by omega)
-    have wp2_8 := wp2 8 (by simp) (by omega)
-    have wp2_16 := wp2 16 (by simp) (by omega)
-    have wp2_24 := wp2 24 (by simp) (by omega)
-    have wp2_32 := wp2 32 (by simp) (by omega)
-    have wp2_40 := wp2 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
+    have wp2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp only [Gas.consumeStateGas, Gas.of, Prod.mk.injEq, Gas.mk.injEq]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, wp2_0, wp2_8, wp2_16, wp2_24, wp2_32, wp2_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, wp2, ite_true, ite_false, Nat.reduceEqDiff]
     simp only [c0, c8, c16, c24, c32, c40]
     simp (disch := assumption) only [wb] at *
     rw [if_neg (by omega), if_neg (by simpa using notLt)]
@@ -219,25 +195,13 @@ theorem holds : contract.Holds Extracted.program 0 := by
     simp only [Gas.consumeStateGas, Gas.of]
     rw [if_neg (by omega), if_pos (by simpa using fails)]
   · have enough := ‹¬BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) < cost.toInt›
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp only [Gas.consumeStateGas, Gas.of]
     rw [if_pos (by omega)]
     simp only [Prod.mk.injEq, Gas.mk.injEq, true_and]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, ite_true, ite_false, Nat.reduceEqDiff]
     simp (disch := assumption) only [wb]
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 

@@ -72,16 +72,10 @@ theorem track_holds : trackContract.Holds Extracted.program 1 := by
   rw [Gas.of_below frameLeaveBelow _ old]
   have wb := fun {X : Memory} (h : MemoryBelow memory.nextIdentity memory X) o =>
     (⟨r, 56⟩ : ArgumentView).word_below h old o
-  have wp0 := word_after_write (view := ⟨r, 56⟩) written
-  have wp0_0 := wp0 0 (by simp) (by omega)
-  have wp0_8 := wp0 8 (by simp) (by omega)
-  have wp0_16 := wp0 16 (by simp) (by omega)
-  have wp0_24 := wp0 24 (by simp) (by omega)
-  have wp0_32 := wp0 32 (by simp) (by omega)
-  have wp0_40 := wp0 40 (by simp) (by omega)
+  have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.mk.injEq]
-  simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, ite_true, ite_false, Nat.reduceEqDiff]
+  simp only [wp0, ite_true, ite_false, Nat.reduceEqDiff]
   try simp (disch := assumption) only [wb]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
@@ -118,48 +112,24 @@ theorem holds : contract.Holds Extracted.program 0 := by
     simp only [Gas.of, Gas.mk.injEq] at callGas
     obtain ⟨c0, c8, c16, c24, c32, c40⟩ := callGas
     subst callOut
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     try simp (disch := assumption) only [wb] at *
     simp only [Gas.addRefundToReservoir, Gas.mk.injEq]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, ite_true, ite_false, Nat.reduceEqDiff]
     try simp (disch := assumption) only [wb]
     try simp only [Gas.netSpill, smin, smax, ite_true, ite_false, Bool.false_eq_true,
       BitVec.toInt_zero, c0, c8, c16, c24, c32, c40]
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
   · simp only [Bool.not_eq_true] at ‹¬track = true›
     subst ‹track = false›
-    have wp0 := word_after_write (view := ⟨r, 56⟩) written
-    have wp0_0 := wp0 0 (by simp) (by omega)
-    have wp0_8 := wp0 8 (by simp) (by omega)
-    have wp0_16 := wp0 16 (by simp) (by omega)
-    have wp0_24 := wp0 24 (by simp) (by omega)
-    have wp0_32 := wp0 32 (by simp) (by omega)
-    have wp0_40 := wp0 40 (by simp) (by omega)
-    have wp1 := word_after_write (view := ⟨r, 56⟩) written_1
-    have wp1_0 := wp1 0 (by simp) (by omega)
-    have wp1_8 := wp1 8 (by simp) (by omega)
-    have wp1_16 := wp1 16 (by simp) (by omega)
-    have wp1_24 := wp1 24 (by simp) (by omega)
-    have wp1_32 := wp1 32 (by simp) (by omega)
-    have wp1_40 := wp1 40 (by simp) (by omega)
+    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     try simp (disch := assumption) only [wb] at *
     simp only [Gas.addRefundToReservoir, Gas.mk.injEq]
-    simp only [wp0_0, wp0_8, wp0_16, wp0_24, wp0_32, wp0_40, wp1_0, wp1_8, wp1_16, wp1_24, wp1_32, wp1_40, ite_true, ite_false, Nat.reduceEqDiff]
+    simp only [wp0, wp1, ite_true, ite_false, Nat.reduceEqDiff]
     try simp (disch := assumption) only [wb]
     try simp only [Gas.netSpill, smin, smax, ite_true, ite_false, Bool.false_eq_true,
       BitVec.toInt_zero]
