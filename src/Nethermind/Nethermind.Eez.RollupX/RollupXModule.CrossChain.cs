@@ -14,6 +14,7 @@ using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.TxPool;
+using Nethermind.TxPool.Filters;
 
 namespace Nethermind.Eez;
 
@@ -35,6 +36,7 @@ internal sealed partial class RollupXModule
             rules, maxWindowBlocks, ctx.Resolve<ILogManager>()))
         .Bind<IRollupXCrossChain, CrossChainSequencing>()
         .Bind<IPostedBatchObserver, CrossChainSequencing>()
+        .AddSingleton<IIncomingTxFilter, CrossChainNonceFilter>()
         .AddDecorator<ITxSender, CrossChainTxSender>()
         .RegisterSingletonJsonRpcModule<IEezCrossChainRpcModule, EezCrossChainRpcModule>();
 

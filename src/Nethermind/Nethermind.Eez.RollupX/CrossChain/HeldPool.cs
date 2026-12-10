@@ -118,6 +118,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
     private readonly List<HeldTransaction> _queue = [];
     private readonly HashSet<Hash256> _queued = [];
     private readonly Dictionary<Hash256, HeldTransaction> _claimed = [];
+    private readonly HashSet<(Address Sender, ulong Nonce)> _outboundNonces = [];
     private readonly Dictionary<Hash256, HeldTerminal> _terminal = [];
     private readonly Queue<Hash256> _terminalOrder = new();
     private long _bytes;
@@ -162,6 +163,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             if (ChainCount(transaction.Sender, transaction.Direction) >= limits.MaxPerChain) return new(HeldAdmission.SenderFull);
 
             Insert(transaction, false);
+            if (transaction.Direction == CrossChainDirection.Outbound) _outboundNonces.Add((transaction.Sender, transaction.Nonce));
             _bytes += transaction.Raw.Length;
             return new(HeldAdmission.Held);
         }
@@ -216,6 +218,11 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         lock (_lock) RequeueClaimed(transactions);
     }
 
+    public void Defer(IReadOnlyList<HeldTransaction> transactions)
+    {
+        lock (_lock) RequeueClaimed(transactions, behind: true);
+    }
+
     /// <summary>
     /// Charges a failed settlement episode to the claimed <paramref name="transactions"/> and returns them to the queue.
     /// A transaction whose attempts or excluded slots reach their bound is evicted with every higher nonce of its chain,
@@ -247,6 +254,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
                     foreach (HeldTransaction transaction in exhausted)
                     {
                         if (!_claimed.Remove(transaction.Hash)) continue;
+                        Unreserve(transaction);
                         _bytes -= transaction.Raw.Length;
                         Record(transaction, HeldTerminalReason.AttemptsExhausted);
                         evicted.Add(transaction);
@@ -270,6 +278,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             foreach (HeldTransaction transaction in transactions)
             {
                 if (!_claimed.Remove(transaction.Hash, out HeldTransaction? claimed)) continue;
+                Unreserve(claimed);
                 _bytes -= claimed.Raw.Length;
                 Record(claimed, HeldTerminalReason.Settled, syncBlock);
             }
@@ -322,6 +331,11 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         lock (_lock) return _queued.Contains(hash) || _claimed.ContainsKey(hash);
     }
 
+    public bool OwnsOutboundNonce(Address sender, ulong nonce)
+    {
+        lock (_lock) return _outboundNonces.Contains((sender, nonce));
+    }
+
     /// <summary>Whether the pool holds a lower nonce of the chain, whose effects a lone trace of <paramref name="nonce"/> would miss.</summary>
     /// <remarks>rX:crates/eez-composer/src/held_pool.rs:986.</remarks>
     public bool OwnsPredecessor(Address sender, CrossChainDirection direction, ulong nonce)
@@ -365,6 +379,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             if (!_claimed.Remove(transaction.Hash, out HeldTransaction? claimed)) continue;
             if (conflicts is not null && conflicts.TryGetValue((transaction.Sender, transaction.Direction), out ulong conflict) && transaction.Nonce >= conflict)
             {
+                if (!_queue.Exists(q => q.SameChain(claimed.Sender, claimed.Direction) && q.Nonce == claimed.Nonce)) Unreserve(claimed);
                 _bytes -= claimed.Raw.Length;
                 continue;
             }
@@ -386,6 +401,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             {
                 _queue.RemoveAt(i);
                 _queued.Remove(queued.Hash);
+                Unreserve(queued);
                 _bytes -= queued.Raw.Length;
                 Record(queued, queued.Nonce == nonce ? reason : HeldTerminalReason.NonceGap);
                 evicted.Add(queued);
@@ -408,6 +424,7 @@ internal sealed class HeldPool(HeldPoolLimits limits)
             foreach (HeldTransaction transaction in claimed)
             {
                 _claimed.Remove(transaction.Hash);
+                Unreserve(transaction);
                 _bytes -= transaction.Raw.Length;
                 Record(transaction, transaction.Nonce == nonce ? reason : HeldTerminalReason.NonceGap);
                 evicted.Add(transaction);
@@ -428,6 +445,11 @@ internal sealed class HeldPool(HeldPoolLimits limits)
         {
             _terminal[transaction.Hash] = new HeldTerminal(reason, transaction.Attempts, transaction.ExcludedSlots, syncBlock);
         }
+    }
+
+    private void Unreserve(HeldTransaction transaction)
+    {
+        if (transaction.Direction == CrossChainDirection.Outbound) _outboundNonces.Remove((transaction.Sender, transaction.Nonce));
     }
 
     private HeldAdmissionResult Replace(int index, HeldTransaction transaction)

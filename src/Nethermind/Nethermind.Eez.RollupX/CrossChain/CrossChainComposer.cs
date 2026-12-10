@@ -58,6 +58,7 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
         List<(HeldTransaction Source, StreamMessage[] Messages)> composed = [];
         List<HeldTransaction> requeued = [];
         List<HeldTransaction> blocked = [];
+        List<HeldTransaction>? advancedNonces = null;
         HashSet<(Address, CrossChainDirection)> stopped = [];
         bool transient = false;
         foreach (CrossChainDirection phase in (CrossChainDirection[])[CrossChainDirection.Outbound, CrossChainDirection.Inbound])
@@ -89,6 +90,10 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
                         blocked.Add(held);
                         if (_logger.IsDebug) _logger.Debug($"Cross-chain transaction {held.Hash} is blocked and waits behind the others: {stuck.Reason}.");
                         break;
+                    case SimulationOutcome.Rejected { Fault: SimulationFault.AdvancedNonce }:
+                        stopped.Add((held.Sender, held.Direction));
+                        (advancedNonces ??= []).Add(held);
+                        break;
                     case SimulationOutcome.Rejected rejected:
                         stopped.Add((held.Sender, held.Direction));
                         requeued.Add(held);
@@ -101,6 +106,7 @@ internal sealed class CrossChainComposer(HeldPool pool, int maxTransactions, ILo
 
         HeldTransaction[] expired = pool.Requeue(blocked, HeldCharge.Blocked);
         pool.Requeue(requeued);
+        if (advancedNonces is not null) pool.Defer(advancedNonces);
         if (expired.Length != 0 && _logger.IsInfo)
             _logger.Info($"{expired.Length} cross-chain transactions left the pool after {HeldPool.MaxExcludedSlots} slots blocked, starting with {expired[0].Hash}.");
         if (composed.Count == 0) return null;

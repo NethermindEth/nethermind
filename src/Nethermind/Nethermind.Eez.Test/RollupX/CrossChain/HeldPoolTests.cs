@@ -53,6 +53,36 @@ public class HeldPoolTests
     }
 
     [Test]
+    public void OutboundNonce_IsReservedUntilClaimIsReleased()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Inbound, 1), 0);
+        bool inboundReserved = pool.OwnsOutboundNonce(SenderA, 0);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Outbound, 2), 0);
+        bool queuedReserved = pool.OwnsOutboundNonce(SenderA, 0);
+        HeldTransaction[] batch = pool.Take(2);
+        bool claimedReserved = pool.OwnsOutboundNonce(SenderA, 0);
+        pool.Release(batch);
+
+        Assert.That((inboundReserved, queuedReserved, claimedReserved, pool.OwnsOutboundNonce(SenderA, 0)),
+            Is.EqualTo((false, true, true, false)));
+    }
+
+    [Test]
+    public void Defer_MovesOutboundChainBehindAnotherSender()
+    {
+        HeldPool pool = new(Unbounded);
+        Hold(pool, Chain(SenderA, 0, CrossChainDirection.Outbound, 1), 0);
+        Hold(pool, Chain(SenderA, 1, CrossChainDirection.Outbound, 2), 0);
+        Hold(pool, Chain(SenderB, 0, CrossChainDirection.Outbound, 3), 0);
+
+        pool.Defer(pool.Take(1));
+
+        Assert.That(pool.Candidates().Select(static transaction => transaction.Hash),
+            Is.EqualTo(new[] { Hash(3), Hash(1), Hash(2) }));
+    }
+
+    [Test]
     public void Admit_Replacement_BumpsBothFees()
     {
         HeldPool pool = new(Unbounded);

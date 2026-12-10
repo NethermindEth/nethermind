@@ -8,6 +8,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Client;
 using Nethermind.Specs.Forks;
@@ -27,6 +28,8 @@ internal interface ISourceChainState
 
     /// <summary>The sender's nonce including its pending transactions, so a held transaction does not collide with the source mempool.</summary>
     Task<ulong> PendingNonce(Address address, CancellationToken token);
+
+    bool HasPendingNonce(Address address, ulong nonce) => false;
 
     Task<bool> HasCode(Address address, CancellationToken token);
 
@@ -52,6 +55,20 @@ internal sealed class LocalSourceState(IBlockTree blockTree, IStateReader state,
     public Task<UInt256> Balance(Address address, CancellationToken token) => Task.FromResult(state.GetBalance(Head, address));
 
     public Task<ulong> PendingNonce(Address address, CancellationToken token) => Task.FromResult(txPool.GetLatestPendingNonce(address));
+
+    public bool HasPendingNonce(Address address, ulong nonce) =>
+        ContainsNonce(txPool.GetPendingTransactionsBySender(address), nonce) ||
+        ContainsNonce(txPool.GetPendingLightBlobTransactionsBySender(address), nonce);
+
+    private static bool ContainsNonce(ReadOnlySpan<MempoolTransaction> transactions, ulong nonce)
+    {
+        foreach (MempoolTransaction pending in transactions)
+        {
+            Transaction transaction = pending.Transaction;
+            if (transaction.Nonce == nonce && !KeyedNonceManager.UsesKeyedNonce(transaction)) return true;
+        }
+        return false;
+    }
 
     public Task<bool> HasCode(Address address, CancellationToken token) =>
         Task.FromResult(state.GetCodeHash(Head, address) != ValueKeccak.OfAnEmptyString);

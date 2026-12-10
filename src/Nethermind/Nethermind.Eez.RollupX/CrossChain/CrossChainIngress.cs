@@ -197,6 +197,8 @@ internal sealed class CrossChainIngress(HeldPool pool, CrossChainSource inbound,
         UInt256 balance = await source.State.Balance(sender, token);
         if (balance < cost) return (InsufficientBalance(sender, balance, cost), null);
         ulong onChain = await source.State.PendingNonce(sender, token);
+        if (source.State.HasPendingNonce(sender, transaction.Nonce))
+            return ($"nonce {transaction.Nonce} for {sender} is already in the source transaction pool", null);
 
         HeldTransaction held = new(raw, hash, sender, transaction.Nonce, source.Direction, transaction.MaxFeePerGas, transaction.MaxPriorityFeePerGas);
         HeldAdmissionResult result = Pool.Admit(held, onChain);

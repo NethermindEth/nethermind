@@ -34,6 +34,8 @@ internal enum SimulationFault
     /// <summary>The transaction is valid but cannot run on this state yet, such as for a nonce gap or a balance shortfall.</summary>
     Blocked,
 
+    AdvancedNonce,
+
     /// <summary>The simulation could not finish for a reason that is not the transaction's fault, such as a failed L1 read.</summary>
     Transient,
 }
@@ -103,11 +105,14 @@ internal sealed class CrossChainSimulator(SimulatedChain l1, SimulatedChain l2, 
         GroupTracer tracer = source.Execute(transaction, new Calls(source, target, messages), target, messages, token, out TransactionResult result);
         if (!result.TransactionExecuted)
         {
-            SimulationFault fault = result.Error is TransactionResult.ErrorType.TransactionNonceTooHigh or TransactionResult.ErrorType.InsufficientSenderBalance
-                or TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance or TransactionResult.ErrorType.MinerPremiumNegative
-                or TransactionResult.ErrorType.BlockGasLimitExceeded
-                ? SimulationFault.Blocked
-                : SimulationFault.Poison;
+            SimulationFault fault = result.Error switch
+            {
+                TransactionResult.ErrorType.TransactionNonceTooLow => SimulationFault.AdvancedNonce,
+                TransactionResult.ErrorType.TransactionNonceTooHigh or TransactionResult.ErrorType.InsufficientSenderBalance
+                    or TransactionResult.ErrorType.InsufficientMaxFeePerGasForSenderBalance or TransactionResult.ErrorType.MinerPremiumNegative
+                    or TransactionResult.ErrorType.BlockGasLimitExceeded => SimulationFault.Blocked,
+                _ => SimulationFault.Poison,
+            };
             return new SimulationOutcome.Rejected(fault, $"the transaction is invalid on {source.Name}: {result.ErrorDescription}");
         }
         if (messages.Count == 1) return new SimulationOutcome.Rejected(SimulationFault.Poison, "the transaction makes no cross-chain call");
