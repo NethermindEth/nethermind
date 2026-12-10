@@ -191,8 +191,8 @@
   },
   {
     "pname": "Microsoft.Bcl.Cryptography",
-    "version": "10.0.2",
-    "hash": "sha256-+OYtcWsd1qZcEXadYeA4t6+pyADg1APQCxpKUtP002M="
+    "version": "11.0.1",
+    "hash": "sha256-G0tAzT/ffDb46vLvkNIXCBgSbZHFtw0d+NnpJuHzbv8="
   },
   {
     "pname": "Microsoft.Build.Tasks.Git",
