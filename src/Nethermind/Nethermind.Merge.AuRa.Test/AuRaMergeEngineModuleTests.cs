@@ -149,6 +149,10 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
     public override Task Eip8360_tcreate_block_validates_on_another_node_and_from_its_witness() =>
         base.Eip8360_tcreate_block_validates_on_another_node_and_from_its_witness();
 
+    [Ignore("Stateless re-execution follows Ethereum block processing, not AuRa's, so no AuRa block matches its root")]
+    public override Task Eip8360_tcreate_block_validates_on_another_node_and_from_its_witness_with_separate_lists() =>
+        base.Eip8360_tcreate_block_validates_on_another_node_and_from_its_witness_with_separate_lists();
+
     [Test]
     [Category("Flaky"), Retry(3)]
     [NonParallelizable]
