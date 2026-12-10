@@ -5,7 +5,7 @@ defaultTargets = ["Specs", "Nethermind"]
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
-rev = "b3e1a935a6339c974c0f3b318547d1da210486dd"
+rev = "4b9df853a5beadc11f209c72a96bd1bbd3d47bc2"
 
 # External specifications, vendored verbatim (see Specs/ and README.md).
 [[lean_lib]]
@@ -20,6 +20,7 @@ globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
   "Nethermind.Core.Crypto.Keccak.Sponge",
+  "Nethermind.Core.Crypto.Keccak.SpongeZkevm",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
@@ -29,4 +30,5 @@ name = "GateSupport"
 globs = [
   "Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+",
   "Nethermind.Core.Crypto.Keccak.Gates.AbsorbBlocksScalar.+",
+  "Nethermind.Core.Crypto.Keccak.Gates.SpongeZkevm.+",
 ]

@@ -67,6 +67,31 @@ vector paths (`XorVectors`, `AbsorbTail`, `KeccakF`) branch on `Vector512.IsHard
 `Sha3.IsSupported`, which the scalar profile does not classify. `Sponge.lean` proves the padding and
 squeeze at the spec level only.
 
+## zkEVM guest sponge (in progress)
+
+`KeccakHash.zkevm.cs`'s `Sponge(ref ulong lane, byte* data, nuint length)` absorbs straight into
+the zkVM's Keccak-f[1600] accelerator. No gate checks it yet; what exists:
+
+- `SpongeZkevm.lean` (spec, no extraction): the words the guest XORs into the last block
+  (`tailWord`, then `lastPad` into lane 16) are the padded block's (`padBlock_word`, the `0x81`
+  collapse included); `PaddedLastWord`'s shift trick computes the last word (`paddedLastWord_eq`);
+  the padded message's words are the message's for whole blocks (`padBits_whole`, `padBits_last`).
+- `Gates/SpongeZkevm/Lanes.lean`: contracts of the leaf callees with every guest flag off (the five
+  flag getters, `CanXorin`, `ReadLane`).
+- `../../../../Contracts/`: the accelerator's assumed contract. `Accelerators.KeccakF(ref ulong)`
+  reaches a P/Invoke, so its `keccakF` contract (a ref to 25 little-endian lanes, writable, permuted
+  in place by `keccakF1600`, nothing else written, no fault) is exported as an assumption
+  (`accelerators.export.json`, sidecar `Nethermind.Zkvm.Abstractions.leancil.contracts`). The
+  interface module restates leanVM's `keccakF1600` verbatim: an interface may import only LeanCIL
+  and other interface modules, and must lie outside this package's source roots.
+
+The proof covers the IL with every guest flag off (`ZiskFlag`, `AirbenderFlag`, `OpenVmFlag`,
+`Sp1Flag`, `StrictAlignmentFlag`); the flag-on paths (DMA copies, `Xorin`, Airbender's native sponge,
+aligned partial reads) are not covered. For `136 <= length < 272` the method forms
+`lastPair = lastBlock - 136`, which lies before `data`'s allocation unless `data` starts at least
+`272 - length` bytes into it; the memory model faults forming it, so the contract will require that
+offset.
+
 ## Assumptions
 
 `KeccakHash` is assumed initialized: its static constructor is outside the extraction. The

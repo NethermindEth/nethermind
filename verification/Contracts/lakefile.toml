@@ -1,0 +1,15 @@
+name = "contracts"
+version = "0.1.0"
+defaultTargets = ["Nethermind"]
+
+[[require]]
+name = "leancil"
+git = "https://github.com/NethermindEth/LeanCIL.git"
+rev = "4b9df853a5beadc11f209c72a96bd1bbd3d47bc2"
+
+# Interfaces of trusted (assumed) contracts, published in sidecars next to the gates that import
+# them. They live outside the verification package: a consumer rejects an imported interface module
+# that shadows one of its own sources.
+[[lean_lib]]
+name = "Nethermind"
+globs = ["Nethermind.Zkvm.Abstractions.Accelerators"]
