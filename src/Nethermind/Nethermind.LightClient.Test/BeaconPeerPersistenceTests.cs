@@ -55,7 +55,7 @@ public class BeaconPeerPersistenceTests
         if (existingDatabase)
         {
             using (ColumnsDb<BeaconChainDbColumns> initial = Open(BeaconChainSpec.Mainnet))
-                new BeaconChainStore(initial).PutMetadata("network-marker", [0x42]);
+                new BeaconChainStore(initial, BeaconChainSpec.Mainnet).PutMetadata("network-marker", [0x42]);
             File.SetUnixFileMode(path, privateMode | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
         }
 
@@ -63,7 +63,7 @@ public class BeaconPeerPersistenceTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(File.GetUnixFileMode(path), Is.EqualTo(privateMode));
-            Assert.That(new BeaconChainStore(db).GetMetadata("network-marker"), Is.EqualTo(existingDatabase ? new byte[] { 0x42 } : null));
+            Assert.That(new BeaconChainStore(db, BeaconChainSpec.Mainnet).GetMetadata("network-marker"), Is.EqualTo(existingDatabase ? new byte[] { 0x42 } : null));
         }
     }
 
@@ -112,7 +112,7 @@ public class BeaconPeerPersistenceTests
         {
             byte[] value = new byte[sizeof(ulong)];
             BinaryPrimitives.WriteUInt64BigEndian(value, first.sequence + 10);
-            new BeaconChainStore(db).PutMetadata("p2pEnrSequence", value);
+            new BeaconChainStore(db, BeaconChainSpec.Mainnet).PutMetadata("p2pEnrSequence", value);
         }
 
         (string identity, ulong sequence) second = await StartHostAsync(token);
@@ -125,16 +125,16 @@ public class BeaconPeerPersistenceTests
     public void Networking_storage_is_separate_for_each_chain()
     {
         using (ColumnsDb<BeaconChainDbColumns> db = Open(BeaconChainSpec.Mainnet))
-            new BeaconChainStore(db).PutMetadata("network-marker", [1]);
+            new BeaconChainStore(db, BeaconChainSpec.Mainnet).PutMetadata("network-marker", [1]);
         using ColumnsDb<BeaconChainDbColumns> sepolia = Open(BeaconChainSpec.Sepolia);
-        Assert.That(new BeaconChainStore(sepolia).GetMetadata("network-marker"), Is.Null);
+        Assert.That(new BeaconChainStore(sepolia, BeaconChainSpec.Mainnet).GetMetadata("network-marker"), Is.Null);
     }
 
     [Test]
     public void A_repaired_database_does_not_silently_reset_identity_or_sequence()
     {
         using (ColumnsDb<BeaconChainDbColumns> db = Open(BeaconChainSpec.Mainnet))
-            new BeaconChainStore(db).PutMetadata("network-marker", [1]);
+            new BeaconChainStore(db, BeaconChainSpec.Mainnet).PutMetadata("network-marker", [1]);
         File.WriteAllText(Path.Combine(_directory, "cl", "1", "network", "repaired.marker"), "repaired");
 
         Assert.That(() => Open(BeaconChainSpec.Mainnet), Throws.TypeOf<InvalidDataException>());

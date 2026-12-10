@@ -859,6 +859,7 @@ public class ProtocolsManagerTests
 
         public void Dispose() { }
         public void ReceiveMessage(ZeroPacket zeroPacket) => throw new NotSupportedException();
+        public bool TryRejectMessage(int packetType, int size) => throw new NotSupportedException();
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();
         public void AddProtocolHandler(IProtocolHandler handler) => throw new NotSupportedException();
