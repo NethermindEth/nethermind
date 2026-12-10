@@ -285,7 +285,8 @@ def main():
         data = bytes.fromhex(c["bal"])
         items = item_count(eels_decode(data))
         add(f"size boundary, {items} items", data, items * ITEM_COST)
-        add(f"size boundary, {items} items, 1 gas short", data, items * ITEM_COST - 1)
+        if items > 0:
+            add(f"size boundary, {items} items, 1 gas short", data, items * ITEM_COST - 1)
 
     # The index rule of EIP-7928 on real lists: the largest index `m` is within a block of `m - 1`
     # transactions and, when `m >= 2`, out of range for a block of `m - 2`.

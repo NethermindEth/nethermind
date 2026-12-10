@@ -30,4 +30,24 @@ def indices (bal : BlockAccessList) : List Nat :=
 def indicesWithin (bal : BlockAccessList) (txCount : Nat) : Bool :=
   (indices bal).all (· ≤ txCount + 1)
 
+/-- The largest block access index of a list, 0 when it has none. -/
+def maxIndex (bal : BlockAccessList) : Nat :=
+  (indices bal).foldl max 0
+
+theorem foldl_max_le_iff (l : List Nat) (acc bound : Nat) :
+    l.foldl max acc ≤ bound ↔ acc ≤ bound ∧ ∀ x ∈ l, x ≤ bound := by
+  induction l generalizing acc with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldl_cons, ih, Nat.max_le, List.forall_mem_cons]
+    tauto
+
+/-- Every index is in range exactly when the largest one is: the form Nethermind checks, after
+the decoder has recorded the largest index. -/
+theorem indicesWithin_iff_maxIndex_le (bal : BlockAccessList) (txCount : Nat) :
+    indicesWithin bal txCount = true ↔ maxIndex bal ≤ txCount + 1 := by
+  simp [indicesWithin, maxIndex, foldl_max_le_iff]
+
+example : maxIndex [] = 0 := rfl
+
 end Eip7928

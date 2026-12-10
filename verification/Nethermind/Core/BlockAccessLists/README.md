@@ -21,7 +21,8 @@ not about Nethermind's code:
 
 EthLib builds the list of a block from its execution, so it never checks the range of an index.
 `Specs/Eip7928/IndexBounds.lean` adds that rule of the EIP: in a block of `n` transactions every
-index is at most `n + 1`.
+index is at most `n + 1`. `indicesWithin_iff_maxIndex_le` restates it on the largest index, the
+form `BlockValidator` checks, ready for that method's gate.
 
 ### Nethermind's code
 
@@ -58,7 +59,7 @@ the EIP, not from EthLib:
   the wrong length, an account with a field too many or too few, and truncated or altered bytes;
 - the index rule on the largest index of real lists.
 
-The script stops if EELS does not accept a valid payload. Negative controls at the end of the file
+The script stops if EELS does not accept a valid payload. Negative controls, before the mutations,
 check that one changed expected value (the hash, the gas limit, the rule, the transaction count)
 makes each predicate false.
 
