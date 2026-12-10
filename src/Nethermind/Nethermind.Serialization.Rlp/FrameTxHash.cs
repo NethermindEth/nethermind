@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
@@ -28,6 +29,7 @@ public static class FrameTxHash
             : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
 
     /// <inheritdoc cref="Compute(Transaction)"/>
+    [SkipLocalsInit]
     public static ValueHash256 ComputeValue(Transaction transaction)
     {
         TxFrame[] frames = transaction.Frames ?? [];
