@@ -12,6 +12,7 @@ using Autofac;
 using Nethermind.Db;
 using Nethermind.State;
 using Nethermind.Evm.Benchmark;
+using Nethermind.Db;
 
 string output = Environment.GetEnvironmentVariable("NETHERMIND_PK64_EVIDENCE") ?? throw new InvalidOperationException("Missing evidence directory");
 Directory.CreateDirectory(output);
@@ -39,7 +40,7 @@ Task sampler = Task.Run(async () =>
                 gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2),
                 process.WorkingSet64, process.PeakWorkingSet64, process.PrivateMemorySize64, process.VirtualMemorySize64,
                 smapsRollup = OperatingSystem.IsLinux() ? File.ReadAllText("/proc/self/smaps_rollup") : null,
-                interpretation = "GC info is the last observed GC snapshot; allocated bytes are cumulative approximate process allocations, NOT live heap. RSS and committed heap are distinct. No forced GC."
+                interpretation = "GC info is the last observed GC snapshot; allocated bytes are cumulative approximate process allocations, NOT live heap. RSS and committed heap are distinct. Sampler never requests GC; any external induced-GC capture is separately phase-labeled."
             }));
             stream.Flush();
             if (long.TryParse(Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_SAFETY_GIB"), out long ceilingGiB) && ceilingGiB > 0)
@@ -151,6 +152,20 @@ static void WriteIndexStatus(object history, string path)
         pendingRecords = (int)tail[0]!, pendingEncodedBytes = (long)tail[1]!, canonicalTailBlocks = (int)tail[2]!,
         configuredFinalizedBufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB"),
         bufferStatus = type.GetProperty("BufferStatus", flags)!.GetValue(history),
+        pendingDb = ReadDbMetric(history, "_pending"),
+        finalizedDb = ReadDbMetric(history, "_finalized"),
+        linuxProcessIo = File.ReadAllText("/proc/self/io"),
+        processAllocatedBytesApprox = GC.GetTotalAllocatedBytes(precise: false),
+        dbMetricScope = "Existing GatherMetric estimates, not resident/exclusive native allocations. Shared block cache intentionally reports zero here. Kernel IO includes concurrent background writes, not device amplification",
         scope = "Publication counters are actual append batches/blocks, not threshold-trigger counts or physical device write amplification"
     }));
+}
+
+
+static IDbMeta.DbMetric ReadDbMetric(object history, string field)
+{
+    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+    object component = history.GetType().GetField(field, flags)!.GetValue(history)!;
+    IDbMeta db = (IDbMeta)component.GetType().GetField("_db", flags)!.GetValue(component)!;
+    return db.GatherMetric();
 }
