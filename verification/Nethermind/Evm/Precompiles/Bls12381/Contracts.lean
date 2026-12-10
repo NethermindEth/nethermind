@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import CIL
 import Nethermind.Evm.Precompiles.Bls12381.Encoding
 
@@ -14,8 +17,9 @@ def fieldValue (words : List W64) : Nat := wordsValue (words.map fun word => ⟨
 
 /-- `TryInvertPlain(Fp* value, Fp* inverse, int maxBatches)`, for a reduced value and a cap of
     1 to `MaxBatches = 18` batches, so that the cap alone ends the loop: it writes only
-    the 48 bytes at `inverse` and returns `false` for zero; when it returns `true`, `inverse`
-    holds the inverse of `value` modulo `p`, as integers. `Divsteps.correct` is this
+    the 48 bytes at `inverse` and returns `false` for zero; when it returns `false`, `inverse` is
+    unchanged; when it returns `true`, `inverse` holds the inverse of `value` modulo `p`, as
+    integers. `Divsteps.correct` is this
     contract's arithmetic. -/
 def tryInvertPlainContract : MethodContract (Reference × Reference × List W64 × W32) W32 where
   args input := [.reference (.address input.1), .reference (.address input.2.1),
@@ -26,8 +30,9 @@ def tryInvertPlainContract : MethodContract (Reference × Reference × List W64 
     Contents memory input.1 8 input.2.2.1 ∧ Writable memory input.2.1 8 0 6 ∧
     fieldValue input.2.2.1 < Fp.modulus ∧ 0 < input.2.2.2.toInt ∧ input.2.2.2.toInt ≤ 18
   footprint input := [(input.2.1, 8 * 6)]
-  post input _ final returned :=
+  post input initial final returned :=
     (fieldValue input.2.2.1 = 0 → returned = 0) ∧
+    (returned = 0 → read final input.2.1 (8 * 6) 1 = read initial input.2.1 (8 * 6) 1) ∧
     (returned ≠ 0 → ∃ inverse : List W64, inverse.length = 6 ∧
       Contents final input.2.1 8 inverse ∧ fieldValue inverse < Fp.modulus ∧
       fieldValue inverse * fieldValue input.2.2.1 % Fp.modulus = 1)

@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import EthLib.Execution.Evm.Precompiles.Bls12381.Encoding
 
 /-! What `Bls12381Affine.TryEncode` must write: EthLib's EIP-2537 encoding of the Jacobian point

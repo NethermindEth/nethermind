@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import CIL
 
 /-! Signed 62-bit limbs, as `Bls12381Affine`'s divstep inverse holds integers below `2^384`: seven
@@ -219,9 +222,10 @@ def negateContract : MethodContract (Reference × List W64) Unit where
 
 /-! Witnesses that the hypotheses above are satisfiable. -/
 
-/-- Seven limbs with a carry out of each low limb, a negative top limb and both bounds' edges. -/
+/-- Seven limbs at both of `Bounded`'s edges, with positive and negative carries and a negative top
+    limb. -/
 def sampleLimbs : List W64 :=
-  [0x7FFFFFFFFFFFFFFB#64, 0x4000000000000000#64, 3#64, 0#64, 0xFFFFFFFFFFFFFFFF#64, 1#64,
+  [0x7FFFFFFFFFFFFFFC#64, 0x4000000000000000#64, 3#64, 0#64, 0xFFFFFFFFFFFFFFFF#64, 1#64,
     0x8000000000000004#64]
 
 example : Bounded sampleLimbs := by

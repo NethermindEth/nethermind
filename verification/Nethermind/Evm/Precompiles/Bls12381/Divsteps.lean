@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 /-! The divstep inverse of `Bls12381Affine.TryInvertPlain`, on integers.
 
     `PrimeFieldInverse.DivSteps` and the `UpdateFg`/`UpdateDe` pair apply three kinds of move to
