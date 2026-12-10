@@ -4632,8 +4632,11 @@ public partial class FrameTxProcessorTests
             FrameReceiptTracer frameTracer = new();
             TransactionResult frameResult = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier)), tracer: frameTracer);
 
-            Assert.That(frameResult.TransactionExecuted, Is.True, frameResult.ErrorDescription);
-            Assert.That(frameTracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameResult.TransactionExecuted, Is.True, frameResult.ErrorDescription);
+                Assert.That(frameTracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            }
             return;
         }
 
@@ -4650,8 +4653,11 @@ public partial class FrameTxProcessorTests
 
         TransactionResult result = Process(tx, tracer: tracer);
 
-        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-        Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+        }
     }
 
     // The opcodes are in the jump table for every transaction once EIP-7906 is on.
