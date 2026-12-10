@@ -12,7 +12,6 @@ using Autofac;
 using Nethermind.Db;
 using Nethermind.State;
 using Nethermind.Evm.Benchmark;
-using Nethermind.Db;
 
 string output = Environment.GetEnvironmentVariable("NETHERMIND_PK64_EVIDENCE") ?? throw new InvalidOperationException("Missing evidence directory");
 Directory.CreateDirectory(output);
