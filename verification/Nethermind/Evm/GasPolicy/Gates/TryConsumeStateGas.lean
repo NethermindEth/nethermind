@@ -132,6 +132,9 @@ def contract : MethodContract (Reference × BitVec 64) Bool where
   footprint x := [(x.1, 56)]
   post x initial final b := (b, Gas.of ⟨x.1, 56⟩ final) = (Gas.of ⟨x.1, 56⟩ initial).consumeStateGas x.2
 
+/-- The precondition is satisfiable, with the shared pool. -/
+example : contract.pre (fixtureRef 0, 100) policies := sharedPool_satisfiable
+
 set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨r, cost⟩ memory ⟨valid, independent⟩

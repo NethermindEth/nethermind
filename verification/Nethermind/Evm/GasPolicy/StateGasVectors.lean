@@ -406,4 +406,8 @@ open EthLib.Execution.Evm
 #guard agrees (runVector ⟨1000, 0, 0, 0, 0, 0⟩ [.state 747, .enter 18, .refill 64, .state 51, .refill 2000, .state 1849, .exit .revert, .enter 2, .state 3]) none
 #guard agrees (runVector ⟨1, 900, 900, 0, 0, 900⟩ [.state 406, .refill 500, .state 468, .enter 0, .exit .revert, .repay, .state 40, .refill 500, .exec 1, .exec 1]) none
 
+/-! Negative controls: the first passing vector with one expected value off by one. -/
+#guard !agrees (runVector ⟨100, 900, 900, 0, 0, 900⟩ [.state 277, .state 572, .state 8, .repay, .repay, .cancel 74, .refill 1, .repay, .exec 41, .state 36, .commit]) (some ([⟨59, 8, 8, 0, 0, 900⟩], 893))
+#guard !agrees (runVector ⟨100, 900, 900, 0, 0, 900⟩ [.state 277, .state 572, .state 8, .repay, .repay, .cancel 74, .refill 1, .repay, .exec 41, .state 36, .commit]) (some ([⟨60, 8, 8, 0, 0, 900⟩], 892))
+
 end GasPolicyProof.Vectors

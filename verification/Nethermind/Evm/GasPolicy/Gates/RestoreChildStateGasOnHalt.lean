@@ -46,6 +46,9 @@ def contract : MethodContract (Reference × Reference) Unit where
   post x initial final _ :=
     Gas.of ⟨x.1, 56⟩ final = Gas.restoreChildOnHalt (Gas.of ⟨x.1, 56⟩ initial) (Gas.of ⟨x.2, 56⟩ initial)
 
+/-- The precondition is satisfiable, with disjoint policies. -/
+example : contract.pre (fixtureRef 0, fixtureRef 1) policies := disjoint_satisfiable
+
 set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨p, c⟩ memory ⟨valid, apart⟩

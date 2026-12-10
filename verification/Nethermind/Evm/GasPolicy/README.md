@@ -81,6 +81,10 @@ Under `Rel`, and `Small` where an addition could otherwise wrap, it proves the f
   carries no refill advance (`mc.committed = 0`, child advance 0). The interpreter handles advances
   outside these methods (`RemoveAdvancedStateGasRefund`), which is out of scope.
 
+Each hypothesis has a concrete witness: `sharedPool_satisfiable` and `disjoint_satisfiable` in
+`Fields.lean`, applied to the gates' preconditions, and an `example` after each lemma of
+`Refinement.lean`.
+
 ## Spec comparison
 
 `Specs/EthLib/` is the `EthLib` tree of [ethereum/EthLib](https://github.com/ethereum/EthLib) at
@@ -104,8 +108,9 @@ with seed 8037. Each program covers:
 - repayment
 
 It emits `StateGasVectors.lean`. In that file a `#guard` runs the same program on EthLib's
-`StateGasMeter` and expects the same meters, or out of gas at the same step. All 400 agree, and a
-deliberately altered vector fails.
+`StateGasMeter` and expects the same meters, or out of gas at the same step. All 400 agree. Two
+negative controls at the end of the file alter one expected value of the first passing vector and
+must not agree.
 
 No divergence between EthLib, execution-specs and the EIP was found. One difference does not
 change the result: when both of a block's inclusion checks fail, `Validate` can name a different

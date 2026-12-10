@@ -25,6 +25,14 @@ structure Small (g : Gas) : Prop where
   used : 0 ≤ g.used.toInt ∧ g.used.toInt < 2 ^ 60
   spill : g.spill.toInt < 2 ^ 60
 
+/-- A frame with 1000 gas and a reservoir of 900, as a policy and as EthLib's meter. -/
+def startGas : Gas := ⟨1000, 900, 0, 0, 0, 0⟩
+
+/-- `Rel` and `Small` hold together, on a fresh frame. -/
+theorem startRel : Rel startGas (StateGasMeter.start 1000 900) 0 :=
+  ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
+theorem startSmall : Small startGas := ⟨by decide, by decide, by decide, by decide⟩
+
 theorem Rel.netSpill {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a)
     (small : Small g) : g.netSpill.toInt = m.spill := by
   have := rel.spill; have := rel.refundedLe; have := small.spill; have := rel.refundedNonneg
@@ -104,6 +112,11 @@ theorem consume_fail {g : Gas} {m : StateGasMeter} {a : Int} {c : BitVec 64} (re
       rw [BitVec.lt_def]; have := toNat_of_nonneg (x := c - g.reservoir) (by omega); omega
     simp [h3, h4, this]
 
+/-- The hypotheses of `consume_ok` and `consume_fail` hold together: a charge of 100 fits the
+    reservoir, and one of 2000 spills 1100, more than the gas left. -/
+example := consume_ok startRel startSmall (c := 100) (by decide) (by decide) rfl
+example := consume_fail startRel startSmall (c := 2000) (by decide) (by decide) rfl
+
 end GasPolicyProof
 
 namespace GasPolicyProof
@@ -171,6 +184,13 @@ theorem absorb_ok_rel {p c : Gas} {mp mc : StateGasMeter} {a b : Int} (relP : Re
     all_goals omega
   exact repay_rel merged small
 
+/-- The hypotheses of `repay_rel`, `enter_rel` and the merges hold together, for a child that is a
+    fresh frame (no commit, at its entry baseline). -/
+example := repay_rel startRel startSmall
+example := enter_rel startRel 100
+example := absorb_ok_rel startRel startRel rfl ⟨by decide, by decide, by decide, by decide⟩ startSmall
+  startSmall
+
 theorem absorb_false (mp mc : StateGasMeter) : StateGasMeter.absorb mp mc false =
     { mp with gasLeft := mp.gasLeft + mc.gasLeft, reservoir := mp.reservoir + mc.reservoir,
               spill := mp.spill + mc.spill } := rfl
@@ -223,6 +243,9 @@ theorem absorb_halt_rel {p c : Gas} {mp mc : StateGasMeter} {a : Int} (relP : Re
   · omega
   · rw [toInt_add (by omega) (by omega), rest]; omega
   · omega
+
+example := absorb_revert_rel startRel startRel rfl rfl startSmall startSmall (by decide)
+example := absorb_halt_rel startRel startRel rfl rfl startSmall startSmall
 
 /-- The refill of `CreditStateGasRefund`: `RefundStateGas` up to the state gas used above the
     floor, then `AddStateGasRefundToReservoir` for the rest, which becomes an advance. -/
@@ -277,6 +300,9 @@ theorem refill_rel {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) (sm
   · rw [toInt_add (by omega) (by omega), sr1]; omega
   · rw [toInt_add (by omega) (by omega), sr1]; omega
   · rw [toInt_sub (by omega) (by omega), pend]; omega
+
+example := refill_rel startRel startSmall (amount := 10) (floor := 0) (by decide) (by decide)
+  (by decide) (by decide)
 
 end GasPolicyProof
 
@@ -333,6 +359,19 @@ theorem inclusionOutcome_ok_iff (limit execution state eRes sRes : BitVec 64)
   split
   · exact ⟨fun h => absurd h (by decide), fun h => absurd h.2 (by omega)⟩
   exact ⟨fun _ => ⟨by omega, by omega⟩, fun _ => rfl⟩
+
+/-- Positive reservations are satisfiable, with an outcome of either kind. -/
+example : inclusionOutcome 100 10 10 5 5 = 0 :=
+  (inclusionOutcome_ok_iff 100 10 10 5 5 (by decide) (by decide)).mpr (by decide)
+example : inclusionOutcome 100 10 98 5 5 ≠ 0 := by decide
+
+/-- The blob hypothesis of `inclusionOutcome_eq_checkBlockGas` holds in every block for any
+    transaction without blobs. -/
+example {fork : EthLib.Base.Fork} (env : BlockEnvironment fork) (used : BlockGas)
+    (tx : FeeMarketTransaction) :
+    ¬ maxBlobGasPerBlock env - used.blob <
+      EthLib.Execution.Fees.BlobBaseFee.calculateTotalBlobGas (.feeMarket tx) := by
+  simp [EthLib.Execution.Fees.BlobBaseFee.calculateTotalBlobGas]
 
 /-- From Glamsterdam, `Validate` returns 0 exactly when EthLib's `checkBlockGas` admits the
     transaction, given the block's limit and use, the transaction's execution capacity and gas

@@ -1,5 +1,6 @@
 import Nethermind.Evm.GasPolicy.Model
 import Nethermind.Evm.GasPolicy.Words
+import CIL.Safety.FixtureMemory
 
 /-! The `EthereumGasPolicy` fields of a by-reference argument, as the gates read them. -/
 
@@ -36,6 +37,22 @@ theorem offset6 : 8 * ((6 : Fin 7) : Nat) = 48 := rfl
 /-- Two `EthereumGasPolicy` references that share no byte. -/
 def Disjoint56 (p c : CIL.Safety.Reference) : Prop :=
   p.allocation ≠ c.allocation ∨ p.offset + 56 ≤ c.offset ∨ c.offset + 56 ≤ p.offset
+
+/-- A caller memory holding two zeroed 56-byte policies, as separate allocations. -/
+def policies : Memory := fixtureMemory 56 [[], []]
+
+/-- The gates' one-policy precondition is satisfiable with the shared state pool:
+    `IndependentStatePool` (byte 49) clear. -/
+theorem sharedPool_satisfiable :
+    ValidCall policies [⟨fixtureRef 0, 56⟩] [⟨fixtureRef 0, 56⟩] ∧
+      List.take 1 (List.drop 49 ((⟨fixtureRef 0, 56⟩ : ArgumentView).bytes policies)) = [0] :=
+  ⟨fixtureMemory_validCall 56 _ _ _, rfl⟩
+
+/-- The gates' two-policy precondition is satisfiable: a parent and a child in separate frames. -/
+theorem disjoint_satisfiable :
+    ValidCall policies [⟨fixtureRef 0, 56⟩, ⟨fixtureRef 1, 56⟩] [⟨fixtureRef 0, 56⟩] ∧
+      Disjoint56 (fixtureRef 0) (fixtureRef 1) :=
+  ⟨fixtureMemory_validCall 56 _ _ _, .inl (by decide)⟩
 
 /-- A child policy disjoint from its parent lies apart from each of the parent's words. -/
 theorem Disjoint56.apartAt {p c : CIL.Safety.Reference} (apart : Disjoint56 p c) (k : Nat)
