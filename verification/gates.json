@@ -34,6 +34,15 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "ComputeScalar-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Crypto/release/Nethermind.Crypto.dll",
+      "initializedTypes": [],
+      "method": "Blake2Compression::ComputeScalar(ulong*,ulong*,uint)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Crypto/Blake2/Gates/ComputeScalar.lean",
+      "theorem": "Blake2Proof.ComputeScalar.correctness"
     }
   ]
 }
