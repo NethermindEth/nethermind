@@ -125,19 +125,19 @@ public sealed class Profile2EligibilityReplayer(
     private bool Replay(IWorldState state, ITransactionProcessor processor, Transaction transaction, IReleaseSpec spec)
     {
         if (transaction.SenderAddress is not { } sender) return false;
-        if (!Eip8369Profile2.HasSelfPaidPrefix(transaction)) return false;
+        if (Eip8369Profile2.DeclaredPayer(transaction) is not { } payer) return false;
         if (!IsNonceValid(state, transaction, sender)) return false;
 
         FrameTxValidationTracer tracer = new(sender, Eip8141Constants.ExpiryVerifierAddress, state, spec,
             maxVerifyGas: Eip8369Constants.MaxVerifyGasPerTx,
-            payer: sender, storageSlotBound: Eip8369Constants.AaVopsSlotCount, createInDeployFrame: true,
+            payer: payer, storageSlotBound: Eip8369Constants.AaVopsSlotCount, createInDeployFrame: true,
             maxCodeBodies: Eip8369Constants.MaxReplayCodeBodies, maxCodeBytes: Eip8369Constants.MaxReplayCodeBytes,
-            refuseMutableCode: false, requireJointApproval: true);
+            refuseMutableCode: false, requireJointApproval: Eip8369Profile2.HasSelfPaidPrefix(transaction));
         try
         {
             // Prefix-only simulation restores its own snapshot, so the reconstructed state serves the next candidate.
             TransactionResult result = processor.Process(transaction, tracer, ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FramePrefixAtBlockBaseFee);
-            return !tracer.Violated && result && tracer.Payer == sender;
+            return !tracer.Violated && result && tracer.Payer == payer;
         }
         catch (OperationCanceledException) when (tracer.Violated)
         {

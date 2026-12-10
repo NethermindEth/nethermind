@@ -18,8 +18,8 @@ public enum Profile2Exclusion : byte
     /// <summary>It carries blob hashes: blob gas has its own budget, over which EIP-8369 defines no omission check.</summary>
     CarriesBlobs,
 
-    /// <summary>Its validation prefix is neither <c>self_verify</c> nor <c>deploy | self_verify</c>, or a prefix frame
-    /// carries <c>ATOMIC_BATCH_FLAG</c>.</summary>
+    /// <summary>Its validation prefix is none of <c>self_verify</c>, <c>deploy | self_verify</c>, <c>only_verify | pay</c>
+    /// and <c>deploy | only_verify | pay</c>, or a prefix frame carries <c>ATOMIC_BATCH_FLAG</c>.</summary>
     UnrecognizedPrefix,
 
     /// <summary>A frame behind the validation prefix has mode <c>VERIFY</c>.</summary>
@@ -65,7 +65,7 @@ public static class Eip8369Profile2
     {
         if (transaction.CarriesBlobs) return Profile2Exclusion.CarriesBlobs;
 
-        if (!HasSelfPaidPrefix(transaction)) return Profile2Exclusion.UnrecognizedPrefix;
+        if (DeclaredPayer(transaction) is null) return Profile2Exclusion.UnrecognizedPrefix;
 
         if (FrameTxValidation.HasVerifyFrameAfterPrefix(transaction)) return Profile2Exclusion.VerifyFrameAfterPrefix;
 
@@ -74,10 +74,15 @@ public static class Eip8369Profile2
             : Profile2Exclusion.None;
     }
 
-    /// <summary>Whether the validation prefix is <c>self_verify</c> or <c>deploy | self_verify</c>, the shapes EIP-7805
-    /// Profile 2 admits, whose payer is the sender.</summary>
-    /// <remarks>Narrower than <see cref="FrameTxValidation.HasRecognizedValidationPrefix"/>, which also takes the
-    /// sponsored <c>only_verify | pay</c> shapes of the EIP-8141 public mempool.</remarks>
+    /// <summary>EIP-8369 <c>payer</c> of a declared prefix: <c>sender</c> for a <c>self_verify</c> shape, the
+    /// <c>pay</c> frame's resolved target otherwise; <c>null</c> when the prefix matches no admitted shape.</summary>
+    public static Address? DeclaredPayer(Transaction transaction) =>
+        transaction.Frames is { } frames && FrameTxValidation.RecognizedPrefixLength(frames, transaction.SenderAddress) is { } length
+            ? frames[length - 1].Target ?? transaction.SenderAddress
+            : null;
+
+    /// <summary>Whether the validation prefix is <c>self_verify</c> or <c>deploy | self_verify</c>, whose payer is the
+    /// sender and which approves execution and payment together.</summary>
     public static bool HasSelfPaidPrefix(Transaction transaction) =>
         transaction.Frames is { } frames && FrameTxValidation.RecognizedPrefixLength(frames, transaction.SenderAddress) is { } length
         && FrameTxValidation.IsSelfVerifyFrame(frames[length - 1], transaction.SenderAddress);

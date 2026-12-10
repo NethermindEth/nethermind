@@ -201,8 +201,8 @@ public class Eip8369InclusionListValidatorTests
             yield return Case("Omitted malformed frame transaction is excused",
                 [BuildFrameTx([SelfVerify(value: UInt256.One)])], true, wellFormed: false);
 
-            yield return Case("Omitted sponsored frame transaction is excused",
-                [BuildFrameTx(SponsoredFrames)], true, payerBalance: 10.Ether);
+            yield return Case("Omitted sponsored frame transaction is censoring",
+                [BuildFrameTx(SponsoredFrames)], false, payerBalance: 10.Ether);
 
             // The determinate justifications EIP-8369 leaves to the attester's own reading of the payload.
             // 1,105,000 gas remains: the frame limits alone fit, and only the EIP-8141 intrinsic cost on
