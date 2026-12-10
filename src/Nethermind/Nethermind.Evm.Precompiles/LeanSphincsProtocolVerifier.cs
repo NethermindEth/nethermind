@@ -12,7 +12,7 @@ namespace Nethermind.Evm.Precompiles;
 /// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS public
 /// key whose Keccak-256 hash is <c>key</c>, followed by its signature of <c>msg || 0x00000000</c>.</summary>
 /// <remarks>Input <c>key (32) || msg (32) || public key (36) || signature</c>; any other input fails. A verifier without a verdict throws
-/// <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the claim.
+/// <see cref="LeanBackendException"/>, a fault of the node rather than of the claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 /// <param name="verifier">Checks the signature; the managed verifier in a node.</param>
 public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>
