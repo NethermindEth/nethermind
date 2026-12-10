@@ -1647,19 +1647,27 @@ jobs:
           if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then
             memory_output="${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}"
             image_id="$(docker image inspect --format '{{.Id}}' "${NETHERMIND_IMAGE}")"
-            python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
+            sampler_prefix=()
+            if (( EUID != 0 )); then sampler_prefix=(sudo -n); fi
+            "${sampler_prefix[@]}" python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --abort-file "${memory_output}/SAFETY-ABORT.json" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
             memory_sampler_pid=$!
           fi
           if [[ -n "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]]; then
             (
               while kill -0 "${expb_pid}" 2>/dev/null; do
+                if [[ -s "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/SAFETY-ABORT.json" ]]; then
+                  echo "Owned diagnostic client memory safety threshold reached; terminating only expb PID ${expb_pid}."
+                  cat "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/SAFETY-ABORT.json"
+                  kill -TERM "${expb_pid}" 2>/dev/null || true
+                  break
+                fi
                 free="$(df -PB1 "${EXPB_DATA_DIR}" | awk 'NR==2 {print $4}')"
                 if [[ "${free}" =~ ^[0-9]+$ ]] && (( free < 64 * 1024 * 1024 * 1024 )); then
                   echo "PK64 disk reserve violated: ${free} bytes free; terminating only owned expb PID ${expb_pid}."
                   kill -TERM "${expb_pid}" 2>/dev/null || true
                   break
                 fi
-                sleep 15
+                if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then sleep 1; else sleep 15; fi
               done
             ) &
             disk_guard_pid=$!

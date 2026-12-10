@@ -40,6 +40,12 @@ class MemorySampleTests(unittest.TestCase):
             self.assertEqual(value['cgroupCurrentBytes'], 9000)
             self.assertEqual(value['cgroupLimit'], 'max')
 
+    def test_memory_safety_uses_rss_and_actual_host_headroom(self):
+        for rss, available, expected in [(9, 21, None), (10, 21, 'owned client RSS safety ceiling'), (9, 20, 'host available-memory safety floor')]:
+            with self.subTest(rss=rss, available=available):
+                value = {'statusBytes': {'VmRSS': rss}, 'hostMemoryBytes': {'MemAvailable': available}}
+                self.assertEqual(SAMPLER.memory_pressure(value, 10, 20), expected)
+
     def test_wrong_image_or_stale_container_is_refused(self):
         marker = dt.datetime.fromisoformat('2026-12-10T10:00:00+00:00')
         image = 'sha256:' + 'a' * 64

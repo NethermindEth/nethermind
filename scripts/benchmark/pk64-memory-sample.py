@@ -51,6 +51,15 @@ def qualify(container, name, image, marker):
     return int(container['State']['Pid'])
 
 
+
+def memory_pressure(value, max_rss, min_available):
+    if value['statusBytes'].get('VmRSS', 0) >= max_rss:
+        return 'owned client RSS safety ceiling'
+    if value['hostMemoryBytes']['MemAvailable'] <= min_available:
+        return 'host available-memory safety floor'
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--container', required=True)
@@ -58,6 +67,9 @@ def main():
     parser.add_argument('--created-after', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--max-seconds', type=int, default=1800)
+    parser.add_argument('--abort-file', type=Path)
+    parser.add_argument('--max-rss-bytes', type=int, default=40 * 1024**3)
+    parser.add_argument('--min-available-bytes', type=int, default=12 * 1024**3)
     args = parser.parse_args()
     assert 1 <= args.max_seconds <= 5400
     marker = dt.datetime.fromisoformat(args.created_after.replace('Z', '+00:00'))
@@ -92,6 +104,10 @@ def main():
             value['imageID'] = container['Image']
             stream.write(json.dumps(value) + '\n')
             stream.flush()
+            reason = memory_pressure(value, args.max_rss_bytes, args.min_available_bytes)
+            if reason and args.abort_file:
+                args.abort_file.write_text(json.dumps({'reason': reason, 'observation': value}) + '\n')
+                break
             time.sleep(1)
     assert pinned is not None, 'No qualified memory samples collected'
 
