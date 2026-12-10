@@ -22,7 +22,8 @@ without writing memory. `highLengthBytes_eq_zero` proves it is zero exactly when
 calls it at `start` 0, 32 and 64 of a 96-byte input, all inside the hypothesis. It is the fallback
 used when neither `Vector256` nor `Vector128` is hardware accelerated.
 
-Axioms of every theorem: `propext`, `Classical.choice`, `Quot.sound`. No contract is assumed.
+Axioms: `propext`, `Classical.choice`, `Quot.sound` (`complexity_eq` only `propext`, `Quot.sound`).
+No contract is assumed.
 
 ## Assumptions
 
@@ -48,8 +49,11 @@ expected price or output makes `lake build` fail.
 
 ## Model scope
 
-- From Berlin to Prague, a length above 32 bits is outside `MultComplexity`'s `uint` arguments;
-  the caller charges `ulong.MaxValue` for it.
+- From Berlin to Prague, the caller clamps a length above 32 bits to `uint.MaxValue` before
+  `MultComplexity`, and the saturating product then charges `ulong.MaxValue` (200 when the base and
+  modulus lengths are zero).
+- `complexity_eq` takes the flag as `Fusaka ≤ fork`; that `IsEip7883Enabled` is set exactly from
+  Fusaka is spec wiring, not proved here.
 - From Osaka, EIP-7823 bounds each length to 1024 bytes. The caller prices a longer input and then
   rejects it.
 - Byzantium pricing is `ModExpPrecompilePreEip2565`, which is not covered.
@@ -62,13 +66,13 @@ blocked by:
 
 | Method | Blocker |
 | --- | --- |
-| `GetInputLengths`, `GetInputLengthsShort`, `GetInputLengthsMayOverflow` | `ValueTuple<uint,uint,uint>` results (VT3_PR); `MemoryExtensions.IndexOfAnyExcept<byte>` ([LeanCIL#797](https://github.com/NethermindEth/LeanCIL/pull/797)) |
+| `GetInputLengths`, `GetInputLengthsShort`, `GetInputLengthsMayOverflow` | `ValueTuple<uint,uint,uint>` results; `MemoryExtensions.IndexOfAnyExcept<byte>` ([LeanCIL#797](https://github.com/NethermindEth/LeanCIL/pull/797)) |
 | `PrimeFieldInverse::Limb(ulong)` | `long.CreateTruncating<ulong>` ([LeanCIL#796](https://github.com/NethermindEth/LeanCIL/pull/796)) |
 | `PrimeFieldInverse::DivSteps` | [LeanCIL#759](https://github.com/NethermindEth/LeanCIL/pull/759) |
 | `PrimeFieldInverse::Low(Int128)` | [LeanCIL#760](https://github.com/NethermindEth/LeanCIL/pull/760) |
 | `DataGasCost*`, `CalculateIterationCount`, `TryPrepareInput`, `NormalizeInput`, `ModExpPrecompilePreEip2565`, `PrimeFieldInverse::TryInvert` | `UInt256` layout and static initialisation, `IReleaseSpec` calls, `ReadOnlyMemory<byte>` |
 
-With #797 and the ValueTuple PR, `GetInputLengths*` extract; with #796, `Limb` does. They are gated
+With #797 and `ValueTuple` support, `GetInputLengths*` extract; with #796, `Limb` does. They are gated
 once those land in the pin.
 
 ## Cost

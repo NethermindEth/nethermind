@@ -22,7 +22,7 @@ import types
 
 ROOT = sys.argv[1]
 sys.path.insert(0, ROOT + "/src")
-# The precompile package imports the secp256k1 bindings for ECRECOVER, which pricing never calls.
+# execution-specs imports its secp256k1 bindings as `spec256k1` for ECRECOVER, which pricing never calls.
 sys.modules.setdefault("spec256k1", types.ModuleType("spec256k1"))
 from ethereum_types.numeric import U256  # noqa: E402
 
