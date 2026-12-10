@@ -3943,6 +3943,7 @@ namespace Nethermind.TxPool.Test
                 .WithMaxPriorityFeePerGas(1.GWei)
                 .WithGasLimit(100_000)
                 .WithTo(TestItem.AddressB)
+                .WithSenderAddress(TestItem.PrivateKeyA.Address)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
