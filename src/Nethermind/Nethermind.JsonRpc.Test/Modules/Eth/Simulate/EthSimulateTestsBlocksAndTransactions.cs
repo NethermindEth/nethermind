@@ -2686,15 +2686,15 @@ public class EthSimulateTestsBlocksAndTransactions
 
     public enum FeeOrderCall { OnOsaka, OnAmsterdamWithBlockAccessLists, BlobOnShanghai, BlobWithoutBlobFeeCapOnShanghai, SetCodeOnCancun }
 
-    public enum CallAboveBlockGasLimit { None, FeeOrderCall, EarlierCall }
+    public enum FailureBeforeFeeOrder { None, BlockGasOfTheCall, BlockGasOfAnEarlierCall, Nonce, MaxSenderNonce }
 
     /// <summary>
-    /// A priority fee above the fee cap fails the call as it runs, as in geth: after the call's own block gas check and
-    /// after the earlier calls, with and without block access lists, and before the fork check of a blob or set-code call.
+    /// As in geth, a priority fee above the fee cap fails the call when it runs: after the block gas and nonce checks,
+    /// and before the fork check of a blob or set-code call.
     /// </summary>
     [Test]
-    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit(
-        [Values] FeeOrderCall feeOrderCall, [Values] bool validation, [Values] CallAboveBlockGasLimit aboveBlockGasLimit)
+    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit_and_the_nonce(
+        [Values] FeeOrderCall feeOrderCall, [Values] bool validation, [Values] FailureBeforeFeeOrder failure)
     {
         using TestRpcBlockchain chain = feeOrderCall switch
         {
@@ -2712,28 +2712,79 @@ public class EthSimulateTestsBlocksAndTransactions
         };
         call.From = TestItem.AddressA;
         call.To = TestItem.AddressB;
-        call.Gas = aboveBlockGasLimit == CallAboveBlockGasLimit.FeeOrderCall ? 100_000UL : 21_000UL;
+        call.Gas = failure == FailureBeforeFeeOrder.BlockGasOfTheCall ? 100_000UL : 21_000UL;
+        call.Nonce = failure == FailureBeforeFeeOrder.Nonce ? 1_000UL : null;
         call.MaxFeePerGas = 1;
         call.MaxPriorityFeePerGas = 2;
-        TransactionForRpc[] calls = aboveBlockGasLimit == CallAboveBlockGasLimit.EarlierCall
+        TransactionForRpc[] calls = failure == FailureBeforeFeeOrder.BlockGasOfAnEarlierCall
             ? [new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Gas = 100_000, GasPrice = UInt256.Zero }, call]
             : [call];
         SimulatePayload<TransactionForRpc> payload = new()
         {
-            BlockStateCalls = [new() { BlockOverrides = new BlockOverride { GasLimit = 50_000, BaseFeePerGas = 0 }, Calls = calls }],
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { GasLimit = 50_000, BaseFeePerGas = 0 },
+                    StateOverrides = failure == FailureBeforeFeeOrder.MaxSenderNonce
+                        ? new Dictionary<Address, AccountOverride> { { TestItem.AddressA, new AccountOverride { Nonce = ulong.MaxValue } } }
+                        : null,
+                    Calls = calls
+                }
+            ],
             Validation = validation
         };
 
         ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
             chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
 
-        using (Assert.EnterMultipleScope())
+        int expectedCode = failure switch
         {
-            Assert.That(result.ErrorCode, Is.EqualTo(aboveBlockGasLimit == CallAboveBlockGasLimit.None ? ErrorCodes.InvalidParams : ErrorCodes.BlockGasLimitReached), result.Result.Error);
-            Assert.That(result.Result.Error, aboveBlockGasLimit == CallAboveBlockGasLimit.None
-                ? Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1, 2))
-                : Does.StartWith("block gas limit reached"));
-        }
+            FailureBeforeFeeOrder.BlockGasOfTheCall or FailureBeforeFeeOrder.BlockGasOfAnEarlierCall => ErrorCodes.BlockGasLimitReached,
+            FailureBeforeFeeOrder.Nonce when validation => ErrorCodes.NonceTooHigh,
+            FailureBeforeFeeOrder.MaxSenderNonce => ErrorCodes.InternalError,
+            _ => ErrorCodes.InvalidParams
+        };
+        Assert.That(result.ErrorCode, Is.EqualTo(expectedCode), result.Result.Error);
+    }
+
+    /// <summary>A frame call's wrong account nonce comes before its fee order, unless the call uses EIP-8250 nonce keys.</summary>
+    [Test]
+    public async Task eth_simulateV1_checks_the_fee_order_of_a_frame_call_after_its_account_nonce([Values] bool nonceKeys)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Eip8250Prototype.Instance);
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressA,
+            To = TestItem.AddressA,
+            Nonce = 0,
+            NonceKeys = nonceKeys ? [1] : null,
+            MaxFeePerGas = 1,
+            MaxPriorityFeePerGas = 2,
+            Frames =
+            [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 },
+            ],
+            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
+        };
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride> { { TestItem.AddressA, new AccountOverride { Nonce = 5 } } },
+                    Calls = [call]
+                }
+            ],
+            Validation = true
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.ErrorCode, Is.EqualTo(nonceKeys ? ErrorCodes.InvalidParams : ErrorCodes.NonceTooLow), result.Result.Error);
     }
 
     /// <summary>

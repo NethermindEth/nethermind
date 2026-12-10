@@ -34,17 +34,26 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         // The non-BAL / validation:false paths never run the block executor's pre-check, so resolve the gas
         // here; on the BAL path this repeats it with the same budget, leaving the accepted limit unchanged.
         PrepareForInclusionCheck(transaction, simulateRequestState.BlockStateGasLeft);
-        // Like geth's preCheck, the fee order fails the call as it runs, after the block gas check of its sanitizeCall.
-        if (simulateRequestState.Calls[_currentTxIndex].TipAboveFeeCapError is { } tipAboveFeeCap)
-        {
-            TransactionResult rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(tipAboveFeeCap);
-            throw new InvalidTransactionException(_header!, rejection.ErrorDescription, rejection);
-        }
-
         // Like geth's sanitizeCall, an omitted nonce is read when the call runs, after the earlier calls of the block.
         if (!simulateRequestState.Calls[_currentTxIndex].HadNonceInRequest)
         {
             transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
+        }
+
+        // As in geth, a priority fee above the fee cap fails the call when it runs, after its block gas and nonce checks.
+        // The nonce is checked here only because the call fails either way; other calls keep the processor's nonce rules.
+        if (simulateRequestState.Calls[_currentTxIndex].TipAboveFeeCapError is { } tipAboveFeeCap)
+        {
+            TransactionResult rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(tipAboveFeeCap);
+            // A keyed nonce (EIP-8250) is not the account nonce.
+            if (!KeyedNonceManager.UsesKeyedNonce(transaction))
+            {
+                ulong stateNonce = worldState.GetNonce(transaction.SenderAddress!);
+                if (simulateRequestState.Validate && transaction.Nonce != stateNonce) rejection = TransactionResult.NonceMismatch(transaction, stateNonce);
+                else if (stateNonce == ulong.MaxValue) rejection = TransactionResult.NonceOverflow;
+            }
+
+            throw new InvalidTransactionException(_header!, rejection.ErrorDescription, rejection);
         }
 
         transaction.Hash = transaction.CalculateHash();
