@@ -1688,7 +1688,7 @@ jobs:
             if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
               mkdir -p "$memory_output"
               cp "${RUNNER_TEMP}/pk64-native-tool/tool-source-revision.txt" "${RUNNER_TEMP}/pk64-native-tool/tool-sha256.txt" "$memory_output/"
-              native_flags+=(--native-ready-file "$memory_output/NATIVE-READY.json" --native-after-seconds 20)
+              native_flags+=(--native-ready-file "$memory_output/NATIVE-READY.json" --native-after-seconds "${EXPB_PK64_NATIVE_AFTER_SECONDS:-20}")
             fi
             "${sampler_prefix[@]}" python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py" "${native_flags[@]}"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --abort-file "${memory_output}/SAFETY-ABORT.json" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
             memory_sampler_pid=$!
