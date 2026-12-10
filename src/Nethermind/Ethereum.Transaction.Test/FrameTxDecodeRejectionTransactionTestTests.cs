@@ -37,6 +37,7 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
             .SetName("An empty payload list is RLP_TOO_FEW_ELEMENTS");
 
         byte[] withoutLastField = RlpTestHelper.EncodeSequence(Rlp.Encode(1L),                                 // chain_id
+            RlpTestHelper.EncodeSequence(),                 // nonce_keys
             Rlp.Encode(0L),                                 // nonce
             Rlp.Encode(TestItem.AddressA.Bytes),            // sender
             RlpTestHelper.EncodeSequence(),                 // frames

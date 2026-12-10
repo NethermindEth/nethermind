@@ -19,6 +19,7 @@ using Nethermind.LightClient.Rpc;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.TxPool;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
@@ -41,8 +42,8 @@ public class EvmExecutorTests
         byte[] code = scenario switch
         {
             "prefix" => [0x00],
-            // Spend more than 100k gas before approving payment.
-            "prefix-work" => [0x61, 0x17, 0x70, 0x5b, 0x60, 0x01, 0x90, 0x03, 0x80, 0x60, 0x03, 0x57, 0x50, .. approve],
+            // Spend most of the 100k verification budget (3000 loop iterations) before approving payment.
+            "prefix-work" => [0x61, 0x0b, 0xb8, 0x5b, 0x60, 0x01, 0x90, 0x03, 0x80, 0x60, 0x03, 0x57, 0x50, .. approve],
             "prefix-opcode" => [0x43, 0x50, .. approve],
             "prefix-opcode-abort" => [0x43, 0x50, 0x5b, 0x60, 0x02, 0x56],
             _ => approve,
@@ -53,10 +54,10 @@ public class EvmExecutorTests
         using RpcBackend rpc = new(source, () => source.Head, 1, calls, spec, () => source.Head);
         ulong executionGas = scenario switch
         {
-            "verify-gas-below" => 299_999,
-            "verify-gas-limit" => 300_000,
-            "verify-gas-over" => 300_001,
-            _ => 200_000,
+            "verify-gas-below" => TxPoolConfig.DefaultFrameTxMaxVerifyGas - 1,
+            "verify-gas-limit" => TxPoolConfig.DefaultFrameTxMaxVerifyGas,
+            "verify-gas-over" => TxPoolConfig.DefaultFrameTxMaxVerifyGas + 1,
+            _ => TxPoolConfig.DefaultFrameTxMaxVerifyGas,
         };
         ulong stateGas = scenario switch
         {
@@ -168,8 +169,8 @@ public class EvmExecutorTests
             byte[] approvePayment = [0x60, (byte)FrameFlags.ApprovePayment, 0x60, 0x00, 0x60, 0x00, 0xaa, 0x00];
             source.ExtraContracts.Add(payer, approvePayment);
             source.ExtraAccounts.Add(payer, new Account(1, 1_000_000_000, Keccak.EmptyTreeHash, Keccak.Compute(approvePayment)));
-            transaction.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 100_000, 200_000, default, default),
-                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, payer, 100_000, 200_000, default, default)];
+            transaction.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, null, 50_000, 200_000, default, default),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, payer, 50_000, 200_000, default, default)];
             transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
         }
         SingleReleaseSpecProvider spec = new(Eip8141Prototype.Instance, 1, 1);
@@ -316,7 +317,7 @@ public class EvmExecutorTests
         }
     }
 
-    private static Transaction CreateFrameSubmission(ulong executionGas = 200_000, ulong stateGas = 200_000, ReadOnlyMemory<byte> data = default)
+    private static Transaction CreateFrameSubmission(ulong executionGas = TxPoolConfig.DefaultFrameTxMaxVerifyGas, ulong stateGas = 200_000, ReadOnlyMemory<byte> data = default)
     {
         Transaction transaction = new()
         {

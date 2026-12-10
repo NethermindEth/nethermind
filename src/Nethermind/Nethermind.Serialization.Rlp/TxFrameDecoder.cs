@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -66,8 +65,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
     }
 
-    /// <summary>Reads a proof frame's elided data, <c>[claim, len(proof)]</c> or, with <see cref="FrameFlags.ProofCommit"/>,
-    /// <c>[claim, len(proof), keccak(proof)]</c>.</summary>
+    /// <summary>Reads a proof frame's elided data, <c>[claim, len(proof)]</c>.</summary>
     /// <remarks>Only the form the encoder writes is accepted, so a frame has one elided encoding: the claim is the whole
     /// data when it is shorter than <see cref="TxFrame.ClaimLength"/>, leaving no proof.</remarks>
     private static TxFrame DecodeElided<TCanonicalChecks>(ref RlpReader fields, Memory<byte> source, FrameMode mode, FrameFlags flags,
@@ -82,15 +80,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         if (proofLength > (ulong)(_dataRlpLimit.Limit - TxFrame.ClaimLength)) ThrowMalformedElidedData("elided proof exceeds the frame data limit");
         if (proofLength != 0 && claim.Length != TxFrame.ClaimLength) ThrowMalformedElidedData("elided proof must follow a 64-byte claim");
 
-        ValueHash256? digest = null;
-        if ((flags & FrameFlags.ProofCommit) != 0)
-        {
-            if (!elided.HasNext) ThrowMalformedElidedData("a committed proof must carry its digest");
-            digest = elided.DecodeValueKeccakNonNull();
-        }
-
         fields.ExitSequence(in elided, elidedLength);
-        return TxFrame.CreateStripped(FrameMode.Proof, flags, target, executionGasLimit, stateGasLimit, value, claim, (int)proofLength, digest);
+        return TxFrame.CreateStripped(FrameMode.Proof, flags, target, executionGasLimit, stateGasLimit, value, claim, (int)proofLength);
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -120,11 +111,6 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
             writer.Encode(GetClaim(item).Span);
             writer.Encode((ulong)item.ProofLength);
-            if (IsCommitted(item))
-            {
-                writer.Encode(GetProofDigest(item).Bytes);
-            }
-
             writer.EndSequence(elided);
         }
         else
@@ -189,9 +175,6 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     private static ReadOnlyMemory<byte> GetClaim(TxFrame item) =>
         item.IsProofStripped ? item.Data : item.Data[..(item.Data.Length - item.Proof.Length)];
 
-    private static ValueHash256 GetProofDigest(TxFrame item) =>
-        item.StrippedProofDigest ?? ValueKeccak.Compute(item.Proof.Span);
-
     private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)
         + Rlp.LengthOf((ulong)item.Flags)
@@ -202,10 +185,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
 
     private static int GetElidedDataContentLength(TxFrame item) =>
         Rlp.LengthOf(GetClaim(item).Span)
-        + Rlp.LengthOf((ulong)item.ProofLength)
-        + (IsCommitted(item) ? Rlp.LengthOfKeccakRlp : 0);
-
-    private static bool IsCommitted(TxFrame item) => (item.Flags & FrameFlags.ProofCommit) != 0;
+        + Rlp.LengthOf((ulong)item.ProofLength);
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);

@@ -25,14 +25,16 @@ public static class Eip8141Constants
     public const long PerFrameGasCost = 475;
     public const ulong Secp256k1VerifierGasCost = 3_000;
     public const ulong P256VerifierGasCost = 6_900;
-    public const ulong LeanSphincsVerifierGasCost = 13_200;
+    public const ulong LeanSphincsVerifierGasCost = 21_200;
     public const int Secp256k1ProofLength = 65;
     public const int P256ProofLength = 128;
-    public const int LeanSphincsSignatureSize = 7_740;
+    public const int LeanSphincsPublicKeySize = 36;
+    public const int LeanSphincsMessageSize = 36;
+    public const int LeanSphincsSignatureSize = 5_646;
     public const int ExpiryDataLength = 8;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
-    public const ulong MaxVerifyGas = 300_000;
+    public const ulong MaxVerifyGas = 100_000;
 
     /// <summary>
     /// <c>MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER</c>: the public-mempool cap on the pending frame

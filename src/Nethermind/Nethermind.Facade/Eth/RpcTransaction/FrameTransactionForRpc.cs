@@ -147,7 +147,7 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         }
 
         // Measured as the processor does before pricing, so max_gas here is the one the budget is checked against.
-        if (tx.NonceKeys is not null) tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
 
         return FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas)
             ? Price(tx, maxFeePerGas, maxFeePerBlobGas, maxGas)
