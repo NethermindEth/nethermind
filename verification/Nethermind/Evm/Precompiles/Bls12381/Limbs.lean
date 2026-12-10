@@ -217,4 +217,36 @@ def negateContract : MethodContract (Reference × List W64) Unit where
     (Bounded input.2 → signedValue (negate input.2) = -signedValue input.2 ∧
       Normalized (negate input.2))
 
+/-! Witnesses that the hypotheses above are satisfiable. -/
+
+/-- Seven limbs with a carry out of each low limb, a negative top limb and both bounds' edges. -/
+def sampleLimbs : List W64 :=
+  [0x7FFFFFFFFFFFFFFB#64, 0x4000000000000000#64, 3#64, 0#64, 0xFFFFFFFFFFFFFFFF#64, 1#64,
+    0x8000000000000004#64]
+
+example : Bounded sampleLimbs := by
+  simp only [Bounded, sampleLimbs, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+    forall_eq, BitVec.toInt_eq_toNat_cond]
+  decide
+
+example : ¬ Bounded [0x7FFFFFFFFFFFFFFD#64, 0, 0, 0, 0, 0, 0] := fun bounded => by
+  have := (bounded _ List.mem_cons_self).2
+  simp [BitVec.toInt_eq_toNat_cond] at this
+
+#guard signedValue (carry sampleLimbs) == signedValue sampleLimbs
+#guard signedValue (negate sampleLimbs) == -signedValue sampleLimbs
+example : Normalized (carry sampleLimbs) := by unfold Normalized; decide
+example : Normalized (negate sampleLimbs) := by unfold Normalized; decide
+
+/-- A caller buffer holding `sampleLimbs` meets `LimbsAt`, the precondition of both contracts. -/
+example : LimbsAt (fixtureMemory 56 [sampleLimbs.flatMap fun limb => numberBytes limb.toNat 8])
+    (fixtureRef 0) sampleLimbs := by
+  refine ⟨fixtureMemory_wellFormed _ _, rfl, rfl, ?_, ?_⟩
+  · intro i x h
+    match i, h with
+    | 0, h | 1, h | 2, h | 3, h | 4, h | 5, h | 6, h => cases h; rfl
+  · intro i hi
+    match i, hi with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ => rfl
+
 end Bls12381Proof

@@ -163,4 +163,18 @@ theorem correct {p x : Int} (oddP : p % 2 = 1) (large : 1 < p)
 /-- Theorem 11.2's bound for inputs below `2^384` fits in `MaxBatches = 18` batches of 62. -/
 theorem batches_cover_bound : (49 * 384 + 57) / 17 ≤ 18 * 62 := by decide
 
+/-! A witness that `correct`'s hypotheses hold together: a legal run for `x = 3` modulo `p = 7`
+    that ends with `g = 0` and yields `5`, the inverse of `3`. -/
+
+theorem sample_coprime : ∀ c : Int, c ∣ 7 → c ∣ 3 → c ∣ 1 := fun _ seven three => by
+  have common := Int.dvd_sub seven (Int.dvd_trans three (Int.dvd_mul_left 2 3))
+  simpa using common
+
+theorem sample_reaches : Reaches 7 (start 7 3) ⟨1, 0, 5, 14⟩ :=
+  .step (.swap (by decide)) <| .step (.cancel 3) <| .step (.halve (by decide)) <|
+    .step (.swap (by decide)) <| .step (.cancel 3) (.refl _)
+
+example : result 7 ⟨1, 0, 5, 14⟩ = 5 ∧ result 7 ⟨1, 0, 5, 14⟩ * 3 % 7 = 1 :=
+  ⟨by decide, (correct (by decide) (by decide) sample_coprime sample_reaches rfl).2.2.2⟩
+
 end Bls12381Proof.Divsteps

@@ -79,6 +79,13 @@ def guard(kind, forms, expected, name):
     return f'-- {name}\n#guard hexString (encode{kind} {arguments}) == "{expected}"'
 
 
+def control(kind, forms, expected, name):
+    """The guard of a passing vector with its last expected byte flipped, which must fail."""
+    altered = expected[:-2] + f"{int(expected[-2:], 16) ^ 1:02x}"
+    arguments = " ".join(hex(f) for f in forms)
+    return f'-- {name}, last byte flipped\n#guard !(hexString (encode{kind} {arguments}) == "{altered}")'
+
+
 def main():
     root = pathlib.Path(sys.argv[1])
     commit = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
@@ -87,6 +94,7 @@ def main():
     zs = [1, 2, P - 1, rng.randrange(1, P)]
     zs2 = [(1, 0), (0, 1), (P - 1, P - 1), (rng.randrange(P), rng.randrange(1, P))]
     guards = []
+    controls = {}
     vector_count = 0
     for path in sorted((root / VECTORS).glob("*.json")):
         if path.name.startswith("fail-") or "pairing" in path.name:
@@ -100,9 +108,12 @@ def main():
             expected = "0x" + output.hex()
             name = f'{path.name}: {test["Name"]}'
             if len(words) == 2:
+                controls.setdefault("G1", control("G1", g1_case(*words, zs[0]), expected, name))
                 for z in zs:
                     guards.append(guard("G1", g1_case(*words, z), expected, name))
             else:
+                controls.setdefault("G2", control("G2", g2_case(tuple(words[0:2]), tuple(words[2:4]), zs2[0]),
+                                                  expected, name))
                 for z in zs2:
                     guards.append(guard("G2", g2_case(tuple(words[0:2]), tuple(words[2:4]), z), expected, name))
     for i in range(32):
@@ -125,6 +136,9 @@ def main():
     print("open EthLib.Base (hexString)")
     print()
     print("\n".join(guards))
+    print()
+    print("-- Negative controls: the first G1 and G2 vectors, with one expected byte altered, must not match.")
+    print("\n".join(controls.values()))
     print()
     print("end Bls12381Proof")
 
