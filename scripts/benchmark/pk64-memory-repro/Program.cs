@@ -59,6 +59,7 @@ try
         Environment.ProcessorCount, GCSettings.IsServerGC,
         scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, density4/advancing finality every32 blocks. NOT the49152-blockmainnetcampaign. No RSS-cause or performance extrapolation.",
         blocks = Environment.GetEnvironmentVariable("NETHERMIND_PK64_BLOCKS"),
+        separateForcedGCHeapCapture = Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_CAPTURE") == "1",
         stateCoordinated = Environment.GetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED"),
         bufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB")
     }, new JsonSerializerOptions { WriteIndented = true }));
@@ -81,6 +82,21 @@ try
     File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, flat.EnableLongFinality, ramCoordinated, flatColumnsType = container.Resolve<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>().GetType().FullName, scope = "Synthetic test module retains FlatDbManagerTestCompat and disables long-finality; not production state-memory qualification" }));
     Volatile.Write(ref phase, "validated-processing-and-state-flush");
     fixture.ProcessSegment();
+    if (Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_CAPTURE") == "1")
+    {
+        Volatile.Write(ref phase, "separate-forced-GC-retention-capture");
+        using Process process = Process.GetCurrentProcess();
+        GCMemoryInfo beforeHeapCapture = GC.GetGCMemoryInfo();
+        File.WriteAllText(Path.Combine(output, "HEAP-READY.json"), JsonSerializer.Serialize(new
+        {
+            processID = Environment.ProcessId, utc = DateTime.UtcNow, process.WorkingSet64,
+            beforeHeapCapture.HeapSizeBytes, beforeHeapCapture.FragmentedBytes, beforeHeapCapture.TotalCommittedBytes,
+            scope = "Natural execution completed; awaiting separately labeled induced-GC heap capture BEFORE final publication"
+        }));
+        Stopwatch hold = Stopwatch.StartNew();
+        while (!File.Exists(Path.Combine(output, "HEAP-RELEASE")) && hold.Elapsed < TimeSpan.FromSeconds(180)) await Task.Delay(100);
+        if (!File.Exists(Path.Combine(output, "HEAP-RELEASE"))) throw new TimeoutException("Bounded retention capture was not released");
+    }
     Volatile.Write(ref phase, "final-publication");
     if (indexed)
     {

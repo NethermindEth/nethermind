@@ -79,7 +79,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-retention'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -154,7 +154,7 @@ jobs:
 
   memory-diagnostics:
     name: Hosted memory attribution (${{ matrix.arm }})
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-diagnostics'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -192,6 +192,7 @@ jobs:
         shell: bash
         env:
           ARM: ${{ matrix.arm }}
+          HEAP_CAPTURE: ${{ inputs.filter == 'pk64-memory-retention' && '1' || '0' }}
         run: |
           set -euo pipefail
           evidence="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
@@ -216,6 +217,15 @@ jobs:
           <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><ServerGarbageCollection>true</ServerGarbageCollection><IsTestingPlatformApplication>false</IsTestingPlatformApplication><GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint><OutputPath>${RUNNER_TEMP}/pk64-memory-repro/output/</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath></PropertyGroup><ItemGroup><ProjectReference Include="$project" /><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" /></ItemGroup></Project>
           EOF
           dotnet build "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" -c release -m:2 -p:UseSharedCompilation=false 2>&1 | tee "$evidence/build.log"
+          if [[ "${HEAP_CAPTURE}" == 1 ]]; then
+            heap_project="${GITHUB_WORKSPACE}/harness/tools/ProfilingMcp/Nethermind.Tools.ProfilingMcp/Nethermind.Tools.ProfilingMcp.csproj"
+            mkdir -p "${RUNNER_TEMP}/pk64-heap-capture"
+            cp ../harness/scripts/benchmark/pk64-heap-capture/Program.cs "${RUNNER_TEMP}/pk64-heap-capture/Program.cs"
+            cat > "${RUNNER_TEMP}/pk64-heap-capture/HeapCapture.csproj" <<EOF
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup><ProjectReference Include="$heap_project" /><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" /><PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.0" /></ItemGroup></Project>
+          EOF
+            dotnet build "${RUNNER_TEMP}/pk64-heap-capture/HeapCapture.csproj" -c Release -m:2 -p:UseSharedCompilation=false 2>&1 | tee "$evidence/heap-tool-build.log"
+          fi
           dotnet tool install dotnet-trace --version 10.0.750501 --tool-path "${RUNNER_TEMP}/pk64-dotnet-tools" 2>&1 | tee "$evidence/trace-install.log"
           "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" --version | tee "$evidence/trace-tool-version.txt"
       - name: Capture GC allocations, committed heap and process/native residency
@@ -230,16 +240,44 @@ jobs:
           NETHERMIND_PK64_FINALITY_STEP: '32'
           NETHERMIND_PK64_STATE_COORDINATED: 'true'
           NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
+          NETHERMIND_PK64_MEMORY_HEAP_CAPTURE: ${{ inputs.filter == 'pk64-memory-retention' && '1' || '0' }}
         run: |
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
           [[ "${NETHERMIND_PK64_BLOCKS}" =~ ^[0-9]+$ ]] && (( NETHERMIND_PK64_BLOCKS > 0 && NETHERMIND_PK64_BLOCKS <= 4096 ))
           echo "DIAGNOSTIC ONLY: synthetic ${NETHERMIND_PK64_BLOCKS}-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison." | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
-          timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect \
-            --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1 \
-            --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace" \
-            -- dotnet "${RUNNER_TEMP}/pk64-memory-repro/output/Repro.dll" "$INDEXED" \
-            2>&1 | tee "$NETHERMIND_PK64_EVIDENCE/capture.log"
+          capture=(timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect
+            --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1
+            --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace"
+            -- dotnet "${RUNNER_TEMP}/pk64-memory-repro/output/Repro.dll" "$INDEXED")
+          if [[ "${NETHERMIND_PK64_MEMORY_HEAP_CAPTURE}" == 1 ]]; then
+            collector_pid=""
+            cleanup() {
+              touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
+              if [[ -n "${collector_pid}" ]]; then kill -TERM "${collector_pid}" 2>/dev/null || true; fi
+            }
+            trap cleanup EXIT TERM INT
+            "${capture[@]}" > "$NETHERMIND_PK64_EVIDENCE/capture.log" 2>&1 &
+            collector_pid=$!
+            for _ in $(seq 1 600); do
+              [[ -s "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" ]] && break
+              kill -0 "${collector_pid}" 2>/dev/null || break
+              sleep 1
+            done
+            test -s "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json"
+            heap_exit=0
+            timeout --signal=TERM --kill-after=10s 150s dotnet "${RUNNER_TEMP}/pk64-heap-capture/bin/Release/net11.0/HeapCapture.dll" \
+              "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" "$NETHERMIND_PK64_EVIDENCE/heap-retention" || heap_exit=$?
+            touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
+            capture_exit=0
+            wait "${collector_pid}" || capture_exit=$?
+            collector_pid=""
+            cat "$NETHERMIND_PK64_EVIDENCE/capture.log"
+            (( heap_exit == 0 && capture_exit == 0 ))
+            test -s "$NETHERMIND_PK64_EVIDENCE/heap-retention/HEAP-CAPTURE-COMPLETE.json"
+          else
+            "${capture[@]}" 2>&1 | tee "$NETHERMIND_PK64_EVIDENCE/capture.log"
+          fi
           test -s "$NETHERMIND_PK64_EVIDENCE/VALIDATED.json"
       - name: Analyze completed EventPipe memory evidence
         shell: bash
