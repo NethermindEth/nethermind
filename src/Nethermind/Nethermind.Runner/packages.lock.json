@@ -602,12 +602,12 @@
           "Nethermind.Eez.Prove": "[2.4.0-preview, )",
           "Nethermind.Eez.Rpc": "[2.4.0-preview, )",
           "Nethermind.Init": "[2.4.0-preview, )",
-          "Nethermind.Libp2p.Core": "[1.2.0, )",
-          "Nethermind.Libp2p.Protocols.IpTcp": "[1.2.0, )",
-          "Nethermind.Libp2p.Protocols.Multistream": "[1.2.0, )",
-          "Nethermind.Libp2p.Protocols.Noise": "[1.2.0, )",
-          "Nethermind.Libp2p.Protocols.Pubsub": "[1.2.0, )",
-          "Nethermind.Libp2p.Protocols.Yamux": "[1.2.0, )",
+          "Nethermind.Libp2p.Core": "[1.2.1, )",
+          "Nethermind.Libp2p.Protocols.IpTcp": "[1.2.1, )",
+          "Nethermind.Libp2p.Protocols.Multistream": "[1.2.1, )",
+          "Nethermind.Libp2p.Protocols.Noise": "[1.2.1, )",
+          "Nethermind.Libp2p.Protocols.Pubsub": "[1.2.1, )",
+          "Nethermind.Libp2p.Protocols.Yamux": "[1.2.1, )",
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )"
         }
       },
