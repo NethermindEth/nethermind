@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -48,6 +49,7 @@ public sealed class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) :
     public ReadOnlyMemory<byte> NormalizeInput(ReadOnlyMemory<byte> inputData) =>
         inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
+    [SkipLocalsInit]
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {
         ReadOnlySpan<byte> input = inputData.Span;
