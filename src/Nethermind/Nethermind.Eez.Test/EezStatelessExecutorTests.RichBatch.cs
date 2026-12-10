@@ -51,7 +51,7 @@ public partial class EezStatelessExecutorTests
             SettlementInput settlement = frames[^1].Finalize.Settlement;
             NativeStream stream = DecodeNativeStream(settlement, context.RollupId);
             PostBatch captured = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
-            OperationsVersion version = OperationsPayload.Decode(stream.Operations, genesis.Rules.TransactionDecoder).Version;
+            OperationsVersion version = OperationsPayload.Decode(stream.Operations).Version;
 
             PostBatch built = RollupXRichBatch.Build(context.RollupId, window[0].Block.ParentHash!.ValueHash256, stream.Messages, window[^1],
                 captured.BlobIndices.Length, captured.ProofSystems, version, captured.BlockNumber);

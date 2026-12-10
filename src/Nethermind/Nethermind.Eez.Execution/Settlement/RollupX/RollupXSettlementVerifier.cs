@@ -42,7 +42,7 @@ internal static class RollupXSettlementVerifier
     internal static RollupXObservationClaim[] VerifyNativeTerminal(PostBatch batch, NativeStream stream, EezStatelessBlockResult terminal,
         in ValueHash256 parentHash, EezSettlementContext context, EezChainRules rules, NativeLiveSource source, CancellationToken cancellation)
     {
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, rules.TransactionDecoder);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
         int ordinary = RollupXCheckpointPlan.Create(terminal.Block).OrdinaryTransactions;
         if (groups.HasActions) groups.VerifyNativeSuffix(terminal, ordinary, new ProducingSlice(0, groups.GroupCount), source, rules);
