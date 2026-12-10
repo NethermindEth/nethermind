@@ -24,6 +24,8 @@ internal static class Program
         };
         Option<bool> jsonRpcOption = new("--jsonrpc") { Description = "Generate JSON-RPC API docs" };
         Option<bool> metricsOption = new("--metrics") { Description = "Generate metrics options docs" };
+        Option<bool> networksOption = new("--networks") { Description = "Generate the supported networks page" };
+        Option<bool> openRpcOption = new("--openrpc") { Description = "Generate the OpenRPC document of the JSON-RPC API" };
 
         dbSizeOption.Validators.Add(optionResult =>
         {
@@ -38,7 +40,9 @@ internal static class Program
             dbSizeSourceOption,
             docsDirArg,
             jsonRpcOption,
-            metricsOption
+            metricsOption,
+            networksOption,
+            openRpcOption
         ];
         rootCommand.SetAction(parseResult =>
         {
@@ -61,6 +65,12 @@ internal static class Program
 
             if (parseResult.GetValue(metricsOption))
                 MetricsGenerator.Generate(docsPath);
+
+            if (parseResult.GetValue(networksOption))
+                NetworksGenerator.Generate(docsPath);
+
+            if (parseResult.GetValue(openRpcOption))
+                JsonRpcGenerator.GenerateOpenRpc(docsPath);
 
             return dbSizeSucceeded ? 0 : 1;
         });
