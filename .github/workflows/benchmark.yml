@@ -242,7 +242,7 @@ jobs:
           NETHERMIND_PK64_SCHEDULING: serial
           NETHERMIND_PK64_FINALITY_STEP: '32'
           NETHERMIND_PK64_STATE_COORDINATED: 'true'
-          NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
+          NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '1'
           NETHERMIND_PK64_MEMORY_HEAP_CAPTURE: ${{ (inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-retention-large') && '1' || '0' }}
         run: |
           set -euo pipefail
