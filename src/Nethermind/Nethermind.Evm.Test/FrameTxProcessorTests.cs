@@ -765,6 +765,12 @@ public partial class FrameTxProcessorTests
                 Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure), "set-delegate frame status");
                 Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(frameGasUsed), "set-delegate frame gas");
             }
+            else
+            {
+                // The write did run, and only the failing partner unrolled it.
+                Assert.That(tracer.FrameReceipts![1].ExecutionGasUsed, Is.EqualTo(Eip8038Constants.WarmAccess + Eip7851Constants.SetSelfDelegateWriteGas), "set-delegate frame execution gas");
+                Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(TxFrameReceipt.StatusFailure), "batch partner status");
+            }
             Assert.That(_stateProvider.GetCode(Sender).ToArray(), Is.Empty, "sender code");
         }
     }

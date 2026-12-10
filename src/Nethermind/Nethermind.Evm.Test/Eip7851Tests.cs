@@ -176,6 +176,30 @@ public class Eip7851Tests : VirtualMachineTestsBase
         }
     }
 
+    // A frame entered after the account recorded one indicator records another and reverts, which restores the
+    // earlier recording rather than dropping the account's pending indicator.
+    [Test]
+    public void SetSelfDelegate_RevertedLaterRecording_RestoresTheEarlierOne()
+    {
+        Address first = TestItem.AddressD;
+        Deploy(Wallet, Prepare.EvmCode.PushData(0).Op(Instruction.CALLDATALOAD).Op(Instruction.SETSELFDELEGATE).Done);
+        Deploy(Helper, Delegation(EcdsaEnabled, Wallet));
+        Deploy(Enclosing, Prepare.EvmCode.CallWithInput(Helper, 50_000, Word(NewDelegate)).POP().REVERT(0, 0).Done);
+
+        TestAllTracerWithOutput result = Execute(Prepare.EvmCode
+            .CallWithInput(Helper, 50_000, Word(first)).POP()
+            .Call(Enclosing, 100_000).POP()
+            .STOP().Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            AssertCode(Helper, Delegation(EcdsaDisabled, first));
+        }
+
+        static byte[] Word(Address address) => [.. new byte[32 - Address.Size], .. address.Bytes];
+    }
+
     // The second re-entrant call still runs the old delegate, which again ends with SETSELFDELEGATE and returns nothing,
     // where the new delegate would return a word. Recording the pending indicator again charges no write.
     [Test]
