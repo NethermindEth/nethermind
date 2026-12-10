@@ -11,6 +11,8 @@ on:
       - src/Nethermind/Directory.Packages.props
       - src/Nethermind/Nethermind.Core/Nethermind.Core.csproj
       - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
+      - src/Nethermind/Nethermind.Evm.Precompiles/Nethermind.Evm.Precompiles.csproj
+      - src/Nethermind/Nethermind.Evm.Precompiles/Bls12381Affine*.cs
       - verification/**
   push:
     branches: [master]
