@@ -295,6 +295,7 @@ public class PrewarmerHandoffTests(IReleaseSpec spec) : PrewarmerHandoffTestBase
 }
 
 [TestFixture]
+[NonParallelizable] // Commit-time trie counters are process-wide.
 public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.Instance)
 {
     [Test]
@@ -359,6 +360,52 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         Initialize(handoff: true, decorate);
 
         Assert.That(Handoff(ThreeIndependentTransactions()).Tally.Replayed, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void Late_trie_hints_of_a_transaction_count_for_how_it_ran([Values] bool replayed)
+    {
+        TearDown();
+        Initialize(handoff: true, static builder => builder.AddDecorator<IWorldState, LateHintingWorldState>());
+        Block block = ThreeIndependentTransactions();
+        if (replayed) RunPreWarmCaches(PreWarmer, block);
+
+        (Run run, TrieCommitMetrics.Counters late) = CountTrieCommit(() => Process(block, ProductionAdapter));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(run.Tally.Replayed, Is.EqualTo(replayed ? 3 : 0));
+            Assert.That(replayed ? late.LateReplayedBlock : late.LateExecuted, Is.GreaterThanOrEqualTo(3), "each transaction's commit hints");
+            Assert.That(late.LateReplayedMempool + (replayed ? late.LateExecuted : late.LateReplayedBlock), Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Late_trie_hints_of_a_transaction_whose_footprint_fails_the_match_count_as_executed()
+    {
+        TearDown();
+        Initialize(handoff: true, static builder => builder.AddDecorator<IWorldState, LateHintingWorldState>());
+        // The second transaction reads the balance the first one pays, so its footprint no longer matches and it executes.
+        Block block = BuildBlock(
+            Transfer(TestItem.PrivateKeyA, 0, TestItem.AddressC, 0x4e4d),
+            Call(TestItem.PrivateKeyB, 0, BalanceReader),
+            Transfer(TestItem.PrivateKeyD, 0, TestItem.AddressA, 1.Wei));
+        RunPreWarmCaches(PreWarmer, block);
+        TrieCommitMetrics.Counters[] atTransaction = new TrieCommitMetrics.Counters[3];
+
+        (Run run, TrieCommitMetrics.Counters late) = CountTrieCommit(() =>
+            Process(block, ProductionAdapter, beforeTransaction: index => atTransaction[index] = TrieCommitMetrics.Read()));
+        TrieCommitMetrics.Counters rejected = atTransaction[2].Since(in atTransaction[1]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(run.Tally, Is.EqualTo((2, 1, 0)), "two replayed, one rejected, none without a footprint");
+            Assert.That(late.LateExecuted, Is.GreaterThanOrEqualTo(1), "the rejected transaction's commit hints");
+            Assert.That((rejected.LateExecuted >= 1, rejected.LateReplayedBlock, rejected.LateReplayedMempool), Is.EqualTo((true, 0L, 0L)),
+                "the rejected transaction's hints count as executed only");
+            Assert.That(late.LateReplayedBlock, Is.GreaterThanOrEqualTo(2));
+            Assert.That(late.LateReplayedMempool, Is.Zero);
+        }
     }
 
     [Test]
@@ -1727,6 +1774,35 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
         _container?.Dispose();
     }
 
+    /// <summary>Runs <paramref name="process"/> as block processing with the commit-time trie counters on, and returns their change.</summary>
+    protected static (T Result, TrieCommitMetrics.Counters Delta) CountTrieCommit<T>(Func<T> process)
+    {
+        bool wasProcessing = ProcessingThread.IsBlockProcessingThread;
+        ProcessingThread.IsBlockProcessingThread = true;
+        TrieCommitMetrics.SetEnabled(true);
+        try
+        {
+            TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+            T result = process();
+            return (result, TrieCommitMetrics.Read().Since(in start));
+        }
+        finally
+        {
+            TrieCommitMetrics.SetEnabled(false);
+            ProcessingThread.IsBlockProcessingThread = wasProcessing;
+        }
+    }
+
+    /// <summary>Makes a late trie warm-up hint at each commit, as a first hint of the main world state would.</summary>
+    protected sealed class LateHintingWorldState(IWorldState state) : WorldStateDecorator(state)
+    {
+        public override void Commit(IReleaseSpec releaseSpec, Evm.Tracing.State.IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true)
+        {
+            TrieCommitMetrics.IncrementLateAccountHint();
+            base.Commit(releaseSpec, tracer, isGenesis, commitRoots);
+        }
+    }
+
     protected sealed record Run(Hash256 StateRoot, TxReceipt[] Receipts, TransactionResult[] Results, (int Replayed, int Rejected, int Missing) Tally);
 
     /// <summary>Processes the block by execution, then warmed and handed off, and requires the same results, root and receipts.</summary>
@@ -1802,11 +1878,13 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
     }
 
     /// <param name="adapter">The adapter that hands off; without one the block is executed.</param>
+    /// <param name="beforeTransaction">Run before the transaction at each index.</param>
     protected Run Process(Block block, PrewarmerTxAdapter? adapter, BlockHeader? parent = null, IBlockTracer? otherTracer = null,
-        Action<IWorldState>? beforeTransactions = null)
+        Action<IWorldState>? beforeTransactions = null, Action<int>? beforeTransaction = null)
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
-        using (worldState.BeginScope(parent ?? Parent)) return ProcessInScope(block, adapter, otherTracer, beforeTransactions: beforeTransactions);
+        using (worldState.BeginScope(parent ?? Parent))
+            return ProcessInScope(block, adapter, otherTracer, beforeTransaction, beforeTransactions: beforeTransactions);
     }
 
     /// <summary>
@@ -2025,6 +2103,7 @@ public abstract class PrewarmerHandoffTestBase(IReleaseSpec spec)
 /// warm runs, but only where the block context they ran on is the block's.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // Commit-time trie counters are process-wide.
 public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Instance)
 {
     [Test]
@@ -2040,6 +2119,24 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         {
             Assert.That(taken, Is.All.True);
             Assert.That(run.Tally.Replayed, Is.EqualTo(4));
+        }
+    }
+
+    [Test]
+    public void Late_trie_hints_of_a_taken_over_mempool_run_count_as_replayed_from_the_mempool()
+    {
+        TearDown();
+        Initialize(handoff: true, static builder => builder.AddDecorator<IWorldState, LateHintingWorldState>());
+
+        ((Run run, bool[] taken), TrieCommitMetrics.Counters late) = CountTrieCommit(() => MempoolHandoff(BuildBlock(
+            Call(TestItem.PrivateKeyA, 0, Counter), Transfer(TestItem.PrivateKeyB, 0, TestItem.AddressC, 1.Wei), Unrelated())));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(taken, Is.All.True);
+            Assert.That(run.Tally.Replayed, Is.EqualTo(3));
+            Assert.That(late.LateReplayedMempool, Is.GreaterThanOrEqualTo(3), "each run's commit hints");
+            Assert.That(late.LateReplayedBlock + late.LateExecuted, Is.Zero);
         }
     }
 

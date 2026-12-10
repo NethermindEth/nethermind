@@ -24,6 +24,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
@@ -43,6 +44,7 @@ using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test;
 
+[NonParallelizable] // Commit-time trie counters are process-wide.
 public class FlatWorldStateScopeProviderTests
 {
     [Test]
@@ -1078,7 +1080,12 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(scope.EarlyApplyCounts.Restored, Is.EqualTo(applyEarly && !clearAtBlockEnd ? 1 : 0));
             Assert.That(scope.EarlyApplyCounts.Abandoned, Is.Zero);
         }
-        scope.Commit(2);
+        (int Applied, int Reused, int Restored, int Abandoned) counts = scope.EarlyApplyCounts;
+        using (TrieCommitCounting counting = new())
+        {
+            scope.Commit(2);
+            Assert.That(counting.EarlyApply, Is.EqualTo(counts), "the block's counts reach the slow-block log");
+        }
         AssertStorageRoot(ctx, expected);
     }
 
@@ -1099,7 +1106,12 @@ public class FlatWorldStateScopeProviderTests
             storage.Set(1, 123);
         }
         Assert.That(ctx.Scope.EarlyApplyCounts.Reused, Is.EqualTo(1));
-        ctx.Scope.Commit(1);
+        (int Applied, int Reused, int Restored, int Abandoned) counts = ctx.Scope.EarlyApplyCounts;
+        using (TrieCommitCounting counting = new())
+        {
+            ctx.Scope.Commit(1);
+            Assert.That(counting.EarlyApply, Is.EqualTo(counts), "the block's counts reach the slow-block log");
+        }
         AssertStorageRoot(ctx, [0, 123]);
         using (Assert.EnterMultipleScope())
         {
@@ -1244,7 +1256,12 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(ctx.Scope.EarlyApplyCounts.Reused, Is.EqualTo(9), "the slots of the finished passes are reused");
             Assert.That(ctx.Scope.EarlyApplyCounts.Abandoned, Is.EqualTo(1));
         }
-        ctx.Scope.Commit(1);
+        (int Applied, int Reused, int Restored, int Abandoned) counts = ctx.Scope.EarlyApplyCounts;
+        using (TrieCommitCounting counting = new())
+        {
+            ctx.Scope.Commit(1);
+            Assert.That(counting.EarlyApply, Is.EqualTo(counts), "the block's counts reach the slow-block log");
+        }
         AssertStorageRoot(ctx, expected);
     }
 
@@ -1400,6 +1417,31 @@ public class FlatWorldStateScopeProviderTests
         TimeSpan previous = IdleStorageApplier.MinIdleGap;
         IdleStorageApplier.MinIdleGap = gap;
         return new Reactive.AnonymousDisposable(() => IdleStorageApplier.MinIdleGap = previous);
+    }
+
+    /// <summary>Sets the process-wide switch of <see cref="TrieCommitMetrics"/> and reads the change of its counters since; turns it off on dispose.</summary>
+    private sealed class TrieCommitCounting : IDisposable
+    {
+        private readonly TrieCommitMetrics.Counters _start;
+
+        public TrieCommitCounting(bool enabled = true)
+        {
+            TrieCommitMetrics.SetEnabled(enabled);
+            _start = TrieCommitMetrics.Read();
+        }
+
+        public TrieCommitMetrics.Counters Delta => TrieCommitMetrics.Read().Since(in _start);
+
+        public (int Applied, int Reused, int Restored, int Abandoned) EarlyApply
+        {
+            get
+            {
+                TrieCommitMetrics.Counters delta = Delta;
+                return ((int)delta.EarlyApplied, (int)delta.EarlyReused, (int)delta.EarlyRestored, (int)delta.EarlyAbandoned);
+            }
+        }
+
+        public void Dispose() => TrieCommitMetrics.SetEnabled(false);
     }
 
     [Test]
@@ -3123,6 +3165,67 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(recording.AddressJobPushes, Is.EqualTo(activeWarmer ? new[] { TestItem.AddressA } : Array.Empty<Address>()), "the account hint reaches an active warmer");
             Assert.That(recording.SlotJobPushes, Is.EqualTo(activeWarmer ? 1 : 0), "the storage HintSet reaches an active warmer");
         }
+    }
+
+    [Test]
+    public void Late_hints_count_the_first_hint_of_a_key_on_the_block_processing_thread([Values] bool activeWarmer, [Values] bool enabled)
+    {
+        RecordingTrieWarmer recording = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(trieWarmer: activeWarmer ? recording : new NoopTrieWarmer());
+        ctx.PersistenceReader.GetAccount(TestItem.AddressC).Returns(Build.An.Account.WithStorageRoot(TestItem.KeccakA).TestObject);
+        ctx.PersistenceReader.GetAccount(TestItem.AddressD).Returns(Build.An.Account.WithStorageRoot(Keccak.EmptyTreeHash).TestObject);
+        FlatWorldStateScope scope = ctx.Scope;
+        bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        using TrieCommitCounting counting = new(enabled);
+        try
+        {
+            // Hints made first by another thread, as the prewarmer's, are not late.
+            Task.Run(() => { scope.HintWarmAccount(TestItem.AddressB); scope.HintWarmSlot(TestItem.AddressC, (UInt256)1); }).Wait();
+            ProcessingThread.IsBlockProcessingThread = true;
+            for (int i = 0; i < 2; i++)
+            {
+                scope.HintWarmAccount(TestItem.AddressA);
+                scope.HintWarmSlot(TestItem.AddressC, (UInt256)2);
+                // An account without storage has no tree to warm, so its slot hint asks for nothing.
+                scope.HintWarmSlot(TestItem.AddressD, (UInt256)2);
+            }
+        }
+        finally
+        {
+            ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+        }
+
+        TrieCommitMetrics.Counters delta = counting.Delta;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((delta.LateAccountHints, delta.LateSlotHints), Is.EqualTo(activeWarmer && enabled ? (1L, 1L) : (0L, 0L)));
+            Assert.That(recording.AddressJobPushes, Is.EqualTo(activeWarmer ? new[] { TestItem.AddressB, TestItem.AddressA } : Array.Empty<Address>()), "counting leaves the hints as they were");
+            Assert.That(recording.MpmcSlotJobPushes, Is.EqualTo(activeWarmer ? 2 : 0));
+        }
+    }
+
+    [Test]
+    public void Write_batch_start_counts_the_warm_ups_still_outstanding([Values] bool mainBlockProcessing, [Values] bool enabled)
+    {
+        using TestContext ctx = new();
+        using FlatWorldStateScope? readOnlyScope = mainBlockProcessing ? null : new FlatWorldStateScope(new StateId(0, Keccak.EmptyTreeHash),
+            CreateSnapshotBundle(ctx.ResourcePool, ctx.NodeRecordBuffer), new TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb(new TestMemDb()),
+            Substitute.For<IFlatCommitTarget>(), new FlatDbConfig(), new NoopTrieWarmer(), LimboLogs.Instance);
+        FlatWorldStateScope scope = readOnlyScope ?? ctx.Scope;
+        using TrieCommitCounting counting = new(enabled);
+        scope.IncrementOutstandingWarmups();
+        scope.IncrementOutstandingWarmups();
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = scope.StartWriteBatch(16))
+        {
+            for (int i = 0; i < 16; i++) batch.Set(TestItem.Addresses[i], new Account(nonce: 1, balance: (UInt256)i));
+            // Settled before the batch ends, so a count taken at its end would see none outstanding.
+            scope.DecrementOutstandingWarmups();
+            scope.DecrementOutstandingWarmups();
+        }
+
+        TrieCommitMetrics.Counters delta = counting.Delta;
+        Assert.That((delta.WriteBatches, delta.OutstandingWarmups, delta.StateBulkSetTicks > 0),
+            Is.EqualTo(mainBlockProcessing && enabled ? (1L, 2L, true) : (0L, 0L, false)));
     }
 
     [Test]

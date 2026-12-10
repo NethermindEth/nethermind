@@ -39,16 +39,28 @@ public class PrewarmerTxAdapter(
     {
         if (!prewarmerState.IsPrewarmer)
         {
+            // The trie warm-ups this transaction asks for first, by how it is run.
+            bool countsHints = TrieCommitMetrics.IsEnabled;
+            long hintMark = countsHints ? TrieCommitMetrics.MarkTransactionStart() : 0;
             preWarmer.OnBeforeTxExecution();
             if (transaction.SenderAddress is null) preWarmer.HelpRecoverSender(transaction);
             TransactionFootprint? footprint = preWarmer.FindFootprint(transaction, _blockExecutionContext.Header, out bool eligible);
             if (eligible && TryReplay(footprint, transaction, txTracer, out TransactionResult result))
             {
+                if (countsHints)
+                {
+                    TrieCommitMetrics.AddTransactionLateHints(hintMark, footprint!.FromMempool
+                        ? TrieCommitMetrics.HintSource.ReplayedMempool : TrieCommitMetrics.HintSource.ReplayedBlock);
+                }
                 return result;
             }
 
             // What the transaction writes goes to the block's footprints, so those that read it are refreshed on those values.
-            if (prewarmerState.CommittedWrites is { } committed && preWarmer.TakesExecutedWrites) return ExecuteReportingWrites(transaction, txTracer, committed);
+            TransactionResult executed = prewarmerState.CommittedWrites is { } committed && preWarmer.TakesExecutedWrites
+                ? ExecuteReportingWrites(transaction, txTracer, committed)
+                : baseAdapter.Execute(transaction, txTracer);
+            if (countsHints) TrieCommitMetrics.AddTransactionLateHints(hintMark, TrieCommitMetrics.HintSource.Executed);
+            return executed;
         }
 
         return baseAdapter.Execute(transaction, txTracer);

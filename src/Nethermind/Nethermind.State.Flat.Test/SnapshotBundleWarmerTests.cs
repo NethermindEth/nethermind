@@ -13,7 +13,9 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State.Flat.NodeBuffer;
@@ -27,6 +29,7 @@ using NUnit.Framework;
 namespace Nethermind.State.Flat.Test;
 
 [TestFixture]
+[NonParallelizable] // Commit-time trie counters are process-wide.
 public class SnapshotBundleWarmerTests
 {
     private const int ChurnMilliseconds = 2_000;
@@ -165,6 +168,88 @@ public class SnapshotBundleWarmerTests
         else Assert.That(FlatTestHelpers.LoadRlp((action, nodes) => bundle.TryLoadTrieNodeRecord(address, TreePath.Empty, root.Hash, action, nodes)), Is.EqualTo(persisted[TreePath.Empty]));
 
         Assert.That(reader.Reads, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Loads_the_warmed_nodes_miss_count_as_synchronous_loads_of_main_block_processing([Values] bool storage)
+    {
+        Hash256? address = storage ? TestItem.KeccakC : null;
+        ((ValueHash256 Hash, ulong Pointer) root, Dictionary<TreePath, byte[]> persisted) = LeafTrie(FlatTestHelpers.LeafRlp(0x80));
+        using ManualResetEventSlim entered = new();
+        using ManualResetEventSlim release = new();
+        using SnapshotBundle bundle = NewBundle(new NodeReader(persisted, entered, release));
+        using SnapshotBundle readOnly = new(FlatTestHelpers.MakeBundle(_pool, new NodeReader(persisted)), _buffer, _pool, ResourcePool.Usage.ReadOnlyProcessingEnv);
+        bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        TrieCommitMetrics.SetEnabled(true);
+        try
+        {
+            ProcessingThread.IsBlockProcessingThread = true;
+            TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+            Task slowRead = Task.Run(ReleaseSlowly);
+            Load(bundle);
+            slowRead.Wait();
+            bundle._usage = ResourcePool.Usage.PostMainBlockProcessing;
+            Load(bundle);
+            TrieCommitMetrics.Counters onMainThread = TrieCommitMetrics.Read().Since(in start);
+
+            start = TrieCommitMetrics.Read();
+            entered.Reset();
+            release.Reset();
+            Task offMainThread = Task.Run(() => Load(bundle));
+            ReleaseSlowly();
+            offMainThread.Wait();
+            TrieCommitMetrics.Counters onWorker = TrieCommitMetrics.Read().Since(in start);
+
+            start = TrieCommitMetrics.Read();
+            TrieCommitMetrics.SetEnabled(false);
+            Load(bundle);
+            TrieCommitMetrics.SetEnabled(true);
+            Load(readOnly);
+            bundle.WarmUp(address, root, ValueKeccak.Zero, forDelete: false);
+            Load(bundle);
+            TrieCommitMetrics.Counters uncounted = TrieCommitMetrics.Read().Since(in start);
+
+            start = TrieCommitMetrics.Read();
+            entered.Reset();
+            release.Reset();
+            Task slowMiss = Task.Run(ReleaseSlowly);
+            List<byte[]> missingNodes = [];
+            bool missingFound = bundle.TryLoadTrieNodeRecord(address, TreePath.FromHexString("1"), root.Hash, static (rlp, nodes) => nodes.Add(rlp.ToArray()), missingNodes);
+            slowMiss.Wait();
+            TrieCommitMetrics.Counters missing = TrieCommitMetrics.Read().Since(in start);
+
+            (long Count, long Ticks, long OtherCount) Kind(in TrieCommitMetrics.Counters c) =>
+                storage ? (c.StorageLoads, c.StorageLoadTicks, c.StateLoads) : (c.StateLoads, c.StateLoadTicks, c.StorageLoads);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((Kind(onMainThread).Count, Kind(onMainThread).OtherCount), Is.EqualTo((2L, 0L)), "two loads of the kind, also after the bundle's first block");
+                Assert.That(Kind(onMainThread).Ticks, Is.GreaterThanOrEqualTo(TimeSpan.TicksPerMillisecond), "the slow read is timed");
+                Assert.That(onMainThread.MainThreadLoadTicks, Is.EqualTo(Kind(onMainThread).Ticks));
+                Assert.That((Kind(onWorker).Count, Kind(onWorker).OtherCount), Is.EqualTo((1L, 0L)));
+                Assert.That(Kind(onWorker).Ticks, Is.GreaterThanOrEqualTo(TimeSpan.TicksPerMillisecond));
+                Assert.That(onWorker.MainThreadLoadTicks, Is.Zero, "a worker's load is no main-thread time");
+                Assert.That((uncounted.StateLoads, uncounted.StorageLoads, uncounted.StateLoadTicks + uncounted.StorageLoadTicks + uncounted.MainThreadLoadTicks),
+                    Is.EqualTo((0L, 0L, 0L)), "switch off, a read-only bundle and a warmed node count nothing");
+                Assert.That((missingFound, missingNodes.Count, Kind(missing).Count), Is.EqualTo((false, 0, 1L)), "a lookup that finds nothing keeps its result and counts");
+                Assert.That(Kind(missing).Ticks, Is.GreaterThanOrEqualTo(TimeSpan.TicksPerMillisecond), "a lookup that finds nothing is timed");
+            }
+        }
+        finally
+        {
+            TrieCommitMetrics.SetEnabled(false);
+            ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+            release.Set();
+        }
+
+        void Load(SnapshotBundle from) =>
+            Assert.That(FlatTestHelpers.LoadRlp((action, nodes) => from.TryLoadTrieNodeRecord(address, TreePath.Empty, root.Hash, action, nodes)), Is.EqualTo(persisted[TreePath.Empty]));
+
+        void ReleaseSlowly()
+        {
+            Assert.That(entered.Wait(BailOutTimeout), Is.True);
+            Thread.Sleep(2);
+            release.Set();
+        }
     }
 
     [Test]

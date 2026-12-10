@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Threading.Tasks;
+using Nethermind.Core.Threading;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.Test;
+
+[TestFixture]
+[NonParallelizable]
+public class TrieCommitMetricsTests
+{
+    private bool _wasProcessingThread;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        ProcessingThread.IsBlockProcessingThread = true;
+        TrieCommitMetrics.BeginWindow();
+    }
+
+    [TearDown]
+    public void TearDown() => ProcessingThread.IsBlockProcessingThread = _wasProcessingThread;
+
+    [TestCase(TrieCommitMetrics.HintSource.ReplayedMempool, 3, 0, 0)]
+    [TestCase(TrieCommitMetrics.HintSource.ReplayedBlock, 0, 3, 0)]
+    [TestCase(TrieCommitMetrics.HintSource.Executed, 0, 0, 3)]
+    public void Late_hints_of_a_transaction_count_for_how_it_ran(TrieCommitMetrics.HintSource source, long mempool, long block, long executed)
+    {
+        TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+        TrieCommitMetrics.IncrementLateAccountHint();
+        long mark = TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateAccountHint();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(mark, source);
+        TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
+
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateReplayedMempool, delta.LateReplayedBlock, delta.LateExecuted),
+            Is.EqualTo((2L, 2L, mempool, block, executed)));
+    }
+
+    // One hint before the first transaction, n in the n-th (so a tail off by one transaction differs), two after the last.
+    [TestCase(0, false, 3, TestName = "Tail without transactions has every late hint of the window")]
+    [TestCase(3, false, 1 + 2 + 3 + 2, TestName = "Tail of fewer than 16 transactions starts at the first")]
+    [TestCase(16, false, 136 + 2, TestName = "Tail of 16 transactions starts at the first")]
+    [TestCase(17, false, 136 - 1 + 17 + 2, TestName = "Tail of 17 transactions starts at the second, as the ring wraps")]
+    [TestCase(20, false, 210 - 10 + 2, TestName = "Tail of 20 transactions starts at the 16th-last")]
+    [TestCase(20, true, 210 - 10 + 2, TestName = "Tail of 20 nested transactions starts at the 16th-last")]
+    public void Tail_counts_the_late_hints_since_the_start_of_the_16th_last_transaction(int transactions, bool nested, long expected)
+    {
+        TrieCommitMetrics.IncrementLateAccountHint();
+        for (int i = 0; i < transactions; i++)
+        {
+            long mark = TrieCommitMetrics.MarkTransactionStart();
+            long inner = nested ? TrieCommitMetrics.MarkTransactionStart() : 0;
+            for (int hint = 0; hint <= i; hint++) TrieCommitMetrics.IncrementLateSlotHint();
+            if (nested) TrieCommitMetrics.AddTransactionLateHints(inner, TrieCommitMetrics.HintSource.Executed);
+            TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed);
+        }
+
+        TrieCommitMetrics.IncrementLateAccountHint();
+        TrieCommitMetrics.IncrementLateAccountHint();
+
+        Assert.That(TrieCommitMetrics.Read().LateTail, Is.EqualTo(expected));
+    }
+
+    // An adapter that wraps another one runs the transaction inside its own: each hint counts once, for the inner run.
+    [Test]
+    public void Nested_transactions_count_each_late_hint_once()
+    {
+        TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+        long outer = TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateAccountHint();
+        long inner = TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(inner, TrieCommitMetrics.HintSource.ReplayedBlock);
+        TrieCommitMetrics.IncrementLateAccountHint();
+        TrieCommitMetrics.AddTransactionLateHints(outer, TrieCommitMetrics.HintSource.Executed);
+        TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
+
+        Assert.That((delta.LateReplayedBlock, delta.LateExecuted, delta.LateTail), Is.EqualTo((2L, 2L, 4L)), "one transaction, so the tail starts at it");
+    }
+
+    [Test]
+    public void Late_hints_of_another_thread_do_not_count_for_the_transaction()
+    {
+        TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+        long mark = TrieCommitMetrics.MarkTransactionStart();
+        Task.Run(static () =>
+        {
+            bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+            ProcessingThread.IsBlockProcessingThread = true;
+            try
+            {
+                TrieCommitMetrics.IncrementLateAccountHint();
+            }
+            finally
+            {
+                ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+            }
+        }).Wait();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed);
+        TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
+
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateExecuted), Is.EqualTo((1L, 1L, 1L)));
+    }
+
+    // A block rejected by an exception leaves its transaction open; the next window starts clean.
+    [Test]
+    public void A_window_forgets_a_transaction_that_did_not_end()
+    {
+        TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateAccountHint();
+        TrieCommitMetrics.BeginWindow();
+        TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+        TrieCommitMetrics.IncrementLateAccountHint();
+        long mark = TrieCommitMetrics.MarkTransactionStart();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.AddTransactionLateHints(mark, TrieCommitMetrics.HintSource.Executed);
+        TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
+
+        Assert.That((delta.LateExecuted, delta.LateTail), Is.EqualTo((1L, 1L)));
+    }
+
+    [Test]
+    public void Hints_off_the_block_processing_thread_are_not_late()
+    {
+        TrieCommitMetrics.Counters start = TrieCommitMetrics.Read();
+        ProcessingThread.IsBlockProcessingThread = false;
+        TrieCommitMetrics.IncrementLateAccountHint();
+        TrieCommitMetrics.IncrementLateSlotHint();
+        TrieCommitMetrics.Counters delta = TrieCommitMetrics.Read().Since(in start);
+
+        Assert.That((delta.LateAccountHints, delta.LateSlotHints, delta.LateTail), Is.EqualTo((0L, 0L, 0L)));
+    }
+}
