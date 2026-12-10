@@ -54,6 +54,8 @@ public static class Extensions
         if (spec.DepositsEnabled) systemContracts[Eip6110Constants.ContractAddressKey] = spec.DepositContractAddress!;
         if (spec.IsEip2935Enabled) systemContracts[Eip2935Constants.ContractAddressKey] = spec.Eip2935ContractAddress ?? Eip2935Constants.BlockHashHistoryAddress;
         if (spec.WithdrawalRequestsEnabled) systemContracts[Eip7002Constants.ContractAddressKey] = spec.Eip7002ContractAddress!;
+        if (spec.Eip8483ValidatorContractAddress is { } pqValidator) systemContracts[Eip8483Constants.ValidatorContractAddressKey] = pqValidator;
+        if (spec.Eip8483BuilderContractAddress is { } pqBuilder) systemContracts[Eip8483Constants.BuilderContractAddressKey] = pqBuilder;
 
         return systemContracts;
     }

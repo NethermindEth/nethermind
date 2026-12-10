@@ -408,6 +408,8 @@ public class ExecutionProcessorTests
         _spec.Eip2935ContractAddress.Returns(TestItem.AddressD);
         _spec.Eip7002ContractAddress.Returns(TestItem.AddressA);
         _spec.Eip7251ContractAddress.Returns(TestItem.AddressB);
+        _spec.Eip8483ValidatorContractAddress.Returns(TestItem.AddressE);
+        _spec.Eip8483BuilderContractAddress.Returns(TestItem.AddressF);
 
         OrderedDictionary<string, Address> systemContracts = _spec.ListSystemContracts();
 
@@ -417,6 +419,8 @@ public class ExecutionProcessorTests
             Assert.That(systemContracts[Eip2935Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressD));
             Assert.That(systemContracts[Eip7002Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressA));
             Assert.That(systemContracts[Eip7251Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressB));
+            Assert.That(systemContracts[Eip8483Constants.ValidatorContractAddressKey], Is.EqualTo(TestItem.AddressE));
+            Assert.That(systemContracts[Eip8483Constants.BuilderContractAddressKey], Is.EqualTo(TestItem.AddressF));
         }
     }
 
