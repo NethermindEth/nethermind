@@ -1,0 +1,111 @@
+name: Transaction validity extraction survey (temporary)
+
+# Temporary: `leancil blockers` on the transaction-validity entry points. Removed before review.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/verification-txvalidity-survey.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  survey:
+    name: Survey transaction validity extraction blockers
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Build the surveyed assemblies
+        run: |
+          for project in Nethermind.Core Nethermind.Crypto Nethermind.Evm Nethermind.Serialization.Rlp Nethermind.Consensus; do
+            dotnet build "src/Nethermind/$project/$project.csproj" -c release -p:NuGetAudit=false
+          done
+
+      - name: Install leancil
+        working-directory: ${{ runner.temp }}
+        run: |
+          REVISION=$(jq -r '.packages[] | select(.name == "leancil") | .rev' "$GITHUB_WORKSPACE/verification/lake-manifest.json")
+          git init --quiet leancil-source
+          git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$REVISION"
+          git -C leancil-source checkout --quiet FETCH_HEAD
+          dotnet pack leancil-source/Extractor -c Release -o leancil-package
+          package=$(basename leancil-package/Nethermind.LeanCIL.*.nupkg .nupkg)
+          dotnet tool install Nethermind.LeanCIL --tool-path leancil-tool --add-source leancil-package \
+            --version "${package#Nethermind.LeanCIL.}"
+          leancil-tool/leancil --version
+
+      - name: Run leancil blockers
+        env:
+          LEANCIL: ${{ runner.temp }}/leancil-tool/leancil
+          BIN: ${{ github.workspace }}/src/Nethermind/artifacts/bin
+          OUT: ${{ runner.temp }}/txvalidity-blockers
+        run: |
+          set -uo pipefail
+          mkdir -p "$OUT"
+          survey() { # assembly pattern [typeArg]
+            local asm=$1 pattern=$2 targ=${3:-}
+            local dll="$BIN/$asm/release/$asm.dll"
+            [[ -f $OUT/$asm.list ]] || "$LEANCIL" list "$dll" > "$OUT/$asm.list" 2>&1 || true
+            grep -F -- "$pattern" "$OUT/$asm.list" | while IFS= read -r sig; do
+              sig=$(sed -E 's/^[[:space:]]+//' <<< "$sig")
+              local name; name=$(md5sum <<< "$asm$sig$targ" | cut -c1-8)
+              local dir="$OUT/$name"; mkdir -p "$dir"
+              local refs; refs=$(cd "$BIN/$asm/release" && ls Nethermind.*.dll | grep -v "^$asm.dll$" | jq -R . | jq -s -c 'map("'"$BIN/$asm/release/"'" + .)')
+              jq -n --arg s "$sig" --arg t "$targ" --argjson r "$refs" \
+                '{initializedTypes: [], references: $r, entries: [({signature: $s, profile: "scalar"} + (if $t == "" then {} else {typeArguments: [$t]} end))]}' > "$dir/manifest.json"
+              echo "=== [$asm] $sig ${targ:+<$targ>}"
+              "$LEANCIL" blockers "$dll" --manifest "$dir/manifest.json" --output "$dir/blockers.json" 2>&1 | tail -40
+            done
+          }
+          C=Nethermind.Core; Y=Nethermind.Crypto; E=Nethermind.Evm; R=Nethermind.Serialization.Rlp; K=Nethermind.Consensus
+          survey $C "Bytes::CountZeros(System.ReadOnlySpan"
+          survey $C "Bytes::CountZerosWordAtATime"
+          survey $C "Bytes::CountZerosInAlignedWords"
+          survey $C "Bytes::NonZeroLanes"
+          survey $C "Eip8038Constants::AccessListEntryCosts"
+          survey $C "Signature::GetRecoveryId"
+          survey $C "Signature::get_ChainId"
+          survey $C "TransactionExtensions::TryGetByTxType" "System.String, System.Private.CoreLib"
+          survey $C "Transaction::get_IsContractCreation"
+          survey $C "AccessList::get_Count"
+          survey $C "Eip7825Constants::"
+          survey $Y "SignatureExtensions::HasLowS"
+          survey $E "IntrinsicGasCalculator::"
+          survey $E "EthereumIntrinsicGas::"
+          survey $E "IntrinsicGas\`1::"
+          survey $E "EthereumGasPolicy::CalculateIntrinsicGasWithoutMemo"
+          survey $E "EthereumGasPolicy::CreateCost"
+          survey $E "EthereumGasPolicy::DataCost"
+          survey $E "EthereumGasPolicy::Eip2780ExtraGas"
+          survey $E "EthereumGasPolicy::IsEip2780SelfTransfer"
+          survey $E "ReleaseSpecExtensions::GetBaseDataCost"
+          survey $E "EvmCalculations::Div32Ceiling"
+          survey $R "TxDecoder\`1::Decode(Nethermind.Serialization.FluentRlp.RlpReader&"
+          survey $R "TxDecoder\`1::DecodeTransaction"
+          survey $R "TxDecoder\`1::ThrowIfLegacy"
+          survey $R "SignatureBuilder::FromBytes"
+          survey $K "BaseSignatureTxValidator::IsWellFormed"
+          survey $K "IntrinsicGasTxValidator::IsWellFormed"
+          survey $K "NonceCapTxValidator::IsWellFormed"
+          survey $K "GasLimitCapTxValidator::IsWellFormed"
+          survey $K "ContractSizeTxValidator::IsWellFormed"
+          survey $K "AuthorizationListTxValidator::IsWellFormed"
+          survey $K "BlobFieldsTxValidator::Validate"
+          survey $K "TxValidator::IsWellFormed"
+
+      - name: Upload the survey
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: txvalidity-blockers
+          path: ${{ runner.temp }}/txvalidity-blockers
