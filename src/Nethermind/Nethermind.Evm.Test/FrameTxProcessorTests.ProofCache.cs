@@ -109,8 +109,11 @@ public partial class FrameTxProcessorTests
         Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.LeanSphincsProof(default), SelfVerifyFrame());
         TxFrame frame = tx.Frames![0];
         ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-        Assert.That(frame.ProvesSigHash, Is.True);
-        Assert.That(lean.Verify(frame.GetProofKey(), sigHash.Bytes, frame.Proof.Span, in frame.ProofDigest.ValueHash256, Spec), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.ProvesSigHash, Is.True);
+            Assert.That(lean.Verify(frame.GetProofKey(), sigHash.Bytes, frame.Proof.Span, in frame.ProofDigest.ValueHash256, Spec), Is.True);
+        }
 
         byte[] input = frame.Data.ToArray();
         sigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
