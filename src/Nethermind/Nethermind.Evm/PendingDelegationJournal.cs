@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -9,7 +10,16 @@ using Nethermind.Core.Crypto;
 namespace Nethermind.Evm;
 
 /// <summary>An EIP-7851 pending delegation indicator and its code hash, written as code when the top-level frame succeeds.</summary>
-internal readonly record struct PendingDelegation(Address Address, ValueHash256 CodeHash, byte[] Code);
+/// <remarks>A class, so the journal's list shares the code of every reference-type list in a NativeAOT image.</remarks>
+internal sealed class PendingDelegation(Address address, ValueHash256 codeHash, byte[] code, int previous)
+{
+    public Address Address { get; } = address;
+    public ValueHash256 CodeHash { get; } = codeHash;
+    public byte[] Code { get; } = code;
+
+    /// <summary>The index of the account's previous recording, or -1.</summary>
+    public int Previous { get; } = previous;
+}
 
 /// <summary>
 /// EIP-7851 pending delegation indicators in recording order, indexed by account so a lookup and a snapshot restore
@@ -17,7 +27,7 @@ internal readonly record struct PendingDelegation(Address Address, ValueHash256 
 /// </summary>
 internal sealed class PendingDelegationJournal
 {
-    private readonly List<(PendingDelegation Pending, int Previous)> _recorded = [];
+    private readonly List<PendingDelegation> _recorded = [];
     private readonly Dictionary<AddressAsKey, int> _latest = [];
 
     public int Count => _recorded.Count;
@@ -25,7 +35,14 @@ internal sealed class PendingDelegationJournal
     /// <summary>The index of the latest recording of each account.</summary>
     public Dictionary<AddressAsKey, int>.ValueCollection LatestIndices => _latest.Values;
 
-    public PendingDelegation this[int index] => _recorded[index].Pending;
+    public PendingDelegation this[int index] => _recorded[index];
+
+    /// <summary>Gets the latest recording for <paramref name="address"/>, if any.</summary>
+    public bool TryGetLatest(Address address, [NotNullWhen(true)] out PendingDelegation? pending)
+    {
+        pending = _latest.TryGetValue(address, out int index) ? _recorded[index] : null;
+        return pending is not null;
+    }
 
     public int TakeSnapshot() => _recorded.Count;
 
@@ -36,18 +53,18 @@ internal sealed class PendingDelegationJournal
 
         for (int i = _recorded.Count - 1; i >= snapshot; i--)
         {
-            (PendingDelegation pending, int previous) = _recorded[i];
-            if (previous < 0) _latest.Remove(pending.Address);
-            else _latest[pending.Address] = previous;
+            PendingDelegation pending = _recorded[i];
+            if (pending.Previous < 0) _latest.Remove(pending.Address);
+            else _latest[pending.Address] = pending.Previous;
         }
 
         _recorded.RemoveRange(snapshot, _recorded.Count - snapshot);
     }
 
-    public void Record(in PendingDelegation pending)
+    public void Record(Address address, byte[] code)
     {
-        ref int latest = ref CollectionsMarshal.GetValueRefOrAddDefault(_latest, pending.Address, out bool exists);
-        _recorded.Add((pending, exists ? latest : -1));
+        ref int latest = ref CollectionsMarshal.GetValueRefOrAddDefault(_latest, address, out bool exists);
+        _recorded.Add(new PendingDelegation(address, ValueKeccak.Compute(code), code, exists ? latest : -1));
         latest = _recorded.Count - 1;
     }
 

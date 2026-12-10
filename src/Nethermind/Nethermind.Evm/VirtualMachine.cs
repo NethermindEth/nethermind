@@ -1028,8 +1028,8 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
     private void WritePendingDelegations(VmState<TGasPolicy> topLevelState)
     {
-        PendingDelegationJournal recorded = topLevelState.AccessTracker.PendingDelegations;
-        if (recorded.Count == 0) return;
+        PendingDelegationJournal? recorded = topLevelState.AccessTracker.PendingDelegations;
+        if (recorded is null || recorded.Count == 0) return;
 
         IReleaseSpec spec = BlockExecutionContext.Spec;
         foreach (int index in recorded.LatestIndices)

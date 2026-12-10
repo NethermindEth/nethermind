@@ -744,15 +744,16 @@ public static partial class EvmInstructions
 
     /// <summary>
     /// Implements the SETSELFDELEGATE instruction (EIP-7851): records <c>0xef0101 || delegate</c> as the executing
-    /// account's pending code, permanently disabling its ECDSA authority once written, and pushes 1; a zero delegate
-    /// pushes 0 and records nothing.
+    /// account's pending code, permanently disabling its ECDSA authority once written, then ends the frame like an
+    /// empty <c>RETURN</c>.
     /// </summary>
     /// <remarks>
-    /// Halts exceptionally in a static context or when the executing account's raw code is not a 23-byte
-    /// <c>0xef0100</c> or <c>0xef0101</c> delegation indicator. The pending indicator reverts with its frame and is
-    /// written when the top-level frame ends successfully, so every observer sees the old indicator until then. It
-    /// replaces one indicator with another, so it charges no EIP-8037 state gas. The empty-code exception for an
-    /// EIP-8141 <c>SENDER</c> frame is reachable only through the default code's set-delegate operation, never here.
+    /// Halts exceptionally in a static context, on a zero delegate, or when the executing account's raw code is not a
+    /// 23-byte <c>0xef0100</c> or <c>0xef0101</c> delegation indicator. Charges <c>SETSELFDELEGATE_ACCESS_GAS</c> on
+    /// every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator differs from the pending one, or from
+    /// the code if none is pending. The pending indicator reverts with its frame and is written when the top-level
+    /// frame ends successfully, so every observer sees the old indicator until then. It replaces one indicator with
+    /// another, so it charges no EIP-8037 state gas.
     /// </remarks>
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -762,26 +763,31 @@ public static partial class EvmInstructions
     {
         VmState<TGasPolicy> vmState = vm.VmState;
         if (vmState.IsStatic) goto StaticCallViolation;
-        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateGas)) goto OutOfGas;
+        if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateAccessGas)) goto OutOfGas;
 
         Address? delegateAddress = stack.PopAddress(vm.AddressCache);
         if (delegateAddress is null) goto StackUnderflow;
 
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
-        IReleaseSpec spec = vm.Spec;
-        if (!Eip7851Constants.IsAnyDelegatedCode(vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, spec).CodeSpan))
+        ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
+        if (!Eip7851Constants.IsAnyDelegatedCode(code) || delegateAddress == Address.Zero)
             goto BadInstruction;
-        if (delegateAddress == Address.Zero) goto ZeroDelegate;
-        // EIP-8279: the static per-auth term covers only authorization-list delegations, so meter this write here.
-        if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes)) goto OutOfGas;
 
-        vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
+        byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress);
+        ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
+            ? pending.Code
+            : code;
+        if (!indicator.AsSpan().SequenceEqual(current))
+        {
+            if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateWriteGas)) goto OutOfGas;
+            // EIP-8279: the static per-auth term covers only authorization-list delegations, so meter this write here.
+            if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes)) goto OutOfGas;
+        }
 
-        return stack.PushOne<TTracingInst>();
+        vmState.AccessTracker.RecordPendingDelegation(authority, indicator);
+        return EvmExceptionType.Stop;
         // Jump forward to be unpredicted by the branch predictor.
-    ZeroDelegate:
-        return stack.PushZero<TTracingInst, OnFlag>();
     OutOfGas:
         return EvmExceptionType.OutOfGas;
     StackUnderflow:

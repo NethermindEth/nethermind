@@ -24,8 +24,8 @@ public static class Eip8141Constants
     /// <c>SENDER</c> frame to the sender itself answers with the EIP-7851 set-delegate operation.</summary>
     public const uint SetDelegateSelector = 0xca5eb5e1;
 
-    /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by one ABI-encoded address.</summary>
-    public const int SetDelegateDataLength = 4 + 32;
+    /// <summary><c>SET_DELEGATE_DATA_LENGTH</c>: the selector followed by the raw 20-byte delegate, not ABI-encoded.</summary>
+    public const int SetDelegateDataLength = 4 + 20;
 
     // Shared validation-work floor, not the node's configurable headroom or a block-validity limit.
     public const ulong MaxVerifyGas = 300_000;
