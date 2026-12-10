@@ -61,8 +61,8 @@ public class BlockForRpcWireFormatTests
         const ulong timestampMs = 1_700_000_000_600;
         AuRaBlockHeader header = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).TestObject);
         Block block = new(header, Build.A.Block.WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject.Body);
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(header).Returns(timestampMs);
+        IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+        provider.GetFields(header).Returns(MillisecondRpcFields.Of(timestampMs));
         AuRaBlockForRpcFactory factory = new(provider);
 
         BlockForRpc blockForRpc = factory.Create(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);

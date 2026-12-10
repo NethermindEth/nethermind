@@ -40,9 +40,9 @@ public static class SubscriptionFactoryExtensions
         FilterStore? filterStore,
         IBlockTree? blockTree,
         ILogManager? logManager,
-        IBlockTimestampMsProvider blockTimestampMsProvider)
+        IRpcBlockFieldsProvider rpcBlockFieldsProvider)
     {
-        LogsSubscription.Hub hub = new(receiptMonitor, blockTimestampMsProvider);
+        LogsSubscription.Hub hub = new(receiptMonitor, rpcBlockFieldsProvider);
         ReceiptsEventPayloadCache<Filter> payloads = LogsSubscription.CreatePayloadCache();
         subscriptionFactory.RegisterSubscriptionType<Filter?>(
             SubscriptionType.EthSubscription.Logs,
@@ -57,9 +57,9 @@ public static class SubscriptionFactoryExtensions
         IBlockTree? blockTree,
         ISpecProvider specProvider,
         ILogManager? logManager,
-        IBlockTimestampMsProvider blockTimestampMsProvider)
+        IRpcBlockFieldsProvider rpcBlockFieldsProvider)
     {
-        TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider, blockTimestampMsProvider);
+        TransactionReceiptsSubscription.Hub hub = new(receiptMonitor, specProvider, rpcBlockFieldsProvider);
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads = TransactionReceiptsSubscription.CreatePayloadCache();
         subscriptionFactory.RegisterSubscriptionType<TransactionHashesFilter?>(
             SubscriptionType.EthSubscription.TransactionReceipts,
@@ -133,12 +133,12 @@ public static class SubscriptionFactoryExtensions
         IRlpxHost? rlpxHost,
         IBlockForRpcFactory blockForRpcFactory,
         ulong secondsPerSlot,
-        IBlockTimestampMsProvider blockTimestampMsProvider
+        IRpcBlockFieldsProvider rpcBlockFieldsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);
-        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, blockTimestampMsProvider);
-        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, blockTimestampMsProvider);
+        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, rpcBlockFieldsProvider);
+        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, rpcBlockFieldsProvider);
         subscriptionFactory.RegisterNewPendingTransactionsSubscription(txPool, specProvider, blockTree, secondsPerSlot, logManager);
         subscriptionFactory.RegisterDroppedPendingTransactionsSubscription(txPool, logManager);
         subscriptionFactory.RegisterSyncingSubscription(blockTree, ethSyncingInfo, logManager);
@@ -156,12 +156,12 @@ public static class SubscriptionFactoryExtensions
         IEthSyncingInfo ethSyncingInfo,
         IBlockForRpcFactory blockForRpcFactory,
         ulong secondsPerSlot,
-        IBlockTimestampMsProvider blockTimestampMsProvider
+        IRpcBlockFieldsProvider rpcBlockFieldsProvider
         )
     {
         subscriptionFactory.RegisterNewHeadSubscription(blockTree, logManager, specProvider, blockForRpcFactory);
-        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, blockTimestampMsProvider);
-        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, blockTimestampMsProvider);
+        subscriptionFactory.RegisterLogsSubscription(receiptMonitor, filterStore, blockTree, logManager, rpcBlockFieldsProvider);
+        subscriptionFactory.RegisterTransactionReceiptsSubscription(receiptMonitor, blockTree, specProvider, logManager, rpcBlockFieldsProvider);
         subscriptionFactory.RegisterNewPendingTransactionsSubscription(txPool, specProvider, blockTree, secondsPerSlot, logManager);
         subscriptionFactory.RegisterDroppedPendingTransactionsSubscription(txPool, logManager);
         subscriptionFactory.RegisterSyncingSubscription(blockTree, ethSyncingInfo, logManager);

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Facade.Filters;
@@ -51,7 +52,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         {
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             ArgumentNullException.ThrowIfNull(receiptCanonicalityMonitor);
-            _hub = hub ?? new(receiptCanonicalityMonitor, NullBlockTimestampMsProvider.Instance);
+            _hub = hub ?? new(receiptCanonicalityMonitor, NullRpcBlockFieldsProvider.Instance);
             _logger = logManager?.GetClassLogger<LogsSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
             FilterStore filterStore = store ?? throw new ArgumentNullException(nameof(store));
 
@@ -164,7 +165,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             {
                 TxReceipt receipt = e.TxReceipts[location.Receipt];
                 int logIndex = e.LogIndexPerReceipt ? location.Log : location.Position;
-                using JsonRpcResult result = CreateLogMessage(payloads, location.Position, e, matches.BlockTimestampMs, logIndex, receipt, receipt.Logs![location.Log]);
+                using JsonRpcResult result = CreateLogMessage(payloads, location.Position, e, matches.ExtraFields, logIndex, receipt, receipt.Logs![location.Log]);
                 await JsonRpcDuplexClient.SendJsonRpcResult(result);
             }
         }
@@ -185,11 +186,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             }
         }
 
-        private JsonRpcResult CreateLogMessage(EventPayloads payloads, int position, ReceiptsEventArgs e, ulong? blockTimestampMs, long logIndex, TxReceipt receipt, LogEntry log)
+        private JsonRpcResult CreateLogMessage(EventPayloads payloads, int position, ReceiptsEventArgs e, IDictionary<string, JsonElement>? extraFields, long logIndex, TxReceipt receipt, LogEntry log)
         {
             if (payloads.TryGet(position, out SerializedJson payload)) return CreateSubscriptionMessage(payload);
 
-            FilterLog filterLog = new(logIndex, receipt, log, e.BlockHeader.Timestamp, e.WasRemoved, blockTimestampMs);
+            FilterLog filterLog = new(logIndex, receipt, log, e.BlockHeader.Timestamp, e.WasRemoved, extraFields);
             return payloads.Stores ? CreateSubscriptionMessage(payloads.Store(position, filterLog)) : CreateSubscriptionMessage(filterLog);
         }
 

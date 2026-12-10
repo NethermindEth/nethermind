@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -90,8 +92,9 @@ public class BlockHeaderForRpc
     public ulong GasLimit { get; set; }
     public ulong GasUsed { get; set; }
     public UInt256 Timestamp { get; set; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ulong? TimestampMs { get; set; }
+    /// <inheritdoc cref="BlockForRpc.ExtraFields"/>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? ExtraFields { get; set; }
 
     public Hash256? TransactionsRoot { get; set; }
     public Hash256? ReceiptsRoot { get; set; }

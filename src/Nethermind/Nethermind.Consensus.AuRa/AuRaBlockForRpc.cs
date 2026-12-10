@@ -13,8 +13,8 @@ namespace Nethermind.Consensus.AuRa;
 /// </summary>
 public sealed class AuRaBlockForRpc : BlockForRpc
 {
-    public AuRaBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
-        : base(block, includeFullTransactionData, specProvider, skipTxs, timestampMs)
+    public AuRaBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, RpcBlockFields? fields = null)
+        : base(block, includeFullTransactionData, specProvider, skipTxs, fields)
     {
         MixHash = null;
         Nonce = null;
@@ -43,15 +43,15 @@ public sealed class AuRaBlockHeaderForRpc : BlockHeaderForRpc
 /// Produces <see cref="AuRaBlockForRpc"/> / <see cref="AuRaBlockHeaderForRpc"/> for AuRa-sealed headers,
 /// falling back to the base (Ethash/PoS) models for the post-merge headers of merged AuRa chains.
 /// </summary>
-public sealed class AuRaBlockForRpcFactory(IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockTimestampMsProvider)
+public sealed class AuRaBlockForRpcFactory(IRpcBlockFieldsProvider rpcBlockFieldsProvider) : BlockForRpcFactory(rpcBlockFieldsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header is AuRaBlockHeader
-            ? new AuRaBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header))
+            ? new AuRaBlockForRpc(block, includeFullTransactionData, specProvider, skipTxs, GetFields(block.Header))
             : base.Create(block, includeFullTransactionData, specProvider, skipTxs);
 
     public override BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
         header is AuRaBlockHeader aura
-            ? new AuRaBlockHeaderForRpc(aura, specProvider) { TimestampMs = GetTimestampMs(header) }
+            ? new AuRaBlockHeaderForRpc(aura, specProvider) { ExtraFields = GetFields(header)?.Block }
             : base.CreateHeader(header, specProvider);
 }

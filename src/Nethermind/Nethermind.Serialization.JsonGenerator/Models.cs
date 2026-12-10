@@ -12,6 +12,7 @@ internal enum ContractKind
     Written,
     NotWritten,
     Ignored,
+    ExtensionData,
 }
 
 /// <summary>How a property value can be null, which decides the null and default checks emitted for it.</summary>

@@ -460,8 +460,8 @@ public class FilterManagerTests
         LogFilter filter = BuildFilter(static _ => { });
         _filterStore.TrySaveFilter(filter);
         // Same-height blocks differ in their extra data, so each must report its own value.
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + call.Arg<BlockHeader>().ExtraData[0] * 100UL);
+        IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+        provider.GetFields(Arg.Any<BlockHeader>()).Returns(static call => MillisecondRpcFields.Of(call.Arg<BlockHeader>().Number * 1_000 + call.Arg<BlockHeader>().ExtraData[0] * 100UL));
         CreateFilterManager(storeReceipts, provider);
         (Block first, TxReceipt[] firstReceipts) = RaiseChainBlockProcessed(null);
         (Block second, TxReceipt[] secondReceipts) = RaiseChainBlockProcessed(first);
@@ -476,7 +476,7 @@ public class FilterManagerTests
         (Block replacement, TxReceipt[] replacementReceipts) = RaiseChainBlockProcessed(second, 1);
         RaiseAddedToMain(storeReceipts, replacement, replacementReceipts);
 
-        Assert.That(Drain(_filterManager.PollLogs(filter.Id)).Select(static log => (log.Removed, log.BlockHash, log.BlockTimestampMs)),
+        Assert.That(Drain(_filterManager.PollLogs(filter.Id)).Select(static log => (log.Removed, log.BlockHash, MillisecondRpcFields.Read(log.ExtraFields))),
             Is.EqualTo(new (bool, Hash256?, ulong?)[] { (true, third.Hash, 3_000), (false, replacement.Hash, 3_100) }));
     }
 
@@ -861,9 +861,9 @@ public class FilterManagerTests
         return !reference.IsAlive;
     }
 
-    private void CreateFilterManager(bool storeReceipts = true, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
+    private void CreateFilterManager(bool storeReceipts = true, IRpcBlockFieldsProvider? rpcBlockFieldsProvider = null) =>
         _filterManager = new FilterManager(_filterStore, _mainProcessingContext, _txPool, _receiptMonitor, _logManager,
-            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts }, blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance);
+            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts }, rpcBlockFieldsProvider ?? NullRpcBlockFieldsProvider.Instance);
 
     private Block RaiseBlockProcessed(params TxReceipt[] receipts)
     {

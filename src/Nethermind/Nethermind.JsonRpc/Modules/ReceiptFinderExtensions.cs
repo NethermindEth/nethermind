@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -32,7 +33,7 @@ namespace Nethermind.JsonRpc.Modules
                 : receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, specProvider);
         }
 
-        internal static ResultWrapper<IEnumerable<ReceiptForRpc>?> GetBlockReceipts(this IReceiptFinder receiptFinder, Block block, IBlockFinder blockFinder, ISpecProvider specProvider, ulong? blockTimestampMs = null)
+        internal static ResultWrapper<IEnumerable<ReceiptForRpc>?> GetBlockReceipts(this IReceiptFinder receiptFinder, Block block, IBlockFinder blockFinder, ISpecProvider specProvider, IDictionary<string, JsonElement>? extraFields = null)
         {
             Transaction[] transactions = block.Transactions;
             TxReceipt[] receipts = receiptFinder.Get(block);
@@ -45,7 +46,7 @@ namespace Nethermind.JsonRpc.Modules
             UInt256? feePerBlobGas = null;
             // EIP-8116: logIndex counts within the receipt.
             ReceiptsForRpc<ReceiptForRpc> result = new(receipts, transactions, spec.IsEip8116Enabled, (target, receipt, transaction, logIndexStart) =>
-                target.Populate(transaction.Hash, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, blockTimestampMs));
+                target.Populate(transaction.Hash, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, extraFields));
 
             return ResultWrapper<IEnumerable<ReceiptForRpc>?>.Success(result);
         }

@@ -20,8 +20,8 @@ namespace Nethermind.Xdc.RPC;
 /// </remarks>
 public sealed class XdcSubnetBlockForRpc : BlockForRpc
 {
-    public XdcSubnetBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
-        : base(block, includeFullTransactionData, specProvider, skipTxs, timestampMs)
+    public XdcSubnetBlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, RpcBlockFields? fields = null)
+        : base(block, includeFullTransactionData, specProvider, skipTxs, fields)
     {
         XdcSubnetBlockHeader header = (XdcSubnetBlockHeader)block.Header;
         Validator = header.Validator ?? [];

@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System;
 using System.Collections.Frozen;
+using System.Text.Json;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -42,7 +44,7 @@ public class BlockForRpc
     public BlockForRpc() { }
 
     [SkipLocalsInit]
-    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+    public BlockForRpc(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, RpcBlockFields? fields = null)
     {
         Difficulty = block.Difficulty;
         ExtraData = block.ExtraData;
@@ -92,12 +94,12 @@ public class BlockForRpc
         Size = block.EncodedSize ??= BlockDecoder.GetLength(block, RlpBehaviors.None);
         StateRoot = block.StateRoot;
         Timestamp = block.Timestamp;
-        TimestampMs = timestampMs;
+        ExtraFields = fields?.Block;
 
         if (!skipTxs)
         {
             Transactions = includeFullTransactionData
-                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec, timestampMs)
+                    ? GetTransactionsForRpc(block, specProvider.ChainId, spec, fields?.Contents)
                     : GetTransactionHashes(block.Transactions);
         }
         TransactionsRoot = block.TxRoot;
@@ -142,8 +144,9 @@ public class BlockForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UInt256? TotalDifficulty { get; set; }
     public UInt256 Timestamp { get; set; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ulong? TimestampMs { get; set; }
+    /// <summary>Chain-specific fields from <see cref="IRpcBlockFieldsProvider"/>, written inline.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? ExtraFields { get; set; }
 
     public UInt256? BaseFeePerGas { get; set; }
     public BlockTransactions? Transactions { get; set; }
@@ -186,7 +189,7 @@ public class BlockForRpc
         return hashes;
     }
 
-    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec, ulong? timestampMs) => BlockTransactions.FromBlock(block, chainId, spec, timestampMs);
+    private static BlockTransactions GetTransactionsForRpc(Block block, ulong chainId, IReleaseSpec spec, IDictionary<string, JsonElement>? extraFields) => BlockTransactions.FromBlock(block, chainId, spec, extraFields);
 
     private static Hash256[] GetUnclesHashes(BlockHeader[] headers)
     {

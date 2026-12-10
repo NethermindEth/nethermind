@@ -26,6 +26,7 @@ internal static class TypeModelBuilder
     private const string JsonConverterFactory = SerializationNamespace + "JsonConverterFactory";
     private const string OnSerializing = SerializationNamespace + "IJsonOnSerializing";
     private const string OnSerialized = SerializationNamespace + "IJsonOnSerialized";
+    private const string ExtensionDataType = "global::System.Collections.Generic.IDictionary<string, global::System.Text.Json.JsonElement>";
 
     private sealed class Entry(IPropertySymbol symbol, PropertyModel model, int order)
     {
@@ -180,9 +181,15 @@ internal static class TypeModelBuilder
         }
 
         bool ignored = ignoreCondition == "Always";
+        bool extensionData = !ignored && HasAttribute(property, JsonExtensionData);
+        if (extensionData && (!canUseGetter || ignore is not null || HasAttribute(property, JsonConverterAttribute) ||
+            property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != ExtensionDataType))
+        {
+            diagnostics.Add(new DiagnosticModel("NJW003", $"property '{property.Name}' carries [JsonExtensionData] on a shape other than a readable, unconverted {ExtensionDataType}"));
+        }
+
         if (!ignored)
         {
-            if (HasAttribute(property, JsonExtensionData)) diagnostics.Add(new DiagnosticModel("NJW003", $"property '{property.Name}' carries [JsonExtensionData]"));
             if (HasAttribute(property, JsonNumberHandling)) diagnostics.Add(new DiagnosticModel("NJW003", $"property '{property.Name}' carries [JsonNumberHandling]"));
             if (property.ReturnsByRef || property.ReturnsByRefReadonly) diagnostics.Add(new DiagnosticModel("NJW003", $"property '{property.Name}' returns by reference"));
         }
@@ -206,7 +213,7 @@ internal static class TypeModelBuilder
         string? explicitName = GetSingleArgument(GetAttribute(property, JsonPropertyName)) as string;
         int order = GetSingleArgument(GetAttribute(property, JsonPropertyOrder)) is int value ? value : 0;
 
-        ContractKind kind = ignored ? ContractKind.Ignored : canUseGetter ? ContractKind.Written : ContractKind.NotWritten;
+        ContractKind kind = ignored ? ContractKind.Ignored : extensionData ? ContractKind.ExtensionData : canUseGetter ? ContractKind.Written : ContractKind.NotWritten;
         PropertyModel model = new(
             property.Name,
             explicitName,

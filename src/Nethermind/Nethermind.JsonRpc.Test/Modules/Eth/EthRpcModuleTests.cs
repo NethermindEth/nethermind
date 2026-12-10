@@ -330,8 +330,8 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
-                NullBlockTimestampMsProvider.Instance))
+                new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance),
+                NullRpcBlockFieldsProvider.Instance))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
             specProvider.ChainId, TestItem.KeccakB, 1, 0, 12, 1, Eip8141Prototype.Instance)).Gas!.Value;
@@ -1663,8 +1663,8 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Millisecond_timestamps_are_reported_only_when_the_provider_supplies_them([Values] bool withProvider, [Values] bool logsStreamMode)
     {
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => TimestampMsOf(call.Arg<BlockHeader>().Number));
+        IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+        provider.GetFields(Arg.Any<BlockHeader>()).Returns(static call => MillisecondRpcFields.Of(TimestampMsOf(call.Arg<BlockHeader>().Number)));
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableLogsStreamMode = logsStreamMode })
             .Build(builder =>

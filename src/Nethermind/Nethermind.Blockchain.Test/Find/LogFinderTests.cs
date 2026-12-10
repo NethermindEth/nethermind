@@ -124,9 +124,9 @@ public class LogFinderTests
     {
         SetUp(allowReceiptIterator);
 
-        IEnumerable<FilterLog> logs = CreateLogFinder(blockTimestampMsProvider: MillisecondTimestampProvider()).FindLogs(AllBlockFilter().Build());
+        IEnumerable<FilterLog> logs = CreateLogFinder(rpcBlockFieldsProvider: MillisecondTimestampProvider()).FindLogs(AllBlockFilter().Build());
 
-        Assert.That(logs.Select(static l => (l.BlockNumber, l.BlockTimestampMs)),
+        Assert.That(logs.Select(static l => (l.BlockNumber, MillisecondRpcFields.Read(l.ExtraFields))),
             Is.EqualTo(new (ulong, ulong?)[] { (1, 1_600), (1, 1_600), (4, 4_600), (4, 4_600), (4, 4_600) }));
         AssertSerializedAsFilterLogs(logs);
     }
@@ -181,7 +181,7 @@ public class LogFinderTests
             LimboLogs.Instance,
             _receiptsRecovery,
             MainnetSpecProvider.Instance,
-            NullBlockTimestampMsProvider.Instance);
+            NullRpcBlockFieldsProvider.Instance);
 
         FilterLog[] allLogs = logFinder.FindLogs(FilterBuilder.New().FromBlock(1).ToBlock(1).Build()).ToArray();
         FilterLog[] addressedLogs = logFinder.FindLogs(
@@ -230,7 +230,7 @@ public class LogFinderTests
 
         ThrowingReceiptFinder throwing = new(exceptionType);
         LogFinder logFinder = new(_blockTree, throwing, _receiptStorage, LimboLogs.Instance,
-            _receiptsRecovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance, new ReceiptConfig { DeriveFromState = true });
+            _receiptsRecovery, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance, new ReceiptConfig { DeriveFromState = true });
 
         Assert.That(() => logFinder.FindLogs(AllBlockFilter().Build()).ToArray(),
             Throws.TypeOf(exceptionType));
@@ -263,7 +263,7 @@ public class LogFinderTests
             .Select(static l => (l.BlockNumber, l.TransactionHash))
             .ToArray();
         CountingReceiptFinder counting = new(_receiptStorage);
-        LogFinder logFinder = new(_blockTree, counting, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
+        LogFinder logFinder = new(_blockTree, counting, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance);
 
         FilterLog[] logs = logFinder.FindLogs(AllBlockFilter().Build()).Take(logsTaken).ToArray();
         int callsAfterDispose = counting.Calls;
@@ -461,7 +461,7 @@ public class LogFinderTests
     public void single_block_filter_reads_receipts_only_when_enumerated()
     {
         CountingReceiptFinder counting = new(_receiptStorage);
-        LogFinder logFinder = new(_blockTree, counting, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
+        LogFinder logFinder = new(_blockTree, counting, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance);
         IEnumerable<FilterLog> logs = logFinder.FindLogs(FilterBuilder.New().FromBlock(4).ToBlock(4).Build());
 
         using (Assert.EnterMultipleScope())
@@ -662,7 +662,7 @@ public class LogFinderTests
         IEnumerable<FilterLog> logs = CreateIndexedLogFinder(logIndexStorage, MillisecondTimestampProvider())
             .FindLogs(filter, _blockTree.FindHeader(0)!, _blockTree.FindHeader(4)!);
 
-        Assert.That(logs.Select(static log => (log.BlockNumber, log.BlockTimestampMs)),
+        Assert.That(logs.Select(static log => (log.BlockNumber, MillisecondRpcFields.Read(log.ExtraFields))),
             Is.EqualTo(new (ulong, ulong?)[] { (1, 1_600), (1, 1_600), (4, 4_600) }));
         AssertSerializedAsFilterLogs(logs);
         logIndexStorage.Received().GetEnumerator(TestItem.AddressA, 1, 3);
@@ -716,7 +716,7 @@ public class LogFinderTests
         ReceiptsRecovery recovery = new(Substitute.For<IEthereumEcdsa>(), _specProvider);
         LegacyReceiptFinder receiptFinder = new(encoded, decoder,
             () => recovery.CreateLogRecoveryContext(new ReceiptRecoveryBlock(block)));
-        LogFinder finder = new(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, NullBlockTimestampMsProvider.Instance);
+        LogFinder finder = new(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, NullRpcBlockFieldsProvider.Instance);
         FilterBuilder builder = FilterBuilder.New().FromBlock(1).ToBlock(1).WithAddress(TestItem.AddressA);
         if (filterByTopic) builder = builder.WithTopicExpressions(TestTopicExpressions.Specific(TestItem.KeccakA));
 
@@ -754,7 +754,7 @@ public class LogFinderTests
             .TestObject;
         byte[] encoded = new ReceiptArrayStorageDecoder(true).Encode([receipt], RlpBehaviors.Storage | RlpBehaviors.Eip658Receipts);
         LogFinder finder = new(_blockTree, new LegacyReceiptFinder(encoded, CompactReceiptStorageDecoder.Instance), _receiptStorage,
-            LimboLogs.Instance, _receiptsRecovery, _specProvider!, NullBlockTimestampMsProvider.Instance);
+            LimboLogs.Instance, _receiptsRecovery, _specProvider!, NullRpcBlockFieldsProvider.Instance);
         LogFilter filter = FilterBuilder.New().FromBlock(1).ToBlock(1).WithAddress(TestItem.AddressA).Build();
 
         using (Assert.EnterMultipleScope())
@@ -930,12 +930,12 @@ public class LogFinderTests
         if (!indexed)
         {
             index = null;
-            return new LogFinder(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, NullBlockTimestampMsProvider.Instance);
+            return new LogFinder(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, NullRpcBlockFieldsProvider.Instance);
         }
 
         index = CreateLogIndexStorage(1, 1);
         index.GetEnumerator(TestItem.AddressA, 1, 1).Returns(_ => new[] { 1 }.AsEnumerable().GetEnumerator());
-        return new IndexedLogFinder(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, index, NullBlockTimestampMsProvider.Instance, minBlocksToUseIndex: 1);
+        return new IndexedLogFinder(_blockTree, receiptFinder, _receiptStorage, LimboLogs.Instance, recovery, _specProvider!, index, NullRpcBlockFieldsProvider.Instance, minBlocksToUseIndex: 1);
     }
 
     private const ulong BoundaryOldestStored = 50;
@@ -952,7 +952,7 @@ public class LogFinderTests
         index.MaxBlockNumber.Returns(indexFrom is null ? (int?)null : BoundaryTo);
         return new IndexedLogFinder(
             blockFinder, Substitute.For<IReceiptFinder>(), Substitute.For<IReceiptStorage>(), LimboLogs.Instance,
-            Substitute.For<IReceiptsRecovery>(), MainnetSpecProvider.Instance, index, NullBlockTimestampMsProvider.Instance, prunedLogsRetention: retention, historyPruner: historyPruner);
+            Substitute.For<IReceiptsRecovery>(), MainnetSpecProvider.Instance, index, NullRpcBlockFieldsProvider.Instance, prunedLogsRetention: retention, historyPruner: historyPruner);
     }
 
     private static LogFilter BoundaryFilter(ulong from = BoundaryFrom) =>
@@ -1037,12 +1037,12 @@ public class LogFinderTests
             index.GetEnumerator(TestItem.AddressA, 1, 4).Returns(_ => new[] { 1, 2 }.Cast<int>().GetEnumerator());
             index.GetEnumerator(TestItem.AddressB, 1, 4).Returns(_ => new[] { 4, 99 }.Cast<int>().GetEnumerator());
             finder = new IndexedLogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
-                _receiptsRecovery, _specProvider!, index, NullBlockTimestampMsProvider.Instance, minBlocksToUseIndex: 1);
+                _receiptsRecovery, _specProvider!, index, NullRpcBlockFieldsProvider.Instance, minBlocksToUseIndex: 1);
         }
         else
         {
             finder = new LogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
-                _receiptsRecovery, _specProvider!, NullBlockTimestampMsProvider.Instance);
+                _receiptsRecovery, _specProvider!, NullRpcBlockFieldsProvider.Instance);
         }
 
         FilterLog[] expected = CreateLogFinder().FindLogs(filter).ToArray();
@@ -1385,7 +1385,7 @@ public class LogFinderTests
     }
 
     private sealed class DisposeTrackingLogFinder(IBlockFinder blockFinder, IReceiptStorage receiptStorage, IReceiptsRecovery receiptsRecovery)
-        : LogFinder(blockFinder, receiptStorage, receiptStorage, LimboLogs.Instance, receiptsRecovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance)
+        : LogFinder(blockFinder, receiptStorage, receiptStorage, LimboLogs.Instance, receiptsRecovery, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance)
     {
         public IEnumerable<FilterLog> Scan(LogFilter filter, IEnumerable<ulong> blockNumbers, CancellationToken cancellationToken) =>
             FilterLogsInBlocksParallel<BlockLogs, FilterLog>(filter, blockNumbers, tryParallel: false, cancellationToken);
@@ -1403,7 +1403,7 @@ public class LogFinderTests
                 Disposed = 0;
             }
 
-            public readonly void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
+            public readonly void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, IDictionary<string, JsonElement>? extraFields, Hash256 blockHash, in TxReceiptStructRef receipt,
                 ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
                 _cancellation!.Cancel();
 
@@ -1417,18 +1417,18 @@ public class LogFinderTests
         }
     }
 
-    private LogFinder CreateLogFinder(IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
+    private LogFinder CreateLogFinder(IBlockFinder? blockFinder = null, IReceiptStorage? receiptStorage = null, IRpcBlockFieldsProvider? rpcBlockFieldsProvider = null) =>
         new(blockFinder ?? _blockTree, receiptStorage ?? _receiptStorage, receiptStorage ?? _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance,
-            blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance);
+            rpcBlockFieldsProvider ?? NullRpcBlockFieldsProvider.Instance);
 
-    private IndexedLogFinder CreateIndexedLogFinder(ILogIndexStorage logIndexStorage, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
+    private IndexedLogFinder CreateIndexedLogFinder(ILogIndexStorage logIndexStorage, IRpcBlockFieldsProvider? rpcBlockFieldsProvider = null) =>
         new(_blockTree, _receiptStorage, _receiptStorage, LimboLogs.Instance, _receiptsRecovery, MainnetSpecProvider.Instance, logIndexStorage,
-            blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance, minBlocksToUseIndex: 1);
+            rpcBlockFieldsProvider ?? NullRpcBlockFieldsProvider.Instance, minBlocksToUseIndex: 1);
 
-    private static IBlockTimestampMsProvider MillisecondTimestampProvider()
+    private static IRpcBlockFieldsProvider MillisecondTimestampProvider()
     {
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+        IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+        provider.GetFields(Arg.Any<BlockHeader>()).Returns(static call => MillisecondRpcFields.Of(call.Arg<BlockHeader>().Number * 1_000 + 600));
         return provider;
     }
 

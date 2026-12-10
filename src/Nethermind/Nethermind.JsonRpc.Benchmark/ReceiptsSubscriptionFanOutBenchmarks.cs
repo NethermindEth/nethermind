@@ -100,8 +100,8 @@ public class ReceiptsSubscriptionFanOutBenchmarks
         _filterStore = new FilterStore(new TimerFactory());
         _factory = new();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        _factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance, NullBlockTimestampMsProvider.Instance);
-        _factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, NullBlockTimestampMsProvider.Instance);
+        _factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance, NullRpcBlockFieldsProvider.Instance);
+        _factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, NullRpcBlockFieldsProvider.Instance);
 
         bool isLogs = Kind == SubscriptionType.EthSubscription.Logs;
         bool same = Filters == FilterMode.Same;

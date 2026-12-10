@@ -637,8 +637,8 @@ public class ReceiptsEventPayloadCacheTests
 
         public Fixture()
         {
-            _logs = new(Monitor, NullBlockTimestampMsProvider.Instance);
-            _receipts = new(Monitor, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
+            _logs = new(Monitor, NullRpcBlockFieldsProvider.Instance);
+            _receipts = new(Monitor, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance);
         }
 
         public ReceiptsEventPayloadCache<LogsFilter> LogPayloads { get; } = LogsSubscription.CreatePayloadCache();

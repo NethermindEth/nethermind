@@ -37,7 +37,7 @@ public class LogsSubscriptionTopicSlotBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _factory.RegisterLogsSubscription(_monitor, _filterStore, Substitute.For<IBlockTree>(), NullLogManager.Instance, NullBlockTimestampMsProvider.Instance);
+        _factory.RegisterLogsSubscription(_monitor, _filterStore, Substitute.For<IBlockTree>(), NullLogManager.Instance, NullRpcBlockFieldsProvider.Instance);
         for (int i = 0; i < _subscriptions.Length; i++)
             _subscriptions[i] = Subscribe(Filter(Layout == TopicLayout.AllFourSlots ? i % 4 : 0, i));
 

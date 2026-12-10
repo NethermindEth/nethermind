@@ -30,7 +30,7 @@ public class XdcBlockForRpcTests
     private static readonly Address[] Penalised = [TestItem.AddressD];
 
     private readonly EthereumJsonSerializer _serializer = new();
-    private readonly XdcBlockForRpcFactory _factory = new(NullBlockTimestampMsProvider.Instance);
+    private readonly XdcBlockForRpcFactory _factory = new(NullRpcBlockFieldsProvider.Instance);
 
     [Test]
     public void Mainnet_header_packs_validators_and_penalties_into_byte_strings()
@@ -121,8 +121,8 @@ public class XdcBlockForRpcTests
         const ulong timestampMs = 1_700_000_000_600;
         XdcBlockHeader header = subnet ? Build.A.XdcSubnetBlockHeader().TestObject : Build.A.XdcBlockHeader().TestObject;
         Block block = Build.A.Block.WithHeader(header).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
-        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(timestampMs);
+        IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+        provider.GetFields(Arg.Any<BlockHeader>()).Returns(MillisecondRpcFields.Of(timestampMs));
         XdcBlockForRpcFactory factory = new(provider);
 
         BlockForRpc blockForRpc = factory.Create(block, true, SpecProvider());
