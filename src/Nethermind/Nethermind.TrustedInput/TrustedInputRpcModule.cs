@@ -22,7 +22,7 @@ public sealed class TrustedInputRpcModule(
     IBlockFinder blockFinder,
     IBlockchainBridge blockchainBridge,
     ISpecProvider specProvider,
-    IDependencyProofStore? proofStore = null) : ITrustedInputRpcModule
+    IDependencyProofStore proofStore) : ITrustedInputRpcModule
 {
     private readonly ConcurrentDictionary<Hash256, Lazy<ResultWrapper<byte[]>>> _pending = new();
 
@@ -62,7 +62,7 @@ public sealed class TrustedInputRpcModule(
         {
             StatelessExecutor.EcRecoverInputCollector collector = new();
             // A block read back from the store carries no dependency proof, which the input must.
-            Block withProof = proofStore?.WithProof(block) ?? block;
+            Block withProof = proofStore.WithProof(block);
             using Witness witness = blockchainBridge.GenerateExecutionWitness(parent, withProof, collector);
             input = Stateless.Execution.IO.TrustedInput.Write(specProvider.ChainId, withProof, witness, collector.Inputs);
             store.Add(block.Number, block.Hash!, input);

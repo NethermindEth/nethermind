@@ -42,7 +42,7 @@ public sealed class TrustedInputCapturingBlockProcessor(
     TrustedInputStore store,
     ISpecProvider specProvider,
     ILogManager logManager,
-    IDependencyProofStore? proofStore = null) : IBlockProcessor, IAsyncDisposable
+    IDependencyProofStore proofStore) : IBlockProcessor, IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<TrustedInputCapturingBlockProcessor>();
     private readonly Lock _captureLock = new();
@@ -95,7 +95,7 @@ public sealed class TrustedInputCapturingBlockProcessor(
             Block block = suggestedBlock.WithReplacedBody(suggestedBlock.Body);
             block.EncodedBlockAccessList = suggestedBlock.EncodedBlockAccessList;
             // A synced block's dependency proof arrives beside it, into the store.
-            block.DependencyProof ??= proofStore?.Get(block.Number, block.Hash!);
+            block.DependencyProof ??= proofStore.Get(block.Number, block.Hash!);
             return () => Capture(block, captured, collector.Inputs);
         });
 
