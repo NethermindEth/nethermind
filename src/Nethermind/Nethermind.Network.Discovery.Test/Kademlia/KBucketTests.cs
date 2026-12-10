@@ -147,6 +147,49 @@ public class KBucketTests
         Assert.That(bucket.TryPromote(null), Is.EqualTo(secondPromoteResult));
     }
 
+    [Test]
+    public void TryAddOrRefresh_should_drop_stale_replacement_copy_on_admission()
+    {
+        KBucket<int, int> bucket = new(2);
+        AddNodes(bucket, [0, 1, 2]);
+
+        // Vacancy with the parked candidate rejected and retained.
+        Assert.That(bucket.Remove(0), Is.True);
+        Assert.That(bucket.TryPromote(static _ => false), Is.False);
+
+        // Ordinary admission of the parked identity must clear its stale copy...
+        Assert.That(bucket.TryAddOrRefresh(2, 2, out _), Is.EqualTo(BucketAddResult.Added));
+
+        // ...so removing it does not resurrect it via promotion.
+        Assert.That(bucket.Remove(2), Is.True);
+        Assert.That(bucket.TryPromote(null), Is.False);
+        Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(new[] { 1 }));
+    }
+
+    [Test]
+    public void TryAddOrRefresh_should_not_let_stale_replacement_overwrite_newer_endpoint()
+    {
+        KBucket<string, int> bucket = new(2);
+        bucket.TryAddOrRefresh(0, "node0", out _);
+        bucket.TryAddOrRefresh(1, "node1", out _);
+        bucket.TryAddOrRefresh(2, "stale2", out _);
+
+        // Vacancy with the parked candidate rejected and retained.
+        Assert.That(bucket.Remove(0), Is.True);
+        Assert.That(bucket.TryPromote(static _ => false), Is.False);
+
+        Assert.That(bucket.TryAddOrRefresh(2, "fresh2", out _), Is.EqualTo(BucketAddResult.Added));
+
+        // Removing another peer must not promote the stale copy over the newer endpoint.
+        Assert.That(bucket.Remove(1), Is.True);
+        Assert.That(bucket.TryPromote(null), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bucket.GetByHash(2), Is.EqualTo("fresh2"));
+            Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(new[] { "fresh2" }));
+        }
+    }
+
     private static (KBucket<int, int> Bucket, int[] Nodes) BuildFullBucket()
     {
         KBucket<int, int> bucket = new(5);
