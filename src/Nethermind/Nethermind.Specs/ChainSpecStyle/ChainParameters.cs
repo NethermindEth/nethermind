@@ -216,7 +216,9 @@ public class ChainParameters
     public ulong? Eip4758TransitionTimestamp { get; set; }
     /// <summary>Activation time for EIP-8483 post-quantum registration requests, in Unix timestamp seconds; <c>null</c> leaves them unscheduled.</summary>
     public ulong? Eip8483TransitionTimestamp { get; set; }
+    /// <summary>The EIP-8483 validator registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress"/>.</summary>
     public Address? Eip8483ValidatorContractAddress { get; set; }
+    /// <summary>The EIP-8483 builder registration predeploy the end-of-block system call targets; the loaders default it to <see cref="Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress"/>.</summary>
     public Address? Eip8483BuilderContractAddress { get; set; }
     public ulong? Eip7851TransitionTimestamp { get; set; }
 }

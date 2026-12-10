@@ -201,6 +201,7 @@ public class EthereumRunnerTests
     [TestCase("amsterdam", false, false)]
     [TestCase("amsterdam", true, false)]
     [TestCase("bogota", false, false)]
+    [TestCase("eip8483", false, false)]
     [TestCase("foundation", false, false, WarmupSecretChange.None, 10_000_000_000UL)]
     [TestCase("foundation", false, true, WarmupSecretChange.None, 0UL, true)]
     [TestCase("amsterdam", false, true, WarmupSecretChange.None, 0UL, true)]
@@ -254,7 +255,7 @@ public class EthereumRunnerTests
                 {
                     builder.AddDecorator<IJsonRpcConfig>((_, config) =>
                     {
-                        File.WriteAllLines(config.CallsFilterFilePath, ["^eth_chainId$", "^eth_call$", "^engine_newPayloadV6$", "^engine_forkchoiceUpdatedV5$"]);
+                        File.WriteAllLines(config.CallsFilterFilePath, ["^eth_chainId$", "^eth_call$", "^engine_newPayloadV5$", "^engine_forkchoiceUpdatedV4$"]);
                         return config;
                     });
                 }
@@ -796,7 +797,7 @@ public class EthereumRunnerTests
 
     private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
-        if (chain is "amsterdam" or "bogota")
+        if (chain is "amsterdam" or "bogota" or "eip8483")
         {
             using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
@@ -806,6 +807,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
+            if (chain == "eip8483") config["eip8483PrototypeTime"] = 0;
             if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);

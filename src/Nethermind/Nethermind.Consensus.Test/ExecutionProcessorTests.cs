@@ -52,8 +52,11 @@ public class ExecutionProcessorTests
     private static readonly TestExecutionRequest[] _executionDepositRequests = [TestItem.ExecutionRequestA, TestItem.ExecutionRequestB, TestItem.ExecutionRequestC];
     private static readonly TestExecutionRequest[] _executionWithdrawalRequests = [TestItem.ExecutionRequestD, TestItem.ExecutionRequestE, TestItem.ExecutionRequestF];
     private static readonly TestExecutionRequest[] _executionConsolidationRequests = [TestItem.ExecutionRequestG, TestItem.ExecutionRequestH, TestItem.ExecutionRequestI];
-    private static readonly byte[] PqValidatorRegistrations = [.. Enumerable.Range(0, 2 * 132).Select(static i => (byte)i)];
-    private static readonly byte[] PqBuilderRegistrations = [.. Enumerable.Range(0, 100).Select(static i => (byte)(0xff - i))];
+    // EIP-8483 records: source_address ++ validator_pubkey ++ pq_data, with 68 bytes of pq_data for a validator and 36 for a builder.
+    private const int PqValidatorRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 68;
+    private const int PqBuilderRegistrationSize = Address.Size + ExecutionRequestExtensions.PublicKeySize + 36;
+    private static readonly byte[] PqValidatorRegistrations = [.. Enumerable.Range(0, 2 * PqValidatorRegistrationSize).Select(static i => (byte)i)];
+    private static readonly byte[] PqBuilderRegistrations = [.. Enumerable.Range(0, PqBuilderRegistrationSize).Select(static i => (byte)(0xff - i))];
     private static readonly byte[] BuilderExits = [.. Enumerable.Range(0, ExecutionRequestExtensions.BuilderExitRequestsBytesSize).Select(static i => (byte)(0x80 + i))];
 
     private static void FlatEncodeWithoutType(ExecutionRequest[] requests, Span<byte> buffer)
@@ -273,7 +276,7 @@ public class ExecutionProcessorTests
 
         Block block = ProcessBlock();
 
-        Assert.That(block.ExecutionRequests![^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
+        Assert.That(block.ExecutionRequests[^2..], Is.EqualTo(new byte[][] { [0x05, .. PqValidatorRegistrations], [0x06, .. PqBuilderRegistrations] }));
         _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customValidators), Arg.Any<CallOutputTracer>());
         _transactionProcessor.Received(1).Execute(Arg.Is<Transaction>(t => t.To == customBuilders), Arg.Any<CallOutputTracer>());
         _transactionProcessor.DidNotReceive().Execute(
@@ -309,6 +312,19 @@ public class ExecutionProcessorTests
     }
 
     [Test]
+    public void ShouldLeaveOutThePqRegistrationTypeWhoseContractReturnsNothing([Values] bool validatorReturnsNothing)
+    {
+        EnablePqRegistrationRequests(deployValidator: true, deployBuilder: true);
+        if (validatorReturnsNothing) ReturnFrom(Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress, PqBuilderRegistrations);
+        else ReturnFrom(Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress, PqValidatorRegistrations);
+
+        Block block = ProcessBlock();
+
+        byte[] expected = validatorReturnsNothing ? [0x06, .. PqBuilderRegistrations] : [0x05, .. PqValidatorRegistrations];
+        Assert.That(block.ExecutionRequests.Where(static r => r[0] >= 0x05), Is.EqualTo(new[] { expected }));
+    }
+
+    [Test]
     public void ShouldNotCallPqRegistrationContractsBeforeEip8483()
     {
         ProcessBlock();
@@ -324,7 +340,7 @@ public class ExecutionProcessorTests
     {
         EnablePqRegistrationRequests(deployValidator: !validatorMissing, deployBuilder: validatorMissing);
 
-        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock());
         Assert.That(exception.Message, Does.StartWith(expectedError));
     }
 
@@ -343,7 +359,7 @@ public class ExecutionProcessorTests
                 return new TransactionResult();
             });
 
-        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock())!;
+        InvalidBlockException exception = Assert.Throws<InvalidBlockException>(() => ProcessBlock());
         Assert.That(exception.Message, Does.StartWith(expectedError));
     }
 
@@ -408,6 +424,7 @@ public class ExecutionProcessorTests
         _spec.Eip2935ContractAddress.Returns(TestItem.AddressD);
         _spec.Eip7002ContractAddress.Returns(TestItem.AddressA);
         _spec.Eip7251ContractAddress.Returns(TestItem.AddressB);
+        _spec.PqRegistrationRequestsEnabled.Returns(true);
         _spec.Eip8483ValidatorContractAddress.Returns(TestItem.AddressE);
         _spec.Eip8483BuilderContractAddress.Returns(TestItem.AddressF);
 
@@ -419,8 +436,8 @@ public class ExecutionProcessorTests
             Assert.That(systemContracts[Eip2935Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressD));
             Assert.That(systemContracts[Eip7002Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressA));
             Assert.That(systemContracts[Eip7251Constants.ContractAddressKey], Is.EqualTo(TestItem.AddressB));
-            Assert.That(systemContracts[Eip8483Constants.ValidatorContractAddressKey], Is.EqualTo(TestItem.AddressE));
-            Assert.That(systemContracts[Eip8483Constants.BuilderContractAddressKey], Is.EqualTo(TestItem.AddressF));
+            Assert.That(systemContracts[Eip8483Constants.PqValidatorRegistrationContractAddressKey], Is.EqualTo(TestItem.AddressE));
+            Assert.That(systemContracts[Eip8483Constants.PqBuilderRegistrationContractAddressKey], Is.EqualTo(TestItem.AddressF));
         }
     }
 

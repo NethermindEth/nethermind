@@ -38,7 +38,7 @@ public class ExecutionRequestExtensionsTests
             BuilderDepositRequests,
             BuilderExitRequests);
 
-        Assert.That(flatEncodedRequests, Has.Count.EqualTo(5));
+        Assert.That(flatEncodedRequests, Has.Count.EqualTo((int)ExecutionRequestType.BuilderExitRequest + 1));
         AssertFlatEncodedRequests(flatEncodedRequests[0], ExecutionRequestType.Deposit, DepositRequests, ExecutionRequestExtensions.DepositRequestsBytesSize);
         AssertFlatEncodedRequests(flatEncodedRequests[1], ExecutionRequestType.WithdrawalRequest, WithdrawalRequests, ExecutionRequestExtensions.WithdrawalRequestsBytesSize);
         AssertFlatEncodedRequests(flatEncodedRequests[2], ExecutionRequestType.ConsolidationRequest, ConsolidationRequests, ExecutionRequestExtensions.ConsolidationRequestsBytesSize);
@@ -174,6 +174,12 @@ public class ExecutionRequestExtensionsTests
     [Test]
     public void GetAllFlatDecodedRequests_rejects_unknown_request_type() =>
         Assert.Throws<ArgumentOutOfRangeException>(() => ExecutionRequestExtensions.GetAllFlatDecodedRequests([[byte.MaxValue, 0]]));
+
+    [Test]
+    public void GetAllFlatDecodedRequests_rejects_pq_registration_requests(
+        [Values(ExecutionRequestType.PqValidatorRegistrationRequest, ExecutionRequestType.PqBuilderRegistrationRequest)] ExecutionRequestType type) =>
+        Assert.That(() => ExecutionRequestExtensions.GetAllFlatDecodedRequests([[(byte)type, 0]]),
+            Throws.TypeOf<NotSupportedException>().With.Message.Contains("EIP-8483"));
 
     [Test]
     public void GetAllFlatDecodedRequests_rejects_duplicate_request_type() =>

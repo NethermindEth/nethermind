@@ -8,8 +8,11 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Nethermind.Blockchain;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Ethash;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
@@ -18,6 +21,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
 using Nethermind.Specs.Forks;
@@ -464,6 +468,10 @@ public class GethGenesisLoaderTests
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"pragueTime\": 10, \"osakaTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 100, \"londonBlock\": 100, \"shanghaiTime\": 5", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"amsterdamTime\": 20, \"eip8141PrototypeTime\": 10", null)]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) not enabled, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Cancun (EIP-4844) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, \"byzantiumBlock\": 0, \"constantinopleBlock\": 0, \"petersburgBlock\": 0, \"istanbulBlock\": 0, \"berlinBlock\": 0, \"londonBlock\": 0, \"shanghaiTime\": 20, \"cancunTime\": 20, \"eip8483PrototypeTime\": 10", "Shanghai (EIP-3855) enabled at timestamp 20, but EIP-8483 enabled at timestamp 10")]
+    [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"cancunTime\": 10, \"eip8483PrototypeTime\": 10", null)]
     [TestCase("\"homesteadBlock\": 0, \"eip150Block\": 0, \"eip155Block\": 0, \"eip158Block\": 0, " + ForksThroughShanghaiAtGenesis + ", \"bpo2Time\": 20, \"amsterdamTime\": 10", "bpo2Time enabled at timestamp 20, but amsterdamTime enabled at timestamp 10")]
     public void Fork_schedule_must_follow_geth_order(string config, string? expectedError)
     {
@@ -568,6 +576,22 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
+    public void Eip8483_contract_addresses_come_from_the_config_or_default_to_the_predeploys([Values] bool configured)
+    {
+        Address validatorContract = new("0x1000000000000000000000000000000000008483");
+        Address builderContract = new("0x2000000000000000000000000000000000008483");
+        string addresses = configured ? $", \"eip8483ValidatorContractAddress\": \"{validatorContract}\", \"eip8483BuilderContractAddress\": \"{builderContract}\"" : string.Empty;
+
+        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"eip8483PrototypeTime\": 0{addresses}", timestamp: 0)).GenesisSpec;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.Eip8483ValidatorContractAddress, Is.EqualTo(configured ? validatorContract : Eip8483Constants.PqValidatorRegistrationRequestPredeployAddress));
+            Assert.That(spec.Eip8483BuilderContractAddress, Is.EqualTo(configured ? builderContract : Eip8483Constants.PqBuilderRegistrationRequestPredeployAddress));
+        }
+    }
+
+    [Test]
     public void Rejects_invalid_extension_types([Values(
         "\"bootnodes\": \"enr:invalid\",", "\"bootnodes\": [1],",
         "\"name\": 1,", "\"name\": true,", "\"name\": [],", "\"name\": {},")] string genesisExtra) =>
@@ -604,7 +628,7 @@ public class GethGenesisLoaderTests
     [TestCase("eip8141PrototypeTime", false, true)]
     public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
     {
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": 15");
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": 15");
 
         using (Assert.EnterMultipleScope())
         {
@@ -1259,20 +1283,30 @@ public class GethGenesisLoaderTests
             string.Join("\n", mismatches));
     }
 
-    // Neither label carries Prague, yet each turns on a request EIP: EIP-8483 itself, and EIP-8282 with Amsterdam.
+    // Each label turns on a request EIP: Prague through EIP-6110/7002/7251, EIP-8483 itself, and EIP-8282 with Amsterdam.
     [Test]
-    public void Genesis_requests_hash_follows_request_activation_without_prague(
-        [Values("eip8483PrototypeTime", "amsterdamTime")] string label,
+    public void Genesis_requests_hash_follows_request_activation(
+        [Values("pragueTime", "eip8483PrototypeTime", "amsterdamTime")] string label,
         [Values(0UL, 1UL)] ulong transitionTimestamp)
     {
-        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": {transitionTimestamp}", timestamp: 0);
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"cancunTime\": 0, \"{label}\": {transitionTimestamp}", timestamp: 0);
         bool activeAtGenesis = transitionTimestamp == 0;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.RequestsEnabled, Is.EqualTo(activeAtGenesis));
-            Assert.That(chainSpec.Genesis!.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+            Assert.That(chainSpec.Genesis?.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
+            Assert.That(DecodedGenesisHeaderIsValid(chainSpec, out string? error), Is.True, error);
         }
+    }
+
+    /// <summary>Validates the genesis header of <paramref name="chainSpec"/> as a peer gets it: RLP-encoded, decoded, then checked against the chain's spec.</summary>
+    internal static bool DecodedGenesisHeaderIsValid(ChainSpec chainSpec, out string? error)
+    {
+        BlockHeader genesis = chainSpec.Genesis?.Header ?? throw new AssertionException("The chain spec has no genesis.");
+        BlockHeader decoded = Rlp.Decode<BlockHeader>(Rlp.Encode(genesis)) ?? throw new AssertionException("The genesis header did not decode.");
+        HeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<ISealValidator>(), new ChainSpecBasedSpecProvider(chainSpec), LimboLogs.Instance);
+        return validator.ValidateOrphaned(decoded, out error);
     }
 
     [Test]
