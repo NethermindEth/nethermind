@@ -69,29 +69,46 @@ public class Eip7851Tests : VirtualMachineTestsBase
     private static UInt256 Word(TestAllTracerWithOutput result, int index) => new(result.ReturnValue.AsSpan(index * 32, 32), true);
 
     [Test]
-    public void SetSelfDelegate_WritesTheDelegationAndExitsTheFrame([Values(EcdsaEnabled, EcdsaDisabled)] byte form)
+    public void SetSelfDelegate_PushesOneContinuesAndWritesAfterTheTransaction([Values(EcdsaEnabled, EcdsaDisabled)] byte form)
     {
-        // The SSTORE after the instruction must not run, as the instruction ends the frame.
-        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).PersistData("0x0", "0x1").STOP().Done);
-        Deploy(Helper, Delegation(form, Wallet));
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).MSTORE(0).Return(32, 0).Done);
+        byte[] delegation = Delegation(form, Wallet);
+        Deploy(Helper, delegation);
 
-        // Returns the call result, its return data size and the account's code hash read straight after it.
         TestAllTracerWithOutput result = Execute(Prepare.EvmCode
             .Call(Helper, 50_000).MSTORE(0)
-            .RETURNDATASIZE().MSTORE(32)
+            .RETURNDATACOPY(32, 0, 32)
             .EXTCODEHASH(Helper).MSTORE(64)
             .Return(96, 0).Done);
 
-        byte[] written = Delegation(EcdsaDisabled, NewDelegate);
-        TestState.Get(new StorageCell(Helper, UInt256.Zero), out UInt256 slot);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
             Assert.That(Word(result, 0), Is.EqualTo(UInt256.One), "call result");
-            Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "return data size");
-            Assert.That(result.ReturnValue.AsSpan(64, 32).ToArray(), Is.EqualTo(Keccak.Compute(written).BytesToArray()), "code observed after the frame");
-            Assert.That(slot, Is.EqualTo(UInt256.Zero), "code after the instruction");
-            AssertCode(Helper, written);
+            Assert.That(Word(result, 1), Is.EqualTo(UInt256.One), "pushed result");
+            Assert.That(result.ReturnValue.AsSpan(64, 32).ToArray(), Is.EqualTo(Keccak.Compute(delegation).BytesToArray()), "code hash inside the transaction");
+            AssertCode(Helper, Delegation(EcdsaDisabled, NewDelegate));
+        }
+    }
+
+    [Test]
+    public void SetSelfDelegate_ZeroDelegate_PushesZeroAndContinuesWithoutAWrite()
+    {
+        Deploy(Wallet, Prepare.EvmCode.SETSELFDELEGATE(Address.Zero).MSTORE(0).Return(32, 0).Done);
+        byte[] delegation = Delegation(EcdsaEnabled, Wallet);
+        Deploy(Helper, delegation);
+
+        TestAllTracerWithOutput result = Execute(Prepare.EvmCode
+            .Call(Helper, 50_000).MSTORE(0)
+            .RETURNDATACOPY(32, 0, 32)
+            .Return(64, 0).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(Word(result, 0), Is.EqualTo(UInt256.One), "call result");
+            Assert.That(Word(result, 1), Is.EqualTo(UInt256.Zero), "pushed result");
+            AssertCode(Helper, delegation);
         }
     }
 
@@ -116,8 +133,6 @@ public class Eip7851Tests : VirtualMachineTestsBase
     {
         /// <summary>Control: the delegated account itself, which succeeds.</summary>
         DelegatedAccount,
-        /// <summary>The delegated account naming the zero address as its delegate.</summary>
-        ZeroDelegate,
         /// <summary>A regular contract running the instruction in its own context.</summary>
         RegularContract,
         /// <summary>The delegated account reached through STATICCALL.</summary>
@@ -128,19 +143,18 @@ public class Eip7851Tests : VirtualMachineTestsBase
 
     // The outer contract returns whether its call succeeded (or the created address); a halt returns 0 and writes nothing.
     [TestCase(HaltScenario.DelegatedAccount, true)]
-    [TestCase(HaltScenario.ZeroDelegate, false)]
     [TestCase(HaltScenario.RegularContract, false)]
     [TestCase(HaltScenario.StaticContext, false)]
     [TestCase(HaltScenario.AccountUnderConstruction, false)]
     public void SetSelfDelegate_HaltsOutsideAWritableDelegation(HaltScenario scenario, bool succeeds)
     {
-        byte[] walletCode = Prepare.EvmCode.SETSELFDELEGATE(scenario == HaltScenario.ZeroDelegate ? Address.Zero : NewDelegate).Done;
+        byte[] walletCode = Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done;
         byte[] delegation = Delegation(EcdsaEnabled, Wallet);
         Deploy(Wallet, walletCode);
         Deploy(Helper, delegation);
         Prepare outer = scenario switch
         {
-            HaltScenario.DelegatedAccount or HaltScenario.ZeroDelegate => Prepare.EvmCode.Call(Helper, 50_000),
+            HaltScenario.DelegatedAccount => Prepare.EvmCode.Call(Helper, 50_000),
             HaltScenario.RegularContract => Prepare.EvmCode.Call(Wallet, 50_000),
             HaltScenario.StaticContext => Prepare.EvmCode.StaticCall(Helper, 50_000),
             _ => Prepare.EvmCode.Create(walletCode, UInt256.Zero),
@@ -179,31 +193,31 @@ public class Eip7851Tests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void SetSelfDelegate_FromReentrantCall_OuterFrameKeepsItsCodeAndLaterCallsFollowTheNewDelegate()
+    public void SetSelfDelegate_FromReentrantCall_LaterCallsInTheTransactionRunTheOldDelegate()
     {
-        const byte newDelegateMarker = 0xbb;
-        Deploy(NewDelegate, Prepare.EvmCode.PushData(newDelegateMarker).MSTORE(0).Return(32, 0).Done);
-        // With calldata (the re-entrant call) it redelegates; without, it re-enters itself with one byte, then returns
-        // its own CODESIZE and what a second call into itself returns.
+        const byte oldDelegateMarker = 0xaa;
+        Deploy(NewDelegate, Prepare.EvmCode.PushData(0xbb).MSTORE(0).Return(32, 0).Done);
         byte[] body = Prepare.EvmCode
             .CallWithInput(Recipient, 50_000, [1]).POP()
-            .CODESIZE().MSTORE(0)
-            .Call(Recipient, 50_000).POP()
-            .RETURNDATACOPY(32, 0, 32)
+            .CallWithInput(Recipient, 50_000, [1]).POP()
+            .RETURNDATACOPY(0, 0, 32)
+            .EXTCODEHASH(Recipient).MSTORE(32)
             .Return(64, 0).Done;
-        const int headLength = 4; // CALLDATASIZE, PUSH1 dest, JUMPI
+        const int headLength = 4;
         byte[] head = Prepare.EvmCode.CALLDATASIZE().PushData((byte)(headLength + body.Length)).Op(Instruction.JUMPI).Done;
         Assert.That(head.Length, Is.EqualTo(headLength));
-        byte[] walletCode = [.. head, .. body, (byte)Instruction.JUMPDEST, .. Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).Done];
+        byte[] walletCode = [.. head, .. body, (byte)Instruction.JUMPDEST,
+            .. Prepare.EvmCode.SETSELFDELEGATE(NewDelegate).POP().PushData(oldDelegateMarker).MSTORE(0).Return(32, 0).Done];
         Deploy(Wallet, walletCode);
+        byte[] delegation = Delegation(EcdsaEnabled, Wallet);
 
-        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, Delegation(EcdsaEnabled, Wallet));
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000UL, delegation);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
-            Assert.That(Word(result, 0), Is.EqualTo((UInt256)walletCode.Length), "outer frame's CODESIZE");
-            Assert.That(Word(result, 1), Is.EqualTo((UInt256)newDelegateMarker), "later call ran the new delegate");
+            Assert.That(Word(result, 0), Is.EqualTo((UInt256)oldDelegateMarker), "later call ran the old delegate");
+            Assert.That(result.ReturnValue.AsSpan(32, 32).ToArray(), Is.EqualTo(Keccak.Compute(delegation).BytesToArray()), "code hash inside the transaction");
             AssertCode(Recipient, Delegation(EcdsaDisabled, NewDelegate));
         }
     }

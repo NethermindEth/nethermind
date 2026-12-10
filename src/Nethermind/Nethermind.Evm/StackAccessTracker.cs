@@ -4,8 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
@@ -23,14 +25,18 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
+    /// <summary>EIP-7851 <c>SETSELFDELEGATE</c> recordings not yet written; a later one for an account replaces an earlier one.</summary>
+    internal readonly PendingDelegationJournal PendingDelegations => _trackingState.PendingDelegations;
+
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
-    // Word-sized: every call frame stores all four, and zkVMs charge a 32-bit store several times a 64-bit one.
+    // Word-sized: every call frame stores all five, and zkVMs charge a 32-bit store several times a 64-bit one.
     private nint _addressesSnapshots;
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
+    private nint _pendingDelegationsSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -98,6 +104,9 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
 
+    internal readonly void RecordPendingDelegation(Address address, byte[] delegation)
+        => _trackingState.PendingDelegations.Record(new PendingDelegation(address, ValueKeccak.Compute(delegation), delegation));
+
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
     /// or <see langword="null"/> while no <c>TCREATE</c> has run.
@@ -147,6 +156,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
+        _pendingDelegationsSnapshots = _trackingState.PendingDelegations.TakeSnapshot();
     }
 
     public readonly void Restore()
@@ -160,6 +170,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
+        _trackingState.PendingDelegations.Restore((int)_pendingDelegationsSnapshots);
     }
 
     public void Dispose()
@@ -189,6 +200,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
+        public PendingDelegationJournal PendingDelegations { get; } = new();
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
@@ -208,9 +220,60 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
+            PendingDelegations.Clear();
             TransientCreates = null;
             ClearWarmthHints();
             PrecompilesCleared = false;
         }
+    }
+}
+
+/// <summary>An EIP-7851 pending delegation indicator and its code hash, written as code when the top-level frame succeeds.</summary>
+internal readonly record struct PendingDelegation(Address Address, ValueHash256 CodeHash, byte[] Code);
+
+/// <summary>
+/// EIP-7851 pending delegation indicators in recording order, indexed by account so a lookup and a snapshot restore
+/// cost no more than the recordings they touch.
+/// </summary>
+internal sealed class PendingDelegationJournal
+{
+    private readonly List<(PendingDelegation Pending, int Previous)> _recorded = [];
+    private readonly Dictionary<AddressAsKey, int> _latest = [];
+
+    public int Count => _recorded.Count;
+
+    /// <summary>The index of the latest recording of each account.</summary>
+    public Dictionary<AddressAsKey, int>.ValueCollection LatestIndices => _latest.Values;
+
+    public PendingDelegation this[int index] => _recorded[index].Pending;
+
+    public int TakeSnapshot() => _recorded.Count;
+
+    /// <summary>Drops the recordings made after <paramref name="snapshot"/>; a snapshot taken before a <see cref="Clear"/> drops nothing.</summary>
+    public void Restore(int snapshot)
+    {
+        if (snapshot >= _recorded.Count) return;
+
+        for (int i = _recorded.Count - 1; i >= snapshot; i--)
+        {
+            (PendingDelegation pending, int previous) = _recorded[i];
+            if (previous < 0) _latest.Remove(pending.Address);
+            else _latest[pending.Address] = previous;
+        }
+
+        _recorded.RemoveRange(snapshot, _recorded.Count - snapshot);
+    }
+
+    public void Record(in PendingDelegation pending)
+    {
+        ref int latest = ref CollectionsMarshal.GetValueRefOrAddDefault(_latest, pending.Address, out bool exists);
+        _recorded.Add((pending, exists ? latest : -1));
+        latest = _recorded.Count - 1;
+    }
+
+    public void Clear()
+    {
+        _recorded.Clear();
+        _latest.Clear();
     }
 }

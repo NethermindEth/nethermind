@@ -553,6 +553,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    if (!callResult.ShouldRevert) WritePendingDelegations(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -1021,6 +1022,25 @@ public partial class VirtualMachine<TGasPolicy>(
         bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+    }
+
+    /// <summary>EIP-7851: writes the latest pending delegation indicator of every account, then clears them, as the top-level frame ends successfully.</summary>
+    private void WritePendingDelegations(VmState<TGasPolicy> topLevelState)
+    {
+        PendingDelegationJournal recorded = topLevelState.AccessTracker.PendingDelegations;
+        if (recorded.Count == 0) return;
+
+        IReleaseSpec spec = BlockExecutionContext.Spec;
+        foreach (int index in recorded.LatestIndices)
+        {
+            PendingDelegation pending = recorded[index];
+            if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+            {
+                _codeInfoRepository.InsertCode(_worldState, pending.Code, pending.Address, spec);
+            }
+        }
+
+        recorded.Clear();
     }
 
     [SkipLocalsInit]
