@@ -54,7 +54,8 @@ namespace Nethermind.JsonRpc.Test.Modules.Trace
             {
                 Balance = new ParityStateChange<UInt256?>((UInt256)value, null),
                 Nonce = new ParityStateChange<UInt256?>((UInt256)value, null),
-                Code = new ParityStateChange<byte[]>(value == 0 ? [] : [0x60, 0x00], null)
+                Code = new ParityStateChange<byte[]>(value == 0 ? [] : [0x60, 0x00], null),
+                Storage = new Dictionary<UInt256, ParityStateChange<byte[]>> { [0] = new([0x2a], [0]) }
             };
 
             string quantity = value == 0 ? "0x0" : "0x1";

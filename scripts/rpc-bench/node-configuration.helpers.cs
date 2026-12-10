@@ -3,6 +3,8 @@
 
 internal static class NodeConfiguration
 {
+    private const string ReceiptStoreTxHashesEnvironment = "NETHERMIND_RECEIPTCONFIG_STORETXHASHES";
+
     internal static List<string> Arguments(Func<string, string, string> get)
     {
         var client = get("CLIENT", "nethermind");
@@ -27,6 +29,18 @@ internal static class NodeConfiguration
         if (client == "nethermind") result.AddRange(SplitFlags(get("LAYOUT_FLAGS", "")));
         result.AddRange(SplitFlags(get("ADDITIONAL_FLAGS", "")));
         return result;
+    }
+
+    internal static string[] EnvironmentVariables(string client, string value)
+    {
+        var variables = SplitFlags(value).ToList();
+        if (client == "nethermind" && !variables.Any(IsReceiptStoreTxHashes))
+            variables.Add(ReceiptStoreTxHashesEnvironment + "=false");
+        return [.. variables];
+
+        static bool IsReceiptStoreTxHashes(string variable) =>
+            variable.Equals(ReceiptStoreTxHashesEnvironment, StringComparison.Ordinal) ||
+            variable.StartsWith(ReceiptStoreTxHashesEnvironment + "=", StringComparison.Ordinal);
     }
 
     internal static string[] SplitFlags(string value) => value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
