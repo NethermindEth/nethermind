@@ -94,7 +94,6 @@ public partial class GethStyleTracer(
         TransactionProcessorAdapterFactory previousAdapterFactory = transactionProcessorAdapter.CurrentAdapterFactory;
         (BlockHeader callHeader, _) = PrepareCallHeader(block, options);
         UInt256? blobBaseFee = GetCallBlobBaseFee(tx, options);
-        transactionProcessorAdapter.CurrentAdapterFactory = processor => new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
         // Only the call adapter hands the processor it runs the block execution context, which a wrapped processor needs.
         // It is built when the call starts, from the header of the block being processed, which carries what the
         // preprocessor steps fill in, with the call's own post-merge classification.
@@ -111,6 +110,7 @@ public partial class GethStyleTracer(
             };
         }
 
+        transactionProcessorAdapter.CurrentAdapterFactory = processor => new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
         try
         {
             if (callRequestState is not null) callRequestState.BlobBaseFee = blobBaseFee;
