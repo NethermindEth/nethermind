@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.IO;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.Test.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -36,7 +37,7 @@ public class CheckpointSyncTests
     public async Task Live_checkpoint_sync_verifies_anchor_and_resumes_from_store_without_http()
     {
         TestLogManager logManager = new(LogLevel.Info);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         store.EnsureSchemaVersion();
         BeaconChainConfig config = new() { CheckpointSyncUrl = "https://beaconstate.ethstaker.cc" };
 
@@ -187,6 +188,22 @@ public class CheckpointSyncTests
     }
 
     [Test]
+    public async Task A_correctly_signed_anchor_is_accepted_only_by_a_verifier_that_accepts_it([Values] bool rejectEverySignature)
+    {
+        ForkCrossingChain chain = ForkCrossingChain.Instance;
+        BeaconChainSpec spec = rejectEverySignature ? GloasCheckpointFiles.Spec with { SignatureVerifier = new RejectingSignatureVerifier() } : GloasCheckpointFiles.Spec;
+        using GloasCheckpointFiles files = GloasCheckpointFiles.Write(chain.First.PostState, new ForkedSignedBeaconBlock.OfGloas(chain.First.Block));
+        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), spec);
+        using CheckpointSync sync = new(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, spec, store, LimboLogs.Instance);
+
+        if (rejectEverySignature)
+            Assert.That((await Assert.ThrowsAsync<InvalidDataException>(() => sync.RunAsync(CancellationToken.None)))!.Message, Does.Contain("proposer signature"));
+        else
+            Assert.That((await sync.RunAsync(CancellationToken.None)).BlockRoot, Is.EqualTo(chain.First.Root));
+        Assert.That(store.TryGetForkedBlock(chain.First.Root, out _), Is.EqualTo(!rejectEverySignature));
+    }
+
+    [Test]
     public async Task Anchor_with_another_blocks_signature_is_rejected_before_persistence()
     {
         ForkCrossingChain chain = ForkCrossingChain.Instance;
@@ -214,7 +231,7 @@ public class CheckpointSyncTests
     {
         BeaconChainSpec spec = noDefault ? BeaconChainSpec.Mainnet with { CheckpointSyncUrl = null } : BeaconChainSpec.Mainnet;
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = configured }, spec,
-            new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), LimboLogs.Instance);
+            BeaconTestServices.CreateBeaconChainStore(), LimboLogs.Instance);
 
         Assert.That(sync.CheckpointSyncUrlForLog, Is.EqualTo(expected));
     }
@@ -270,10 +287,11 @@ public class CheckpointSyncTests
     }
 
     [Test]
-    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted()
+    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted([Values] bool sameValidatorsRoot)
     {
         BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
-        state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
+        if (sameValidatorsRoot) state.GenesisTime += GloasCheckpointFiles.Spec.SecondsPerSlot;
+        else state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
         using GloasCheckpointFiles files = GloasCheckpointFiles.Write(state, null);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);
@@ -400,7 +418,7 @@ public class CheckpointSyncTests
             config,
             BeaconChainSpec.Mainnet,
             store,
-            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default)),
+            new BlockImporterFactory(BeaconChainSpec.Mainnet, store, new PubkeyCache(), engine, config, logManager, new DataColumnSidecarPool(), new SlotClock(BeaconChainSpec.Mainnet, Timestamper.Default), new()),
             engine,
             pool,
             new RangeSync(pool, logManager, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, RangeSyncTests.ClockAtGenesis(BeaconChainSpec.Mainnet)),

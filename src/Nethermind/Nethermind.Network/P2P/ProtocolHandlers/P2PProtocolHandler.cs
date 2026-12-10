@@ -66,8 +66,6 @@ public class P2PProtocolHandler(
     private readonly PublicKey _localNodeId = enode.PublicKey;
     private string RemoteClientId { get; set; }
 
-    public bool HasAvailableCapability(Capability capability) => _availableCapabilities.Contains(capability);
-    public bool HasAgreedCapability(Capability capability) => _agreedCapabilities.Contains(capability);
     public void AddSupportedCapability(Capability capability)
     {
         if (_supportedCapabilities.Contains(capability))
@@ -76,12 +74,6 @@ public class P2PProtocolHandler(
         }
 
         _supportedCapabilities.Add(capability);
-    }
-
-    public override void RegisterWith(ISession session, IProtocolRegistrar registrar)
-    {
-        SetProtocolRegistrar(registrar);
-        registrar.Register(session, this);
     }
 
     public override void Init()
@@ -93,13 +85,47 @@ public class P2PProtocolHandler(
         _ = CheckProtocolInitTimeout();
     }
 
+    /// <inheritdoc/>
+    public bool TryRejectMessage(int packetType, int size)
+    {
+        if (size > BaseProtocolMaxMsgSize)
+        {
+            DisconnectMessageTooLarge(size);
+            return true;
+        }
+
+        if (packetType > P2PMessageCode.AddCapability)
+        {
+            DisconnectBreachOfProtocol($"Unknown P2P message type {packetType}");
+            return true;
+        }
+
+        if (packetType == P2PMessageCode.Hello && _receivedHello)
+        {
+            DisconnectBreachOfProtocol("Repeated Hello message");
+            return true;
+        }
+
+        return false;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void DisconnectMessageTooLarge(int size)
+            => Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, $"P2P message too large: {size} bytes, max {BaseProtocolMaxMsgSize} bytes");
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void DisconnectBreachOfProtocol(string details)
+        {
+            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId:hide} {details:hide}");
+            Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
+        }
+    }
+
     public override void HandleMessage(Packet msg)
     {
         int size = msg.Data.Length;
 
-        if (size > BaseProtocolMaxMsgSize)
+        if (TryRejectMessage(msg.PacketType, size))
         {
-            DisconnectMessageTooLarge(size);
             return;
         }
 
@@ -107,12 +133,6 @@ public class P2PProtocolHandler(
         {
             case P2PMessageCode.Hello:
                 {
-                    if (_receivedHello)
-                    {
-                        DisconnectBreachOfProtocol("Repeated Hello message");
-                        break;
-                    }
-
                     _receivedHello = true;
                     using HelloMessage helloMessage = Deserialize<HelloMessage>(msg.Data);
                     HandleHello(helloMessage);
@@ -202,14 +222,7 @@ public class P2PProtocolHandler(
                     NotifySubprotocolRequested(capability.ProtocolCode, capability.Version);
                     break;
                 }
-            default:
-                DisconnectUnhandledPacket(msg.PacketType);
-                break;
         }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectMessageTooLarge(int size)
-            => Session.InitiateDisconnect(DisconnectReason.MessageLimitsBreached, $"P2P message too large: {size} bytes, max {BaseProtocolMaxMsgSize} bytes");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingProtocolHandler(Capability capability)
@@ -247,16 +260,6 @@ public class P2PProtocolHandler(
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceStartingHandler(Capability capability)
             => Logger.Trace($"{Session.RemoteNodeId:hide} Starting handler for {capability} on {Session.RemotePort:hide}");
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectUnhandledPacket(int packetType) => DisconnectBreachOfProtocol($"Unknown P2P message type {packetType}");
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void DisconnectBreachOfProtocol(string details)
-        {
-            if (Logger.IsDebug) Logger.Debug($"{Session.RemoteNodeId:hide} {details:hide}");
-            Session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, details);
-        }
     }
 
     private bool TryGetNextAgreedCapability(string? previousProtocolCode, [NotNullWhen(true)] out Capability? nextCapability)
@@ -292,6 +295,13 @@ public class P2PProtocolHandler(
         bool isInbound = !_sentHello;
 
         if (Logger.IsTrace) TraceReceivedHello();
+
+        // Snappy applies to every message once both sides have sent a v5+ Hello, so it must be on before
+        // any check below, or later admission, can send a Disconnect. ProtocolVersion is still ours here.
+        if (ProtocolVersion >= 5 && hello.P2PVersion >= 5)
+        {
+            Session.EnableSnappy();
+        }
 
         if (hello.NodeId == _localNodeId || Session.RemoteNodeId == _localNodeId)
         {
@@ -517,7 +527,7 @@ public class P2PProtocolHandler(
             => Logger.Trace($"{Session:hide} sending P2P pong");
     }
 
-    public override void Dispose() => ClearProtocolEvents();
+    public override void Dispose() { }
 
     public IReadOnlyList<Capability> GetCapabilities() =>
         _agreedCapabilities.Count > 0 ? _agreedCapabilities : _supportedCapabilities;

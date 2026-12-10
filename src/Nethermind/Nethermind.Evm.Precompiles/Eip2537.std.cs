@@ -5,11 +5,51 @@ using System;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Threading;
+using G1 = Nethermind.Crypto.Bls.P1;
+using G2 = Nethermind.Crypto.Bls.P2;
 
 namespace Nethermind.Evm.Precompiles;
 
 internal static partial class Eip2537
 {
+    internal static byte[] EncodeRaw(this G1 p)
+    {
+        if (p.IsInf())
+            return G1Infinity;
+
+        byte[] raw = new byte[LenG1];
+        if (Bls12381Affine.TryEncode(p, raw))
+            return raw;
+
+        // copy serialized point to buffer with padding bytes
+        ReadOnlySpan<byte> trimmed = p.Serialize();
+
+        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
+        trimmed[LenFpTrimmed..].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
+
+        return raw;
+    }
+
+    internal static byte[] EncodeRaw(this G2 p)
+    {
+        if (p.IsInf())
+            return G2Infinity;
+
+        byte[] raw = new byte[LenG2];
+        if (Bls12381Affine.TryEncode(p, raw))
+            return raw;
+
+        // copy serialized point to buffer with padding bytes
+        ReadOnlySpan<byte> trimmed = p.Serialize();
+
+        trimmed[..LenFpTrimmed].CopyTo(raw.AsSpan()[(LenFp + LenFpPad)..]);
+        trimmed[LenFpTrimmed..(2 * LenFpTrimmed)].CopyTo(raw.AsSpan()[LenFpPad..LenFp]);
+        trimmed[(2 * LenFpTrimmed)..(3 * LenFpTrimmed)].CopyTo(raw.AsSpan()[(3 * LenFp + LenFpPad)..]);
+        trimmed[(3 * LenFpTrimmed)..].CopyTo(raw.AsSpan()[(2 * LenFp + LenFpPad)..]);
+
+        return raw;
+    }
+
     /// <summary>Decodes and validates one input item into its destination buffer.</summary>
     internal interface IItemDecoder
     {

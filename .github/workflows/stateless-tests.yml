@@ -4,6 +4,7 @@ on:
   merge_group:
     types: [checks_requested]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_call:
@@ -19,6 +20,8 @@ permissions:
 jobs:
   blocks:
     name: Read the pinned block set
+    # Draft pull requests run only the light checks; ready_for_review starts this workflow.
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     outputs:
       blocks: ${{ steps.blocks.outputs.json }}
@@ -47,6 +50,7 @@ jobs:
 
   unit:
     name: zkVM unit tests
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -65,6 +69,7 @@ jobs:
   build:
     # The Ssz build keeps the name master's required checks expect.
     name: Build ${{ matrix.vm }}${{ matrix.input == 'Trusted' && ' Trusted' || '' }} guest
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -118,6 +123,17 @@ jobs:
       - name: Build Nethermind
         working-directory: src/Nethermind/${{ matrix.project }}
         run: make build GUEST_INPUT=${{ matrix.input }}
+
+      - name: Check trusted-input fallbacks in the Airbender simulator
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/Nethermind.Stateless.AirbenderGuest
+        # The build above made the managed assemblies.
+        run: make -o dotnet-build test-trusted-input GUEST_INPUT=Trusted
+
+      - name: Build the Airbender guests that report their trie provider
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/Nethermind.Stateless.AirbenderGuest
+        run: make -o dotnet-build build-scope-guests
 
       - name: Upload guest binary
         uses: actions/upload-artifact@v7
@@ -248,6 +264,21 @@ jobs:
               { echo "::error::Public values mismatch"; exit 1; }
           fi
 
+      - name: Verify the block on each trie provider
+        if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
+        working-directory: src/Nethermind/${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          for case in scope:native fallback:managed; do
+            guest="nethermind-trusted-${case%%:*}" scope="${case#*:}"
+            make verify GUEST_NAME="$guest" INPUT="${{ steps.expected.outputs.input }}" GUEST_INPUT=Trusted EXPECTED_DIGEST="${{ steps.expected.outputs.digest }}" 2>&1 | tee "$RUNNER_TEMP/$guest.log"
+            grep -q "${{ steps.expected.outputs.output }}" "$RUNNER_TEMP/$guest.log" || \
+              { echo "::error::$guest: output mismatch"; exit 1; }
+            grep -q "SCOPE: $scope" "$RUNNER_TEMP/$guest.log" || \
+              { echo "::error::$guest did not run on the $scope trie provider"; exit 1; }
+            echo "$guest ($scope): $(grep -m1 -oE 'Cycles: [0-9]+' "$RUNNER_TEMP/$guest.log")"
+          done
+
       - name: Verify malformed hints fall back to recovery
         if: matrix.vm == 'airbender' && matrix.input == 'Trusted'
         run: |
@@ -259,9 +290,10 @@ jobs:
           done < "$RUNNER_TEMP/hint-cases.txt"
 
   status:
-    name: Status
+    # A skipped job reports under its unexpanded name, so a draft run leaves the required `Status` check unreported.
+    name: ${{ github.event.pull_request.draft == true && 'Status (draft)' || 'Status' }}
     needs: [blocks, unit, build, test]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     steps:
       - name: Check result

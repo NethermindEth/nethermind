@@ -270,6 +270,247 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        public enum PostShrinkMigrationScenario
+        {
+            ExplicitAfterRewind,
+            AutomaticAfterRewind,
+            AutomaticAfterUnprocessedShorterReorg
+        }
+
+        [Test]
+        public async Task ReceiptMigration_after_canonical_shrink_does_not_mark_non_canonical_levels(
+            [Values] PostShrinkMigrationScenario scenario)
+        {
+            const ulong rewindHeight = 5;
+            const ulong unmarkedCanonicalHeight = 3;
+            const ulong tipHeight = 10;
+
+            InMemoryReceiptStorage inMemoryReceiptStorage = new(true);
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
+                .WithTransactions(inMemoryReceiptStorage)
+                .OfChainLength((int)tipHeight + 1);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            IChainLevelInfoRepository chainLevelInfoRepository = blockTreeBuilder.ChainLevelInfoRepository;
+
+            Block rewindTarget = blockTree.FindBlock(rewindHeight)!;
+            Block unmarkedBlock = blockTree.FindBlock(unmarkedCanonicalHeight)!;
+            Block rewound8 = blockTree.FindBlock(8)!;
+            Block rewoundTip = blockTree.FindBlock(tipHeight)!;
+            int canonicalTxCountUpToRewind = Enumerable.Range(1, (int)rewindHeight)
+                .Sum(number => blockTree.FindBlock((ulong)number)!.Transactions.Length);
+
+            // Simulate an ancient canonical level below head whose HasBlockOnMainChain flag was not yet set.
+            ChainLevelInfo levelBelowHead = chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!;
+            chainLevelInfoRepository.PersistLevel(unmarkedCanonicalHeight, new ChainLevelInfo(false, levelBelowHead.BlockInfos));
+
+            Block parentForNextFcu;
+            if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+            {
+                // Unprocessed shorter reorg (BlockDownloader path) clears (6, 10] and clamps the mark to 6
+                // while leaving Head parked at the now non-canonical block 10.
+                Block shorterBranchTip = Core.Test.Builders.Build.A.Block
+                    .WithNumber(rewindHeight + 1)
+                    .WithParent(rewindTarget)
+                    .WithExtraData([0xAA])
+                    .TestObject;
+                blockTree.SuggestBlock(shorterBranchTip);
+                Assert.That(blockTree.TryUpdateMainChain(shorterBranchTip.Header, wereProcessed: false, forceUpdateHeadBlock: false, preloadedBlocks: [shorterBranchTip]), Is.True);
+                parentForNextFcu = shorterBranchTip;
+            }
+            else
+            {
+                Assert.That(blockTree.TryRewindHead(rewindTarget.Hash!), Is.True);
+                parentForNextFcu = rewindTarget;
+            }
+
+            InMemoryReceiptStorage outMemoryReceiptStorage = new(true) { MigratedBlockNumber = tipHeight + 1 };
+            TestReceiptStorage receiptStorage = new(inMemoryReceiptStorage, outMemoryReceiptStorage);
+            TestMemColumnsDb<ReceiptsColumns> receiptColumnDb = new();
+            IKeyValueStoreWithBatching blocksDb = (TestMemDb)receiptColumnDb.GetColumnDb(ReceiptsColumns.Blocks);
+            ReceiptConfig receiptConfig = new() { StoreReceipts = true, ReceiptsMigration = true };
+            ReceiptArrayStorageDecoder decoder = new(receiptConfig.CompactReceiptStore);
+            foreach (Block seeded in new[] { rewindTarget, rewoundTip })
+            {
+                using ArrayPoolSpan<byte> encoded = decoder.EncodeToArrayPoolSpan(inMemoryReceiptStorage.Get(seeded), RlpBehaviors.Storage);
+                blocksDb.PutSpan(Bytes.Concat(seeded.Number.ToBigEndianByteArray(), seeded.Hash!.BytesToArray()).AsSpan(), encoded);
+            }
+
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+
+            ReceiptMigration migration = new(
+                receiptStorage,
+                blockTree,
+                syncModeSelector,
+                chainLevelInfoRepository,
+                receiptConfig,
+                receiptColumnDb,
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            if (scenario == PostShrinkMigrationScenario.ExplicitAfterRewind)
+            {
+                _ = await migration.Run(0, tipHeight);
+                await migration._migrationTask!;
+            }
+            else
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+                {
+                    Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.False, "unmarked level must not be guessed while head is non-canonical");
+                    Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind - unmarkedBlock.Transactions.Length), "unmarked level is deferred until head is canonical");
+                    Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.EqualTo(tipHeight + 1), "skipped unmarked levels below non-canonical head must hold the migration pointer");
+                }
+                else
+                {
+                    Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "unmarked level at or below canonical head must still be repaired");
+                    Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind), "only canonical blocks must be migrated");
+                    if (scenario == PostShrinkMigrationScenario.AutomaticAfterRewind)
+                    {
+                        Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.Zero, "rewound levels above canonical head must not hold the migration pointer");
+                    }
+                }
+
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "migration must not mark non-canonical level 8 canonical");
+                Assert.That(blockTree.IsMainChain(rewoundTip.Header), Is.False, "migration must not mark non-canonical tip canonical");
+            }
+
+            Block nextBlock = Core.Test.Builders.Build.A.Block
+                .WithNumber(parentForNextFcu.Number + 1)
+                .WithParent(parentForNextFcu)
+                .WithExtraData([0xBB])
+                .TestObject;
+            blockTree.SuggestBlock(nextBlock);
+            Assert.That(blockTree.TryUpdateMainChain(nextBlock.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [nextBlock]), Is.True);
+
+            if (scenario == PostShrinkMigrationScenario.AutomaticAfterUnprocessedShorterReorg)
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blockTree.Head!.Hash, Is.EqualTo(nextBlock.Hash));
+                Assert.That(blockTree.IsMainChain(nextBlock.Header), Is.True);
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "level 8 must not remain canonical after forced FCU");
+                Assert.That(blockTree.FindCanonicalBlockInfo(8), Is.Null);
+                Assert.That(blockTree.FindCanonicalBlockInfo(tipHeight), Is.Null);
+                Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "deferred unmarked canonical level must be repaired once head is canonical");
+                Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind), "deferred canonical block receipts must be migrated once head is canonical");
+                if (scenario != PostShrinkMigrationScenario.ExplicitAfterRewind)
+                {
+                    Assert.That(outMemoryReceiptStorage.MigratedBlockNumber, Is.Zero);
+                }
+            }
+        }
+
+        [Test]
+        public async Task Failed_explicit_migration_is_logged_and_does_not_fail_the_next_run()
+        {
+            IChainLevelInfoRepository chainLevelInfoRepository = Substitute.For<IChainLevelInfoRepository>();
+            chainLevelInfoRepository.LoadLevel(Arg.Any<ulong>()).Returns(_ => throw new InvalidOperationException("Test failure"));
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+            CollectingLogger logger = new();
+
+            ReceiptMigration migration = CreateExplicitMigration(chainLevelInfoRepository, syncModeSelector, new OneLoggerLogManager(new ILogger(logger)));
+
+            await migration.Run(0, 1);
+            await Task.WhenAny(migration._migrationTask!);
+            await migration.Run(0, 1);
+            await migration._migrationTask!;
+
+            Assert.That(logger.Errors, Has.Count.EqualTo(2));
+        }
+
+        [Test]
+        public async Task Replacing_a_waiting_explicit_migration_joins_it_without_logging_an_error([Values] bool waitHonoursCancellation)
+        {
+            TaskCompletionSource<CancellationToken> firstToken = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource finishFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
+                !firstToken.TrySetResult(call.Arg<CancellationToken>()) ? Task.CompletedTask
+                : waitHonoursCancellation ? Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>())
+                : finishFirst.Task);
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            CollectingLogger logger = new();
+            ReceiptMigration migration = CreateExplicitMigration(levels, selector, new OneLoggerLogManager(new ILogger(logger)));
+
+            await migration.Run(1, 1);
+            await firstToken.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Task<bool> second = migration.Run(2, 2);
+            if (!waitHonoursCancellation)
+            {
+                Assert.That(second.IsCompleted, Is.False);
+                finishFirst.SetResult();
+            }
+
+            await second.WaitAsync(TimeSpan.FromSeconds(10));
+            await migration._migrationTask!.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(logger.Errors, Is.Empty);
+            levels.Received(1).LoadLevel(2);
+        }
+
+        [Test]
+        public async Task Overlapping_explicit_migrations_join_the_previous_run_before_replacing_it()
+        {
+            TaskCompletionSource<CancellationToken> firstToken = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource finishFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ISyncModeSelector selector = Substitute.For<ISyncModeSelector>();
+            selector.WaitUntilMode(Arg.Any<Func<SyncMode, bool>>(), Arg.Any<CancellationToken>()).Returns(call =>
+                firstToken.TrySetResult(call.Arg<CancellationToken>()) ? finishFirst.Task : Task.CompletedTask);
+            IChainLevelInfoRepository levels = Substitute.For<IChainLevelInfoRepository>();
+            ReceiptMigration migration = CreateExplicitMigration(levels, selector, LimboLogs.Instance);
+            await migration.Run(1, 1);
+            Task first = migration._migrationTask!;
+            CancellationToken token = await firstToken.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            TaskCompletionSource cancelling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using ManualResetEventSlim resumeCancellation = new();
+            using CancellationTokenRegistration registration = token.Register(() =>
+            {
+                cancelling.SetResult();
+                resumeCancellation.Wait(TimeSpan.FromSeconds(10));
+            });
+
+            Task<bool> second = Task.Run(() => migration.Run(2, 2));
+            Task<bool> third;
+            try
+            {
+                await cancelling.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                finishFirst.SetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(10));
+
+                third = migration.Run(3, 3);
+                Assert.That(third.IsCompleted, Is.False);
+            }
+            finally
+            {
+                finishFirst.TrySetResult();
+                resumeCancellation.Set();
+            }
+
+            await Task.WhenAll(second, third).WaitAsync(TimeSpan.FromSeconds(10));
+            await migration._migrationTask!.WaitAsync(TimeSpan.FromSeconds(10));
+            levels.Received(1).LoadLevel(3);
+        }
+
+        private static ReceiptMigration CreateExplicitMigration(IChainLevelInfoRepository levels, ISyncModeSelector selector, ILogManager logManager) =>
+            new(new TestReceiptStorage(new InMemoryReceiptStorage(), new InMemoryReceiptStorage()),
+                Substitute.For<IBlockTree>(),
+                selector,
+                levels,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
+                new TestMemColumnsDb<ReceiptsColumns>(),
+                Substitute.For<IReceiptsRecovery>(),
+                logManager);
+
         [TestCaseSource(nameof(PointerTrackerScenarios))]
         public void MigrationPointerTracker_advances_pointer_only_across_contiguously_completed_blocks(
             ulong to, ulong[] completionOrder, ulong[] expectedPointerAfterEachCompletion)
@@ -339,17 +580,18 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         private sealed class CollectingLogger : InterfaceLogger
         {
             public List<string> Warnings { get; } = [];
+            public List<string> Errors { get; } = [];
 
             public void Info(string text) { }
             public void Warn(string text) => Warnings.Add(text);
             public void Debug(string text) { }
             public void Trace(string text) { }
-            public void Error(string text, Exception ex = null) { }
+            public void Error(string text, Exception ex = null) => Errors.Add(text);
             public bool IsInfo => false;
             public bool IsWarn => true;
             public bool IsDebug => false;
             public bool IsTrace => false;
-            public bool IsError => false;
+            public bool IsError => true;
         }
 
         private class TestReceiptStorage(IReceiptStorage inStorage, IReceiptMigrationStore outStorage) : IReceiptMigrationStore

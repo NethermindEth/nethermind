@@ -403,20 +403,22 @@ public class SessionTests
     }
 
     [Test]
-    public void Error_on_connection_when_disconnecting_does_not_prevent_the_event([Values] bool initialized)
+    public void Error_on_connection_when_disconnecting_is_traced_and_does_not_prevent_the_event()
     {
         bool wasCalled = false;
-        Session session = new(30312, new Node(TestItem.PublicKeyA, "127.0.0.1", 8545), _connection, NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        TestLogger logger = new();
+        Session session = new(30312, new Node(TestItem.PublicKeyA, "127.0.0.1", 8545), _connection, NullDisconnectsAnalyzer.Instance, new OneLoggerLogManager(new ILogger(logger)));
         _connection.DisconnectAsync().Returns(Task.FromException<Exception>(new Exception()));
         session.Disconnected += (s, e) => wasCalled = true;
-        if (initialized)
-        {
-            session.Handshake(TestItem.PublicKeyA);
-            session.Init(5, _packetSender);
-        }
 
+        // Before init, the connection closes right away, so the error is handled before this returns
         session.MarkDisconnected(DisconnectReason.Other, DisconnectType.Local, "test");
-        Assert.That(wasCalled, Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wasCalled, Is.True, "Disconnected");
+            Assert.That(logger.LogList, Has.One.StartsWith("Error while disconnecting"));
+        }
     }
 
     [Test]
@@ -744,6 +746,43 @@ public class SessionTests
         session.ReceiveMessage(new Packet("---", 100, data));
 
         Assert.That(session.BytesReceived, Is.EqualTo(data.Length * 5));
+    }
+
+    [TestCase(0x03, true, true)]
+    [TestCase(0x03, false, false)]
+    [TestCase(0x10, true, false)]
+    [TestCase(0x30, false, true)]
+    public void Rejects_a_message_before_decoding_when_unrouted_or_rejected_by_the_base_protocol(int packetType, bool p2pRejects, bool expected)
+    {
+        IP2PProtocolHandler p2p = Substitute.For<IP2PProtocolHandler>();
+        p2p.Name.Returns("p2p");
+        p2p.ProtocolCode.Returns("p2p");
+        p2p.MessageIdSpaceSize.Returns(0x10);
+        p2p.TryRejectMessage(Arg.Any<int>(), 100).Returns(p2pRejects);
+        Session session = CreateInitializedSession(p2p, BuildHandler("eth", 0x11));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.TryRejectMessage(packetType, 100), Is.EqualTo(expected));
+            Assert.That(session.BytesReceived, Is.EqualTo(expected ? 100 : 0), "A rejected message never reaches ReceiveMessage, so it is counted when rejected.");
+            if (packetType < 0x10) p2p.Received(1).TryRejectMessage(packetType, 100);
+            else p2p.DidNotReceiveWithAnyArgs().TryRejectMessage(default, default);
+        }
+    }
+
+    [Test]
+    public void Rejects_every_message_before_decoding_once_closing()
+    {
+        Session session = CreateInitializedSession(BuildHandler("p2p", 0x10), BuildHandler("eth", 0x11));
+        Assert.That(session.TryRejectMessage(0x10, 100), Is.False);
+
+        session.InitiateDisconnect(DisconnectReason.Other);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(session.TryRejectMessage(0x10, 100), Is.True);
+            Assert.That(session.BytesReceived, Is.EqualTo(100));
+        }
     }
 
     [Test]

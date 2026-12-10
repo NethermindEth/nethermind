@@ -50,6 +50,9 @@ public class TestingRpcModule(
     // BranchProcessor.Process opens a fresh world-state scope on entry.
     private readonly IBlockProducerEnv _commitEnv = mainStateBlockProducerEnvFactory.CreatePersistent();
 
+    private IBlockProducerEnv? _buildEnv;
+    private int _buildEnvInUse;
+
     public void Dispose() => _commitLock.Dispose();
 
     public async Task<ResultWrapper<object>> testing_buildBlockV1(Hash256 parentBlockHash, PayloadAttributes payloadAttributes, IEnumerable<byte[]>? txRlps, byte[]? extraData = null)
@@ -61,17 +64,34 @@ public class TestingRpcModule(
         // A parent answered VALID a moment ago may still be committing; production needs its state.
         await processingQueue.WaitForExecutedCopyAsync(parentBlockHash, TimeSpan.FromSeconds(1));
 
-        FeesTracer feesTracer = new();
-        await using ScopedBlockProducerEnv env = blockProducerEnvFactory.CreateTransient();
-        ResultWrapper<ProducedBlock> produced = ProduceBlock(
-            env, parentBlock.Header, payloadAttributes, txRlps, extraData,
-            nameof(testing_buildBlockV1), processExitSource.Token,
-            feesTracer, ProcessingOptions.ProducingBlock);
-        if (produced.Result.ResultType == ResultType.Failure)
-            return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
+        if (Interlocked.CompareExchange(ref _buildEnvInUse, 1, 0) == 0)
+        {
+            try
+            {
+                return Build(_buildEnv ??= blockProducerEnvFactory.CreatePersistent());
+            }
+            finally
+            {
+                Volatile.Write(ref _buildEnvInUse, 0);
+            }
+        }
 
-        if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
-        return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
+        await using ScopedBlockProducerEnv transient = blockProducerEnvFactory.CreateTransient();
+        return Build(transient);
+
+        ResultWrapper<object> Build(IBlockProducerEnv env)
+        {
+            FeesTracer feesTracer = new();
+            ResultWrapper<ProducedBlock> produced = ProduceBlock(
+                env, parentBlock.Header, payloadAttributes, txRlps, extraData,
+                nameof(testing_buildBlockV1), processExitSource.Token,
+                feesTracer, ProcessingOptions.ProducingBlock);
+            if (produced.Result.ResultType == ResultType.Failure)
+                return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
+
+            if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
+            return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
+        }
     }
 
     public async Task<ResultWrapper<Hash256>> testing_commitBlockV1(
@@ -131,10 +151,10 @@ public class TestingRpcModule(
         IReleaseSpec spec = specProvider.GetSpec(new ForkActivation(parent.Number + 1, payloadAttributes.Timestamp));
         BlockHeader header = PrepareBlockHeader(parent, payloadAttributes, spec, extraData);
 
-        Transaction[] transactions;
+        MempoolTransaction[] transactions;
         try
         {
-            IEnumerable<Transaction> txs = txRlps is null
+            IEnumerable<MempoolTransaction> txs = txRlps is null
                 ? env.TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: true)
                 : DecodeTransactions(txRlps);
 
@@ -145,7 +165,7 @@ public class TestingRpcModule(
             return ResultWrapper<ProducedBlock>.Fail($"invalid transaction RLP: {e.Message}", ErrorCodes.InvalidInput);
         }
 
-        header.TxRoot = TxTrie.CalculateRoot(transactions);
+        header.TxRoot = TxTrie.CalculateRoot(Array.ConvertAll(transactions, static tx => tx.Transaction));
         BlockToProduce block = new(header, transactions, [], spec.WithdrawalsEnabled ? (payloadAttributes.Withdrawals ?? []) : null);
 
         Block? processedBlock = env.ChainProcessor.Process(block, options, tracer, cancellationToken);
@@ -233,7 +253,7 @@ public class TestingRpcModule(
         return header;
     }
 
-    private static IEnumerable<Transaction> DecodeTransactions(IEnumerable<byte[]> txRlps)
+    private static IEnumerable<MempoolTransaction> DecodeTransactions(IEnumerable<byte[]> txRlps)
     {
         foreach (byte[] txRlp in txRlps)
             yield return Rlp.Decode<Transaction>(txRlp, RlpBehaviors.SkipTypedWrapping)

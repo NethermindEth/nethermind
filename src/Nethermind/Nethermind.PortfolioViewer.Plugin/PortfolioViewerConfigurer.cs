@@ -373,7 +373,7 @@ public sealed class PortfolioViewerMiddleware(RequestDelegate next, IJsonRpcUrlC
 
     private async Task ServeDetectPostAsync(HttpContext context)
     {
-        DetectPost? post = await TypeInfoJsonSerializer.DeserializeAsync<DetectPost>(context.Request.Body, JsonOpts, context.RequestAborted);
+        DetectPost? post = await TypeInfoJsonSerializer.DeserializeAsync<DetectPost>(context.Request.BodyReader, JsonOpts, context.RequestAborted);
         if (post is null || !Address.TryParse(post.Address, out Address? account) || account is null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;

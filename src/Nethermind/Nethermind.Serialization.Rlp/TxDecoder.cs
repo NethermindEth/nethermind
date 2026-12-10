@@ -34,7 +34,7 @@ public sealed partial class TxDecoder : TxDecoder<Transaction>
 
         // Only the types whose signature is the trailing v/r/s triplet. A frame transaction (EIP-8250) carries
         // per-frame signatures nested inside its payload and elides bytes there when signing, so its signed
-        // bytes are not a prefix of its encoding; a deposit transaction is not signed at all.
+        // bytes are not a prefix of its encoding; some custom transaction types are not signed at all.
         if (txType is not (TxType.Legacy or TxType.AccessList or TxType.EIP1559 or TxType.Blob or TxType.SetCode))
         {
             return false;
@@ -209,7 +209,7 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
     }
 
     /// <param name="reader">The reader at the payload, after the type byte of a typed transaction.</param>
-    private void DecodeTransaction(TxType txType, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, ref T? transaction, RlpBehaviors rlpBehaviors, Memory<byte> source)
+    internal void DecodeTransaction(TxType txType, ReadOnlySpan<byte> transactionSequence, ref RlpReader reader, ref T? transaction, RlpBehaviors rlpBehaviors, Memory<byte> source)
     {
         Transaction? decodedTransaction = transaction;
         if (decodedTransaction is null && (rlpBehaviors & RlpBehaviors.SkipPooledTransactions) != 0)

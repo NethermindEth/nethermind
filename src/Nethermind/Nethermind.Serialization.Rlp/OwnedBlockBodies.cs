@@ -5,6 +5,8 @@ using System;
 using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
+using Nethermind.Core.Cpu;
+using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
@@ -131,11 +133,26 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         _ownsPooledTransactions = true;
         try
         {
-            for (int i = 0; i < bodies.Length; i++)
+            if (bodies.Length >= 4 && !RuntimeInformation.IsSingleProcessor)
             {
-                RlpReader reader = new(memory.Memory.Span[_encodedBodies![i]]);
-                bodies[i] = _decoder!.Decode(ref reader);
-                reader.CheckEnd();
+                Memory<byte> encodedMemory = memory.Memory;
+                Range[] ranges = _encodedBodies!;
+                BlockBodyDecoder decoder = _decoder!;
+                ParallelUnbalancedWork.For(0, bodies.Length, RuntimeInformation.ParallelOptionsLogicalCores, i =>
+                {
+                    RlpReader reader = new(encodedMemory.Span[ranges[i]]);
+                    bodies[i] = decoder.Decode(ref reader);
+                    reader.CheckEnd();
+                });
+            }
+            else
+            {
+                for (int i = 0; i < bodies.Length; i++)
+                {
+                    RlpReader reader = new(memory.Memory.Span[_encodedBodies![i]]);
+                    bodies[i] = _decoder!.Decode(ref reader);
+                    reader.CheckEnd();
+                }
             }
         }
         catch

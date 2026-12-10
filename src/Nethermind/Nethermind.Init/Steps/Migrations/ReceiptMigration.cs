@@ -25,6 +25,7 @@ namespace Nethermind.Init.Steps.Migrations
     public class ReceiptMigration : IDatabaseMigration, IReceiptsMigration
     {
         private readonly ILogger _logger;
+        private readonly SemaphoreSlim _migrationGate = new(1, 1);
         private CancellationTokenSource? _cancellationTokenSource;
         internal Task? _migrationTask;
 
@@ -71,23 +72,41 @@ namespace Nethermind.Init.Steps.Migrations
         // Actually start running it.
         public async Task<bool> Run(ulong from, ulong to)
         {
-            _cancellationTokenSource?.Cancel();
+            await _migrationGate.WaitAsync();
             try
             {
+                _cancellationTokenSource?.Cancel();
                 await (_migrationTask ?? Task.CompletedTask);
-            }
-            catch (OperationCanceledException)
-            {
-            }
+                _cancellationTokenSource?.Dispose();
 
-            _cancellationTokenSource = new CancellationTokenSource();
-            _migrationTask = Task.Run(async () =>
+                _cancellationTokenSource = new CancellationTokenSource();
+                CancellationToken token = _cancellationTokenSource.Token;
+                _migrationTask = Task.Run(() => RunExplicitMigration(from, to, token));
+            }
+            finally
             {
-                await _syncModeSelector.WaitUntilMode(CanMigrate, _cancellationTokenSource.Token);
-                RunMigration(from, to, false, _cancellationTokenSource.Token);
-            });
+                _migrationGate.Release();
+            }
             return _receiptConfig.StoreReceipts && _receiptConfig.ReceiptsMigration;
         }
+
+        private async Task RunExplicitMigration(ulong from, ulong to, CancellationToken token)
+        {
+            try
+            {
+                await _syncModeSelector.WaitUntilMode(CanMigrate, token);
+                RunMigration(from, to, false, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                if (_logger.IsDebug) _logger.Debug("Receipt migration cancelled");
+            }
+            catch (Exception e)
+            {
+                _logger.Error("Error running receipt migration", e);
+            }
+        }
+
         public async Task Run(CancellationToken cancellationToken)
         {
             if (_receiptConfig.StoreReceipts)
@@ -218,18 +237,30 @@ namespace Nethermind.Init.Steps.Migrations
 
         IEnumerable<(ulong, Hash256)> GetBlockBodiesForMigration(ulong from, ulong to, MigrationPointerTracker? pointerTracker, CancellationToken token)
         {
-            bool TryGetMainChainBlockHashFromLevel(ulong number, out Hash256? blockHash)
+            bool TryGetMainChainBlockHashFromLevel(ulong number, out Hash256? blockHash, out bool incomplete)
             {
+                incomplete = false;
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
                 ChainLevelInfo? level = _chainLevelInfoRepository.LoadLevel(number);
                 if (level is not null)
                 {
-                    if (!level.HasBlockOnMainChain)
+                    if (!level.HasBlockOnMainChain && level.BlockInfos.Length > 0)
                     {
-                        if (level.BlockInfos.Length > 0)
+                        if (_blockTree.Head is not { } head)
                         {
-                            level.HasBlockOnMainChain = true;
-                            _chainLevelInfoRepository.PersistLevel(number, level, batch);
+                            incomplete = true;
+                        }
+                        else if (number <= head.Number)
+                        {
+                            if (_chainLevelInfoRepository.LoadLevel(head.Number)?.MainChainBlock?.BlockHash == head.Hash)
+                            {
+                                level.HasBlockOnMainChain = true;
+                                _chainLevelInfoRepository.PersistLevel(number, level, batch);
+                            }
+                            else
+                            {
+                                incomplete = true;
+                            }
                         }
                     }
 
@@ -253,9 +284,13 @@ namespace Nethermind.Init.Steps.Migrations
                         yield break;
                     }
 
-                    if (TryGetMainChainBlockHashFromLevel(i, out Hash256? blockHash))
+                    if (TryGetMainChainBlockHashFromLevel(i, out Hash256? blockHash, out bool incomplete))
                     {
                         yield return (i, blockHash!);
+                    }
+                    else if (incomplete)
+                    {
+                        pointerTracker?.ReportIncomplete(i);
                     }
                     else
                     {

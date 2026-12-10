@@ -438,9 +438,10 @@ public partial class BeaconSyncOrchestratorTests
         public void OnFinalized(CheckpointRef finalized) => inner.OnFinalized(finalized);
         public BlockImportResult Import(ForkedSignedBeaconBlock block, Hash256 root, bool verifySignatures) => inner.Import(block, root, verifySignatures);
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.ImportEnvelope(envelope);
-        public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => inner.VerifyEnvelopeSignature(envelope);
+        public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.VerifyGossipEnvelope(envelope);
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => RecordVote(() => inner.OnGossipAggregate(aggregate));
+        public bool? OnGossipAttestation(Attestation attestation) => RecordVote(() => inner.OnGossipAttestation(attestation));
         public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
         public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => RecordVote(() => inner.OnGossipAttesterSlashing(slashing));
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => RecordVote(() => inner.OnGossipPayloadAttestation(message));

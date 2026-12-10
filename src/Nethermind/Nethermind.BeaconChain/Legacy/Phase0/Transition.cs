@@ -101,7 +101,7 @@ internal class Transition(BeaconChainSpec spec)
         {
             if (state.ReadOnlyValidators.Length > pubkeys.Count)
                 pubkeys.Extend(state.ValidatorBuffer!.Items, pubkeys.Count);
-            BlockSignatureBatch.Run(batch =>
+            BlockSignatureBatch.Run(pubkeys.SignatureVerifier, batch =>
             {
                 const string invalidSignature = "Invalid proposer signature";
                 if (!SignatureSets.VerifySignedBeaconBlockHeader(state, block.ToHeader(), pubkeys, batch.Defer(invalidSignature)))

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.InteropServices;
+using CkzgLib;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Ssz.Merkleization;
@@ -137,37 +139,83 @@ public static class DataColumnSidecarVerifier
     internal readonly record struct ColumnProofs(ulong Index, SszBlobCell[] Cells, SszKzgCommitment[] Proofs);
 
     /// <summary>Verifies structurally checked columns of one block against its shared blob commitments.</summary>
-    internal static bool VerifyColumnBatches<T>(List<T> columns, SszKzgCommitment[] commitments, Func<T, ColumnProofs> getProofs)
+    internal static bool VerifyColumnBatches<T>(IReadOnlyList<T> columns, SszKzgCommitment[] commitments, Func<T, ColumnProofs> getProofs)
     {
-        const int maxBatchCells = 128;
+        int columnCount = columns.Count;
         int width = commitments.Length;
-        int columnsPerBatch = Math.Max(1, maxBatchCells / width);
-        for (int start = 0; start < columns.Count; start += columnsPerBatch)
+        if (columnCount == 0 || width == 0)
         {
-            int length = Math.Min(columns.Count - start, columnsPerBatch);
-            if (length == 1)
-            {
-                ColumnProofs single = getProofs(columns[start]);
-                if (!VerifyCellBatch(single.Index, commitments, single.Cells, single.Proofs)) return false;
-                continue;
-            }
-            int cells = length * width;
-            using ArrayPoolSpan<ulong> indices = new(cells);
-            using ArrayPoolSpan<SszBlobCell> data = new(cells);
-            using ArrayPoolSpan<SszKzgCommitment> proofs = new(cells);
-            using ArrayPoolSpan<SszKzgCommitment> repeatedCommitments = new(cells);
-            for (int i = 0; i < length; i++)
-            {
-                ColumnProofs column = getProofs(columns[start + i]);
-                int offset = i * width;
-                indices.Slice(offset, width).Fill(column.Index);
-                column.Cells.AsSpan().CopyTo(data.Slice(offset, width));
-                column.Proofs.AsSpan().CopyTo(proofs.Slice(offset, width));
-                commitments.AsSpan().CopyTo(repeatedCommitments.Slice(offset, width));
-            }
-            if (!VerifyCells(repeatedCommitments, indices, data, proofs)) return false;
+            return true;
         }
-        return true;
+
+        DasKzg.EnsureInitialized();
+
+        const int minBatchCells = Ckzg.CellsPerExtBlob;
+        const int maxBatchCells = 512;
+        int minColumnsPerBatch = Math.Max(1, (minBatchCells + width - 1) / width);
+        int maxBatches = columnCount / minColumnsPerBatch;
+        if (maxBatches <= 1)
+        {
+            return VerifyColumnBatch(columns, commitments, getProofs, 0, columnCount);
+        }
+
+        int maxWorkers = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism;
+        int maxColumnsPerBatch = Math.Max(minColumnsPerBatch, maxBatchCells / width);
+        int minBatchesForMemoryCap = (columnCount + maxColumnsPerBatch - 1) / maxColumnsPerBatch;
+        int targetBatches = maxWorkers > 1 ? Math.Max(minBatchesForMemoryCap, maxWorkers) : minBatchesForMemoryCap;
+        int batchCount = Math.Min(maxBatches, targetBatches);
+        if (batchCount <= 1)
+        {
+            return VerifyColumnBatch(columns, commitments, getProofs, 0, columnCount);
+        }
+
+        int baseColumns = columnCount / batchCount;
+        int remainder = columnCount % batchCount;
+        int failed = 0;
+
+        ParallelUnbalancedWork.For(0, batchCount, batchIndex =>
+        {
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return;
+            }
+
+            int start = batchIndex * baseColumns + Math.Min(batchIndex, remainder);
+            int length = baseColumns + (batchIndex < remainder ? 1 : 0);
+            if (!VerifyColumnBatch(columns, commitments, getProofs, start, length))
+            {
+                Volatile.Write(ref failed, 1);
+            }
+        });
+
+        return Volatile.Read(ref failed) == 0;
+    }
+
+    private static bool VerifyColumnBatch<T>(IReadOnlyList<T> columns, SszKzgCommitment[] commitments, Func<T, ColumnProofs> getProofs, int start, int length)
+    {
+        if (length == 1)
+        {
+            ColumnProofs single = getProofs(columns[start]);
+            return VerifyCellBatch(single.Index, commitments, single.Cells, single.Proofs);
+        }
+
+        int width = commitments.Length;
+        int cells = length * width;
+        using ArrayPoolSpan<ulong> indices = new(cells);
+        using ArrayPoolSpan<SszBlobCell> data = new(cells);
+        using ArrayPoolSpan<SszKzgCommitment> proofs = new(cells);
+        using ArrayPoolSpan<SszKzgCommitment> repeatedCommitments = new(cells);
+        for (int i = 0; i < length; i++)
+        {
+            ColumnProofs column = getProofs(columns[start + i]);
+            int offset = i * width;
+            indices.Slice(offset, width).Fill(column.Index);
+            column.Cells.AsSpan().CopyTo(data.Slice(offset, width));
+            column.Proofs.AsSpan().CopyTo(proofs.Slice(offset, width));
+            commitments.AsSpan().CopyTo(repeatedCommitments.Slice(offset, width));
+        }
+
+        return VerifyCells(repeatedCommitments, indices, data, proofs);
     }
 
     private static bool VerifyCellBatch(ulong columnIndex, SszKzgCommitment[] commitments, SszBlobCell[] cells, SszKzgCommitment[] proofs)

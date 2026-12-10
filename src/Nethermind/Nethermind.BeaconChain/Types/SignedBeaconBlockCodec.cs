@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
+using Nethermind.Core.Crypto;
 
 namespace Nethermind.BeaconChain.Types;
 
@@ -16,13 +17,16 @@ namespace Nethermind.BeaconChain.Types;
 public static class SignedBeaconBlockCodec
 {
     /// <summary>The only valid <c>message</c> offset: the fixed part is the offset itself plus the signature.</summary>
-    private const int MessageOffset = sizeof(uint) + BlsSignature.Length;
+    internal const int MessageOffset = sizeof(uint) + BlsSignature.Length;
 
     /// <summary>The bytes <see cref="TryReadSlot"/> needs: the fixed part of the outer container and the <c>slot</c>.</summary>
     internal const int SlotPrefixLength = MessageOffset + sizeof(ulong);
 
-    /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
-    internal static bool IsGloasSlot(ulong slot, BeaconChainSpec spec) => spec.GetEpoch(slot) >= spec.GloasForkEpoch;
+    /// <summary>Offset of <c>parent_root</c>: <c>slot</c> and <c>proposer_index</c> precede it in the message of every fork.</summary>
+    internal const int ParentRootOffset = SlotPrefixLength + sizeof(ulong);
+
+    /// <summary>Offset of <c>state_root</c>: it follows <c>parent_root</c> in the message of every fork.</summary>
+    internal const int StateRootOffset = ParentRootOffset + Hash256.Size;
 
     /// <summary>Reads the slot of a serialized signed beacon block without decoding its body.</summary>
     /// <returns><c>false</c> when <paramref name="ssz"/> is too short to carry a slot or its <c>message</c> offset is not the fixed-part length.</returns>
@@ -51,7 +55,7 @@ public static class SignedBeaconBlockCodec
     /// <exception cref="System.IO.InvalidDataException">The body is malformed for the shape its slot selects.</exception>
     public static ForkedSignedBeaconBlock Decode(ReadOnlySpan<byte> ssz, BeaconChainSpec spec)
     {
-        if (IsGloasSlot(ReadSlot(ssz), spec))
+        if (spec.IsGloasSlot(ReadSlot(ssz)))
         {
             SignedBeaconBlockGloas.Decode(ssz, out SignedBeaconBlockGloas gloas);
             return new ForkedSignedBeaconBlock.OfGloas(gloas);
@@ -66,8 +70,8 @@ public static class SignedBeaconBlockCodec
     /// <exception cref="NotSupportedException">The block is of a shape this codec does not know.</exception>
     public static byte[] Encode(ForkedSignedBeaconBlock block, BeaconChainSpec spec) => block switch
     {
-        ForkedSignedBeaconBlock.OfFulu fulu when !IsGloasSlot(block.Slot, spec) => SignedBeaconBlock.Encode(fulu.Block),
-        ForkedSignedBeaconBlock.OfGloas gloas when IsGloasSlot(block.Slot, spec) => SignedBeaconBlockGloas.Encode(gloas.Block),
+        ForkedSignedBeaconBlock.OfFulu fulu when !spec.IsGloasSlot(block.Slot) => SignedBeaconBlock.Encode(fulu.Block),
+        ForkedSignedBeaconBlock.OfGloas gloas when spec.IsGloasSlot(block.Slot) => SignedBeaconBlockGloas.Encode(gloas.Block),
         ForkedSignedBeaconBlock.OfFulu or ForkedSignedBeaconBlock.OfGloas => throw new BeaconStateException(
             $"Block at slot {block.Slot} was constructed as {block.GetType().Name}, which is not the shape of the fork that slot belongs to"),
         _ => throw new NotSupportedException($"Unhandled signed beacon block shape {block.GetType().Name}"),

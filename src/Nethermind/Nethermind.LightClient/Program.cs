@@ -54,6 +54,7 @@ if (Array.Exists(args, static arg => arg is "--help" or "-h"))
     Console.WriteLine("Nethermind light client\n" +
         "Optional: --checkpoint <trusted beacon block root> or --checkpoint-url <trusted HTTPS Beacon API>\n" +
         "          --checkpoint-check-url <independent trusted HTTPS Beacon API>\n" +
+        "          --checkpoint-timeout <seconds> (checkpoint provider HTTP timeout, default 10, max 3600)\n" +
         "Optional: --network mainnet|hoodi|sepolia|gnosis (default mainnet) --urls http://127.0.0.1:8545\n" +
         "          --AllowedHosts <host1;host2> (RPC DNS names, default localhost and *.localhost)\n" +
         "          --data-dir src/Nethermind/artifacts/lightclient\n" +
@@ -113,6 +114,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             "Network.ProtocolValidator",
             "Network.Rlpx.NettyHandshakeHandler",
             "Network.Rlpx.RlpxHost",
+            "Network.Rlpx.Sockets.SocketRlpxConnection",
+            "Network.Rlpx.Sockets.SocketRlpxHost",
             "Synchronization.Peers.SyncPeerPool",
         ];
         foreach (string category in categories)
@@ -152,6 +155,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     (int beaconPort, int quicPort, int executionPort) = LightClientHost.ReadPorts(builder.Configuration);
     string? checkpointValue = builder.Configuration["checkpoint"];
     string? checkpointCheckUrl = builder.Configuration["checkpoint-check-url"];
+    TimeSpan checkpointTimeout = LightClientHost.ReadCheckpointTimeout(builder.Configuration);
     string dataDirectory = builder.Configuration["data-dir"] ?? Path.Combine("src", "Nethermind", "artifacts", "lightclient");
     if (!LightClientHost.TryPrepareDataDirectory(dataDirectory, out string? dataDirectoryError))
     {
@@ -219,8 +223,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             checkpoint = new(checkpointValue);
             if (checkpointCheckUrl is not null)
             {
-                using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-                using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
                 await CheckpointSource.CrossCheckAsync(client, checkpointCheckUrl, checkpoint, spec, startupToken);
             }
         }
@@ -228,8 +231,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
         {
             string checkpointUrl = builder.Configuration["checkpoint-url"] ?? CheckpointSource.DefaultUrl(network)
                 ?? throw new ArgumentException("Mainnet requires --checkpoint or --checkpoint-url; no public EF mainnet checkpoint endpoint is available.");
-            using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-            using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
             CheckpointSelection selection = await CheckpointSource.ResolveAsync(client, checkpointUrl, network, dataDirectory,
                 spec, CurrentSlot(), checkpointCheckUrl, startupToken);
             checkpoint = selection.Root;
@@ -265,6 +267,10 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 logger.LogInformation("Replayed verified light-client state from {Directory}", dataDirectory);
             else
                 logger.LogInformation("Trusted checkpoint accepted");
+            (ulong period, bool knowsNext) = store.SyncProgress;
+            logger.LogInformation("Sync committee period {Period} verified from {Source} ({CommitteeSize} members, next committee {NextCommittee})",
+                period, resumed ? "journal replay" : "the trusted checkpoint", Presets.SyncCommitteeSize,
+                knowsNext ? "verified" : "awaiting proof");
             initialHeader = store.FinalizedHeader;
             if (initialHeader.Execution is { } payload)
             {
@@ -312,7 +318,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 return (verified, ExecutionTime(verified));
             }
             Hash256 hash = header.ExecutionBlockHash ?? throw new InvalidDataException("Verified Gloas header has no execution block hash.");
-            BlockHeader executionHeader = await execution.GetHeaderByHashAsync(hash, token);
+            BlockHeader executionHeader = await execution.GetConsensusHeaderAsync(hash, token);
             return (new(header.Beacon!.Slot, executionHeader.Number, hash, executionHeader.StateRoot!), executionHeader.Timestamp);
         }
         ConsensusPublisher publisher = new(() => Volatile.Read(ref persistedFinalized),
@@ -414,7 +420,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 else if (finalized)
                     logger.LogWarning(exception, "Waiting for an execution header authenticated by finalized consensus");
                 else
-                    logger.LogWarning(exception, "Publishing consensus progress failed; retaining the last verified finalized head");
+                    logger.LogWarning(exception, "Publishing optimistic consensus progress failed; retaining the last authenticated head");
             }
 
             void Observe(ConsensusPublisher.PublishedHeads snapshot)
@@ -514,8 +520,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
                 {
                     int beaconPeers = beacon.PeerCount, executionPeers = execution.PeerCount, snapPeers = execution.SnapPeerCount;
                     metrics.SetPeers(beaconPeers, executionPeers, snapPeers);
-                    logger.LogInformation("Peers: beacon {BeaconPeers}, execution {ExecutionPeers}, SNAP {SnapPeers} ({ExecutionCandidates} candidates, DNS {DnsStatus})",
-                        beaconPeers, executionPeers, snapPeers, execution.CandidateCount, execution.DiscoveryStatus);
+                    logger.LogInformation("Peers: beacon {BeaconPeers}, execution {ExecutionPeers}, SNAP {SnapPeers} ({ExecutionCandidates} candidates)",
+                        beaconPeers, executionPeers, snapPeers, execution.CandidateCount);
                 } while (await timer.WaitForNextTickAsync(cancellationToken));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }

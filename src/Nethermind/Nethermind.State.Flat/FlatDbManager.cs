@@ -261,6 +261,11 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
     public SnapshotBundle GatherSnapshotBundle(in StateId baseBlock, ResourcePool.Usage usage) =>
         GatherSnapshotBundle(baseBlock, usage, filterInMemorySlotReads: false);
 
+    /// <remarks>
+    /// A <see cref="ResourcePool.Usage.ReadOnlyProcessingEnv"/> bundle (block building, read-only queries) never hands its
+    /// snapshots to the repository, so its trie nodes go to a private buffer freed with the bundle. Written to the global
+    /// buffer, they would stay there for as long as any in-memory snapshot taken before them is retained.
+    /// </remarks>
     public SnapshotBundle GatherSnapshotBundle(in StateId baseBlock, ResourcePool.Usage usage, bool filterInMemorySlotReads)
     {
         if (_logger.IsTrace) _logger.Trace($"Gathering {baseBlock}.");
@@ -269,7 +274,8 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             _nodeRecordBuffer,
             _resourcePool,
             usage: usage,
-            filterInMemorySlotReads: filterInMemorySlotReads);
+            filterInMemorySlotReads: filterInMemorySlotReads,
+            privateNodeRecords: usage == ResourcePool.Usage.ReadOnlyProcessingEnv);
     }
 
     private static readonly StableStringLabel _depthInMemoryLabel = StableStringLabel.Get("in_memory");
@@ -298,6 +304,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
         long sw = 0;
         int attempt = 0;
         bool persistedAtBase = false;
+        bool emptyBase = false;
         while (true)
         {
             // Fastpath: Share a recently created ReadOnlySnapshotBundle
@@ -334,6 +341,7 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
             // retry unless baseBlock itself was pruned (orphaned), which no retry can recover.
             if (assembled.SnapshotCount == 0 && persistenceReader.CurrentState != baseBlock)
             {
+                bool readerAtPreGenesis = persistenceReader.CurrentState == StateId.PreGenesis;
                 assembled.Dispose();
                 persistenceReader.Dispose();
 
@@ -341,8 +349,13 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
                 // baseBlock, a reader leased after it got there reads baseBlock. One that doesn't means the pointer is
                 // stale against the database (e.g. after the snap-sync wipe), which no retry can fix either.
                 bool wasPersistedAtBase = persistedAtBase;
-                persistedAtBase = _persistenceManager.GetCurrentPersistedStateId() == baseBlock;
-                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase))
+                StateId persisted = _persistenceManager.GetCurrentPersistedStateId();
+                persistedAtBase = persisted == baseBlock;
+                // An empty database (e.g. wiped for a state sync) keeps its pointer at PreGenesis until a state is
+                // persisted, so no persist removed the path in between: snapshots that do not reach it never will.
+                bool wasEmptyBase = emptyBase;
+                emptyBase = readerAtPreGenesis && persisted == StateId.PreGenesis;
+                if (!HasStateForBlock(baseBlock) || (wasPersistedAtBase && persistedAtBase) || (wasEmptyBase && emptyBase))
                 {
                     throw new StateNotRetainedException($"No state available for block {baseBlock.BlockNumber} with state root {baseBlock.StateRoot}");
                 }

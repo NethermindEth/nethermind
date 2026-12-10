@@ -6,8 +6,12 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Primitives;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 
@@ -16,8 +20,7 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// <summary>
 /// <c>/eth/v1/events</c>: server-sent events for <c>head</c> and <c>finalized_checkpoint</c>.
 /// </summary>
-/// <param name="ctx">The host's own context, not one request's view of it: a stream captures a new view at each poll.</param>
-internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifetime lifetime)
+internal sealed class EventsEndpoint(BeaconChainSpec spec, BeaconChainStore store, SlotClock slotClock, Func<BeaconApiHead> captureHead, IHostApplicationLifetime lifetime)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
     private static readonly string[] SupportedTopics = ["head", "finalized_checkpoint"];
@@ -47,27 +50,11 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
 
     private async Task StreamCore(HttpContext c)
     {
-        string[] topics = c.Request.Query["topics"].ToString()
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (topics.Length == 0)
+        if (!TryParseTopics(c.Request.Query["topics"], out bool wantsHead, out bool wantsFinalized, out string? error))
         {
-            await ApiErrors.Write(c, StatusCodes.Status400BadRequest, "The 'topics' query parameter is required.", c.RequestAborted);
+            await ApiErrors.Write(c, StatusCodes.Status400BadRequest, error!, c.RequestAborted);
             return;
         }
-
-        foreach (string topic in topics)
-        {
-            if (Array.IndexOf(SupportedTopics, topic) < 0)
-            {
-                await ApiErrors.Write(c, StatusCodes.Status400BadRequest,
-                    $"Unsupported topic '{topic}'; this node only supports: {string.Join(", ", SupportedTopics)} (it is non-attesting, so validator-duty topics are not produced).",
-                    c.RequestAborted);
-                return;
-            }
-        }
-
-        bool wantsHead = Array.IndexOf(topics, "head") >= 0;
-        bool wantsFinalized = Array.IndexOf(topics, "finalized_checkpoint") >= 0;
 
         c.Response.ContentType = "text/event-stream";
         c.Response.Headers.CacheControl = "no-cache";
@@ -80,10 +67,10 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
         {
             while (!c.RequestAborted.IsCancellationRequested)
             {
-                BeaconApiContext poll = ctx.ForRequest();
+                BeaconApiHead poll = captureHead();
                 StatusMessageV2 status = poll.StatusSource.CurrentStatus;
                 if (wantsHead && status.HeadRoot != Hash256.Zero && status.HeadRoot != lastHead
-                    && _events.Head(poll, status.HeadRoot!, lastHeadSlot) is { } headEvent)
+                    && _events.Head(spec, store, poll, slotClock, status.HeadRoot!, lastHeadSlot) is { } headEvent)
                 {
                     lastHead = status.HeadRoot;
                     lastHeadSlot = status.HeadSlot;
@@ -91,11 +78,11 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
                 }
 
                 if (wantsFinalized && status.FinalizedRoot != Hash256.Zero && status.FinalizedEpoch != lastFinalizedEpoch
-                    && BlockIdResolver.TryResolve(poll, status.FinalizedRoot!.ToString(), out ResolvedBlock finalized, out _, out _))
+                    && BlockIdResolver.TryResolve(store, poll, status.FinalizedRoot!.ToString(), out ResolvedBlock finalized, out _, out _))
                 {
                     lastFinalizedEpoch = status.FinalizedEpoch;
                     await WriteEventAsync(c, "finalized_checkpoint",
-                        CreateFinalizedEvent(poll, status.FinalizedEpoch, finalized));
+                        CreateFinalizedEvent(spec, store, poll, status.FinalizedEpoch, finalized));
                 }
 
                 await Task.Delay(PollInterval, c.RequestAborted);
@@ -107,36 +94,80 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
         }
     }
 
-    internal static HeadEventDto? CreateHeadEvent(BeaconApiContext ctx, Hash256 root, ulong? previousSlot)
+    private static bool TryParseTopics(StringValues rawTopics, out bool wantsHead, out bool wantsFinalized, out string? error)
     {
-        if (!BlockIdResolver.TryResolve(ctx, root.ToString(), out ResolvedBlock head, out _, out _)) return null;
-        ulong epoch = ctx.Spec.GetEpoch(head.Slot);
-        if (!TryDependentRoot(ctx, head, epoch, out Hash256? currentRoot)
-            || !TryDependentRoot(ctx, head, epoch == 0 ? 0 : epoch - 1, out Hash256? previousRoot)) return null;
-        bool epochTransition = previousSlot is { } slot
-            ? epoch != ctx.Spec.GetEpoch(slot) : head.Slot % ctx.Spec.SlotsPerEpoch == 0;
-        return new HeadEventDto(head.Slot.ToString(), root.ToString(), head.StateRoot.ToString(), epochTransition,
-            previousRoot!.ToString(), currentRoot!.ToString(), ResponseEnvelope.ExecutionOptimistic(ctx, root));
+        wantsHead = false;
+        wantsFinalized = false;
+        error = null;
+
+        bool hasTopic = false;
+        foreach (string? raw in rawTopics)
+        {
+            ReadOnlySpan<char> span = raw.AsSpan();
+            foreach (Range range in span.Split(','))
+            {
+                ReadOnlySpan<char> topic = span[range].Trim();
+                if (topic.IsEmpty)
+                {
+                    continue;
+                }
+
+                hasTopic = true;
+                if (topic.Equals("head", StringComparison.Ordinal))
+                {
+                    wantsHead = true;
+                }
+                else if (topic.Equals("finalized_checkpoint", StringComparison.Ordinal))
+                {
+                    wantsFinalized = true;
+                }
+                else
+                {
+                    error = $"Unsupported topic '{topic}'; this node only supports: {string.Join(", ", SupportedTopics)} (it is non-attesting, so validator-duty topics are not produced).";
+                    return false;
+                }
+            }
+        }
+
+        if (!hasTopic)
+        {
+            error = "The 'topics' query parameter is required.";
+            return false;
+        }
+
+        return true;
     }
 
-    internal static FinalizedEventDto CreateFinalizedEvent(BeaconApiContext ctx, ulong epoch, ResolvedBlock block) =>
-        new(epoch.ToString(), block.Root.ToString(), block.StateRoot.ToString(), ResponseEnvelope.ExecutionOptimistic(ctx, block.Root));
-
-    private static bool TryDependentRoot(BeaconApiContext ctx, ResolvedBlock head, ulong epoch, out Hash256? root)
+    internal static HeadEventDto? CreateHeadEvent(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, Hash256 root, ulong? previousSlot)
     {
-        if (ctx.ForkChoiceSnapshot is { } snapshot)
+        if (!BlockIdResolver.TryResolve(store, view, root.ToString(), out ResolvedBlock head, out _, out _)) return null;
+        ulong epoch = spec.GetEpoch(head.Slot);
+        if (!TryDependentRoot(spec, store, view, head, epoch, out Hash256? currentRoot)
+            || !TryDependentRoot(spec, store, view, head, epoch == 0 ? 0 : epoch - 1, out Hash256? previousRoot)) return null;
+        bool epochTransition = previousSlot is { } slot
+            ? epoch != spec.GetEpoch(slot) : head.Slot % spec.SlotsPerEpoch == 0;
+        return new HeadEventDto(head.Slot.ToString(), root.ToString(), head.StateRoot.ToString(), epochTransition,
+            previousRoot!.ToString(), currentRoot!.ToString(), ResponseEnvelope.ExecutionOptimistic(spec, store, view, root));
+    }
+
+    internal static FinalizedEventDto CreateFinalizedEvent(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, ulong epoch, ResolvedBlock block) =>
+        new(epoch.ToString(), block.Root.ToString(), block.StateRoot.ToString(), ResponseEnvelope.ExecutionOptimistic(spec, store, view, block.Root));
+
+    private static bool TryDependentRoot(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, ResolvedBlock head, ulong epoch, out Hash256? root)
+    {
+        if (view.ForkChoiceSnapshot is { } snapshot)
         {
-            root = ProposerLookaheadSnapshot.FindDependentRoot(snapshot.Nodes, head.Root, epoch * ctx.Spec.SlotsPerEpoch);
+            root = ProposerLookaheadSnapshot.FindDependentRoot(snapshot.Nodes, head.Root, epoch * spec.SlotsPerEpoch);
             foreach (ForkChoiceSnapshotNode node in snapshot.Nodes)
-                if (node.Root == root && node.Slot < epoch * ctx.Spec.SlotsPerEpoch) return true;
+                if (node.Root == root && node.Slot < epoch * spec.SlotsPerEpoch) return true;
         }
         // The dependent root can predate the retained fork-choice tree.
-        if (epoch == 0) return ctx.Store.TryGetCanonicalRoot(0, out root);
-        ulong targetSlot = epoch * ctx.Spec.SlotsPerEpoch - 1;
+        if (epoch == 0) return store.TryGetCanonicalRoot(0, out root);
+        ulong targetSlot = epoch * spec.SlotsPerEpoch - 1;
         ResolvedBlock ancestor = head;
         while (ancestor.Slot > targetSlot)
         {
-            if (!BlockIdResolver.TryResolve(ctx, ancestor.ParentRoot.ToString(), out ResolvedBlock parent, out _, out _)
+            if (!BlockIdResolver.TryResolve(store, view, ancestor.ParentRoot.ToString(), out ResolvedBlock parent, out _, out _)
                 || parent.Slot >= ancestor.Slot)
             {
                 root = null;
@@ -162,14 +193,14 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
         private HeadEventDto? _head;
         private ulong _attemptSlot;
 
-        public HeadEventDto? Head(BeaconApiContext ctx, Hash256 root, ulong? previousSlot)
+        public HeadEventDto? Head(BeaconChainSpec spec, BeaconChainStore store, BeaconApiHead view, SlotClock slotClock, Hash256 root, ulong? previousSlot)
         {
             lock (_lock)
             {
-                ulong currentSlot = ctx.SlotClock.CurrentSlot;
+                ulong currentSlot = slotClock.CurrentSlot;
                 if (_root != root || (_head is null && _attemptSlot != currentSlot))
                 {
-                    _head = CreateHeadEvent(ctx, root, null);
+                    _head = CreateHeadEvent(spec, store, view, root, null);
                     _root = root;
                     _attemptSlot = currentSlot;
                 }
@@ -177,8 +208,8 @@ internal sealed class EventsEndpoint(BeaconApiContext ctx, IHostApplicationLifet
                 return head with
                 {
                     EpochTransition = previousSlot is { } previous
-                        ? ctx.Spec.GetEpoch(ctx.StatusSource.CurrentStatus.HeadSlot) != ctx.Spec.GetEpoch(previous) : head.EpochTransition,
-                    ExecutionOptimistic = ResponseEnvelope.ExecutionOptimistic(ctx, root),
+                        ? spec.GetEpoch(view.StatusSource.CurrentStatus.HeadSlot) != spec.GetEpoch(previous) : head.EpochTransition,
+                    ExecutionOptimistic = ResponseEnvelope.ExecutionOptimistic(spec, store, view, root),
                 };
             }
         }

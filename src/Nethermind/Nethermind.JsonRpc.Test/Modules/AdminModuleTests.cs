@@ -27,6 +27,7 @@ using Nethermind.JsonRpc.Modules.Subscribe;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Config;
+using Nethermind.Network.Discovery;
 using Nethermind.Network.Enr;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
@@ -112,7 +113,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             _subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
         _adminRpcModule.Context = new JsonRpcContext(RpcEndpoint.Ws, _jsonRpcDuplexClient);
 
         _serializer = new EthereumJsonSerializer();
@@ -381,6 +383,46 @@ public class AdminModuleTests
         JsonRpcSuccessResponse response = _serializer.Deserialize<JsonRpcSuccessResponse>(serialized)!;
         bool result = ((JsonElement)response.Result!).Deserialize<bool>(EthereumJsonSerializer.JsonOptions);
         Assert.That(result, Is.True, "removePeer is idempotent: removing an unknown peer is success, matching geth's Server.RemovePeer semantics");
+    }
+
+    [Test]
+    public async Task AdminPeerMethods_ReturnTimeoutSourceToPool(
+        [Values("admin_addPeer", "admin_removePeer", "admin_addTrustedPeer", "admin_removeTrustedPeer")] string method)
+    {
+        TaskCompletionSource<bool> write = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IStaticNodesManager staticNodesManager = Substitute.For<IStaticNodesManager>();
+        staticNodesManager.AddAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        staticNodesManager.RemoveAsync(Arg.Any<NetworkNode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
+        trustedNodesManager.AddAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        trustedNodesManager.RemoveAsync(Arg.Any<Enode>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(write.Task);
+        IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith(staticNodesManager, trustedNodesManager);
+
+        TimeoutTestHelper.TrackingCancellationTokenSource timeout = TimeoutTestHelper.RentTrackingTimeoutSourceForNextRequest();
+        try
+        {
+            Task<ResultWrapper<bool>> call = method switch
+            {
+                "admin_addPeer" => adminRpcModule.admin_addPeer(_enodeString),
+                "admin_removePeer" => adminRpcModule.admin_removePeer(_enodeString),
+                "admin_addTrustedPeer" => adminRpcModule.admin_addTrustedPeer(_enodeString),
+                _ => adminRpcModule.admin_removeTrustedPeer(_enodeString),
+            };
+
+            Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.False, "the pending write still holds the token");
+            write.SetResult(true);
+            await call;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(timeout.DisposeCount, Is.Zero);
+                Assert.That(TimeoutTestHelper.WasReturned(timeout), Is.True);
+            }
+        }
+        finally
+        {
+            TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
+        }
     }
 
     [Test]
@@ -939,7 +981,7 @@ public class AdminModuleTests
     }
 
     [Test]
-    public async Task AdminNodeInfo_WithoutNodeRecordProvider_OmitsEnr()
+    public async Task AdminNodeInfo_WithNullNodeRecordProvider_OmitsEnr()
     {
         IAdminRpcModule adminRpcModule = BuildAdminRpcModuleWith();
         string serialized = await RpcTest.TestSerializedRequest(adminRpcModule, "admin_nodeInfo");
@@ -1017,7 +1059,7 @@ public class AdminModuleTests
             _subscriptionManager,
             new JsonRpcConfig(),
             blockProcessingPauseControl ?? Substitute.For<IBlockProcessingPauseControl>(),
-            nodeRecordProvider);
+            nodeRecordProvider ?? NullNodeRecordProvider.Instance);
     }
 
     private JsonRpcResult RaisePeerEventAndCapture(Action raiseEvent, out string subscriptionId, bool disposeSubscription = false, bool shouldReceive = true)
@@ -1082,7 +1124,8 @@ public class AdminModuleTests
             Substitute.For<ITrustedNodesManager>(),
             subscriptionManager,
             new JsonRpcConfig(),
-            Substitute.For<IBlockProcessingPauseControl>());
+            Substitute.For<IBlockProcessingPauseControl>(),
+            NullNodeRecordProvider.Instance);
     }
 
     private static IPeerPool CreatePeerPool(Peer peer)

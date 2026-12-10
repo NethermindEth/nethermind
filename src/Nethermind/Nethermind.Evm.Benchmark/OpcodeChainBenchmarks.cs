@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Core;
@@ -40,7 +41,7 @@ public class OpcodeChainBenchmarks
     private int _codeIndex;
     private byte[] _input = new byte[96];
 
-    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating")]
+    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating", "MemoryByteDisjoint", "MemoryByteCarried", "MemoryByteDisjointCarried", "MemoryByteRun", "MemoryByteAfterUnalignedWord")]
     public string Chain { get; set; } = "Arithmetic";
 
     [Params(false, true)]
@@ -49,6 +50,8 @@ public class OpcodeChainBenchmarks
     [GlobalSetup]
     public void Setup()
     {
+        // Measure dispatch as the Runner runs it; the switch must be set before the first table is built.
+        AppContext.SetSwitch("Nethermind.Evm.ResolvePrecodeStubs", true);
         _container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .Build();
@@ -98,6 +101,7 @@ public class OpcodeChainBenchmarks
             "JumpTaken" => UInt256.Zero,
             "Byte" or "Shift" or "Sar" => UInt256.Zero,
             "Clz" => (UInt256)248,
+            "MemoryByteDisjointCarried" => UInt256.Zero,
             _ => UInt256.One
         };
         if (((EthereumVirtualMachine)_vm).OpCodeCount != ExecutedOpcodeCount || !output.Span.SequenceEqual(expected.ToBigEndian()))
@@ -125,6 +129,7 @@ public class OpcodeChainBenchmarks
         using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(10_000_000), ExecutionType.TRANSACTION, environment,
             accessTracker, _state.TakeSnapshot());
+        state.MarkTopLevelStackEphemeral(_vm);
         TransactionSubstate result = _vm.ExecuteTransaction<OffFlag>(state, _state, _tracer);
         if (result.IsError || result.ShouldRevert)
             throw new InvalidOperationException($"Chain execution failed: {result.EvmExceptionType}");
@@ -248,6 +253,17 @@ public class OpcodeChainBenchmarks
                     (byte)Instruction.PUSH1, 48, (byte)Instruction.MLOAD, (byte)Instruction.POP,
                     (byte)Instruction.DUP1, (byte)Instruction.PUSH1, 64, (byte)Instruction.MSTORE8,
                     (byte)Instruction.PUSH1, 48, (byte)Instruction.MLOAD, (byte)Instruction.POP], 12),
+                // Same shape as MemoryByte, with PUSH1 32 in place of the second PUSH0.
+                "MemoryByteDisjoint" => ([(byte)Instruction.DUP1, (byte)Instruction.PUSH0, (byte)Instruction.MSTORE8,
+                    (byte)Instruction.PUSH1, 32, (byte)Instruction.MLOAD, (byte)Instruction.POP], 6),
+                // The loaded word supplies the next stored byte, so a load that waits for the store delays the chain.
+                "MemoryByteCarried" or "MemoryByteDisjointCarried" => ([(byte)Instruction.PUSH1, 31, (byte)Instruction.MSTORE8,
+                    (byte)Instruction.PUSH1, Chain == "MemoryByteCarried" ? (byte)0 : (byte)32, (byte)Instruction.MLOAD], 4),
+                "MemoryByteRun" => ([.. Enumerable.Range(0, 31).SelectMany(static k => new[] { (byte)Instruction.DUP1, (byte)Instruction.PUSH1, (byte)k, (byte)Instruction.MSTORE8 }),
+                    (byte)Instruction.PUSH0, (byte)Instruction.MLOAD, (byte)Instruction.POP], 96),
+                // The word store covers only part of the aligned word the byte lands in.
+                "MemoryByteAfterUnalignedWord" => ([(byte)Instruction.DUP1, (byte)Instruction.PUSH1, 4, (byte)Instruction.MSTORE,
+                    (byte)Instruction.DUP1, (byte)Instruction.PUSH1, 10, (byte)Instruction.MSTORE8], 6),
                 "StaticIdentity" => ([(byte)Instruction.PUSH1, 32, (byte)Instruction.PUSH1, 32,
                     (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
                     (byte)Instruction.PUSH1, 4, (byte)Instruction.PUSH2, 0xff, 0xff,

@@ -65,9 +65,10 @@ cancels the operation. Individual peer requests retain bounded timeouts.
 The example mainnet URL is operated by Sigma Prime, not the EF. The client
 fetches its finalized checkpoint through the standard
 [`finality_checkpoints` Beacon API](https://github.com/ethereum/beacon-APIs/blob/master/apis/beacon/states/finality_checkpoints.yaml)
-over HTTPS with a 10-second timeout and a 4 KiB response limit. It does not
-follow redirects. `--checkpoint` takes precedence over `--checkpoint-url` and
-avoids the primary provider HTTP requests. Add `--checkpoint-check-url
+over HTTPS with a 10-second timeout (`--checkpoint-timeout <seconds>`, up to
+3600) and a 4 KiB response limit. It does not follow redirects. `--checkpoint`
+takes precedence over `--checkpoint-url` and avoids the primary provider HTTP
+requests. Add `--checkpoint-check-url
 https://ANOTHER-BEACON-API` to require a separately chosen provider to report
 the selected root as canonical and finalized on the same network. For a
 provider-selected root, the cross-check must use a different host. This is
@@ -78,6 +79,9 @@ selection and before a cross-check.
 
 `--network` accepts `mainnet` (default), `hoodi`, `sepolia` and `gnosis`. The listener defaults to
 `http://127.0.0.1:8545`; `--urls` overrides it. `--help` prints the options.
+The default `Info` logs show the sync committee verified at startup, next
+committee verification and rotation, and signer participation when a verified
+beacon head advances.
 `--log-level Debug` adds received beacon-update slots, validation outcomes and
 durable consensus progress to the light-client logs; the default is `Info`.
 Debug also records selected peer admission, advertised capabilities, connection
@@ -239,15 +243,22 @@ The console prints live beacon, execution and SNAP peer counts every 12 seconds 
 local JSON-RPC request with its result and elapsed time. If no SNAP peer can
 serve the selected state, state queries return an error after 30 seconds.
 Wallet execution requests race at most two suppliers, use only a verified response,
-and cancel and join the other attempt. Bulk hosted storage pages and trie-node
-updates use one supplier at a time, with retries on other peers, avoiding duplicate
-large downloads. Account, storage and bytecode reads have
+and cancel and join the other attempt. Bulk block data and speculative history
+requests use one 250 ms backup delay per round. A failed supplier can be replaced
+immediately. If the delay has started, the replacement uses the remaining time.
+Bulk hosted storage pages and trie-node updates use one supplier at a time, with
+retries on other peers.
+Account, storage and bytecode reads have
 separate 32 MiB verified caches shared by RPC, EVM and hosted-account refreshes.
 Authenticated headers have another 32 MiB cache; each read rechecks the requested
 number and state root and returns an independent mutable copy.
 Concurrent misses share one download; canceling one caller does not cancel the
-other callers. Cache keys bind accounts to the world-state root, storage to its
-authenticated storage root and slot, and bytecode to its code hash.
+other callers. The client serves genesis and can answer peer requests for its
+two most recently advertised finalized headers when it has matching bytes at
+publication. Before Gloas, the beacon light-client header authenticates the execution
+hash and state root directly, so serving the execution header depends on an
+earlier execution peer lookup. Cache keys bind accounts to the world-state root,
+storage to its authenticated storage root and slot, and bytecode to its code hash.
 Both P2P stacks use Nethermind's automatic IPv4/IPv6 IP resolver and its bounded
 retry, refresh and address-validation behavior. The resolved public address is
 used in discovery records; IP detection does not open or forward router/firewall
@@ -275,10 +286,17 @@ Example request:
 Invoke-RestMethod http://127.0.0.1:8545 -Method Post -ContentType application/json -Body '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0x0000000000000000000000000000000000000000","latest"]}'
 ```
 
+### Runtime defaults
+
+The light client uses a 4 MiB Keccak cache and workstation garbage collection.
+Set `DOTNET_gcServer=1` to use server garbage collection.
+
 ## Metrics
 
 `GET /metrics` exports Prometheus metrics on the same HTTP listener, under the
-same Host/origin policy. The [Docker deployment](Deployment/README.md)
+same Host/origin policy. Plain HTTP scrapes can negotiate compression with
+`Accept-Encoding`. Direct HTTPS scrapes receive uncompressed responses.
+The [Docker deployment](Deployment/README.md)
 includes a scraper and Grafana dashboard. Keep these operational endpoints private.
 
 The `nethermind_light_client_` metrics cover startup/readiness, authenticated
@@ -421,8 +439,11 @@ Nethermind SendPolicy plugin. Without the option, submissions are relayed as bef
 | `eth_sendRawTransaction` | Local envelope, signature, fork and authenticated state checks, followed by execution P2P relay; blob sidecars are KZG verified |
 | `eth_sendRawTransactionSync` | Local readiness checks and execution P2P relay, followed by a bounded wait for an authenticated receipt |
 
-State methods default to `"latest"` when their block parameter is omitted. They accept an explicit `"finalized"` or `"latest"` selector,
-an authenticated block number, or an EIP-1898 object naming its hash/number.
+State methods default to `"latest"` when their block parameter is omitted. They
+accept `"latest"`, `"safe"`, and `"finalized"` tags, an authenticated block number,
+or an EIP-1898 object naming its hash/number. The beacon light-client protocol
+supplies optimistic and finalized heads. In RPC methods that accept `"finalized"`,
+`"safe"` selects the same authenticated head and can lag a full node's `"safe"` head.
 Wallets and dapps can use `"latest"` for the recent sync-committee-authenticated
 head. Gossip advances it between recovery polls; it is not restricted to the
 older finalized block. Use `"finalized"` explicitly when finality is required.
@@ -432,9 +453,10 @@ or 24 Gnosis slots). While it is unavailable or stale, these requests trigger
 coalesced recovery and wait up to two seconds before returning `-32001`; stale data is never
 served as `latest`. Explicit block
 numbers and hashes are outside these time-based freshness gates and retain their
-separate authenticated-history bounds. Explicit `"finalized"` selectors require
-finality within one hour, otherwise they return `-32001`; an older authenticated finalized anchor can still
-authenticate explicit historical selectors and ancestry.
+separate authenticated-history bounds. Explicit `"finalized"` and `"safe"`
+selectors require finality within one hour and return `-32001` if it is stale.
+An older authenticated finalized anchor can still authenticate explicit
+historical selectors and ancestry.
 `eth_blockNumber` reports the last known height and is not a freshness check.
 `eth_syncing` takes no parameters and reports `startingBlock`, `currentBlock`,
 and `highestBlock` as hex quantities while waiting for a fresh head. The starting
@@ -468,7 +490,7 @@ either head. Block queries return `null` for an unknown or unauthenticated hash 
 the authenticated tip; an older block outside this retained window returns an
 explicit unavailable error. If a peer cannot supply a known authenticated block,
 the request returns `-32001` rather than `null`. `eth_getBlockReceipts` also accepts an EIP-1898
-hash/number object. Log queries accept at most 512 inclusive blocks, including ranges
+hash/number object. Log queries accept at most 4,096 inclusive blocks, including ranges
 crossing finality on one pinned authenticated chain. Omitted bounds select
 authenticated `"latest"`; crossing finality verifies the finalized block hash
 on the selected chain. Optimistic ancestry is transient and bounded to 512
@@ -490,8 +512,9 @@ bloom-positive blocks while preserving canonical result order. Bodies, receipts
 and BAL requests share at most three of the four execution request slots, leaving
 capacity for headers; SNAP state requests use a separate request budget.
 These shared downloads have their own concurrency limits, transport permits and
-deadlines. RPC admission bounds callers; a canceled caller does not free shared
-peer work that another caller may still need.
+deadlines. An unavailable body or receipt gets one more supplier search after a
+one-second pause within its download deadline. RPC admission bounds callers. A
+canceled caller does not free shared peer work that another caller may still need.
 Complete finalized numeric-range log results have a separate 32 MiB weighted
 in-memory cache, including verified empty results. Entries bind the normalized
 filter, exact range and authenticated end-block hash. Every lookup still checks
@@ -513,8 +536,11 @@ the requested target, backfill activity and errors. A cold old-history request
 can exceed the HTTP deadline while backfill continues; retry after coverage
 reaches the requested range. Shutdown cancels and joins the worker before
 closing its database.
-`safe` and `earliest` return `-32001`. The beacon light-client protocol supplies
-optimistic and finalized heads. Genesis falls outside the bounded history.
+`earliest` returns `-32001` because genesis falls outside the bounded history.
+`eth_call`, `eth_estimateGas`, `eth_createAccessList`, and `eth_simulateV1` use
+the same fresh authenticated optimistic head for `"pending"` and `"latest"`.
+`debug_traceCall` rejects `"pending"` as full Nethermind does. The light client
+returns `-32001` for that selector.
 `eth_getTransactionCount(..., "pending")` starts at the latest authenticated
 nonce and advances over consecutive, affordable transactions this client has
 announced to execution peers. A frame transaction's fee counts against the sender
@@ -614,25 +640,34 @@ JSON-RPC 2.0 batches and notifications are supported. A batch executes at most
 limits retain their IDs and receive `-32005`. The first excess request ends the
 batch with a limit error and its ID when readable.
 No request is forwarded without verification. Receipt/log queries fail when
-any block body or receipt set is unavailable; log ranges are capped at 512
+any block body or receipt set is unavailable. Log ranges are capped at 4,096
 inclusive blocks and 10,000 matches.
+Address lists and topic alternatives can use the request body budget. Log filters
+accept at most four topic positions.
+After resolving block selectors, a numbered bound above the authenticated head
+returns `-32602` with the message `requested block range is in the future`.
 Verified block, transaction, receipt, log, fee-history and proof results have an
-8 MiB UTF-8 JSON limit. At most four execution-data requests may fetch and render
-at once; admission happens after freshness waits and before historical header
-downloads. The serialized subscription publisher has separate capacity.
-Excess work receives `-32005` immediately. HTTP batches have a 16 MiB
-response budget. Earlier responses and their IDs are retained when the budget
-is reached; remaining requests receive `-32005` without executing. If the error
+8 MiB UTF-8 JSON limit. `eth_getLogs` and `eth_getFilterLogs` share eight slots
+across HTTP and WebSocket and return `-32005` when all eight are occupied.
+Results hold their slots through response encoding. Other execution-data requests,
+including log change polls, share four slots and receive `-32005` immediately
+when all four are in use. The serialized subscription publisher has separate
+capacity. HTTP batches have a 16 MiB response budget. Earlier responses and
+their IDs are retained when the budget is reached; remaining requests receive
+`-32005` without executing. If the error
 tail itself cannot fit, a final ID-less `-32005` ends the response and the
 remaining items are not executed. Notifications still produce no response, and invalid
 envelopes retain their standard errors. Oversized results fail explicitly rather
 than returning incomplete data.
-Normal HTTP requests, batches and WebSocket messages have a 64 KiB body limit.
-A single HTTP `eth_sendRawTransaction`, `eth_sendRawTransactionSync`, `eth_call`,
-`eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1` or `debug_traceCall` request may
-use up to 4 MiB plus 64 KiB of JSON text, so permitted contract-initcode inputs
-fit. Submitted raw envelopes/sidecars are limited to 2 MiB; at most four such large
-requests run concurrently. Peer responses and proof nodes have separate size limits.
+Normal HTTP requests and WebSocket messages have a 64 KiB body limit. HTTP
+`eth_call`, `eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1` and
+`debug_traceCall` can use the 4 MiB plus 64 KiB HTTP body limit, including when
+they are among the first 128 envelopes of a batch. Other entries, excess
+envelopes, and framing share the 64 KiB budget. Standalone HTTP
+`eth_sendRawTransaction` and `eth_sendRawTransactionSync` can also use the larger
+body limit. Submitted raw envelopes and sidecars are limited to 2 MiB. At most
+four large HTTP requests run concurrently. Peer responses and proof nodes have
+separate size limits.
 The listener admits at most 64 active requests and has no authentication; keep
 it on loopback or place an authenticated gateway in front of it.
 Response budgets count committed UTF-8 bytes per request: 64 simultaneous
@@ -802,7 +837,12 @@ mainnet, Hoodi, Sepolia and Gnosis schedules. Gnosis uses five-second slots,
 Gloas authenticates an execution block
 hash through the payload bid's parent-block hash; the client then retrieves the matching execution
 header by hash before serving its state. Consequently the newest authenticated
-Gloas execution head inherently trails its attested beacon head by one slot.
+Gloas execution head trails its attested beacon head by at least one slot.
+Consensus publication shares the completed header cache and peer pool with RPC.
+Its finalized and optimistic workers share in-flight lookups for the same hash.
+The two consensus request slots are separate from the four used for other
+block-data requests. Each consensus lookup has a three-second budget,
+after which the publisher can retry the newest authenticated candidate.
 Gloas has synthetic fork-boundary
 tests and has authenticated native Sepolia bootstrap and subsequent optimistic
 updates from connected peers.
@@ -813,8 +853,9 @@ This has the checkpoint and sync-committee security assumptions of an Ethereum
 light client, rather than independent validation of every execution block.
 Peers can withhold data, but forged proof results fail verification.
 Synchronization retries with bounded per-request deadlines and retains the last verified head on
-failure. Explicit `"finalized"` reads fail once verified finality is over one hour old;
-optimistic `"latest"` reads require a signed head within ten current beacon slots. Local time must be accurate.
+failure. Explicit `"finalized"` and `"safe"` reads fail once verified finality is
+over one hour old. Optimistic `"latest"` reads require a signed head within ten
+current beacon slots. Local time must be accurate.
 The verified committee chain and latest finalized head are persisted with
 atomic writes and revalidated from the original checkpoint on restart.
 The in-memory execution proof cache is not persisted. Availability depends on a

@@ -16,7 +16,6 @@ using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
-using Nethermind.Crypto;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
@@ -235,10 +234,11 @@ public sealed class ColumnGossipRouter(
     private readonly int _maxGloasSidecarSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(spec), (ulong)Eth2MessageId.MaxGossipSize);
     private readonly long[] _dropCounts = new long[Enum.GetValues<ColumnGossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
+    private readonly Dictionary<uint, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
 
     // A copy of _subscriptions read without _subscriptionLock: publishing may run under the pubsub router's monitor, which subscribing takes under that lock.
-    private volatile Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile Dictionary<uint, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile CachedPublishDigest? _cachedPublishDigest;
 
     private readonly LruKeyCache<Hash256> _reconstructedBlockRoots = new(SeenCacheSize, "beacon column reconstruction completed blocks");
 
@@ -312,7 +312,7 @@ public sealed class ColumnGossipRouter(
                 throw new InvalidOperationException($"{nameof(ColumnGossipRouter)} is not started");
             }
 
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
                 return;
@@ -329,7 +329,7 @@ public sealed class ColumnGossipRouter(
 
             _subscriptions[key] = subscriptions;
             _publishTopics = [with(_subscriptions)];
-            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
@@ -338,7 +338,7 @@ public sealed class ColumnGossipRouter(
     {
         lock (_subscriptionLock)
         {
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (!_subscriptions.Remove(key, out List<(ulong Subnet, ITopic Topic)>? subscriptions))
             {
                 return;
@@ -351,7 +351,7 @@ public sealed class ColumnGossipRouter(
                 topic.Unsubscribe();
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
@@ -699,7 +699,7 @@ public sealed class ColumnGossipRouter(
             return false;
 
         return block is not ForkedSignedBeaconBlock.OfGloas { Block.Message.Body.SignedExecutionPayloadBid.Message: { } bid }
-            || parent.PayloadValid || SignedBeaconBlockCodec.IsGloasSlot(parent.Slot, spec)
+            || parent.PayloadValid || spec.IsGloasSlot(parent.Slot)
                 && parent.ExecutionBlockHash is { } hash && bid.ParentBlockHash != hash;
     }
 
@@ -832,7 +832,7 @@ public sealed class ColumnGossipRouter(
             Hash256 domain = Domains.ComputeDomain(DomainType.BeaconProposer, spec.VersionForEpoch(spec.GetEpoch(header.Slot)), spec.GenesisValidatorsRoot);
             Interlocked.Increment(ref _headerSignatureVerifications);
             valid = pubkeys.TryGetValidPublicKey((int)header.ProposerIndex, out G1Affine key)
-                && BlsSigner.Verify(key, signature.Bytes, Domains.ComputeSigningRoot(blockRoot, domain).Bytes);
+                && pubkeys.SignatureVerifier.Verify(key, signature.Bytes, Domains.ComputeSigningRoot(blockRoot, domain).Bytes);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -1173,7 +1173,7 @@ public sealed class ColumnGossipRouter(
         }
 
         // No Gloas block precedes the fork, so such a sidecar can match none; this also makes every stored pre-Gloas block a slot mismatch below.
-        if (!blockCached && spec.GetEpoch(sidecar.Slot) < spec.GloasForkEpoch)
+        if (!blockCached && !spec.IsGloasSlot(sidecar.Slot))
         {
             return Drop(ColumnGossipDropReason.UnknownBlock, MessageValidity.Ignored);
         }
@@ -1585,8 +1585,8 @@ public sealed class ColumnGossipRouter(
         }
 
         // Every entry is a column of one block, so of one slot and one digest.
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(entries[0].Slot));
-        if (!_publishTopics.TryGetValue(Convert.ToHexStringLower(digest), out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
+        CachedPublishDigest digest = GetPublishDigest(spec.GetEpoch(entries[0].Slot));
+        if (!_publishTopics.TryGetValue(digest.Key, out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
         foreach (ReconstructedSidecarToPublish entry in entries)
         {
             // A reconstructed sidecar carries the signed header of a held column, which sync may have pooled under another signature.
@@ -1607,7 +1607,7 @@ public sealed class ColumnGossipRouter(
             {
                 byte[] message = Snappy.CompressToArray(DataColumnSidecar.Encode(entry.Sidecar));
                 if (topic is not null) topic.Publish(message);
-                else _publishUnsubscribed!(GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(entry.Subnet)), message);
+                else _publishUnsubscribed!(GossipTopics.Topic(digest.Bytes, GossipTopics.DataColumnSidecarTopicName(entry.Subnet)), message);
             }
             catch (InvalidOperationException e)
             {
@@ -1616,6 +1616,22 @@ public sealed class ColumnGossipRouter(
             }
         }
     }
+
+    private CachedPublishDigest GetPublishDigest(ulong epoch)
+    {
+        CachedPublishDigest? cached = _cachedPublishDigest;
+        if (cached is not null && cached.Epoch == epoch)
+        {
+            return cached;
+        }
+
+        byte[] bytes = ForkDigest.Compute(spec, epoch);
+        cached = new CachedPublishDigest(epoch, ForkDigest.ToKey(bytes), bytes);
+        _cachedPublishDigest = cached;
+        return cached;
+    }
+
+    private sealed record CachedPublishDigest(ulong Epoch, uint Key, byte[] Bytes);
 
     private ColumnGossipDropReason? ValidateNotFromFuture(ulong slot)
     {

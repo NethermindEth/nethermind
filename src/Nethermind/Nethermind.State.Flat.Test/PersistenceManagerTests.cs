@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Config;
@@ -13,9 +14,11 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.IO;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
@@ -24,6 +27,7 @@ using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
+using Testably.Abstractions;
 
 namespace Nethermind.State.Flat.Test;
 
@@ -162,6 +166,56 @@ public class PersistenceManagerTests
             Assert.That(wroteOnMovedState, Is.False);
             Assert.That(wroteAfterRelease, Is.True, "the lock is released");
             Assert.That(batch.DisposeCount, Is.EqualTo(2));
+            Assert.That(batch.AbortCount, Is.Zero, "a write that completes is committed");
+        }
+    }
+
+    [Test]
+    public void TryWriteOnPersistedState_WhenTheWriteThrows_CommitsNothingAndReleasesTheLock()
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        IDb metadata = db.GetColumnDb(FlatDbColumns.Metadata);
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        Account seeded = new(3, 300);
+        using (IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.PreGenesis, Block0, WriteFlags.None))
+            batch.SetAccount(TestItem.AddressC, seeded);
+        using PersistenceManager persistenceManager = CreatePersistenceManager(persistence);
+
+        Account account = new(1, 100);
+        MigrationCursor cursor = new(ValueKeccak.Compute("cursor"), null);
+        InvalidOperationException failure = new("write failed");
+        InvalidOperationException? thrown = Assert.Throws<InvalidOperationException>(() =>
+            persistenceManager.TryWriteOnPersistedState(Block0, b =>
+            {
+                Write(b);
+                throw failure;
+            }));
+
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(reader.CurrentState, Is.EqualTo(Block0));
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.Null, "the write of the failed callback is not committed");
+            Assert.That(BasePersistence.ReadMigrationCursor(metadata), Is.Null, "neither is its migration cursor");
+            Assert.That(reader.GetAccount(TestItem.AddressC), Is.EqualTo(seeded));
+        }
+
+        bool wrote = persistenceManager.TryWriteOnPersistedState(Block0, Write);
+
+        using (IPersistence.IPersistenceReader reader = persistence.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wrote, Is.True, "the failed write released the lock");
+            Assert.That(reader.CurrentState, Is.EqualTo(Block0));
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.EqualTo(account));
+            Assert.That(BasePersistence.ReadMigrationCursor(metadata), Is.EqualTo(cursor));
+        }
+
+        void Write(IPersistence.IWriteBatch batch)
+        {
+            batch.SetAccount(TestItem.AddressA, account);
+            batch.SetMigrationCursor(cursor);
         }
     }
 
@@ -668,10 +722,12 @@ public class PersistenceManagerTests
     }
 
     // With MinReorgDepth >= the configured backstop, the effective backstop is raised to
-    // MinReorgDepth + CompactSize, so a depth just past the configured 90000 does NOT force-persist,
-    // but one past MinReorgDepth + CompactSize does.
+    // MinReorgDepth + CompactSize (90016). A depth just past the configured 90000 does NOT force-persist.
+    // Under long finality the forced persist waits one more CompactSize (90032), so a fold of up to
+    // CompactSize keeps the new base at or below the window floor (head - backstop).
     [TestCase(90001, false, TestName = "DetermineSnapshotAction_BackstopRaised_BelowMinPlusCompactSize_NoForce")]
-    [TestCase(90000 + 16 + 1, true, TestName = "DetermineSnapshotAction_BackstopRaised_AboveMinPlusCompactSize_Forces")]
+    [TestCase(90032, false, TestName = "DetermineSnapshotAction_BackstopRaised_AtBackstopPlusCompactSize_NoForce")]
+    [TestCase(90033, true, TestName = "DetermineSnapshotAction_BackstopRaised_PastBackstopPlusCompactSize_Forces")]
     public void DetermineSnapshotAction_BackstopRaisedAboveMinReorgDepth(int latestBlock, bool expectForcedPersist)
     {
         // MinReorgDepth == configured backstop == 90000, CompactSize 16 → effective backstop 90016.
@@ -706,6 +762,271 @@ public class PersistenceManagerTests
 
         Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
         toPersist?.Dispose();
+    }
+
+    // The window floor only applies under long finality. With EnableLongFinality=false the backstop is a
+    // plain memory bound and nothing promises retention past it, so the forced persist fires one block past
+    // the effective backstop (90016), without the extra CompactSize the long-finality case waits for.
+    [TestCase(90016, false)]
+    [TestCase(90017, true)]
+    public void DetermineSnapshotAction_LongFinalityDisabled_ForcesPastBackstop(int latestBlock, bool expectForcedPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 90000,
+            MaxReorgDepth = 90000,
+            LongFinalityMaxReorgDepth = 90000,
+            EnableLongFinality = false,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        StateId tierTip = CreateStateId(config.CompactSize);
+        using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId((ulong)latestBlock));
+
+        Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
+        toPersist?.Dispose();
+    }
+
+    // A backstop within CompactSize of ulong.MaxValue ("never force-persist") must not wrap the
+    // backstop + CompactSize threshold into a small depth.
+    [Test]
+    public void DetermineSnapshotAction_NearMaxBackstop_NeverForces([Values(ulong.MaxValue, ulong.MaxValue - 15)] ulong backstop)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 128,
+            LongFinalityMaxReorgDepth = backstop,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(config.CompactSize), compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(90000));
+
+        Assert.That(toPersist, Is.Null);
+        toPersist?.Dispose();
+    }
+
+    // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
+    // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
+    // backstop is the window itself. A CompactSize fold right past the window would advance the base ahead
+    // of the window floor (head - window) and prune state still inside the window, so the forced persist
+    // fires only past window + CompactSize (the strict `>` in DetermineSnapshotAction).
+    [TestCase(0UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindow_NoForce")]
+    [TestCase(32UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindowPlusCompactSize_NoForce")]
+    [TestCase(33UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindowPlusCompactSize_Forces")]
+    public void DetermineSnapshotAction_BackstopUsesReorgRetentionWindow(ulong pastWindow, bool expectForcedPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 32,
+            MinReorgDepth = 128,
+            MaxReorgDepth = 256,
+            LongFinalityMaxReorgDepth = FlatDbConfig.ReorgRetentionWindow,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        // Finalized far below the next boundary so only the backstop (not the finalized trigger) can fire;
+        // a registered base at tierTip gives FindSnapshotToPersist a candidate to return.
+        StateId tierTip = CreateStateId(config.CompactSize);
+        using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        // The persisted base sits at Block0, so snapshotsDepth == the latest block number.
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(FlatDbConfig.ReorgRetentionWindow + pastWindow));
+
+        Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
+        toPersist?.Dispose();
+    }
+
+    // Under a finality stall the forced persist must keep every in-window block reconstructable. Fired right
+    // past the window, the fold would move the base up to CompactSize past the window floor and prune the
+    // oldest in-window blocks. Drive the persist one block past the window (no fold yet) and one block past
+    // window + CompactSize (the fold runs), and check the floor block survives both.
+    [TestCase(1UL, 0UL)]
+    [TestCase(33UL, 32UL)]
+    public async Task AddToPersistence_ForcedFoldAcrossWindowFloor_KeepsInWindowForkPointReadable(ulong pastWindow, ulong expectedBase)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 32,
+            MinReorgDepth = 128,
+            MaxReorgDepth = 256,
+            LongFinalityMaxReorgDepth = FlatDbConfig.ReorgRetentionWindow,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        ulong window = FlatDbConfig.ReorgRetentionWindow;
+
+        // Base snapshots for blocks 1..CompactSize + 1, a compacted edge over the first CompactSize (the fold
+        // picked first), then a compacted snapshot to the head.
+        List<Snapshot> leases = [];
+        List<StateId> canonical = [Block0];
+        for (ulong b = 1; b <= config.CompactSize + 1; b++)
+        {
+            StateId s = CreateStateId(b);
+            leases.Add(CreateSnapshot(canonical[^1], s));
+            canonical.Add(s);
+        }
+        leases.Add(CreateSnapshot(Block0, canonical[(int)config.CompactSize], compacted: true));
+        StateId head = CreateStateId(window + pastWindow);
+        leases.Add(CreateSnapshot(canonical[^1], head, compacted: true));
+        _snapshotRepository.SetLastCommittedStateId(head);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0); // finality stalled: the window, not finality, bounds retention
+
+        await pm.AddToPersistence(head);
+
+        ulong windowLow = head.BlockNumber - window; // the oldest block the window must retain
+        StateId persistedBase = pm.GetCurrentPersistedStateId();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistedBase.BlockNumber, Is.EqualTo(expectedBase), "forced persist fired at the wrong depth");
+            // Base stayed at or below the floor...
+            Assert.That(persistedBase.BlockNumber, Is.LessThanOrEqualTo(windowLow),
+                "forced fold advanced the persisted base past the window floor");
+            // ...and every in-window block's state is still present.
+            for (ulong b = windowLow; b < (ulong)canonical.Count; b++)
+                Assert.That(_snapshotRepository.HasState(canonical[(int)b]), Is.True,
+                    $"post-state of in-window block {b} was pruned");
+        }
+
+        // Presence is not reconstructability: assemble the floor block's state through the normal read
+        // path (the snapshot gather + ReadOnlySnapshotBundle that FlatStateReader reads through) and read
+        // a known value, proving the state actually rebuilds rather than that a snapshot object exists.
+        AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(canonical[(int)windowLow], persistedBase, estimatedSize: 3);
+        assembled.Persisted.Dispose(); // no persisted tier here; the bundle owns and disposes the in-memory list
+        using (ReadOnlySnapshotBundle bundle = new(assembled.InMemory, Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null))
+            Assert.That(bundle.GetAccount(TestItem.AddressA), Is.EqualTo(new Account(1, 100)),
+                "floor block state is reconstructable through the normal reader, not merely present");
+
+        foreach (Snapshot s in leases) s.Dispose();
+    }
+
+    // A competing branch's newPayload advances the committed state ahead of the forkchoice-selected head.
+    // The forced persist must fold along the forkchoice head's branch, not the committed one — else
+    // RemoveSiblingAndDescendents prunes the selected head's branch. Assert the fold endpoint lands on the
+    // forkchoice branch; seeding from the committed tip instead (the prior behaviour) lands it on the competing one.
+    // The depth is measured from the forkchoice head too: with only the competing tip past the backstop, nothing persists.
+    [TestCase(6UL, false, true, TestName = "DetermineSnapshotAction_ForcedPersist_FollowsForkchoiceHead_NotCommittedBranch")]
+    [TestCase(3UL, true, false, TestName = "DetermineSnapshotAction_ForcedPersist_DepthFromForkchoiceHead_NotCommittedBranch")]
+    public void DetermineSnapshotAction_ForcedPersist_AnchorsOnForkchoiceHead(ulong forkchoiceTip, bool enableLongFinality, bool expectPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 2,
+            MinReorgDepth = 1,
+            MaxReorgDepth = 3,
+            LongFinalityMaxReorgDepth = 3,
+            EnableLongFinality = enableLongFinality,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        // Two branches from the persisted base (Block0): the forkchoice-selected one (root 1) and a competing
+        // one (root 2) that newPayload extended further and committed.
+        List<Snapshot> leases = [];
+        List<StateId> forkchoiceBranch = [];
+        StateId prevC = Block0, prevO = Block0, forkchoiceHead = Block0, committedTip = Block0;
+        for (ulong b = 1; b <= forkchoiceTip; b++)
+        {
+            StateId c = CreateStateId(b, 1);
+            leases.Add(CreateSnapshot(prevC, c));
+            forkchoiceBranch.Add(c);
+            prevC = forkchoiceHead = c;
+        }
+        for (ulong b = 1; b <= 7; b++)
+        {
+            StateId o = CreateStateId(b, 2);
+            leases.Add(CreateSnapshot(prevO, o));
+            prevO = committedTip = o;
+        }
+        _snapshotRepository.SetLastCommittedStateId(committedTip);
+        _finalizedStateProvider.SetForkchoiceHead(forkchoiceHead);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0);
+
+        (PersistedSnapshot? persisted, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(committedTip);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persisted, Is.Null);
+            if (expectPersist)
+            {
+                Assert.That(toPersist, Is.Not.Null, "the backstop must force-persist");
+                Assert.That(forkchoiceBranch, Does.Contain(toPersist!.To),
+                    "forced fold followed the forkchoice-selected head, not the committed competing branch");
+            }
+            else
+            {
+                Assert.That(toPersist, Is.Null, "only the competing tip is past the backstop; the forkchoice head is not");
+            }
+        }
+        persisted?.Dispose();
+        toPersist?.Dispose();
+        foreach (Snapshot s in leases) s.Dispose();
     }
 
     [TestCase(0UL, 40UL, false, TestName = "DetermineSnapshotAction_ByteBudgetDisabled_FinalizedBelowFloor_ReturnsNull")]
@@ -798,6 +1119,88 @@ public class PersistenceManagerTests
 
         Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
         AssertPersistKeepsMinReorgDepth(toPersist, 100, !expectConversion);
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
+    [TestCase(5UL, 80, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_FinalityStalled_Converts")]
+    [TestCase(16UL, 80, false, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_BoundaryFinalizedBelowDepthGate_WaitsForPersist")]
+    [TestCase(16UL, 32, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_DepthExceedsCountLimit_Converts")]
+    [TestCase(16UL, 80, true, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_HeldPersist_Converts")]
+    public void DetermineSnapshotAction_OverSnapshotCount_ConversionRespectsFinalizedPersist(
+        ulong finalizedBlock, int maxInMemoryBaseSnapshotCount, bool held, bool expectConversion)
+    {
+        RecordingCaptureHook hook = new();
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount, hook);
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(16), compacted: false);
+        for (ulong block = 17; block <= 96; block++)
+        {
+            using Snapshot backlog = CreateSnapshot(CreateStateId(block - 1), CreateStateId(block));
+        }
+        _snapshotRepository.SetLastCommittedStateId(CreateStateId(96));
+        _finalizedStateProvider.SetFinalizedBlockNumber(finalizedBlock);
+        if (held) hook.Hold();
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(16 + ByteBudgetMinReorgDepth - 1));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(maxInMemoryBaseSnapshotCount));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
+    [TestCase(null, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_WithoutCommittedHead_Converts")]
+    [TestCase(79UL, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_BelowDepthGate_Converts")]
+    [TestCase(80UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AtDepthGate_WaitsForPersist")]
+    [TestCase(81UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AboveDepthGate_WaitsForPersist")]
+    public void DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_RequiresCommittedDepthGate(ulong? committedBlock, bool expectConversion)
+    {
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount: 80);
+
+        StateId previous = Block0;
+        for (ulong block = 1; block <= 79; block++)
+        {
+            StateId next = CreateStateId(block);
+            using Snapshot canonical = CreateSnapshot(previous, next);
+            previous = next;
+        }
+        using Snapshot sibling1 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 1));
+        using Snapshot sibling2 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 2));
+
+        if (committedBlock is 79)
+        {
+            _snapshotRepository.SetLastCommittedStateId(CreateStateId(79));
+        }
+        else if (committedBlock is 80 or 81)
+        {
+            StateId committed = CreateStateId(80);
+            using Snapshot toCommitted = CreateSnapshot(CreateStateId(79), committed);
+            if (committedBlock is 81)
+            {
+                committed = CreateStateId(81);
+                using Snapshot pastCommitted = CreateSnapshot(CreateStateId(80), committed);
+            }
+            _snapshotRepository.SetLastCommittedStateId(committed);
+        }
+        _finalizedStateProvider.SetFinalizedBlockNumber(16);
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(79));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(80));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
         toConvert?.Compacted?.Dispose();
         toConvert?.Base?.Dispose();
     }
@@ -902,13 +1305,13 @@ public class PersistenceManagerTests
             Substitute.For<IProcessExitSource>());
 
         // Finalized at/above the next boundary so the finalized branch IS entered, but leave
-        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90017) exceeds the
-        // effective backstop (MinReorgDepth + CompactSize = 90016), so the backstop must persist.
+        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90033) exceeds the effective
+        // backstop (MinReorgDepth + CompactSize = 90016) plus the long-finality CompactSize, so the backstop must persist.
         StateId tierTip = CreateStateId(config.CompactSize);
         using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
         _finalizedStateProvider.SetFinalizedBlockNumber(90000);
 
-        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90017));
+        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90033));
 
         Assert.That(toPersist, Is.Not.Null, "Backstop must force a persist even when the finalized branch ran but found no seed");
         using (Assert.EnterMultipleScope())
@@ -1617,6 +2020,7 @@ public class PersistenceManagerTests
             Assert.That(writeBatch.SetStorageCalls, Has.Some.Matches<(Address Addr, UInt256 Slot, UInt256? Value)>(c => c.Addr == TestItem.AddressA && c.Slot == (UInt256)1));
             Assert.That(writeBatch.SetStorageCalls, Has.Some.Matches<(Address Addr, UInt256 Slot, UInt256? Value)>(c => c.Addr == TestItem.AddressA && c.Slot == (UInt256)2));
             Assert.That(writeBatch.SetStateTrieNodeCalls, Has.Some.Matches<(TreePath Path, byte[] Rlp)>(c => c.Path == path && c.Rlp.AsSpan().SequenceEqual(Bytes.FromHexString(FlatTestHelpers.LeafRlpA))));
+            Assert.That(writeBatch.AbortCount, Is.Zero, "a persist that completes is committed");
         }
     }
 
@@ -1639,17 +2043,7 @@ public class PersistenceManagerTests
             snapshot.Content.SetStorageNodeRlp(buffer, contractPath, TreePath.Empty, FlatTestHelpers.LeafRlpA);
 
             using PersistedSnapshot persisted = _tier.ConvertToPersistedBase(snapshot);
-            using PersistenceManager persistenceManager = new(
-                _config,
-                _tier.Resolve<ICompactionSchedule>(),
-                _finalizedStateProvider,
-                persistence,
-                _snapshotRepository,
-                NullStatePersistenceBarrier.Instance,
-                LimboLogs.Instance,
-                _persistedSnapshotCompactor,
-                _tier.Loader,
-                Substitute.For<IProcessExitSource>());
+            using PersistenceManager persistenceManager = CreatePersistenceManager(persistence);
             persistenceManager.PersistPersistedSnapshot(persisted);
         }
 
@@ -1664,6 +2058,142 @@ public class PersistenceManagerTests
             Assert.That(storageRootRlp, Is.EqualTo(Bytes.FromHexString(FlatTestHelpers.LeafRlpA)));
         }
     }
+
+    // The first write, a middle one and one in the last loop; both persist paths call all three.
+    private static readonly string[] FailingWrites =
+    [
+        nameof(IPersistence.IWriteBatch.SelfDestruct),
+        nameof(IPersistence.IWriteBatch.SetStorage),
+        nameof(IPersistence.IWriteBatch.SetStorageTrieNode),
+    ];
+
+    [Test]
+    public void Persist_WhenAWriteThrows_AbortsTheBatchBeforeDisposingIt([Values] bool persistedTier, [ValueSource(nameof(FailingWrites))] string failingWrite)
+    {
+        StateId to = CreateStateId(1);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, Block0, to);
+        using PersistedSnapshot? persisted = persistedTier ? _tier.ConvertToPersistedBase(snapshot) : null;
+        FakeWriteBatch batch = new();
+        InvalidOperationException failure = new("write failed");
+        batch.ThrowOn(failingWrite, failure);
+        _persistence.CreateWriteBatch(Block0, to).Returns(batch);
+
+        InvalidOperationException? thrown = Assert.Throws<InvalidOperationException>(() => Persist(_persistenceManager, snapshot, persisted));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(failingWrite switch
+            {
+                nameof(IPersistence.IWriteBatch.SelfDestruct) => batch.SelfDestructCalls.Count,
+                nameof(IPersistence.IWriteBatch.SetStorage) => batch.SetStorageCalls.Count,
+                _ => batch.SetStorageTrieNodeCalls.Count,
+            }, Is.EqualTo(1), "the failing write was reached");
+            Assert.That(batch.AbortedAtDispose, Is.True, "the batch is aborted before it is disposed");
+            Assert.That(batch.DisposeCount, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Persist_WhenAWriteThrows_LeavesTheStoreAtItsStateAndARetryPersists(
+        [Values] bool persistedTier, [Values] bool trieNodeLog, [ValueSource(nameof(FailingWrites))] string failingWrite)
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        await using TrieNodeLog? log = trieNodeLog
+            ? new TrieNodeLog(directory.Path, new RealFileSystem(), db, new FlatDbConfig { TrieNodeLogEnabled = true, TrieNodeLogStateBytes = 8192, TrieNodeLogStorageBytes = 8192 }, LimboLogs.Instance)
+            : null;
+        RocksDbPersistence store = new(db, LimboLogs.Instance, (ITrieNodeLog?)log ?? NullTrieNodeLog.Instance);
+        Account seeded = new(3, 300);
+        using (IPersistence.IWriteBatch seed = store.CreateWriteBatch(StateId.PreGenesis, Block0, WriteFlags.None))
+        {
+            seed.SetAccount(TestItem.AddressA, seeded);
+            seed.SetStateTrieNode(TreePath.Empty, Bytes.FromHexString(FlatTestHelpers.LeafRlpB));
+        }
+
+        StateId to = CreateStateId(1);
+        using INodeRecordBuffer buffer = FlatTestHelpers.NewTestBuffer();
+        using Snapshot snapshot = CreateSnapshotToPersist(buffer, Block0, to);
+        using PersistedSnapshot? persisted = persistedTier ? _tier.ConvertToPersistedBase(snapshot) : null;
+        InvalidOperationException failure = new("write failed");
+        using PersistenceManager persistenceManager = CreatePersistenceManager(new FailingWritePersistence(store, failingWrite, failure));
+
+        InvalidOperationException? thrown = Assert.Throws<InvalidOperationException>(() => Persist(persistenceManager, snapshot, persisted));
+
+        using (IPersistence.IPersistenceReader reader = store.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thrown, Is.SameAs(failure));
+            Assert.That(reader.CurrentState, Is.EqualTo(Block0), "the snapshot is not recorded as persisted");
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.EqualTo(seeded));
+            Assert.That(reader.GetAccount(TestItem.AddressB), Is.Null);
+            Assert.That(ReadSlot(reader, TestItem.AddressB, 1), Is.Null);
+            Assert.That(reader.LoadStateRlp(TreePath.Empty, ReadFlags.None), Is.EqualTo(Bytes.FromHexString(FlatTestHelpers.LeafRlpB)));
+            Assert.That(reader.LoadStorageRlp(ContractPath, TreePath.Empty, ReadFlags.None), Is.Null);
+        }
+
+        Persist(persistenceManager, snapshot, persisted);
+
+        using (IPersistence.IPersistenceReader reader = store.CreateReader())
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.CurrentState, Is.EqualTo(to));
+            Assert.That(reader.GetAccount(TestItem.AddressA), Is.EqualTo(PersistedEoa));
+            Assert.That(reader.GetAccount(TestItem.AddressB), Is.EqualTo(PersistedContract));
+            Assert.That(ReadSlot(reader, TestItem.AddressB, 1), Is.EqualTo(PersistedSlotValue));
+            Assert.That(reader.LoadStateRlp(TreePath.Empty, ReadFlags.None), Is.EqualTo(Bytes.FromHexString(FlatTestHelpers.LeafRlpA)));
+            Assert.That(reader.LoadStorageRlp(ContractPath, TreePath.Empty, ReadFlags.None), Is.EqualTo(Bytes.FromHexString(FlatTestHelpers.LeafRlpC)));
+        }
+    }
+
+    private static readonly Account PersistedEoa = new(1, 100);
+    private static readonly Account PersistedContract = new(2, 200, TestItem.KeccakA, TestItem.KeccakB);
+    private static readonly UInt256 PersistedSlotValue = BaseFlatPersistence.DecodeSlotValue([42]);
+    private static readonly Hash256 ContractPath = Keccak.Compute(TestItem.AddressB.Bytes);
+
+    // The lowest address, so its self-destruct is the first write on the persisted tier too, which writes by address.
+    private static readonly Address SelfDestructedAddress = new("0x0000000000000000000000000000000000000001");
+
+    /// <summary>
+    /// A snapshot with a self-destruct of an address that holds nothing, an account, a slot, a state node and a storage
+    /// node, in the order the persist writes them.
+    /// </summary>
+    private Snapshot CreateSnapshotToPersist(INodeRecordBuffer buffer, StateId from, StateId to)
+    {
+        Snapshot snapshot = _resourcePool.CreateSnapshot(from, to, ResourcePool.Usage.MainBlockProcessing, buffer);
+        snapshot.Content.SelfDestructedStorageAddresses[SelfDestructedAddress] = false; // false: the storage is to be deleted
+        snapshot.Content.Accounts[TestItem.AddressA] = PersistedEoa;
+        snapshot.Content.Accounts[TestItem.AddressB] = PersistedContract;
+        snapshot.Content.Storages[(TestItem.AddressB, (UInt256)1)] = PersistedSlotValue;
+        snapshot.Content.SetStateNodeRlp(buffer, TreePath.Empty, FlatTestHelpers.LeafRlpA);
+        snapshot.Content.SetStorageNodeRlp(buffer, ContractPath, TreePath.Empty, FlatTestHelpers.LeafRlpC);
+        return snapshot;
+    }
+
+    private static void Persist(PersistenceManager persistenceManager, Snapshot snapshot, PersistedSnapshot? persisted)
+    {
+        if (persisted is null) persistenceManager.PersistSnapshot(snapshot);
+        else persistenceManager.PersistPersistedSnapshot(persisted);
+    }
+
+    private static UInt256? ReadSlot(IPersistence.IPersistenceReader reader, Address address, UInt256 slot)
+    {
+        UInt256 value = default;
+        return reader.TryGetSlot(address, slot, ref value) ? value : null;
+    }
+
+    private PersistenceManager CreatePersistenceManager(IPersistence persistence) => new(
+        _config,
+        _tier.Resolve<ICompactionSchedule>(),
+        _finalizedStateProvider,
+        persistence,
+        _snapshotRepository,
+        NullStatePersistenceBarrier.Instance,
+        LimboLogs.Instance,
+        _persistedSnapshotCompactor,
+        _tier.Loader,
+        Substitute.For<IProcessExitSource>());
 
     [Test]
     public void PersistSnapshot_WithSelfDestructedAddresses_CallsSelfDestruct()
@@ -1775,6 +2305,54 @@ public class PersistenceManagerTests
         _persistence.Received(2).CreateWriteBatch(Arg.Any<StateId>(), Arg.Any<StateId>());
     }
 
+    // A single base wider than CompactSize — the state a bulk import commits in one step on top of the persisted
+    // base — is the only edge out of it. It cannot be split, so it must be persistable; skipping it
+    // wedges persistence for good while snapshots pile up behind it.
+    [Test]
+    public void FlushToPersistence_WhenTheOnlyEdgeFromThePersistedBaseIsAWideBase_PersistsIt()
+    {
+        StateId imported = CreateStateId(1000);
+        CreateSnapshot(Block0, imported);
+        StateId previous = imported;
+        for (ulong block = 1001; block <= 1003; block++)
+        {
+            StateId next = CreateStateId(block);
+            CreateSnapshot(previous, next);
+            previous = next;
+        }
+        _snapshotRepository.SetLastCommittedStateId(previous);
+        _persistence.CreateWriteBatch(Arg.Any<StateId>(), Arg.Any<StateId>()).Returns(Substitute.For<IPersistence.IWriteBatch>());
+
+        StateId flushed = _persistenceManager.FlushToPersistence(CancellationToken.None);
+
+        Assert.That(flushed, Is.EqualTo(previous), "the wide base and the chain after it must be drained");
+        _persistence.Received().CreateWriteBatch(Block0, imported);
+    }
+
+    [Test]
+    public void DetermineSnapshotAction_BackstopExceeded_PersistsAWideBaseFromThePersistedState()
+    {
+        // The backstop engages past LongFinalityMaxReorgDepth + CompactSize of depth; a single bulk-imported base can span it.
+        StateId imported = CreateStateId(_config.LongFinalityMaxReorgDepth);
+        using Snapshot wide = CreateSnapshot(Block0, imported);
+        StateId previous = imported;
+        for (ulong block = imported.BlockNumber + 1; block <= imported.BlockNumber + _config.CompactSize + 1; block++)
+        {
+            StateId next = CreateStateId(block);
+            CreateSnapshot(previous, next).Dispose();
+            previous = next;
+        }
+
+        (PersistedSnapshot? persisted, Snapshot? toPersist, _) = _persistenceManager.DetermineSnapshotAction(previous);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persisted, Is.Null);
+            Assert.That(toPersist?.To, Is.EqualTo(imported), "a wide base is a persistable unit, not a skip pointer");
+        }
+        toPersist?.Dispose();
+    }
+
     [Test]
     public void FlushToPersistence_WhenBacklogIsPersistedOnly_DrainsConvertedChunks()
     {
@@ -1854,6 +2432,9 @@ public class PersistenceManagerTests
         StateId head = CreateStateId(64);
         CreateSnapshot(Block0, head);
         _snapshotRepository.SetLastCommittedStateId(head);
+        // A head that finality contradicts: the backstop may not persist it, so it has no candidate.
+        _finalizedStateProvider.SetFinalizedBlockNumber(head.BlockNumber);
+        _finalizedStateProvider.SetFinalizedStateRootAt(head.BlockNumber, new Hash256(CreateStateId(head.BlockNumber, rootByte: 1).StateRoot));
 
         (PersistedSnapshot? persisted, Snapshot? inMemory, PersistenceManager.ConversionCandidate? conversion) =
             manager.DetermineSnapshotAction(head);
@@ -2395,9 +2976,16 @@ public class PersistenceManagerTests
         private readonly Dictionary<ulong, Hash256> _finalizedStateRoots = [];
         private readonly Dictionary<ulong, int> _lookupCounts = [];
 
+        private BlockHeader? _forkchoiceHead;
+
         public ulong FinalizedBlockNumber => _finalizedBlockNumber;
 
         public ulong RootLookupCeiling { get; set; } = ulong.MaxValue;
+
+        public BlockHeader? ForkchoiceHead => _forkchoiceHead;
+
+        public void SetForkchoiceHead(in StateId head) =>
+            _forkchoiceHead = new BlockHeader(Keccak.EmptyTreeHash, Keccak.EmptyTreeHash, Address.Zero, UInt256.Zero, head.BlockNumber, 30_000_000, 0, []) { StateRoot = new Hash256(head.StateRoot) };
 
         public void SetFinalizedBlockNumber(ulong blockNumber) => _finalizedBlockNumber = blockNumber;
 
@@ -2483,5 +3071,64 @@ public class PersistenceManagerTests
 
         public void CaptureUpTo(in StateId persistedHead, ISnapshotRepository snapshotRepository, System.Threading.CancellationToken cancellationToken) =>
             BarrierAtCapture = readBarrier();
+    }
+
+    /// <summary>
+    /// Forwards to a real persistence, except that the first call to the write named <paramref name="failingWrite"/>
+    /// (<c>SelfDestruct</c>, <c>SetStorage</c> or <c>SetStorageTrieNode</c>) throws <paramref name="exception"/> once it has
+    /// been forwarded.
+    /// </summary>
+    private sealed class FailingWritePersistence(IPersistence inner, string failingWrite, Exception exception) : IPersistence
+    {
+        private string? _failingWrite = failingWrite;
+
+        public IPersistence.IPersistenceReader CreateReader(ReaderFlags flags = ReaderFlags.None) => inner.CreateReader(flags);
+        public IPersistence.IWriteBatch CreateWriteBatch(in StateId from, in StateId to, WriteFlags flags = WriteFlags.None) => new WriteBatch(this, inner.CreateWriteBatch(from, to, flags));
+        public void Flush() => inner.Flush();
+        public void Clear() => inner.Clear();
+
+        private void ThrowIfFailing([CallerMemberName] string write = "")
+        {
+            if (write != _failingWrite) return;
+            _failingWrite = null;
+            throw exception;
+        }
+
+        private sealed class WriteBatch(FailingWritePersistence parent, IPersistence.IWriteBatch inner) : IPersistence.IWriteBatch
+        {
+            public void SelfDestruct(Address addr)
+            {
+                inner.SelfDestruct(addr);
+                parent.ThrowIfFailing();
+            }
+
+            public void SetAccount(Address addr, Account? account) => inner.SetAccount(addr, account);
+            public void SetSlimAccount(Address addr, scoped ReadOnlySpan<byte> slimRlp) => inner.SetSlimAccount(addr, slimRlp);
+
+            public void SetStorage(Address addr, in UInt256 slot, in UInt256? value)
+            {
+                inner.SetStorage(addr, slot, value);
+                parent.ThrowIfFailing();
+            }
+
+            public void SetStateTrieNode(in TreePath path, scoped ReadOnlySpan<byte> rlp) => inner.SetStateTrieNode(path, rlp);
+
+            public void SetStorageTrieNode(in ValueHash256 address, in TreePath path, scoped ReadOnlySpan<byte> rlp)
+            {
+                inner.SetStorageTrieNode(address, path, rlp);
+                parent.ThrowIfFailing();
+            }
+
+            public void SetStorageRawEncoded(in ValueHash256 addrHash, in ValueHash256 slotHash, scoped ReadOnlySpan<byte> rlpValue) => inner.SetStorageRawEncoded(addrHash, slotHash, rlpValue);
+            public void SetAccountRaw(in ValueHash256 addrHash, in AccountStruct account) => inner.SetAccountRaw(addrHash, account);
+            public void DeleteAccountRange(in ValueHash256 fromPath, in ValueHash256 toPath) => inner.DeleteAccountRange(fromPath, toPath);
+            public void DeleteStorageRange(in ValueHash256 addressHash, in ValueHash256 fromPath, in ValueHash256 toPath) => inner.DeleteStorageRange(addressHash, fromPath, toPath);
+            public void SelfDestructRange(in ValueHash256 fromPath, in ValueHash256 toPath, in ValueHash256? keptAccount) => inner.SelfDestructRange(fromPath, toPath, keptAccount);
+            public void DeleteStateTrieNodeRange(in ValueHash256 from, in ValueHash256 to) => inner.DeleteStateTrieNodeRange(from, to);
+            public void DeleteStorageTrieNodeRange(in ValueHash256 addressHash, in ValueHash256 from, in ValueHash256 to) => inner.DeleteStorageTrieNodeRange(addressHash, from, to);
+            public void SetMigrationCursor(in MigrationCursor? cursor) => inner.SetMigrationCursor(cursor);
+            public void Abort() => inner.Abort();
+            public void Dispose() => inner.Dispose();
+        }
     }
 }
