@@ -34,4 +34,7 @@ globs = [
 # with the gate proof that imports them, against the gate's extraction.
 [[lean_lib]]
 name = "GateSupport"
-globs = ["Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+"]
+globs = [
+  "Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+",
+  "Nethermind.Serialization.FluentRlp.Gates.LengthOfPrefixed.+",
+]

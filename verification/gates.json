@@ -52,6 +52,24 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Serialization/FluentRlp/Gates/LengthOfPrefixed.lean",
       "theorem": "RlpProof.LengthOfPrefixed.correctness"
+    },
+    {
+      "name": "LengthOfBytes-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.FluentRlp/release/Nethermind.Serialization.FluentRlp.dll",
+      "initializedTypes": [],
+      "method": "RlpCodec::LengthOf(System.ReadOnlySpan`1<System.Byte>)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Serialization/FluentRlp/Gates/LengthOfBytes.lean",
+      "theorem": "RlpProof.LengthOfBytes.correctness"
+    },
+    {
+      "name": "LengthOfLength-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.FluentRlp/release/Nethermind.Serialization.FluentRlp.dll",
+      "initializedTypes": [],
+      "method": "RlpWriter::LengthOfLength(int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Serialization/FluentRlp/Gates/LengthOfLength.lean",
+      "theorem": "RlpProof.LengthOfLength.correctness"
     }
   ]
 }

@@ -26,8 +26,11 @@ verbatim. They are about the spec, not about Nethermind's code:
 | --- | --- | --- |
 | `LengthOfString-scalar` | `RlpCodec.LengthOfString(int)` | `RlpProof.LengthOfPrefixed.correctness` |
 | `LengthOfSequence-scalar` | `RlpCodec.LengthOfSequence(int)` | `RlpProof.LengthOfPrefixed.correctness` |
+| `LengthOfBytes-scalar` | `RlpCodec.LengthOf(ReadOnlySpan<byte>)` | `RlpProof.LengthOfBytes.correctness` |
+| `LengthOfLength-scalar` | `RlpWriter.LengthOfLength(int)` | `RlpProof.LengthOfLength.correctness` |
 
-Both methods forward to `LengthOfPrefixed`, so one proof, `Gates/LengthOfPrefixed.lean`, serves
+`LengthOfString` and `LengthOfSequence` forward to `LengthOfPrefixed`, whose contract
+`Gates/LengthOfPrefixed/Contract.lean` proves, so one proof, `Gates/LengthOfPrefixed.lean`, serves
 the two gates. It proves that for every `length` from 0 to `int.MaxValue - 5` the method returns
 `length + prefixSize length`, the size of the encoding of a payload of `length` bytes, and leaves
 memory unchanged. `Prefix.lean` relates `prefixSize` to EthLib: `lengthPrefix` writes exactly
@@ -43,11 +46,18 @@ Assumptions, as preconditions of the contract:
 - The caller's memory holds the string literal `"length"`, which `ThrowIfNegative` takes as its
   parameter name. LeanCIL models string literals as objects that the caller binds.
 
-The axioms of both gates are `propext`, `Classical.choice` and `Quot.sound`.
+`Gates/LengthOfBytes.lean` proves that `LengthOf(ReadOnlySpan<byte>)` returns `encodedSize` of
+the span's bytes for every read-only span of up to `int.MaxValue - 5` bytes, under the same literal
+assumption, calling `LengthOfString` through its proved contract. `encodeBytes_ok_encodedSize`
+shows that `encodedSize` is the size of EthLib's `encodeBytes`: one byte below `0x80` is its own
+encoding, and any other string is its prefix and itself.
 
-`LeadingZeros.lean` proves that `4 - LeadingZeroCount(x) / 8` is `byteLength x` for a positive
-32-bit `x` (`lengthOfLength_eq`), which is what `RlpWriter.LengthOfLength` computes. No gate uses
-it yet; see [Not covered](#not-covered).
+`Gates/LengthOfLength.lean` proves that `RlpWriter.LengthOfLength` returns EthLib's `byteLength`
+of its argument, read as a `uint`, for every 32-bit argument, with no precondition.
+`LeadingZeros.lean` relates LeanCIL's `leadingZeros` to `Nat.log2`, so that
+`4 - LeadingZeroCount(x) / 8` is `byteLength x` (`lengthOfLength_eq`).
+
+The axioms of every gate are `propext`, `Classical.choice` and `Quot.sound`.
 
 ## Spec and vectors
 
@@ -80,8 +90,7 @@ can be extracted:
 | `RlpReader` static helpers (`ReadLongLength`, `ReadMultiByteLength`, `ReadLongBytesStart`, `ReadLongListLength`) and every throw helper | a thrown `RlpReaderException`, an exception class of Nethermind's own; messages built with `DefaultInterpolatedStringHandler` |
 | `Rlp.Encode(ReadOnlySpan<byte>, Span<byte>)`, `Rlp.LengthOf*`, `Rlp.LengthOfLength` | `Nethermind.Core.Extensions.Bytes`: static initialisation in a referenced assembly, which `gates.json` cannot pin |
 
-`RlpWriter.WriteLongPrefix`, `WriteBigEndian` and `LengthOfLength` extract. `LengthOfLength`
-steps to its result. `WriteBigEndian` assigns its `ulong` parameter (`starg 1`) and also takes the
+`RlpWriter.WriteLongPrefix` and `WriteBigEndian` extract. `WriteBigEndian` assigns its `ulong` parameter (`starg 1`) and also takes the
 address of its `Span<byte>` parameter (`ldarga 0`). `bind_entry ... allocating` cannot set up a
 frame whose span parameter home comes before a numeric parameter home: it rewrites numeric homes
 with `makeParameterHomes_cons_of_makeLocal`, which only matches when the numeric home comes first

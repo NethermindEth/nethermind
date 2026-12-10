@@ -89,6 +89,49 @@ theorem prefixLadder_eq (length : Nat) (h : length < 4294967296) :
 
 #print axioms prefixLadder_eq
 
+/-- The size of the encoding of a byte string: the byte itself for one byte below `0x80`, else its
+    prefix and the bytes. -/
+def encodedSize : List (BitVec 8) → Nat
+  | [b] => if b.toNat < 0x80 then 1 else prefixSize 1 + 1
+  | bytes => prefixSize bytes.length + bytes.length
+
+private theorem encodedSize_cons_cons (a b : BitVec 8) (rest : List (BitVec 8)) :
+    encodedSize (a :: b :: rest) = prefixSize (rest.length + 2) + (rest.length + 2) := rfl
+
+/-- Below `2^64` bytes, `encodeBytes` succeeds with `encodedSize` bytes. -/
+theorem encodeBytes_ok_encodedSize (data : ByteArray) (h : data.size < 2 ^ 64) :
+    ∃ e, encodeBytes data = .ok e ∧
+      e.size = encodedSize (data.data.toList.map UInt8.toBitVec) := by
+  obtain ⟨⟨bytes⟩⟩ := data
+  rcases bytes with _ | ⟨x, _ | ⟨y, rest⟩⟩
+  · exact encodeBytes_ok_size _ rfl h
+  · by_cases low : x.toNat < 0x80
+    · have single : isSingleLowByte ⟨⟨[x]⟩⟩ = true := by
+        unfold isSingleLowByte
+        split
+        · rw [decide_eq_true_eq]
+          exact (UInt8.lt_iff_toNat_lt.mpr low : x < 0x80)
+        · rename_i sized
+          exact absurd rfl sized
+      refine ⟨_, encodeBytes_single _ single, ?_⟩
+      simp [encodedSize, ByteArray.size, low]
+    · have single : isSingleLowByte ⟨⟨[x]⟩⟩ = false := by
+        unfold isSingleLowByte
+        split
+        · rw [decide_eq_false_iff_not]
+          exact fun below => low (UInt8.lt_iff_toNat_lt.mp (below : x < 0x80))
+        · rfl
+      obtain ⟨e, ok, size⟩ := encodeBytes_ok_size _ single h
+      refine ⟨e, ok, ?_⟩
+      rw [size]
+      simp [encodedSize, ByteArray.size, low]
+  · obtain ⟨e, ok, size⟩ := encodeBytes_ok_size _ rfl h
+    refine ⟨e, ok, ?_⟩
+    rw [size, List.map_cons, List.map_cons, encodedSize_cons_cons]
+    simp [ByteArray.size]
+
+#print axioms encodeBytes_ok_encodedSize
+
 -- `prefixSize` at the edges of each form.
 #guard [0, 55, 56, 255, 256, 65535, 65536, 16777215, 16777216, 2147483647].map prefixSize ==
   [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
