@@ -6,6 +6,7 @@ on:
     # Add the source files of each newly verified method here.
     paths: &gate-inputs
       - .github/workflows/verification-gates.yml
+      - scripts/verification/**
       - global.json
       - src/Nethermind/Directory.Build.props
       - src/Nethermind/Directory.Packages.props
@@ -94,7 +95,8 @@ jobs:
           "$HOME/.elan/bin/elan" toolchain install "$(< verification/lean-toolchain)"
 
       # Built outside the repository so that its NuGet source mapping does not reject the local package.
-      - name: Install leancil
+      - &install-leancil
+        name: Install leancil
         working-directory: ${{ runner.temp }}
         env:
           MANIFEST: ${{ github.workspace }}/verification/lake-manifest.json
@@ -135,7 +137,7 @@ jobs:
   lean-build:
     name: Build the Lean project
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -149,9 +151,37 @@ jobs:
       - name: Install elan
         run: *install-elan
 
+      # `lake build` only warns on `sorry`; this catches one in an `example` or `def` too.
       - name: Build
         working-directory: verification
-        run: lake build
+        run: |
+          lake build 2>&1 | tee "$RUNNER_TEMP/lake-build.log"
+          if grep -E "declaration uses [\`']sorry[\`']" "$RUNNER_TEMP/lake-build.log"; then
+            echo "::error::A library declaration uses sorry"
+            exit 1
+          fi
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - *install-leancil
+
+      # The gates audit only the axioms of their own theorems, so a refinement or spec lemma outside a
+      # gate's dependencies would otherwise go unaudited. This kernel-replays the `Nethermind` library
+      # and audits every theorem it declares. An assumed contract stated as an axiom must be listed in
+      # APPROVED_AXIOMS by name.
+      - name: Audit library axioms
+        working-directory: verification
+        env:
+          APPROVED_AXIOMS: propext,Quot.sound,Classical.choice
+        run: |
+          modules=$(cd .lake/build/lib/lean && find Nethermind -name '*.olean' | sed 's/\.olean$//; s|/|.|g' | sort)
+          prefixes=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/theorem-namespaces.lean" $modules)
+          echo "Auditing theorems under: $(xargs <<< "$prefixes")"
+          args=()
+          for module in $modules; do args+=(--module "$module"); done
+          for prefix in $prefixes; do args+=(--prefix "$prefix"); done
+          "$RUNNER_TEMP/leancil-tool/leancil" audit-library --project . "${args[@]}" --axioms "$APPROVED_AXIOMS"
 
   gates:
     name: Check gate ${{ matrix.gate }}
