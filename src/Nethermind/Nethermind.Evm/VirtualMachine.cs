@@ -13,6 +13,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -1832,7 +1833,7 @@ public partial class VirtualMachine<TGasPolicy>(
             Result<byte[]> output = precompile.Run(callData, spec);
             bool success = output;
             byte[] data = success ? output.Data! : [];
-            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, ref data))
+            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
@@ -1881,14 +1882,15 @@ public partial class VirtualMachine<TGasPolicy>(
     private static bool IsEip8151EcRecover(IPrecompile precompile, IReleaseSpec spec) =>
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
-    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation.</summary>
+    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
+    /// or the account vouches for this exact input in its transient storage.</summary>
     /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
     /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
     /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
     /// pays neither. Withheld and failed recoveries both return empty output, so <c>RETURNDATASIZE</c> cannot tell them
-    /// apart.</remarks>
+    /// apart. The vouch read costs no gas and records nothing, as the EIP specifies.</remarks>
     /// <returns><c>false</c> when the frame cannot pay the access and code read or the floor cannot take the address bytes.</returns>
-    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ref byte[] output)
+    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ReadOnlySpan<byte> input, ref byte[] output)
     {
         if (output.Length == 0)
         {
@@ -1906,12 +1908,32 @@ public partial class VirtualMachine<TGasPolicy>(
         _worldState.AddAccountRead(recovered);
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
-        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code))
+        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
+            && !IsEcRecoverVouched(recovered, input))
         {
             output = [];
         }
 
         return true;
+    }
+
+    /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
+    /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    [SkipLocalsInit]
+    private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
+    {
+        Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
+        Eip8151Constants.VouchPrefix.CopyTo(preimage);
+        int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
+        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        if (copied < Eip8151Constants.InputLength)
+        {
+            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
+        }
+
+        UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+        _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
+        return !value.IsZero;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
