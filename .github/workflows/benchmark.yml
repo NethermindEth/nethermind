@@ -74,7 +74,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -105,6 +105,111 @@ jobs:
           path: ${{ runner.temp }}/pk64-source-qualification
           retention-days: 14
           if-no-files-found: error
+  memory-diagnostics:
+    name: Hosted memory attribution (${{ matrix.arm }})
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-diagnostics'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: baseline-no-index
+            source: 8a2b6f19657266d40746bfcd70b41f79ae4f4699
+            indexed: 'false'
+          - arm: baseline-full-index
+            source: 8a2b6f19657266d40746bfcd70b41f79ae4f4699
+            indexed: 'true'
+          - arm: incremental-full-index
+            source: f1d264cab0c725b8805022c9efac815d5423aa8f
+            indexed: 'true'
+    steps:
+      - name: Check out diagnostic harness
+        uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Check out exact subject
+        uses: actions/checkout@v6
+        with:
+          path: subject
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: subject/global.json
+      - name: Prepare explicitly separate synthetic FlatDb fixture
+        working-directory: subject
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
+          mkdir -p "$evidence" "${RUNNER_TEMP}/pk64-memory-repro"
+          git rev-parse HEAD > "$evidence/subject-revision.txt"
+          git -C ../harness rev-parse HEAD > "$evidence/harness-revision.txt"
+          dotnet --info > "$evidence/dotnet-info.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs')
+          s=p.read_text()
+          edits=[('_blockCount is < 1 or > 256','_blockCount is < 1 or > 1024'),('NETHERMIND_PK64_BLOCKS must be in [1,256].','NETHERMIND_PK64_BLOCKS must be in [1,1024].'),('new FlatDbConfig { Enabled = false }','new FlatDbConfig { Enabled = true, HistoryEnabled = true, HistoryRetention = HistoryRetentionMode.None }')]
+          for old,new in edits:
+              assert s.count(old)==1, old
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          git diff > "$evidence/EXPLICIT-SYNTHETIC-FIXTURE-PATCH.diff"
+          project="${GITHUB_WORKSPACE}/subject/src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj"
+          cp ../harness/scripts/benchmark/pk64-memory-repro/Program.cs "${RUNNER_TEMP}/pk64-memory-repro/Program.cs"
+          cat > "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" <<EOF
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><ServerGarbageCollection>true</ServerGarbageCollection></PropertyGroup><ItemGroup><ProjectReference Include="$project" /></ItemGroup></Project>
+          EOF
+          dotnet build "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" -c release -m:2 -p:UseSharedCompilation=false 2>&1 | tee "$evidence/build.log"
+          dotnet tool install dotnet-trace --version 10.0.750501 --tool-path "${RUNNER_TEMP}/pk64-dotnet-tools" 2>&1 | tee "$evidence/trace-install.log"
+          "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" --version | tee "$evidence/trace-tool-version.txt"
+      - name: Capture GC allocations, committed heap and process/native residency
+        shell: bash
+        working-directory: subject
+        env:
+          ARM: ${{ matrix.arm }}
+          INDEXED: ${{ matrix.indexed }}
+          NETHERMIND_PK64_BLOCKS: '1024'
+          NETHERMIND_PK64_TRANSACTION_SCALE: '4'
+          NETHERMIND_PK64_SCHEDULING: serial
+          NETHERMIND_PK64_STATE_COORDINATED: 'true'
+          NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
+        run: |
+          set -euo pipefail
+          export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
+          echo 'DIAGNOSTIC ONLY: synthetic 1024-block FlatDb held-finality fixture; not the mainnet dataset or a speed comparison.' | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
+          timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect \
+            --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1 \
+            --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace" \
+            -- dotnet "${RUNNER_TEMP}/pk64-memory-repro/bin/Release/net11.0/Repro.dll" "$INDEXED" \
+            2>&1 | tee "$NETHERMIND_PK64_EVIDENCE/capture.log"
+          test -s "$NETHERMIND_PK64_EVIDENCE/VALIDATED.json"
+      - name: Analyze completed EventPipe memory evidence
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          cp -r harness/scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/pk64-trace-memory"
+          dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c release -p:UseSharedCompilation=false
+          dotnet "${RUNNER_TEMP}/pk64-trace-memory/bin/Release/net11.0/TraceMemory.dll" \
+            "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/runtime.nettrace" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/analysis"
+      - name: Upload all diagnostic evidence including failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-hosted-memory-${{ matrix.arm }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}
+          if-no-files-found: error
+          retention-days: 14
+
   fixture-inventory:
     name: Inventory existing EXPB fixtures (read-only)
     if: github.repository_owner == 'NethermindEth' && inputs.pk64_fixture_inventory == true
