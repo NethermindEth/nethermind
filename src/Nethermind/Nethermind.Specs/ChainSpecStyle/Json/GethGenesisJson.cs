@@ -25,8 +25,11 @@ public class GethGenesisJson
 
     public GethGenesisConfigJson? Config { get; set; }
 
-    [JsonConverter(typeof(GethGenesisAllocConverter))]
-    public Dictionary<Address, GethGenesisAllocJson>? Alloc { get; set; }
+    /// <remarks>
+    /// <see cref="AddressAsKey"/> keys are read with or without a <c>0x</c> prefix, like Geth, regardless of
+    /// <see cref="EthereumJsonSerializer.StrictHexFormat"/>, which applies to JSON-RPC input.
+    /// </remarks>
+    public Dictionary<AddressAsKey, GethGenesisAllocJson?>? Alloc { get; set; }
 
     [JsonConverter(typeof(ULongConverter))]
     public ulong Nonce { get; set; }

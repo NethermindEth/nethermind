@@ -14,6 +14,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Text.Json;
 
 namespace Nethermind.Specs.ChainSpecStyle;
 
@@ -369,10 +370,15 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
 
         if (gethGenesis.Alloc is not null)
         {
-            foreach (KeyValuePair<Address, GethGenesisAllocJson> account in gethGenesis.Alloc)
+            foreach ((AddressAsKey address, GethGenesisAllocJson? account) in gethGenesis.Alloc)
             {
-                chainSpec.Allocations[account.Key] = new ChainSpecAllocation(account.Value.Balance ?? 0,
-                    account.Value.Nonce ?? 0, account.Value.Code, null, account.Value.Storage);
+                if (account is null)
+                {
+                    throw new JsonException($"Genesis allocation for {address} is null.");
+                }
+
+                chainSpec.Allocations[address] = new ChainSpecAllocation(account.Balance ?? 0,
+                    account.Nonce ?? 0, account.Code, null, account.Storage);
             }
         }
     }
