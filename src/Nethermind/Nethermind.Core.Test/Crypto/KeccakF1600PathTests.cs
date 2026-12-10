@@ -37,6 +37,27 @@ public class KeccakF1600PathTests
         }
     }
 
+    /// <summary>The paths of <see cref="KeccakF1600Single.PermuteFirst4"/>, which ends every Keccak-256 of the verifier:
+    /// lanes 0 to 3 are permuted and lanes 4 to 24 keep their values.</summary>
+    [TestCaseSource(nameof(FirstFourPaths))]
+    public void FirstFour_MatchesPlain(Permutation permute)
+    {
+        Random random = new(0x4b34);
+        ulong[] input = new ulong[Lanes];
+        ulong[] expected = new ulong[Lanes];
+        ulong[] actual = new ulong[Lanes];
+        for (int trial = 0; trial < Trials; trial++)
+        {
+            RandomState(random, input, trial);
+            input.CopyTo(expected, 0);
+            input.CopyTo(actual, 0);
+            KeccakF1600.PermutePlain(ref expected[0]);
+            input.AsSpan(4).CopyTo(expected.AsSpan(4));
+            permute(ref actual[0]);
+            Assert.That(actual, Is.EqualTo(expected), $"trial {trial}");
+        }
+    }
+
     [TestCaseSource(nameof(EightStatePaths))]
     public void EightStates_MatchPlain(Permutation permute)
     {
@@ -73,6 +94,16 @@ public class KeccakF1600PathTests
         yield return Path("Avx512FusedLateRho", KeccakF1600Single.PermuteAvx512FusedLateRho, Avx512F.IsSupported);
 #if NET11_0_OR_GREATER
         yield return Path("LanesSha3", KeccakF1600Single.PermuteLanesSha3, Sha3.IsSupported);
+#endif
+    }
+
+    private static IEnumerable<TestCaseData> FirstFourPaths()
+    {
+        yield return Path("PermuteFirst4", KeccakF1600Single.PermuteFirst4, true);
+        yield return Path("Fallback", KeccakF1600Single.PermuteFirst4Fallback, true);
+        yield return Path("Avx512", KeccakF1600Single.PermuteFirst4Avx512, Avx512F.IsSupported);
+#if NET11_0_OR_GREATER
+        yield return Path("LanesSha3", KeccakF1600Single.PermuteFirst4LanesSha3, Sha3.IsSupported);
 #endif
     }
 
