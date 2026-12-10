@@ -150,6 +150,17 @@ public class FrameTxDecoderTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
+    /// <summary>The hash is also computed before validation, so it must not throw past <c>MAX_FRAMES</c> proof frames.</summary>
+    [Test]
+    public void CalculateHash_MoreProofFramesThanMaxFrames_DoesNotThrow([Values(Eip8141Constants.MaxFrames, Eip8141Constants.MaxFrames + 1)] int proofCount)
+    {
+        TxFrame[] frames = new TxFrame[proofCount + 1];
+        for (int i = 0; i < proofCount; i++) frames[i] = ProofFrame(0xab, FilledBytes(65, (byte)i));
+        frames[proofCount] = Frame();
+
+        Assert.DoesNotThrow(() => CreateFrameTx(frames).CalculateHash());
+    }
+
     /// <summary>EIP-8141 and EIP-8250 § Test Cases: the transaction hash vectors.</summary>
     [TestCase("0x06f85b01c007941111111111111111111111111111111111111111f2cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0xafa279cff409f933fc1c7551c08bf7ec5f7cc35124f6d8ac62ccb7aa8578aa8d", "0x4a9d8f6d79d68cce3718e08df2317e39e5422098d54fbd4faa4fa37102d415a0", TestName = "TxHash_Vector_NoProofs")]
     [TestCase("0x06f8bd01c007941111111111111111111111111111111111111111f893f85f0380942222222222222222222222222222222222222222c4821f408080b84000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00c0", "0x4204634a76c3462cbf6e5f52c6dc7136f0ee942c0df47a21d669eb4827a1bca4", "0x0a120eec750116dcba2c8c001d20ea388199c761339319ae48f17847923ed974", TestName = "TxHash_Vector_EmptyProof")]

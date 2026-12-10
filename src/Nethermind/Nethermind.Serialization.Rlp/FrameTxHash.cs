@@ -36,7 +36,10 @@ public static class FrameTxHash
         int proofCount = 0;
         while (proofCount < frames.Length && frames[proofCount].IsProof) proofCount++;
 
-        Span<byte> digests = stackalloc byte[Eip8141Constants.MaxFrames * Hash256.Size];
+        // Also reached before validation (eth_sendTransaction, eth_simulateV1), so proofCount may exceed MAX_FRAMES.
+        Span<byte> digests = proofCount <= Eip8141Constants.MaxFrames
+            ? stackalloc byte[Eip8141Constants.MaxFrames * Hash256.Size]
+            : new byte[proofCount * Hash256.Size];
         for (int i = 0; i < proofCount; i++)
         {
             ValueKeccak.Compute(frames[i].Proof.Span).Bytes.CopyTo(digests[(i * Hash256.Size)..]);
