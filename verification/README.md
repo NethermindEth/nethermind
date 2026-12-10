@@ -30,7 +30,9 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 
 ## Pins
 
-- LeanCIL `b3e1a935a6339c974c0f3b318547d1da210486dd` (Lean 4.35.0, .NET SDK 11.0.100).
+- LeanCIL `0877aa426c67e7fc37b06ca3117f811c1d288536` (Lean 4.35.0, .NET SDK 11.0.100), the head of
+  [LeanCIL#765](https://github.com/NethermindEth/LeanCIL/pull/765), which the BLAKE2f gate needs. It is
+  a pull request commit and moves to LeanCIL's main branch once #765 merges.
 
 ## Run
 

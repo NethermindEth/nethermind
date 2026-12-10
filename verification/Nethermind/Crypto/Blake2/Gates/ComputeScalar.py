@@ -6,11 +6,12 @@ and unrolls the 10 rounds of a SIGMA cycle into one 5800-instruction loop body. 
 `slotN` fact per home and long, regular proof terms, so the modules under `ComputeScalar/` are
 generated rather than written by hand:
 
-- `Frame.lean`: the entry frame, the cutpoints, shared lemmas and the gate's contract;
+- `Frame.lean`: the entry frame, the cutpoints and shared lemmas;
 - `Half<k>.lean`: the column or diagonal step of one round, from one cutpoint to the next;
 - `Finish.lean`: the loop exit, which xors the work words into the state;
 - `Loop.lean`: one SIGMA cycle per iteration, by induction on the round counter;
-- `Entry.lean`: the loads from the method entry to the loop header, closing the contract.
+- `Entry.lean`: the gate's contract and the loads from the method entry to the loop header,
+  closing it.
 
 Each half-round is its own module, so Lake checks them in parallel and caches them separately.
 

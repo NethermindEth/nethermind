@@ -176,32 +176,37 @@ lines = [
     "open EthLib.Execution.Evm.Precompiles.Blake2f",
     "open EthLib.Base (hexBytes? hexString)",
     "",
-    "def bytes (digits : String) : ByteArray := (hexBytes? digits.toList).getD .empty",
+    "/-- The input bytes; `none` for a malformed literal, which then fails every guard. -/",
+    "def bytes? (digits : String) : Option ByteArray := hexBytes? digits.toList",
     "",
-    "/-- The output as hex, or `none` when the input is rejected. -/",
-    "def result (digits : String) : Option String :=",
-    "  match output (bytes digits) with",
-    "  | .ok out => some (hexString out.toList)",
-    "  | .error _ => none",
+    "/-- The output as hex, or `some none` when the input is rejected. -/",
+    "def result (digits : String) : Option (Option String) :=",
+    "  (bytes? digits).map fun data =>",
+    "    match output data with",
+    "    | .ok out => some (hexString out.toList)",
+    "    | .error _ => none",
+    "",
+    "def gas (digits : String) : Option Nat := (bytes? digits).map gasCost",
     "",
     "/-- One gas short of the price fails for lack of gas, before F runs. -/",
     "def outOfGas (digits : String) : Bool :=",
-    "  0 < gasCost (bytes digits) &&",
-    "    match blake2f (bytes digits) (gasCost (bytes digits) - 1) with",
-    "    | .error (.outOfGas ..) => true",
-    "    | _ => false",
+    "  (bytes? digits).any fun data =>",
+    "    0 < gasCost data &&",
+    "      match blake2f data (gasCost data - 1) with",
+    "      | .error (.outOfGas ..) => true",
+    "      | _ => false",
     "",
 ]
 for source, name, data, (kind, output) in rows:
     lines.append(f"-- {source}: {name}")
     if kind == "ok":
         rounds = int.from_bytes(data[:4], "big")
-        lines.append(f'#guard result "{data.hex()}" == some "0x{output}"')
-        lines.append(f'#guard gasCost (bytes "{data.hex()}") == {rounds}')
+        lines.append(f'#guard result "{data.hex()}" == some (some "0x{output}")')
+        lines.append(f'#guard gas "{data.hex()}" == some {rounds}')
     elif kind == "outOfGas":
         lines.append(f'#guard outOfGas "{data.hex()}"')
     else:
-        lines.append(f'#guard result "{data.hex()}" == none')
+        lines.append(f'#guard result "{data.hex()}" == some none')
 lines += ["", "end Blake2Proof.Vectors", ""]
 (pathlib.Path(__file__).parent / "Vectors.lean").write_text("\n".join(lines))
 print(f"{len(rows)} vectors")
