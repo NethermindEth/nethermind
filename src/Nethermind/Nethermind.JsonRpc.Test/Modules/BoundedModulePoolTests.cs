@@ -66,7 +66,7 @@ public class BoundedModulePoolTests
             Substitute.For<IBlockchainBridgeFactory>(),
             filterStore,
             new FilterManager(filterStore, Substitute.For<IMainProcessingContext>(), txPool, Substitute.For<IReceiptMonitor>(),
-                LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig()),
+                LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig(), NullBlockTimestampMsProvider.Instance),
             Substitute.For<ISpecProvider>(),
             Substitute.For<IReceiptStorage>(),
             Substitute.For<IGasPriceOracle>(),
@@ -82,9 +82,10 @@ public class BoundedModulePoolTests
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            new BlockForRpcFactory(blockTree),
+            new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
             new HashesOnlyBlockReader(new MemDb(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree),
-            Substitute.For<IReceiptStorage>()),
+            Substitute.For<IReceiptStorage>(),
+            NullBlockTimestampMsProvider.Instance),
              1, 1000);
 
         return Task.CompletedTask;

@@ -99,7 +99,8 @@ namespace Nethermind.JsonRpc.Benchmark
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(blockTree));
+                new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
+                NullBlockTimestampMsProvider.Instance);
         }
 
         [GlobalCleanup]

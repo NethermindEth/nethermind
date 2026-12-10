@@ -17,7 +17,7 @@ namespace Nethermind.LightClient.Test;
 
 internal static class RpcTestExtensions
 {
-    internal static IBlockForRpcFactory TestBlockForRpcFactory { get; } = new BlockForRpcFactory(Substitute.For<IBlockFinder>());
+    internal static IBlockForRpcFactory TestBlockForRpcFactory { get; } = new BlockForRpcFactory(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance);
 
     internal static async Task<object> InvokeAsync(this RpcBackend rpc, string method, JsonElement parameters, CancellationToken token)
     {

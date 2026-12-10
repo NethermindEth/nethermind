@@ -4,9 +4,12 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
@@ -14,6 +17,7 @@ using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Data;
@@ -52,6 +56,31 @@ public class BlockForRpcWireFormatTests
     public void Block_response_keeps_its_wire_format(string fixture, BlockForRpc block) =>
         JsonFixture.AssertMatches(typeof(BlockForRpcWireFormatTests).Assembly, fixture, Serialize(block));
 
+    [Test]
+    public void AuRa_block_and_header_report_the_providers_millisecond_timestamp()
+    {
+        const ulong timestampMs = 1_700_000_000_600;
+        AuRaBlockHeader header = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).TestObject);
+        Block block = new(header, Build.A.Block.WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject.Body);
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(header).Returns(timestampMs);
+        AuRaBlockForRpcFactory factory = new(Substitute.For<IBlockFinder>(), provider);
+
+        BlockForRpc blockForRpc = factory.Create(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
+        BlockHeaderForRpc headerForRpc = factory.CreateHeader(header, MainnetSpecProvider.Instance);
+
+        JsonElement blockJson = Parse(blockForRpc);
+        string expected = timestampMs.ToHexString(true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockForRpc, Is.TypeOf<AuRaBlockForRpc>());
+            Assert.That(headerForRpc, Is.TypeOf<AuRaBlockHeaderForRpc>());
+            Assert.That(blockJson.GetProperty("timestampMs").GetString(), Is.EqualTo(expected), "block");
+            Assert.That(blockJson.GetProperty("transactions")[0].GetProperty("blockTimestampMs").GetString(), Is.EqualTo(expected), "transaction");
+            Assert.That(Parse(headerForRpc).GetProperty("timestampMs").GetString(), Is.EqualTo(expected), "header");
+        }
+    }
+
     /// <summary>Transactions of every RPC type, so each dispatch target appears in the fixtures.</summary>
     public static Transaction[] AllTypes()
     {
@@ -70,6 +99,9 @@ public class BlockForRpcWireFormatTests
     /// <summary>Serializes <paramref name="block"/> with the RPC response options.</summary>
     public static string Serialize(BlockForRpc block) =>
         Encoding.UTF8.GetString(TypeInfoJsonSerializer.SerializeToUtf8Bytes(block, block.GetType(), EthereumJsonSerializer.JsonOptions));
+
+    private static JsonElement Parse(object model) =>
+        JsonDocument.Parse(TypeInfoJsonSerializer.SerializeToUtf8Bytes(model, model.GetType(), EthereumJsonSerializer.JsonOptions)).RootElement;
 
     private static IEnumerable<(string Name, Block Block)> BlockShapes()
     {

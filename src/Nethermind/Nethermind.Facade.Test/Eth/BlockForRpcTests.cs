@@ -78,6 +78,6 @@ public class BlockForRpcTests
         blockFinder.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)17);
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
-        Assert.That(new BlockForRpcFactory(blockFinder).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
+        Assert.That(new BlockForRpcFactory(blockFinder, NullBlockTimestampMsProvider.Instance).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
     }
 }

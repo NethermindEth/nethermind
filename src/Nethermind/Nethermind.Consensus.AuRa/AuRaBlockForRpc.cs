@@ -15,8 +15,8 @@ namespace Nethermind.Consensus.AuRa;
 /// </summary>
 public sealed class AuRaBlockForRpc : BlockForRpc
 {
-    public AuRaBlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false)
-        : base(block, totalDifficulty, includeFullTransactionData, specProvider, skipTxs)
+    public AuRaBlockForRpc(Block block, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false, ulong? timestampMs = null)
+        : base(block, totalDifficulty, includeFullTransactionData, specProvider, skipTxs, timestampMs)
     {
         MixHash = null;
         Nonce = null;
@@ -45,15 +45,15 @@ public sealed class AuRaBlockHeaderForRpc : BlockHeaderForRpc
 /// Produces <see cref="AuRaBlockForRpc"/> / <see cref="AuRaBlockHeaderForRpc"/> for AuRa-sealed headers,
 /// falling back to the base (Ethash/PoS) models for the post-merge headers of merged AuRa chains.
 /// </summary>
-public sealed class AuRaBlockForRpcFactory(IBlockFinder blockFinder) : BlockForRpcFactory(blockFinder)
+public sealed class AuRaBlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockFinder, blockTimestampMsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header is AuRaBlockHeader
-            ? new AuRaBlockForRpc(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs)
+            ? new AuRaBlockForRpc(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header))
             : base.Create(block, includeFullTransactionData, specProvider, skipTxs);
 
     public override BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
         header is AuRaBlockHeader aura
-            ? new AuRaBlockHeaderForRpc(aura, specProvider)
+            ? new AuRaBlockHeaderForRpc(aura, specProvider) { TimestampMs = GetTimestampMs(header) }
             : base.CreateHeader(header, specProvider);
 }
