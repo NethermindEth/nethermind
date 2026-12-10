@@ -66,13 +66,13 @@ blocked by:
 
 | Method | Blocker |
 | --- | --- |
-| `GetInputLengths`, `GetInputLengthsShort`, `GetInputLengthsMayOverflow` | `ValueTuple<uint,uint,uint>` results; `MemoryExtensions.IndexOfAnyExcept<byte>` ([LeanCIL#797](https://github.com/NethermindEth/LeanCIL/pull/797)) |
+| `GetInputLengths`, `GetInputLengthsShort`, `GetInputLengthsMayOverflow` | `ValueTuple<uint,uint,uint>` results ([LeanCIL#798](https://github.com/NethermindEth/LeanCIL/pull/798)); `MemoryExtensions.IndexOfAnyExcept<byte>` ([LeanCIL#797](https://github.com/NethermindEth/LeanCIL/pull/797)) |
 | `PrimeFieldInverse::Limb(ulong)` | `long.CreateTruncating<ulong>` ([LeanCIL#796](https://github.com/NethermindEth/LeanCIL/pull/796)) |
 | `PrimeFieldInverse::DivSteps` | [LeanCIL#759](https://github.com/NethermindEth/LeanCIL/pull/759) |
 | `PrimeFieldInverse::Low(Int128)` | [LeanCIL#760](https://github.com/NethermindEth/LeanCIL/pull/760) |
 | `DataGasCost*`, `CalculateIterationCount`, `TryPrepareInput`, `NormalizeInput`, `ModExpPrecompilePreEip2565`, `PrimeFieldInverse::TryInvert` | `UInt256` layout and static initialisation, `IReleaseSpec` calls, `ReadOnlyMemory<byte>` |
 
-With #797 and `ValueTuple` support, `GetInputLengths*` extract; with #796, `Limb` does. They are gated
+With #797 and #798, `GetInputLengths*` extract; with #796, `Limb` does. They are gated
 once those land in the pin.
 
 ## Cost
