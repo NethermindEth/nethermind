@@ -21,6 +21,12 @@
     <Compile Include="..\Nethermind.Core.Test\Encoding\ReceiptOnePassEncodingTests.cs" Link="Encoding\ReceiptOnePassEncodingTests.cs" />
   </ItemGroup>
 
+  <!-- The host's leanSPHINCS signer, with its own Keccak: the guest build of Nethermind.Crypto has neither. -->
+  <ItemGroup>
+    <Compile Include="..\Nethermind.Crypto\PQ\Hashing\*.cs" Exclude="..\Nethermind.Crypto\PQ\Hashing\*.zkevm.cs" Link="Crypto\PQ\Hashing\%(Filename)%(Extension)" />
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\*.cs" Link="Crypto\PQ\LeanSphincs\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="..\Nethermind.Stateless.Guest\substitutions.xml" Link="Guest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Nethermind.Stateless.ZiskGuest\substitutions.xml" Link="ZiskGuest.substitutions.xml" CopyToOutputDirectory="PreserveNewest" />

@@ -21,10 +21,11 @@
     <PackageReference Include="Nethermind.Crypto.Bls" />
   </ItemGroup>
 
-  <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer; the zkVM guest does not build it yet. -->
+  <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer. -->
   <ItemGroup>
     <Compile Remove="PQ/LeanSphincs/LeanSphincsN18PrivateKey.cs;PQ/LeanSphincs/LeanSphincsN18Signer.cs" />
-    <Compile Remove="PQ/**" Condition="'$(EnableZkEvm)' == 'true'" />
+    <!-- The guest hashes with KeccakHash, on the zkVM's Keccak-f accelerator (PQ/Hashing/Keccak.zkevm.cs). -->
+    <Compile Remove="PQ/Hashing/Keccak.cs;PQ/Hashing/KeccakF1600.cs;PQ/Hashing/KeccakF1600Single.cs" Condition="'$(EnableZkEvm)' == 'true'" />
     <Content Include="PQ/LICENSE" Link="licenses/nethermind-pq/LICENSE" Condition="'$(EnableZkEvm)' != 'true'"
              CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>

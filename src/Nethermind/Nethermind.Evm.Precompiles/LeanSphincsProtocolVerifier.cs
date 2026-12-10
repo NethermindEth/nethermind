@@ -16,8 +16,8 @@ namespace Nethermind.Evm.Precompiles;
 /// <remarks>Input <c>key (32) || msg (32) || public key (36) || signature</c>; any other input fails. A verifier without a verdict throws
 /// <see cref="LeanBackendException"/>, a fault of the node rather than of the claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
-/// <param name="verifier">Checks the signature; the managed verifier in a node.</param>
-public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>, IProtocolVerifier
+/// <param name="verifier">Checks the signature; the managed verifier in a node and in the zkEVM guest.</param>
+public sealed class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>, IProtocolVerifier
 {
     // EIP8141-ISSUE: the spec's 32-byte key and msg predate leanSPHINCS's 36-byte ones: key = keccak256(pk), msg gets four
     // zero bytes, and the gas is that hash plus one verify, 830 permutations x 25.5, rounded up to a multiple of 100.
@@ -26,7 +26,7 @@ public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier ver
 
     private const int VerifiedInputCapacity = 1 << 12;
 
-    public static LeanSphincsProtocolVerifier Instance { get; } = new(DefaultVerifier);
+    public static LeanSphincsProtocolVerifier Instance { get; } = new(ManagedLeanSphincsVerifier.Instance);
 
     // Per instance, so a verdict is only ever reused with the verifier that reached it.
     private readonly AssociativeKeyCache<ValueHash256>? _verified = ZkEvmFlag.IsActive ? null : new(VerifiedInputCapacity);

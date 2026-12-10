@@ -11,5 +11,7 @@ the tests only. Upstream code the node does not call is kept verbatim so that a 
 
 Local edits, each required to build here: an SPDX header on every file, `internal` instead of `public` on the
 top-level types, and the `using` directives that nethermind-pq gets from `ImplicitUsings`.
+`Hashing/Keccak.zkevm.cs` is local: the zkEVM guest builds it instead of the vendored `Hashing/*.cs`, so every hash of
+the verifier runs on the zkVM's Keccak-f accelerator.
 
 To resync, copy the files listed in `NOTICE` from the new commits, reapply those edits and update the commits in `NOTICE`.

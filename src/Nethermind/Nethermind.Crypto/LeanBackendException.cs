@@ -6,7 +6,7 @@ using Nethermind.Core.Exceptions;
 
 namespace Nethermind.Crypto;
 
-/// <summary>A leanSPHINCS verifier could not reach a verdict, as where none is linked.</summary>
+/// <summary>A leanSPHINCS verifier could not reach a verdict.</summary>
 /// <remarks>A fault of this node, not of the transaction or block being verified.</remarks>
 public sealed class LeanBackendException(string message, Exception? innerException = null)
     : InvalidOperationException(message, innerException), IInternalNethermindException;
