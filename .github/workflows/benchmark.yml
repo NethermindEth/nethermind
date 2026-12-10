@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      pk64_collector_isolation:
+        description: Diagnostic-only memory triad at source229 (no index, MAIN collector-only, full index); validates collected groups inside the measured loop.
+        required: false
+        default: false
+        type: boolean
       pk64_fixture_inventory:
         description: Read-only inventory of existing EXPB payload fixtures; skips runner creation and benchmarks.
         required: false
@@ -79,7 +84,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-manifest-identity' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -112,7 +117,7 @@ jobs:
           if-no-files-found: error
   memory-analysis:
     name: Analyze existing memory capture (${{ matrix.arm }})
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-analyze'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-analyze' || inputs.filter == 'pk64-memory-manifest-identity')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -135,7 +140,11 @@ jobs:
           run-id: ${{ inputs.pk64_memory_run_id }}
           name: pk64-hosted-memory-${{ matrix.arm }}-${{ inputs.pk64_memory_run_id }}
           path: ${{ runner.temp }}/memory-input
+      - name: Validate exact immutable workload manifest identity
+        shell: bash
+        run: python3 scripts/benchmark/pk64-manifest-identity.py "${RUNNER_TEMP}/memory-input" "${RUNNER_TEMP}/memory-analysis/MANIFEST-IDENTITY.json"
       - name: Analyze immutable capture with allocation stacks
+        if: inputs.filter == 'pk64-memory-analyze'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +162,7 @@ jobs:
           retention-days: 14
 
   memory-diagnostics:
-    name: Memory attribution (${{ matrix.arm }})
+    name: Memory attribution (${{ inputs.pk64_collector_isolation && matrix.arm == 'baseline-full-index' && 'collector-only' || matrix.arm }})
     needs: create-runner
     if: always() && github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && (!(inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') || (needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt == github.run_attempt))
     runs-on: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && format('bdn-benchmark-{0}-{1}', github.run_id, matrix.arm) || 'ubuntu-latest' }}
@@ -181,7 +190,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           path: subject
-          ref: ${{ matrix.source }}
+          ref: ${{ inputs.pk64_collector_isolation && '229ab8efe2a2d80b9239267dc100d5b13e27e5bf' || matrix.source }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up .NET
@@ -193,6 +202,7 @@ jobs:
         shell: bash
         env:
           ARM: ${{ matrix.arm }}
+          COLLECTOR_ISOLATION: ${{ inputs.pk64_collector_isolation && '1' || '0' }}
           HEAP_CAPTURE: ${{ (inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-retention-large') && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -203,6 +213,7 @@ jobs:
           dotnet --info > "$evidence/dotnet-info.txt"
           lscpu > "$evidence/cpu-info.txt"
           cat /proc/meminfo > "$evidence/host-memory-info.txt"
+          cp ../harness/src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs
           python3 - <<'PY'
           from pathlib import Path
           p=Path('src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs')
@@ -220,6 +231,19 @@ jobs:
           <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><ServerGarbageCollection>true</ServerGarbageCollection><IsTestingPlatformApplication>false</IsTestingPlatformApplication><GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint><OutputPath>${RUNNER_TEMP}/pk64-memory-repro/output/</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath></PropertyGroup><ItemGroup><ProjectReference Include="$project" /><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" /></ItemGroup></Project>
           EOF
           dotnet build "${RUNNER_TEMP}/pk64-memory-repro/Repro.csproj" -c release -m:2 -p:UseSharedCompilation=false 2>&1 | tee "$evidence/build.log"
+          if [[ "$COLLECTOR_ISOLATION" == 1 ]]; then
+            ulimit -c 0
+            for invalid in indexed background; do
+              indexed=true; scheduling=serial; expected='Collector-only mode cannot enable the index'
+              if [[ "$invalid" == background ]]; then indexed=false; scheduling=background; expected='Collector-only mode requires serial scheduling'; fi
+              result=0
+              timeout 20s env NETHERMIND_PK64_EVIDENCE="$evidence/negative-$invalid" NETHERMIND_PK64_COLLECTOR_ONLY=1 NETHERMIND_PK64_SCHEDULING="$scheduling" \
+                dotnet "${RUNNER_TEMP}/pk64-memory-repro/output/Repro.dll" "$indexed" > "$evidence/negative-$invalid.log" 2>&1 || result=$?
+              (( result != 0 && result != 124 && result != 137 ))
+              grep -F "$expected" "$evidence/negative-$invalid.log" > /dev/null
+              echo "Collector-only incompatible-$invalid guard passed" | tee -a "$evidence/negative-guards.txt"
+            done
+          fi
           if [[ "${HEAP_CAPTURE}" == 1 ]]; then
             heap_project="${GITHUB_WORKSPACE}/harness/tools/ProfilingMcp/Nethermind.Tools.ProfilingMcp/Nethermind.Tools.ProfilingMcp.csproj"
             mkdir -p "${RUNNER_TEMP}/pk64-heap-capture"
@@ -236,7 +260,8 @@ jobs:
         working-directory: subject
         env:
           ARM: ${{ matrix.arm }}
-          INDEXED: ${{ matrix.indexed }}
+          INDEXED: ${{ inputs.pk64_collector_isolation && matrix.arm == 'baseline-full-index' && 'false' || matrix.indexed }}
+          NETHERMIND_PK64_COLLECTOR_ONLY: ${{ inputs.pk64_collector_isolation && matrix.arm == 'baseline-full-index' && '1' || '0' }}
           NETHERMIND_PK64_BLOCKS: ${{ inputs.pk64_blocks || '1024' }}
           NETHERMIND_PK64_TRANSACTION_SCALE: '4'
           NETHERMIND_PK64_SCHEDULING: serial
@@ -250,7 +275,7 @@ jobs:
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
           [[ "${NETHERMIND_PK64_BLOCKS}" =~ ^[0-9]+$ ]] && (( NETHERMIND_PK64_BLOCKS > 0 && NETHERMIND_PK64_BLOCKS <= 32768 ))
-          echo "DIAGNOSTIC ONLY: synthetic ${NETHERMIND_PK64_BLOCKS}-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison." | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
+          echo "DIAGNOSTIC ONLY: synthetic ${NETHERMIND_PK64_BLOCKS}-block FlatDb advancing-finality-step32 fixture; collector_only=${NETHERMIND_PK64_COLLECTOR_ONLY}; baseline-full-index artifact label means collector-only when the isolation switch is enabled. Not the mainnet dataset or a speed comparison." | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
           capture_limit=900
           if (( NETHERMIND_PK64_BLOCKS > 4096 )); then capture_limit=1800; fi
           capture=(timeout --signal=TERM --kill-after=30s "${capture_limit}s" "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect
@@ -321,6 +346,7 @@ jobs:
           ARM: ${{ matrix.arm }}
         run: |
           set -euo pipefail
+          python3 harness/scripts/benchmark/pk64-manifest-identity.py "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/MANIFEST-IDENTITY.json"
           cp -r harness/scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/pk64-trace-memory"
           dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
           dotnet "${RUNNER_TEMP}/pk64-trace-memory/bin/Release/net11.0/TraceMemory.dll" \

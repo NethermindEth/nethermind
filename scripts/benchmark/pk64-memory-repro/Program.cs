@@ -16,6 +16,8 @@ using Nethermind.Evm.Benchmark;
 string output = Environment.GetEnvironmentVariable("NETHERMIND_PK64_EVIDENCE") ?? throw new InvalidOperationException("Missing evidence directory");
 Directory.CreateDirectory(output);
 bool indexed = args.Length == 1 && bool.Parse(args[0]);
+bool collectorOnly = Environment.GetEnvironmentVariable("NETHERMIND_PK64_COLLECTOR_ONLY") == "1";
+if (indexed && collectorOnly) throw new InvalidOperationException("Collector-only mode cannot enable the index");
 string phase = "starting";
 using CancellationTokenSource stop = new();
 Task sampler = Task.Run(async () =>
@@ -54,7 +56,7 @@ Task sampler = Task.Run(async () =>
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
 });
 
-PackedHistoryProcessingBenchmark fixture = new() { Shape = "Mixed", IndexEnabled = indexed, BalEnabled = false, HoldFinality = false };
+PackedHistoryProcessingBenchmark fixture = new() { Shape = "Mixed", IndexEnabled = indexed, CollectorOnly = collectorOnly, BalEnabled = false, HoldFinality = false };
 try
 {
     string plugin = typeof(Nethermind.JsonRpc.TraceStore.TraceStorePlugin).Assembly.Location;
@@ -62,10 +64,11 @@ try
     using (FileStream binary = File.OpenRead(plugin)) hash = Convert.ToHexStringLower(SHA256.HashData(binary));
     File.WriteAllText(Path.Combine(output, "identity.json"), JsonSerializer.Serialize(new
     {
-        processID = Environment.ProcessId, indexed, plugin, sha256 = hash,
+        processID = Environment.ProcessId, indexed, collectorOnly, plugin, sha256 = hash,
         runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
         Environment.ProcessorCount, GCSettings.IsServerGC,
         scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, density4/advancing finality every32 blocks. NOT the49152-blockmainnetcampaign. No RSS-cause or performance extrapolation.",
+        collectorValidationScope = collectorOnly ? "Exact per-block membership validation inside the measured loop; includes validation overhead, not pure collector timing. No index service, staging, codec or publication." : "not collector-only",
         blocks = Environment.GetEnvironmentVariable("NETHERMIND_PK64_BLOCKS"),
         separateForcedGCHeapCapture = Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_CAPTURE") == "1",
         stateCoordinated = Environment.GetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED"),
@@ -88,9 +91,20 @@ try
     }
     if (!stateManager.Contains("FlatWorldStateManager", StringComparison.Ordinal) || !flat.Enabled || !flat.HistoryEnabled || flat.HistoryRetention != HistoryRetentionMode.None || (indexed && ramCoordinated != true))
         throw new InvalidOperationException("Requested full-archive FlatDb/RAM coordination was not actually loaded");
-    File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, flat.EnableLongFinality, ramCoordinated, flatColumnsType = container.Resolve<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>().GetType().FullName, scope = "Synthetic test module retains FlatDbManagerTestCompat and disables long-finality; not production state-memory qualification" }));
+    string collectorImplementation = fixture.CollectorImplementation;
+    bool indexServiceRegistered = fixture.IndexServiceRegistered;
+    if (collectorOnly && indexServiceRegistered) throw new InvalidOperationException("Collector-only mode registered an index service");
     Volatile.Write(ref phase, "validated-processing-and-state-flush");
     fixture.ProcessSegment();
+    File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new
+    {
+        indexed, collectorOnly, collectorImplementation, indexServiceRegistered,
+        collectorValidatedBlocks = fixture.CollectorValidatedBlocks,
+        collectorValidationScope = collectorOnly ? "Exact membership checked once per adopted block inside the measured loop; includes validation overhead, not pure collector timing. No index service, staging, codec or publication." : "not collector-only",
+        stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, flat.EnableLongFinality, ramCoordinated,
+        flatColumnsType = container.Resolve<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>().GetType().FullName,
+        scope = "Synthetic test module retains FlatDbManagerTestCompat and disables long-finality; not production state-memory qualification"
+    }));
     if (historyService is not null) WriteIndexStatus(historyService, Path.Combine(output, "INDEX-AFTER-PROCESSING.json"));
     if (Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_CAPTURE") == "1")
     {
@@ -118,7 +132,13 @@ try
     }
     Volatile.Write(ref phase, "membership-receipt-hash-validation");
     fixture.IterationCleanup();
-    File.WriteAllText(Path.Combine(output, "VALIDATED.json"), JsonSerializer.Serialize(new { validated = true, indexed, utc = DateTime.UtcNow }));
+    File.WriteAllText(Path.Combine(output, "VALIDATED.json"), JsonSerializer.Serialize(new
+    {
+        validated = true, indexed, collectorOnly, collectorImplementation, indexServiceRegistered,
+        collectorValidatedBlocks = fixture.CollectorValidatedBlocks,
+        collectorValidationScope = collectorOnly ? "Exact membership validation ran inside the measured loop; includes validation overhead, not pure collector timing. No index service, staging, codec or publication." : "not collector-only",
+        utc = DateTime.UtcNow
+    }));
     return 0;
 }
 catch (Exception exception)

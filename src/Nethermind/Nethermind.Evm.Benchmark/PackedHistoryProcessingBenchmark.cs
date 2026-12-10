@@ -76,6 +76,7 @@ public class PackedHistoryProcessingBenchmark
     private IBlockTree _tree = null!;
     private IBlockTracer _tracer = NullBlockTracer.Instance;
     private IndexBridge? _index;
+    private Func<Block, Dictionary<Address, HashSet<int>>>? _takeCompleted;
     private BlockHeader _genesis = null!;
     private Block[] _blocks = [];
     private string _scratch = "";
@@ -123,6 +124,28 @@ public class PackedHistoryProcessingBenchmark
     [Params(false, true)]
     public bool IndexEnabled { get; set; }
 
+    /// <summary>Runs the production collector without an index, validating membership inside the measured loop.</summary>
+    public bool CollectorOnly { get; set; }
+
+    /// <summary>Number of blocks whose collected membership was checked in the measured loop.</summary>
+    public int CollectorValidatedBlocks { get; private set; }
+
+    /// <summary>Actual tracer implementation used for measured processing.</summary>
+    public string CollectorImplementation => _tracer.GetType().FullName ?? throw new InvalidOperationException("Unnamed tracer.");
+
+    /// <summary>Whether either packed-history index service is registered in the current container.</summary>
+    public bool IndexServiceRegistered
+    {
+        get
+        {
+            Assembly assembly = typeof(TraceStorePlugin).Assembly;
+            return Container.IsRegistered(assembly.GetType("Nethermind.JsonRpc.TraceStore.Ots.PackedHistory", throwOnError: true)
+                ?? throw new InvalidOperationException("Packed history type missing.")) ||
+                Container.IsRegistered(assembly.GetType("Nethermind.JsonRpc.TraceStore.Ots.TraceAddressIndex", throwOnError: true)
+                ?? throw new InvalidOperationException("Address index type missing."));
+        }
+    }
+
     /// <summary>Uses Amsterdam with a supplied valid BAL instead of Osaka without BAL.</summary>
     [Params(false, true)]
     public bool BalEnabled { get; set; }
@@ -133,7 +156,7 @@ public class PackedHistoryProcessingBenchmark
 
     private IContainer Container => _container ?? throw new InvalidOperationException("No fixture container is open.");
     private IReleaseSpec Spec => BalEnabled ? Amsterdam.Instance : Osaka.Instance;
-    private string Case => $"{Shape}-bal{BalEnabled}-index{IndexEnabled}-hold{HoldFinality}";
+    private string Case => $"{Shape}-bal{BalEnabled}-index{IndexEnabled}-hold{HoldFinality}" + (CollectorOnly ? "-collectorOnly" : "");
     private int WriterCallsPerBlock => Shape == "Mixed" ? 16 * _transactionScale : 0;
     private int RouterCallsPerBlock => (Shape == "Fanout" ? 48 : Shape == "Mixed" ? 8 : 0) * _transactionScale;
 
@@ -151,6 +174,8 @@ public class PackedHistoryProcessingBenchmark
         string mode = Environment.GetEnvironmentVariable("NETHERMIND_PK64_SCHEDULING") ?? "serial";
         if (mode is not ("serial" or "background")) throw new InvalidOperationException("Scheduling must be serial or background.");
         _background = mode == "background";
+        Require(!CollectorOnly || !IndexEnabled, "Collector-only mode cannot enable the index.");
+        Require(!CollectorOnly || !_background, "Collector-only mode requires serial scheduling.");
         if (AppContext.GetData("Nethermind.Ots.PackedHistoryPath") is not null)
             throw new InvalidOperationException("An external packed-history path is forbidden.");
         if (AppContext.TryGetSwitch("Nethermind.Experimental.OtsPositionSidecarP1", out bool positions) && positions)
@@ -223,6 +248,20 @@ public class PackedHistoryProcessingBenchmark
             _blocks[i] = block;
             parent = block.Header;
         }
+        CollectorValidatedBlocks = 0;
+        if (CollectorOnly)
+        {
+            Require(!IndexEnabled && !_background && !IndexServiceRegistered, "Collector-only mode must have no index service or background worker.");
+            Type type = typeof(TraceStorePlugin).Assembly.GetType("Nethermind.JsonRpc.TraceStore.Ots.PackedHistoryBlockTracer", throwOnError: true)
+                ?? throw new InvalidOperationException("Packed collector type missing.");
+            ConstructorInfo constructor = type.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
+            object?[] defaults = constructor.GetParameters().Select(static parameter => parameter.HasDefaultValue
+                ? parameter.DefaultValue : throw new InvalidOperationException("Packed collector constructor requires optional defaults.")).ToArray();
+            _tracer = (IBlockTracer)constructor.Invoke(defaults);
+            MethodInfo take = type.GetMethod("TakeCompleted", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Packed collector completion method missing.");
+            _takeCompleted = take.CreateDelegate<Func<Block, Dictionary<Address, HashSet<int>>>>(_tracer);
+        }
         _timing.Reset();
         _timing.RequireValidation = true;
         IDbFactory factory = Container.Resolve<IDbFactory>();
@@ -290,6 +329,7 @@ public class PackedHistoryProcessingBenchmark
             Block block = processed[0];
             Require(_tree.TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block), "Canonical adoption failed.");
             Require(_tree.Head?.Hash == block.Hash, "Processed block was not adopted as head.");
+            if (CollectorOnly) VerifyCollectedMembership(block, i);
             if (!_background && _index is { } sampledIndex)
             {
                 peakObservedLag = Math.Max(peakObservedLag, i + 1 - sampledIndex.CoverageTo());
@@ -313,6 +353,7 @@ public class PackedHistoryProcessingBenchmark
             drainTicks += Stopwatch.GetTimestamp() - drainStart;
             parent = block.Header;
         }
+        Require(!CollectorOnly || CollectorValidatedBlocks == _fixture.Count, "Collector did not validate every fixture block.");
         long finalStart = Stopwatch.GetTimestamp();
         _tree.ForkChoiceUpdated(parent.Hash, parent.Hash);
         if (_index is { } index)
@@ -597,6 +638,24 @@ public class PackedHistoryProcessingBenchmark
         }
     }
 
+    private void VerifyCollectedMembership(Block block, int fixtureIndex)
+    {
+        Require(CollectorValidatedBlocks == fixtureIndex, "Collector block validation order differs.");
+        Func<Block, Dictionary<Address, HashSet<int>>> take = _takeCompleted
+            ?? throw new InvalidOperationException("Collector completion delegate missing.");
+        Dictionary<Address, HashSet<int>> actual = take(block);
+        Dictionary<Address, int[]> expected = _fixture[fixtureIndex].Membership;
+        Require(actual.Count == expected.Count, "Collector address count differs.");
+        foreach (KeyValuePair<Address, int[]> group in expected)
+        {
+            if (!actual.TryGetValue(group.Key, out HashSet<int>? positions) || positions.Count != group.Value.Length)
+                throw new InvalidOperationException("Collector address or position count differs.");
+            foreach (int position in group.Value)
+                Require(positions.Contains(position), "Collector transaction position differs.");
+        }
+        CollectorValidatedBlocks++;
+    }
+
     private void VerifyMembership(IndexBridge index)
     {
         HashSet<Address> addresses = [_sender.Address, Writer, Router, Address.Zero,
@@ -674,6 +733,7 @@ public class PackedHistoryProcessingBenchmark
             core = CoreRevision,
             candidate = revision,
             fixtureSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))),
+            fixtureSha256Scope = "Benchmark source file, not workload bytes; workload identity is the complete manifest.jsonl digest.",
             assemblyPath = typeof(PackedHistoryProcessingBenchmark).Assembly.Location,
             assemblySha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(PackedHistoryProcessingBenchmark).Assembly.Location))),
             pluginAssemblyPath = typeof(TraceStorePlugin).Assembly.Location,
@@ -723,6 +783,8 @@ public class PackedHistoryProcessingBenchmark
     {
         IContainer? container = _container;
         _container = null;
+        _takeCompleted = null;
+        if (CollectorOnly) _tracer = NullBlockTracer.Instance;
         // MainProcessingContext and the index are async-disposable; this also joins the background worker.
         if (container is not null) container.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _index = null;
