@@ -4,6 +4,7 @@
 using System.Net;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
+using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.Stats.Model;
 
@@ -14,7 +15,7 @@ namespace Nethermind.Network.Discovery.Kademlia;
 /// </summary>
 /// <remarks>
 /// Limits follow geth v1.16.5 <c>table.go</c>: <c>tableIPLimit = 10</c> and <c>bucketIPLimit = 2</c>. The subnet
-/// key reuses <see cref="NodeFilter.IpSubnetKey"/> (IPv4 /24, IPv6 /64) for public addresses; loopback,
+/// key is <see cref="IpSubnetKey"/> (IPv4 /24, IPv6 /64) for public addresses; loopback,
 /// private (incl. CGNAT 100.64.0.0/10), link-local and IPv6 ULA addresses bypass the limiter entirely
 /// (geth <c>table.go:addIP</c> <c>AddrIsLAN</c> parity), so the limiter adds no filtering state of its own: <see cref="_counts"/> is bounded by routing-table
 /// membership and <see cref="_held"/> mirrors it per identity.
@@ -36,8 +37,8 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
     internal const int BucketLimit = 2;
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<NodeFilter.IpSubnetKey, int> _counts = [];
-    private readonly Dictionary<PublicKey, NodeFilter.IpSubnetKey> _held = [];
+    private readonly Dictionary<IpSubnetKey, int> _counts = [];
+    private readonly Dictionary<PublicKey, IpSubnetKey> _held = [];
     private readonly HashSet<PublicKey> _bootNodeIds = [];
     private readonly PublicKey _currentNodeId;
     private readonly INetworkConfig _networkConfig;
@@ -87,7 +88,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         }
 
         // A refresh of the identity in place neither consumes nor re-checks a slot.
-        if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
+        if (_held.TryGetValue(node.Id, out IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
 
         if (CountInBucket(bucketNodes, key, node.Id) >= BucketLimit)
         {
@@ -105,7 +106,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
 
         // All checks passed before mutating, so a refused address change keeps the old endpoint and charge.
         _counts[key] = tableCount + 1;
-        if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey previousKey))
+        if (_held.TryGetValue(node.Id, out IpSubnetKey previousKey))
         {
             Decrement(previousKey);
         }
@@ -125,7 +126,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
 
     private void ReleaseLocked(Node node)
     {
-        if (!_held.Remove(node.Id, out NodeFilter.IpSubnetKey key)) return;
+        if (!_held.Remove(node.Id, out IpSubnetKey key)) return;
 
         Decrement(key);
     }
@@ -153,7 +154,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         if (!_networkConfig.FilterDiscoveryNodesByRecentIp) return true;
         if (IsExempt(node)) return true;
         if (GetKey(node) is not { } key) return true;
-        if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
+        if (_held.TryGetValue(node.Id, out IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
         if (CountInBucket(bucketNodes, key, node.Id) >= BucketLimit) return false;
         return !_counts.TryGetValue(key, out int tableCount) || tableCount < TableLimit;
     }
@@ -166,12 +167,12 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         // Mirrors TryAdmitLocked: a candidate the table would reject must not reach the candidate stream.
         if (GetKey(node) is not { } key) return true;
 
-        if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
+        if (_held.TryGetValue(node.Id, out IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
 
         return !_counts.TryGetValue(key, out int tableCount) || tableCount < TableLimit;
     }
 
-    private int CountInBucket(ReadOnlySpan<Node> bucketNodes, NodeFilter.IpSubnetKey key, PublicKey identity)
+    private int CountInBucket(ReadOnlySpan<Node> bucketNodes, IpSubnetKey key, PublicKey identity)
     {
         int count = 0;
         foreach (Node bucketNode in bucketNodes)
@@ -217,7 +218,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         }
     }
 
-    private void Decrement(NodeFilter.IpSubnetKey key)
+    private void Decrement(IpSubnetKey key)
     {
         if (!_counts.TryGetValue(key, out int count)) return;
 
@@ -231,7 +232,7 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         }
     }
 
-    private NodeFilter.IpSubnetKey? GetKey(Node node)
+    private IpSubnetKey? GetKey(Node node)
     {
         IPEndPoint address = node.Address;
 
@@ -240,14 +241,14 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         if (address.Address.IsLoopbackOrPrivateOrLinkLocal) return null;
 
         // Same-subnet filtering disabled means every public address is keyed exactly, matching NodeFilter.
-        if (!_networkConfig.FilterDiscoveryNodesBySameSubnet) return NodeFilter.IpSubnetKey.Exact(address.Address);
+        if (!_networkConfig.FilterDiscoveryNodesBySameSubnet) return IpSubnetKey.Exact(address.Address);
 
         // Deliberately DefaultKey, not CreateNodeFilterKey with the resolved external IP: the latter's
         // same-subnet-as-self refinement requires a local current IP sharing the remote's /24 or /64, which
         // makes the remote local too — and local remotes are already keyed exactly. The resolved address can
         // therefore never change the outcome (short of an external IP of exactly ::1), so depending on the
         // resolver would only add resolution-state drift with no observable effect.
-        return NodeFilter.IpSubnetKey.DefaultKey(address.Address);
+        return IpSubnetKey.DefaultKey(address.Address);
     }
 
     /// <summary>

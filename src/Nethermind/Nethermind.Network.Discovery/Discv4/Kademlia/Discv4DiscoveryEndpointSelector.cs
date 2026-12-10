@@ -27,6 +27,6 @@ public sealed class Discv4DiscoveryEndpointSelector(NetworkListenerState listene
         IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
         Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
         int count = DiscoveryAddressSupport.GetSupportedFamilies(localIp, preferredEndpoint: null, addressFamilies);
-        return Node.TrySelectDiscoveryEndpoint(enr, addressFamilies[..count], out endpoint);
+        return DiscoveryEndpointSelection.TrySelect(enr, addressFamilies[..count], out endpoint);
     }
 }

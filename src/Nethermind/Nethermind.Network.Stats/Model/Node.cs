@@ -625,42 +625,13 @@ namespace Nethermind.Stats.Model
         public static bool TryFromDiscoveryEnr(NodeRecord enr, AddressFamily addressFamily, [NotNullWhen(true)] out Node? node)
         {
             Span<AddressFamily> family = stackalloc AddressFamily[1] { addressFamily };
-            if (!TrySelectDiscoveryEndpoint(enr, family, out IPEndPoint? discoveryEndpoint))
+            if (!DiscoveryEndpointSelection.TrySelect(enr, family, out IPEndPoint? discoveryEndpoint))
             {
                 node = null;
                 return false;
             }
 
             return TryFromDiscoveryEnr(enr, discoveryEndpoint, out node);
-        }
-
-        /// <summary>
-        /// Selects the first usable UDP discovery endpoint from <paramref name="enr"/> across address families in order.
-        /// </summary>
-        /// <remarks>
-        /// Extraction reads only the record's address and port entries, never the identity key, so selection
-        /// succeeds for records whose key cannot be decompressed; key validation stays in the Node-building path.
-        /// Both the discv4 persistence selector and <see cref="TryFromDiscoveryEnr(NodeRecord, AddressFamily, out Node)"/>
-        /// select through this routine, keeping the discv4 save path congruent with the listener-ordered restore;
-        /// callers that order or filter families themselves (a preferred endpoint, the discv5 admission gate)
-        /// are outside this congruence.
-        /// </remarks>
-        /// <param name="enr">The Ethereum Node Record to read.</param>
-        /// <param name="addressFamilies">The address families to try, in listener-supported order.</param>
-        /// <param name="endpoint">The first usable discovery endpoint when the record contains one.</param>
-        /// <returns><see langword="true"/> when a usable discovery endpoint was selected; otherwise <see langword="false"/>.</returns>
-        internal static bool TrySelectDiscoveryEndpoint(NodeRecord enr, Span<AddressFamily> addressFamilies, [NotNullWhen(true)] out IPEndPoint? endpoint)
-        {
-            for (int i = 0; i < addressFamilies.Length; i++)
-            {
-                if (enr.TryGetDiscoveryEndpoint(addressFamilies[i], out endpoint))
-                {
-                    return true;
-                }
-            }
-
-            endpoint = null;
-            return false;
         }
 
         public static Node FromDiscoveryEndpoint(PublicKey id, IPEndPoint discoveryAddress)
