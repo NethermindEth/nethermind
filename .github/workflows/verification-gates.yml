@@ -74,11 +74,11 @@ jobs:
           done
 
       # The zkVM guest build of Nethermind.Core, kept apart from the regular build of the same project.
-      # A fixed SourceDateEpoch keeps the build reproducible, so the sidecar's implementation hash holds.
+      # A fixed SourceDateEpoch and no commit in the version keep the build reproducible, so the sidecar's implementation hash holds.
       - name: Build the zkEVM guest assemblies
         run: |
           dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:NuGetAudit=false \
-            -p:EnableZkEvm=true -p:ContinuousIntegrationBuild=true -p:SourceDateEpoch=0 \
+            -p:EnableZkEvm=true -p:ContinuousIntegrationBuild=true -p:SourceDateEpoch=0 -p:IncludeSourceRevisionInInformationalVersion=false \
             -p:ArtifactsPath="$GITHUB_WORKSPACE/src/Nethermind/artifacts-zkevm"
 
       - name: Cache Lean toolchain
