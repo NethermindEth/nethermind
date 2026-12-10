@@ -96,12 +96,12 @@ public class GuestInitCodeTests
         try
         {
             bool saved = memory.TrySave(in location, code);
-            bool loaded = CodeInfo.TryLoadInitCode(ref memory, in location, in length, callDepth, out ReadOnlyMemory<byte> initCode);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, in location, in length, callDepth, out _);
             CodeInfo codeInfo = CodeInfo.ForInitCode(initCode, callDepth);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(saved && loaded, Is.True);
+                Assert.That(saved, Is.True);
                 Assert.That(Unsafe.AreSame(in MemoryMarshal.GetReference(initCode.Span), in MemoryMarshal.GetReference(memory.Inspect(in location, in length).Span)), Is.True, "borrowed");
                 Assert.That(codeInfo.ExecutionCodeSpan.ToArray(), Is.EqualTo(code));
             }
@@ -126,14 +126,14 @@ public class GuestInitCodeTests
             bool saved = memory.TrySave(UInt256.Zero, written);
             // Expands the memory over the init code, as the creation's charge does.
             memory.CalculateMemoryCost(UInt256.Zero, in length, out bool outOfGas);
-            bool loaded = CodeInfo.TryLoadInitCode(ref memory, UInt256.Zero, in length, callDepth, out ReadOnlyMemory<byte> initCode);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, UInt256.Zero, in length, callDepth, out _);
             CodeInfo codeInfo = CodeInfo.ForInitCode(initCode, callDepth);
 
             ReadOnlySpan<byte> execution = codeInfo.ExecutionCodeSpan;
             ReadOnlySpan<byte> padding = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetReference(execution), execution.Length), CodeInfo.ExecutionPadding);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(saved && !outOfGas && loaded, Is.True);
+                Assert.That(saved && !outOfGas, Is.True);
                 Assert.That(execution.Length, Is.EqualTo(100));
                 Assert.That(execution[..32].ToArray(), Is.EqualTo(written));
                 Assert.That(execution[32..].IndexOfAnyExcept((byte)0), Is.EqualTo(-1), "the unwritten memory");

@@ -52,6 +52,10 @@ NATIVE_CASES = {
             ("unsafe-history-reorg", ("before-reorg", "after-reorg", "after-restart", "after-settlement")),
         "native_l1_reorg_recovers_confirmed_and_unresolved_source_generations_in_nonce_order":
             ("native-source-reorg", ("before-reorg", "after-reorg", "after-settlement", "after-settled-restart")),
+        "outbound_recovery_restores_competing_spend_and_settles_successor_and_peer":
+            ("outbound-recovery", ("after-settlement",)),
+        "depth_excluded_original_wins_reorg_with_one_canonical_effect":
+            ("depth-excluded-recovery", ("after-settlement",)),
     },
 }
 
@@ -73,11 +77,19 @@ def adapt_native(source):
     module = '\n\n#[path = "nethermind/mod.rs"]\nmod nethermind;'
     source = replace_once(source, "use std::time::Duration;", "use std::time::Duration;" + module)
     additions.append(module)
-    first, second = NATIVE_CASES["queue_reorg"]
+    first, second, outbound, depth = NATIVE_CASES["queue_reorg"]
     marker = "    let l1 = ProviderBuilder::new().connect_http(world.l1_rpc().parse().unwrap());"
-    for name in (first, second):
+    for name in (first, second, outbound, depth):
         label = NATIVE_CASES["queue_reorg"][name][0]
-        after(name, marker, '\n    let mut candidate = nethermind::Candidate::start_native("' + label + '", &world).await.unwrap();')
+        setup = marker.replace(".unwrap()", "?") if name == depth else marker
+        mutable = "mut " if name in (first, second) else ""
+        after(name, setup, '\n    let ' + mutable + 'candidate = nethermind::Candidate::start_native("' + label + '", &world).await.unwrap();')
+    after(outbound, '        "SourceNonceSpent"\n    );',
+          '\n    let recovered_hash = canonical_receipt(&l2, original).await.unwrap().unwrap().block_hash.unwrap();\n'
+          '    candidate.verify_settled(&world.l2_rpc(), &format!("{recovered_hash:#x}"), "after-settlement").await.unwrap();')
+    after(depth, '        onchain_nonce(&world.l2_rpc(), ANVIL_KEY_4).await?,\n        nonce + 1\n    );',
+          '\n    let recovered_hash = canonical_receipt(&l2, source).await?.unwrap().block_hash.unwrap();\n'
+          '    candidate.verify_settled(&world.l2_rpc(), &format!("{recovered_hash:#x}"), "after-settlement").await?;')
     after(first, "    assert!(ancestor.number >= setup_tip);",
           '\n    candidate.verify_unsafe(&world.l2_rpc(), &serde_json::json!(hashes), "before-reorg").await.unwrap();')
     after(first, "    assert_eq!(after_chain.state_root, before_chain.state_root);",
@@ -506,7 +518,7 @@ def check():
             if suite == "queue_reorg" and phase != "after-settlement" and (item.get("mode") != "unsafe"
                     or not item.get("unsafe_transactions") or item.get("unsafe_height", 0) <= item.get("safe_height", 0)):
                 raise AssertionError("missing live candidate execution before settlement")
-            if suite in ("contract_post", "partial_consumption") and (not re.fullmatch(r"0x[a-fA-F0-9]{64}",
+            if (suite in ("contract_post", "partial_consumption") or label in ("outbound-recovery", "depth-excluded-recovery")) and (not re.fullmatch(r"0x[a-fA-F0-9]{64}",
                     item.get("settled_hash", "")) or not 0 < item.get("settled_height", 0) <= item["height"]):
                 raise AssertionError("missing exact scenario settlement evidence")
         if label == "native-source-reorg":

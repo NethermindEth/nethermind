@@ -45,6 +45,7 @@ public class EezConfig : IEezConfig
     public long CrossChainMaxHeldBytes { get; set; } = 64 * 1024 * 1024;
     public int CrossChainMaxTransactionsPerBundle { get; set; } = 16;
     public string[] Provers { get; set; } = [];
+    public bool ProverEarlyWindow { get; set; } = true;
     public int AttestationGraceMs { get; set; } = 250;
     public string? PosterAddress { get; set; }
     public string? PosterPasswordFile { get; set; }

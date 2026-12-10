@@ -13,6 +13,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -38,12 +39,23 @@ public sealed class EthereumVirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner
-) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null
+) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public EthereumVirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public EthereumVirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }
@@ -67,10 +79,14 @@ public static class VirtualMachineStatics
     public const int MaxRetainedPrecompileScratch = 64 * 1024;
 
     /// <summary>Deepest child call frame a VM keeps for reuse; deeper frames and the top-level frame use the pools.</summary>
-    /// <remarks>A kept frame holds its data stack (32 KiB, pinned), its 1 KiB inline memory and its environment, about
-    /// 34 KiB in all, so a VM that has reached this depth retains about 550 KiB until it is disposed, which hands the
-    /// data stacks back to the pool. Like the ID scratch above, that is multiplied by the pooled VMs, so the depth is
-    /// kept to where most calls end.</remarks>
+    /// <remarks>On host builds, stock-VM transactions without mid-dispatch tracing or hooks (including untraced,
+    /// receipt-only, and <see cref="Tracing.CancellationTxTracer"/> runs) keep operand stacks on the executing
+    /// thread's lazily committed <c>StackSlab</c>, so a kept frame holds only its 1 KiB inline memory and its
+    /// environment. On <see cref="StackPool"/> fallback paths (mid-dispatch tracing, custom cancelable tracers, opcode
+    /// hooks, frame code runners, custom-<c>IGasPolicy</c>, or non-stock-VM transactions, and when the slab is
+    /// unavailable or re-entered), a kept frame still retains its pinned 32 KiB data stack (about 34 KiB in all, or
+    /// ~550 KiB across 16 frames) until a subsequent slab attach or VM disposal returns those stacks to the shared
+    /// pool.</remarks>
     internal const int MaxCachedFrameDepth = 16;
 
     public static readonly UInt256 P255Int = new(0, 0, 0, 9223372036854775808); // 2^255
@@ -193,17 +209,35 @@ public partial class VirtualMachine<TGasPolicy>(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<TGasPolicy>? frameCodeRunner) : IVirtualMachine<TGasPolicy>, IDisposable
+    FrameCodeRunner<TGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : IVirtualMachine<TGasPolicy>, IDisposable
     where TGasPolicy : struct, IGasPolicy<TGasPolicy>
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<TGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 
     /// <summary>Offered every frame the machine runs without an instruction tracer, when set; see <see cref="FrameCodeRunner{TGasPolicy}"/>.</summary>
     private readonly FrameCodeRunner<TGasPolicy>? _frameCodeRunner = frameCodeRunner;
+    private readonly StorageReadCallRegistry? _storageReadCalls = storageReadCallRegistry;
+
+    /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
+    internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
+
+    /// <summary>Whether this machine offers frames to a runner; the storage-read shortcut must not bypass those offers.</summary>
+    internal bool HasFrameCodeRunner => _frameCodeRunner is not null;
 
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
@@ -235,22 +269,23 @@ public partial class VirtualMachine<TGasPolicy>(
     private byte[] _tracedStackWords = [];
     private bool _isInstructionTraceActive;
 
-    /// <summary>Scratch holding the output of the ID precompile on the inline call path and for nested ID frames.</summary>
-    /// <remarks>Only guaranteed until the next ID call served this way. That is safe because
+    /// <summary>Scratch for ID and storage-read call output, and for precompile inputs converted from swizzled
+    /// guest memory.</summary>
+    /// <remarks>Only guaranteed until the next call that uses the scratch. That is safe because
     /// <see cref="ReturnDataBuffer"/> is replaced by every call, and both paths refuse to run when an action or
     /// instruction tracer is attached, so nothing can retain the previous contents.</remarks>
     private byte[] _precompileScratch = [];
 
-    /// <summary>Pooled scratch for an ID output too large to hold on the VM between transactions.</summary>
+    /// <summary>Pooled scratch for a precompile buffer too large to hold on the VM between transactions.</summary>
     /// <remarks>Rented on first use and handed back when the transaction ends, so the buffer a single outsized
     /// call needs is borrowed for that transaction rather than kept for the life of this instance.</remarks>
     private byte[]? _pooledPrecompileScratch;
 
-    /// <summary>Whether a pooled ID scratch is currently borrowed. Always false between transactions.</summary>
+    /// <summary>Whether a pooled precompile scratch is currently borrowed. Always false between transactions.</summary>
     internal bool HoldsPooledPrecompileScratch => _pooledPrecompileScratch is not null;
 
-    /// <summary>The retained (per-instance) ID scratch length, which the inline ID fast path grows. Zero until
-    /// that path runs, so a test can assert it to pin that the fast path was actually taken.</summary>
+    /// <summary>The retained (per-instance) precompile scratch length: the capacity that every caller of
+    /// <see cref="RentPrecompileScratch"/> shares.</summary>
     internal int RetainedPrecompileScratchLength => _precompileScratch.Length;
 
     /// <summary>The retained nested RETURN/REVERT scratch length. Zero until that path runs.</summary>
@@ -412,6 +447,7 @@ public partial class VirtualMachine<TGasPolicy>(
         _codeInfoRepository = TxExecutionContext.CodeInfoRepository;
         _currentState = vmState;
         using FrameCleanupScope _ = new(this, vmState);
+        AcquireStackSlab<TTracingInst>(vmState);
         _previousCallResult = default;
         _previousCallOutputDestination = UInt256.Zero;
         _previousCallOutputWindowLength = 0;
@@ -787,12 +823,13 @@ public partial class VirtualMachine<TGasPolicy>(
 
     private void DisposeActiveFrames(VmState<TGasPolicy> topLevel)
     {
-        if (!ReferenceEquals(_currentState, topLevel))
+        VmState<TGasPolicy>? current = _currentState;
+        _currentState = null!;
+        if (!ReferenceEquals(current, topLevel))
         {
-            _currentState?.Dispose();
+            current?.Dispose();
         }
 
-        _currentState = null!;
         while (_stateStack.Count != 0)
         {
             VmState<TGasPolicy> parent = _stateStack.Pop();
@@ -815,6 +852,10 @@ public partial class VirtualMachine<TGasPolicy>(
             {
                 vm.UnwindActiveFrames(topLevel);
             }
+            else
+            {
+                vm.ReleaseStackSlab(topLevel);
+            }
         }
     }
 
@@ -829,8 +870,21 @@ public partial class VirtualMachine<TGasPolicy>(
         finally
         {
             ForgetOrphanedFrames();
+            FinishUnwindStackSlab(topLevel);
         }
     }
+
+    partial void AcquireStackSlab<TTracingInst>(VmState<TGasPolicy> topLevel) where TTracingInst : struct, IFlag;
+
+    partial void AttachChildStackSlab(VmState<TGasPolicy> parent, VmState<TGasPolicy> child);
+
+    partial void FinishUnwindStackSlab(VmState<TGasPolicy> topLevel);
+
+    partial void ReleaseStackSlab(VmState<TGasPolicy> topLevel);
+
+    partial void OnFrameExecutionCompleted(VmState<TGasPolicy> state);
+
+    partial void OnFrameExecutionFailed(ref EvmStack stack);
 
     /// <summary>
     /// Drops what an exceptional unwind leaves claimed: the cache slots, so the next transaction gets fresh frames
@@ -1331,6 +1385,8 @@ public partial class VirtualMachine<TGasPolicy>(
     protected void PrepareNextCallFrame(in CallResult callResult, ref nuint previousCallOutputLength)
     {
         Debug.Assert(callResult.StateToExecute is not null, "A non-returning call result must carry its next frame.");
+        AttachChildStackSlab(_currentState, callResult.StateToExecute);
+
         // Push the current execution state onto the state stack so it can be restored later.
         _stateStack.Push(_currentState);
 
@@ -1484,7 +1540,7 @@ public partial class VirtualMachine<TGasPolicy>(
     protected internal virtual bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
         !codeSource.Equals(Ripemd160Address) && !IsEip8151EcRecover(precompile, Spec);
 
-    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the ID precompile to copy its input into.</summary>
+    /// <summary>Returns a buffer of <paramref name="length"/> bytes for the current precompile call.</summary>
     /// <remarks>Buffers up to <see cref="VirtualMachineStatics.MaxRetainedPrecompileScratch"/> live on this
     /// instance and are reused for the rest of its life. A larger one is borrowed from the pool and handed back
     /// when the transaction ends, so what an outsized call needs is bounded by the transaction that asked for it
@@ -1521,7 +1577,7 @@ public partial class VirtualMachine<TGasPolicy>(
         return scratch;
     }
 
-    /// <summary>Hands the pooled ID scratch back, if this instance is holding one.</summary>
+    /// <summary>Hands the pooled precompile scratch back, if this instance is holding one.</summary>
     /// <remarks>Clears <see cref="ReturnDataBuffer"/> first: it is the only field that can still point into the
     /// buffer, and the pool may hand the array to another thread the instant it is returned. The field is cleared
     /// before the return so an exception cannot leave a rental that is returned a second time.</remarks>
@@ -1777,7 +1833,7 @@ public partial class VirtualMachine<TGasPolicy>(
             Result<byte[]> output = precompile.Run(callData, spec);
             bool success = output;
             byte[] data = success ? output.Data! : [];
-            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, ref data))
+            if (success && IsEip8151EcRecover(precompile, spec) && !TryRestrictEcRecoverOutput(state, spec, callData.Span, ref data))
             {
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
@@ -1826,14 +1882,15 @@ public partial class VirtualMachine<TGasPolicy>(
     private static bool IsEip8151EcRecover(IPrecompile precompile, IReleaseSpec spec) =>
         spec.IsEip8151Enabled && precompile.Name == EcRecoverPrecompileName;
 
-    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation.</summary>
+    /// <summary>Withholds ecRecover's output unless the recovered account's code is empty or an EIP-7702 delegation,
+    /// or the account vouches for this exact input in its transient storage.</summary>
     /// <remarks>Runs after <see cref="IPrecompile.Run"/> so the result cache never holds a code-dependent answer. A
     /// recovered address pays the account access plus a warm code read, whatever its code, and the EIP-8279 address
     /// bytes, all before the account is read so running out of gas leaves it cold and out of the BAL. A failed recovery
     /// pays neither. Withheld and failed recoveries both return empty output, so <c>RETURNDATASIZE</c> cannot tell them
-    /// apart.</remarks>
+    /// apart. The vouch read costs no gas and records nothing, as the EIP specifies.</remarks>
     /// <returns><c>false</c> when the frame cannot pay the access and code read or the floor cannot take the address bytes.</returns>
-    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ref byte[] output)
+    private bool TryRestrictEcRecoverOutput(VmState<TGasPolicy> state, IReleaseSpec spec, ReadOnlySpan<byte> input, ref byte[] output)
     {
         if (output.Length == 0)
         {
@@ -1851,12 +1908,32 @@ public partial class VirtualMachine<TGasPolicy>(
         _worldState.AddAccountRead(recovered);
         if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
-        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code))
+        if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
+            && !IsEcRecoverVouched(recovered, input))
         {
             output = [];
         }
 
         return true;
+    }
+
+    /// <remarks>The slot hashes the vouch prefix and the four 32-byte words recovery used: a short input is zero-padded and a
+    /// long one cut to 128 bytes, as <c>ECRecoverPrecompile</c> reads it.</remarks>
+    [SkipLocalsInit]
+    private bool IsEcRecoverVouched(Address recovered, ReadOnlySpan<byte> input)
+    {
+        Span<byte> preimage = stackalloc byte[Eip8151Constants.VouchPrefix.Length + Eip8151Constants.InputLength];
+        Eip8151Constants.VouchPrefix.CopyTo(preimage);
+        int copied = Math.Min(input.Length, Eip8151Constants.InputLength);
+        input[..copied].CopyTo(preimage[Eip8151Constants.VouchPrefix.Length..]);
+        if (copied < Eip8151Constants.InputLength)
+        {
+            preimage[(Eip8151Constants.VouchPrefix.Length + copied)..].Clear();
+        }
+
+        UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
+        _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
+        return !value.IsZero;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1963,13 +2040,9 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             vmState.RestoreStack<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
-        else if (TTracingInst.IsActive)
-        {
-            vmState.InitializeStacks(_stackPushTracer, codeSpan, out stack);
-        }
         else
         {
-            vmState.InitializeStacks(codeSpan, out stack);
+            vmState.InitializeExecutionStacks<TTracingInst>(_stackPushTracer, codeSpan, out stack);
         }
 
         if (_useCallDestinations)
@@ -2053,8 +2126,21 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // May not be zero when resuming after a call.
         nint programCounter = VmState.ProgramCounter;
-        EvmExceptionType exceptionType =
-            RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+        EvmExceptionType exceptionType;
+#if !ZK_EVM
+        // A catch, not a filter: it runs only once dispatch has unwound, so callers' filters see the frame's operands.
+        try
+        {
+#endif
+            exceptionType = RunFrameCode<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
+#if !ZK_EVM
+        }
+        catch
+        {
+            OnFrameExecutionFailed(ref stack);
+            throw;
+        }
+#endif
 
         if (TTracingInst.IsActive
             && exceptionType == EvmExceptionType.None
@@ -2084,9 +2170,11 @@ public partial class VirtualMachine<TGasPolicy>(
             VmState<TGasPolicy> state = VmState;
             state.ProgramCounter = (int)programCounter;
             state.DataStackHead = stackHead;
+            OnFrameExecutionCompleted(state);
         }
         else
         {
+            OnFrameExecutionFailed(ref stack);
             goto ReturnFailure;
         }
 
@@ -2166,7 +2254,7 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             // Slots hold words in limb layout; TraceStack reverses the ones the tracer reads into the
             // big-endian words the EVM shows.
-            Memory<byte> slots = vmState.MemoryStacks(stackHead);
+            Memory<byte> slots = vmState.GetTracingStackMemory(stackHead);
             if (_tracedStackWords.Length < slots.Length)
             {
                 _tracedStackWords = new byte[EvmStack.MaxStackSize * EvmStack.WordSize];
@@ -2365,11 +2453,22 @@ public sealed class VirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }

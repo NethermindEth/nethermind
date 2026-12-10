@@ -33,16 +33,33 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build follower and prover
+      - name: Build follower, prover and role executable
+        env:
+          EEZ_ROLE: ${{ inputs.profile == 'rollup0' && 'Sequencer' || 'Composer' }}
         run: |
           mkdir -p artifacts/eez-candidate
+          role_image="nethermind-eez-role:eez-$GITHUB_RUN_ID"
           docker build -t "nethermind:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f Dockerfile .
           docker build -t "nethermind-eez-attester:eez-$GITHUB_RUN_ID" --build-arg COMMIT_HASH="$GITHUB_SHA" -f src/Nethermind/Nethermind.Eez.Attester/Dockerfile .
+          docker build -t "$role_image" --build-arg COMMIT_HASH="$GITHUB_SHA" --build-arg EEZ_ROLE="$EEZ_ROLE" -f Dockerfile .
+          docker run --rm "$role_image" --version
           docker save "nethermind:eez-$GITHUB_RUN_ID" "nethermind-eez-attester:eez-$GITHUB_RUN_ID" | zstd -T0 -3 > artifacts/eez-candidate/images.tar.zst
+          if [[ "$EEZ_ROLE" == Composer ]]; then
+            mkdir -p artifacts/eez-role
+            docker save "$role_image" | zstd -T0 -3 > artifacts/eez-role/image.tar.zst
+          fi
       - uses: ./.github/actions/upload-artifact
         with:
           name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
           path: artifacts/eez-candidate
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+      - uses: ./.github/actions/upload-artifact
+        if: inputs.profile == 'rollupx'
+        with:
+          name: eez-composer-${{ github.run_id }}
+          path: artifacts/eez-role
           compression-level: 0
           overwrite: true
           retention-days: 1
@@ -156,6 +173,7 @@ jobs:
       EEZ_RUNTIME_DIR: ${{ github.workspace }}/artifacts/eez-live-${{ inputs.profile }}-${{ matrix.suite }}/runtime
       EEZ_NETHERMIND_BASE_IMAGE: nethermind:eez-${{ github.run_id }}
       EEZ_NETHERMIND_PROVER_BASE_IMAGE: nethermind-eez-attester:eez-${{ github.run_id }}
+      EEZ_NETHERMIND_ROLE_IMAGE: nethermind-eez-role:eez-${{ github.run_id }}
       EEZ_PROTOCOL_MAX_PARALLEL: '8'
       EEZ_UPSTREAM_REVISION: ${{ needs.prepare.outputs.revision }}
       EEZ_CAPTURE: ${{ inputs.capture && inputs.profile == 'rollupx' && matrix.suite == 'wave-mixed' && '1' || '0' }}
@@ -172,6 +190,11 @@ jobs:
         with:
           name: eez-candidate-${{ inputs.profile }}-${{ github.run_id }}
           path: artifacts/eez-candidate
+      - uses: ./.github/actions/download-artifact
+        if: matrix.suite == 'composer'
+        with:
+          name: eez-composer-${{ github.run_id }}
+          path: artifacts/eez-role
       - name: Load prepared sources and images
         run: |
           mkdir -p "$EEZ_UPSTREAM"
@@ -180,6 +203,9 @@ jobs:
           if [[ "$EEZ_SUITE" != contracts ]]; then
             zstd -dc artifacts/eez-candidate/images.tar.zst | docker load
             zstd -dc "$EEZ_CI_RESULT_DIR/upstream-images.tar.zst" | docker load
+          fi
+          if [[ "$EEZ_SUITE" == composer ]]; then
+            zstd -dc artifacts/eez-role/image.tar.zst | docker load
           fi
           echo "$EEZ_RUNTIME_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$EEZ_RUNTIME_DIR/lib" >> "$GITHUB_ENV"

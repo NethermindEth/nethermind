@@ -125,6 +125,10 @@ public class SimulateTxExecutor<TTrace>(
             if (block is null || block.Calls is { } calls && Array.IndexOf(calls, null) >= 0)
                 return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
                     block is null ? SimulateErrorMessages.NullBlock : SimulateErrorMessages.NullCall, ErrorCodes.InvalidParams);
+
+            if (block.BlockOverrides?.GasLimit > long.MaxValue)
+                return ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+                    $"GasLimit value is too large, max value {long.MaxValue}", ErrorCodes.ClientLimitExceededError);
         }
 
         string? callsLimitError = GetCallsLimitError(call.BlockStateCalls);
@@ -174,6 +178,9 @@ public class SimulateTxExecutor<TTrace>(
 
                 for (ulong fillBlockNumber = lastBlockNumber + 1; fillBlockNumber < givenNumber; fillBlockNumber++)
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     ulong fillBlockTime = lastBlockTime + _secondsPerSlot;
                     completeBlockStateCalls.Add(new BlockStateCall<TransactionForRpc>
                     {
@@ -196,6 +203,9 @@ public class SimulateTxExecutor<TTrace>(
                 }
                 else
                 {
+                    if (lastBlockTime > ulong.MaxValue - _secondsPerSlot)
+                        return DefaultTimeOverflow(lastBlockTime);
+
                     lastBlockTime += _secondsPerSlot;
                     blockToSimulate.BlockOverrides.Time = lastBlockTime;
                 }
@@ -225,6 +235,11 @@ public class SimulateTxExecutor<TTrace>(
             ? ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(error, ErrorCodes.InvalidInput)
             : Execute(header.Clone(), data, stateOverride, cancellationToken);
     }
+
+    private static ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> DefaultTimeOverflow(ulong lastBlockTime) =>
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>>.Fail(
+            $"Default block timestamp after {lastBlockTime} overflows uint64",
+            ErrorCodes.BlockTimestampNotIncreased);
 
     private ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         BlockHeader header,
@@ -282,14 +297,12 @@ public class SimulateTxExecutor<TTrace>(
     }
 
     /// <summary>
-    /// Returns the spec-mandated error message for well-known eth_simulateV1 error types,
-    /// or <see langword="null"/> when no override is required.
+    /// Returns a fixed error message for some eth_simulateV1 error types,
+    /// or <see langword="null"/> to keep the transaction's own error.
     /// </summary>
     private static string? MapSimulateErrorMessage(TransactionResult txResult) =>
         txResult.Error switch
         {
-            TransactionResult.ErrorType.GasLimitBelowIntrinsicGas
-                => SimulateErrorMessages.IntrinsicGas,
             TransactionResult.ErrorType.MaxFeePerGasBelowBaseFee
                 or TransactionResult.ErrorType.MinerPremiumNegative
                 => SimulateErrorMessages.FeeCapBelowBaseFee,
@@ -326,12 +339,6 @@ public class SimulateTxExecutor<TTrace>(
 /// </summary>
 internal static class SimulateErrorMessages
 {
-    /// <summary>
-    /// Returned when the transaction gas limit is below the intrinsic gas cost
-    /// (error code <see cref="ErrorCodes.IntrinsicGas"/>).
-    /// </summary>
-    public const string IntrinsicGas = "Not enough gas provided to pay for intrinsic gas for a transaction";
-
     /// <summary>
     /// Returned when <c>maxFeePerGas</c> is below the block <c>baseFeePerGas</c>
     /// (error code <see cref="ErrorCodes.FeeCapBelowBaseFee"/>).

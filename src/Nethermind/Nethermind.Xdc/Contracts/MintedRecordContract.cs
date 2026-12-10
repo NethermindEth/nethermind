@@ -21,6 +21,7 @@ public class MintedRecordContract : IMintedRecordContract
     public void UpdateAccounting(
         ITransactionProcessor transactionProcessor,
         XdcBlockHeader header,
+        XdcBlockHeader? parent,
         IXdcReleaseSpec spec,
         UInt256 mintedInEpoch,
         UInt256 burnedInEpoch)
@@ -43,7 +44,12 @@ public class MintedRecordContract : IMintedRecordContract
         }
         else
         {
-            UInt256 epochNumberIter = epochNumber;
+            // Rounds increase along a chain, so no epoch above the parent's holds totals yet. Starting there gives the
+            // reference's result without walking the empty epochs below a crafted round, which a trace replay of a
+            // block it does not validate can reach.
+            UInt256 epochNumberIter = parent?.ExtraConsensusData is { } parentData
+                ? UInt256.Min(epochNumber, spec.SwitchEpoch + parentData.BlockRound / spec.EpochLength + 1)
+                : epochNumber;
             while (!epochNumberIter.IsZero)
             {
                 epochNumberIter -= UInt256.One;

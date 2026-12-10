@@ -175,5 +175,5 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             ctx.Resolve<ISubscriptionManager>(),
             ctx.Resolve<IJsonRpcConfig>(),
             ctx.Resolve<IBlockProcessingPauseControl>(),
-            ctx.ResolveOptional<INodeRecordProvider>());
+            ctx.Resolve<INodeRecordProvider>());
 }

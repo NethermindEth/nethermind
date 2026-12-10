@@ -48,7 +48,12 @@ message Begin {
   bytes anchor_state_root = 4;
 }
 
-message Resume {}
+message Resume {
+  oneof target {
+    Ready checkpoint = 1;
+    Ready expected_tip = 2;
+  }
+}
 
 message Rewind {
   bytes ancestor_hash = 1;
@@ -102,8 +107,7 @@ message Validated {
   uint64 number = 1;
   bytes hash = 2;
   bytes post_state_root = 3;
-  reserved 4;
-  reserved "reused";
+  bool reused = 4;
 }
 
 message Proof {

@@ -45,6 +45,7 @@ docker build --build-arg PROFILE="$profile" --build-arg BASE_IMAGE="$EEZ_NETHERM
 docker build --build-arg PROFILE="$profile" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_BASE_IMAGE" \
     -f "$HERE/Dockerfile" -t "$EEZ_NETHERMIND_IMAGE" "$HERE"
 images=("$EEZ_PROOF_SIGNER_IMAGE" "$EEZ_NETHERMIND_IMAGE")
+if [[ "$EEZ_SUITE" == composer ]]; then images+=("${EEZ_NETHERMIND_ROLE_IMAGE:?}"); fi
 for image in "${images[@]}"; do
     [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "${GITHUB_SHA:?}" ]] \
         || { echo "candidate image $image was not built from $GITHUB_SHA" >&2; exit 1; }

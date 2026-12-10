@@ -125,7 +125,7 @@ try
         "--mount", $"type=bind,src={l2Genesis},dst=/out/l2-genesis.json,readonly",
         "--mount", $"type=bind,src={l1Genesis},dst=/genesis/genesis.json,readonly",
         "--mount", $"type=bind,src={data},dst=/data",
-        "--entrypoint", "/nethermind/entrypoint.sh", Env("EEZ_NETHERMIND_IMAGE"),
+        "--entrypoint", "/nethermind/nethermind-eez-composer", Env("EEZ_NETHERMIND_ROLE_IMAGE"),
         "--Init.ChainSpecPath", "/out/l2-genesis.json", "--Init.BaseDbPath", "/data/db", "--Init.LogDirectory", "/data/logs",
         "--KeyStore.KeyStoreDirectory", "/data/keystore",
         "--Eez.Enabled", "true", "--Eez.SkipConsensusLayerCalls", "true", "--Eez.FollowerEnabled", "true",

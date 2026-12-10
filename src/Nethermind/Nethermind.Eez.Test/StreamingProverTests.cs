@@ -32,13 +32,16 @@ namespace Nethermind.Eez.Test;
 
 public class StreamingProverTests
 {
-    [Test]
-    public async Task Prove_ProverAnswersOnlyAFullWindow_KeepsTheWindowInFlight()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Prove_ProverAnswersOnlyAFullWindow_KeepsTheWindowInFlight(bool earlyWindow)
     {
-        Server server = new(answerAfter: StreamingProver.MaxInFlight, static frame => Validated(frame.Block.Data));
+        Server server = new(answerAfter: StreamingProver.MaxInFlight, static frame => Validated(frame.Block.Data), earlyWindow);
+        ProveService service = earlyWindow ? ProveService.V1 with { EarlyWindow = true } : ProveService.V2;
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        Proof proof = await new StreamingProver(server, ProveService.V2).Prove(Request(40), ByteString.Empty, timeout.Token);
-        Assert.That((proof.Proof_.ToStringUtf8(), server.MostUnanswered), Is.EqualTo(("proof", StreamingProver.MaxInFlight)),
+        Proof proof = await new StreamingProver(server, service).Prove(Request(40), earlyWindow ? null : ByteString.Empty, timeout.Token);
+        Assert.That((proof.Proof_.ToStringUtf8(), server.MostUnanswered, server.ReceivedEarly),
+            Is.EqualTo(("proof", StreamingProver.MaxInFlight, earlyWindow)),
             "the blocks go out without waiting for each answer, and never more than the window ahead");
     }
 
@@ -195,15 +198,29 @@ public class StreamingProverTests
         private readonly Channel<ClientFrame> _requests = Channel.CreateUnbounded<ClientFrame>();
         private readonly Channel<ServerFrame> _responses = Channel.CreateUnbounded<ServerFrame>();
 
-        public Server(int answerAfter, Func<ClientFrame, ServerFrame> answer) => _ = Run(answerAfter, answer);
+        public Server(int answerAfter, Func<ClientFrame, ServerFrame> answer, bool waitForEarly = false) => _ = Run(answerAfter, answer, waitForEarly);
 
         public int MostUnanswered { get; private set; }
+        public bool ReceivedEarly { get; private set; }
 
-        private async Task Run(int answerAfter, Func<ClientFrame, ServerFrame> answer)
+        private async Task Run(int answerAfter, Func<ClientFrame, ServerFrame> answer, bool waitForEarly)
         {
             ClientFrame begin = await _requests.Reader.ReadAsync();
-            await _responses.Writer.WriteAsync(new ServerFrame { RequestId = begin.RequestId, SessionId = ByteString.CopyFromUtf8("session"), Ready = new Ready() });
+            ByteString sessionId = ByteString.CopyFrom(new byte[32]);
             List<ClientFrame> waiting = [];
+            if (waitForEarly)
+            {
+                ClientFrame early = await _requests.Reader.ReadAsync();
+                ReceivedEarly = early.Block is not null && early.SessionId.IsEmpty && early.Epoch == 0;
+                waiting.Add(early);
+            }
+            await _responses.Writer.WriteAsync(new ServerFrame
+            {
+                RequestId = begin.RequestId,
+                SessionId = sessionId,
+                Epoch = 1,
+                Ready = new Ready { ValidatedThrough = begin.Begin.AnchorNumber, ValidatedHash = begin.Begin.AnchorHash },
+            });
             while (await _requests.Reader.WaitToReadAsync())
             {
                 ClientFrame frame = await _requests.Reader.ReadAsync();
@@ -217,6 +234,8 @@ public class StreamingProverTests
                         ? new ServerFrame { Proof = new Proof { Proof_ = ByteString.CopyFromUtf8("proof") } }
                         : answer(answered);
                     response.RequestId = answered.RequestId;
+                    response.SessionId = sessionId;
+                    response.Epoch = 1;
                     await _responses.Writer.WriteAsync(response);
                 }
 

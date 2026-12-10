@@ -180,7 +180,8 @@ public sealed class SnapServer(
             // let small lists after a large one pull many large lists into one batch. The largest size only grows, so
             // one early large list keeps later batches small: more reads, but less read past the limit. The rest of a
             // split batch is read next, so the split never reads past the end of the batch. A hash repeated in a chunk
-            // is read once.
+            // is read once. Small lists first can still let a batch read many large lists, so the store copies only the
+            // lists up to the bytes left, and the lists that it skips are read in the next batch if they are served.
             int listReads = 0;
             long largestList = 0;
             for (int start = 0; start < blockHashes.Count; start += AccessListReadChunkSize)
@@ -234,9 +235,10 @@ public sealed class SnapServer(
                             lists = [with(GetAccessListsCapacity(Math.Min(blockHashes.Count, AccessListReadChunkSize), AccessListSizeEstimate, byteLimit))];
                         }
 
-                        blockAccessListStore.AppendRlps(knownNumbers.Slice(read, batch), knownHashes.Slice(read, batch), lists, ranges.Slice(read, batch));
-                        read += batch;
-                        listReads += batch;
+                        int appended = blockAccessListStore.AppendRlps(knownNumbers.Slice(read, batch), knownHashes.Slice(read, batch),
+                            lists, ranges.Slice(read, batch), byteLimit - currentByteCount);
+                        read += appended;
+                        listReads += appended;
                     }
 
                     if (slot < 0 || ranges[slot] is not { } range)

@@ -2,31 +2,37 @@
 # SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0.101-resolute@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS build
 
 ARG BUILD_CONFIG=release
 ARG CI=true
 ARG COMMIT_HASH
 ARG SOURCE_DATE_EPOCH
 ARG TARGETARCH
+ARG EEZ_ROLE
 
 WORKDIR /nethermind
 
 COPY global.json nuget.config Directory.Build.props Directory.Build.targets Directory.Packages.props ./
-COPY --parents src/Nethermind/**/*.csproj src/Nethermind/Directory.Build.props src/Nethermind/Directory.Build.targets src/Nethermind/Nethermind.Runner/packages.lock.json ./
-RUN cd src/Nethermind/Nethermind.Runner && dotnet restore --locked-mode
+COPY --parents src/Nethermind/**/*.csproj src/Nethermind/Directory.Build.props src/Nethermind/Directory.Build.targets src/Nethermind/Nethermind.Runner/Directory.Build.props src/Nethermind/Nethermind.Runner/packages.lock.json ./
+RUN cd src/Nethermind/Nethermind.Runner && dotnet restore --locked-mode -p:EezRole="$EEZ_ROLE"
 
 COPY src/Nethermind src/Nethermind
 
 RUN arch=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
   cd src/Nethermind/Nethermind.Runner && \
   dotnet publish -c $BUILD_CONFIG -a $arch -o /publish --no-restore --no-self-contained \
-    -p:SourceRevisionId=$COMMIT_HASH
+    -p:SourceRevisionId=$COMMIT_HASH -p:EezRole="$EEZ_ROLE"
+
+RUN if [ -n "$EEZ_ROLE" ]; then \
+      role="$(printf '%s' "$EEZ_ROLE" | tr '[:upper:]' '[:lower:]')" && \
+      test -x "/publish/nethermind-eez-$role" && ln -s "nethermind-eez-$role" /publish/nethermind; \
+    fi
 
 # A temporary symlink to support the old executable name
 RUN ln -sr /publish/nethermind /publish/Nethermind.Runner
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute@sha256:529e320c926237e4e65460db697c580d8f83c0c573bb340e6846a7e8d46cb8bf
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30
 
 ARG COMMIT_HASH=unknown
 ARG VERSION=unknown
@@ -55,6 +61,6 @@ VOLUME /nethermind/nethermind_db
 EXPOSE 8545 8551 30303 30303/udp
 
 COPY --from=build /publish .
-COPY scripts/entrypoint.sh .
+COPY --chmod=0755 scripts/entrypoint.sh .
 
 ENTRYPOINT ["./entrypoint.sh"]

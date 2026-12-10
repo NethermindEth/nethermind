@@ -141,13 +141,15 @@ internal sealed class StreamingSession
         }
     }
 
-    internal (SessionBinding Binding, Task Revoked) ResumeAttachment(string authenticatedOwner)
+    internal (SessionBinding Binding, Task Revoked) ResumeAttachment(string authenticatedOwner, Resume? resume = null)
     {
         lock (_lock)
         {
             if (_cancelled || !StringComparer.Ordinal.Equals(_owner, authenticatedOwner))
                 throw Error(StatusCode.NotFound, "session unavailable");
+            int? prefix = ResumePrefix(resume);
             AdvanceEpoch();
+            if (prefix is { } length) RewindTo(length);
             _attached = true;
             return (_binding, _revoked.Task);
         }
@@ -162,9 +164,7 @@ internal sealed class StreamingSession
             int index = FindAncestor(ancestorHash);
             if (index == -2) throw Error(StatusCode.FailedPrecondition, "ancestor outside validated prefix");
             AdvanceEpoch();
-            RemoveSuffix(index + 1);
-            if (_rules.HasNativeHistory) _nativeHistoryLength = _blocks.Count == 0 ? _anchorHistoryLength : _blocks[^1].NativeHistoryLength;
-            _provedThrough = Math.Min(_provedThrough, TipNumber);
+            RewindTo(index + 1);
             return (Frame(requestId, new Ready { ValidatedThrough = TipNumber, ValidatedHash = TipHash }), _binding, _revoked.Task);
         }
     }
@@ -404,6 +404,33 @@ internal sealed class StreamingSession
         _revoked.TrySetResult();
         _revoked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _binding = new SessionBinding(Guid.NewGuid(), _binding.Epoch + 1);
+    }
+
+    private int? ResumePrefix(Resume? resume)
+    {
+        if (resume?.ExpectedTip is { } tip)
+        {
+            if (tip.ValidatedHash.Length != 32) throw Error(StatusCode.InvalidArgument, "expected tip hash must be 32 bytes");
+            if (tip.ValidatedThrough != TipNumber || tip.ValidatedHash != TipHash)
+                throw Error(StatusCode.FailedPrecondition, "expected tip changed");
+        }
+        else if (resume?.Checkpoint is { } checkpoint)
+        {
+            if (checkpoint.ValidatedHash.Length != 32) throw Error(StatusCode.InvalidArgument, "checkpoint hash must be 32 bytes");
+            if (checkpoint.ValidatedThrough == _anchor.AnchorNumber && checkpoint.ValidatedHash == _anchor.AnchorHash) return 0;
+            int index = FindBlock(checkpoint.ValidatedThrough);
+            if (index >= 0 && _blocks[index].Data.Hash == checkpoint.ValidatedHash) return index + 1;
+            throw Error(StatusCode.FailedPrecondition, "checkpoint outside validated prefix");
+        }
+
+        return null;
+    }
+
+    private void RewindTo(int length)
+    {
+        RemoveSuffix(length);
+        if (_rules.HasNativeHistory) _nativeHistoryLength = _blocks.Count == 0 ? _anchorHistoryLength : _blocks[^1].NativeHistoryLength;
+        _provedThrough = Math.Min(_provedThrough, TipNumber);
     }
 
     private int FindAncestor(ByteString hash)

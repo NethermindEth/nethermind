@@ -151,6 +151,10 @@ public interface IEezConfig : IConfig
         "when `Eez.SequencerEnabled` or `Eez.ComposerEnabled` is set; at most 16.", DefaultValue = "[]")]
     string[] Provers { get; set; }
 
+    [ConfigItem(Description = "Send the first proving window before Ready on Rollup0. Disable while any configured prover still requires " +
+        "the old handshake.", DefaultValue = "true")]
+    bool ProverEarlyWindow { get; set; }
+
     [ConfigItem(Description = "How long to keep collecting proofs once the threshold is met, in milliseconds, so the same fastest attesters are " +
         "not the only ones ever recorded.", DefaultValue = "250")]
     int AttestationGraceMs { get; set; }

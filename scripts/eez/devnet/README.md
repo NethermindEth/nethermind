@@ -43,6 +43,9 @@ Use individual data directories and configure separate ports when running multip
 - Run `nethermind-eez-sequencer --config /path/to/rollup0-sequencer.json` with `Eez.Enabled`, `Eez.FollowerEnabled` and
   `Eez.SequencerEnabled` enabled. The Rollup0 sequencer runs its composer in the same process.
 
+For container images, pass `--build-arg EEZ_ROLE=Composer` or `--build-arg EEZ_ROLE=Sequencer` to the root Dockerfile.
+Rollup0 starts sending the first proving window before `Ready`. Set `Eez.ProverEarlyWindow=false` when using older provers.
+
 ## Run it manually
 
 ```sh

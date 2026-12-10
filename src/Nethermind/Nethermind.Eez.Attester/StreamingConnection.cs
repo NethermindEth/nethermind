@@ -9,17 +9,19 @@ using Nethermind.Eez.Prove.V2;
 
 namespace Nethermind.Eez.Attester;
 
-internal sealed class StreamingConnection(StreamingSessionRegistry registry, string authenticatedOwner, ulong rollupId)
+internal sealed class StreamingConnection(StreamingSessionRegistry registry, string authenticatedOwner, ulong rollupId, bool allowEarlyData = false)
 {
     private static readonly Task Unbound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
     private readonly object _lock = new();
     private readonly string _owner = authenticatedOwner;
     private readonly ulong _rollupId = rollupId != 0 ? rollupId : throw new ArgumentOutOfRangeException(nameof(rollupId));
+    private readonly bool _allowEarlyData = allowEarlyData && registry.Rules.AllowsEarlyData;
     private StreamingSession? _session;
     private SessionBinding _binding;
     private SessionOperation? _pending;
     private bool _ended;
     private bool _retired;
+    private bool _earlyData;
     private Task? _proofRevoked;
     private Task _attachmentRevoked = Unbound;
 
@@ -30,6 +32,8 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
             if (_ended) throw new InvalidOperationException("stream ended");
             try
             {
+                if (frame.KindCase is not (ClientFrame.KindOneofCase.Block or ClientFrame.KindOneofCase.Finalize))
+                    _earlyData = false;
                 if (_session is null) return Bind(frame);
                 return AuthorizeBound(frame) ?? DispatchBound(frame);
             }
@@ -58,6 +62,24 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
         if (_pending is not null && _pending.RequestId == frame.RequestId)
             return StreamingDispatch.Reply(Reject(frame.RequestId, new Status(StatusCode.InvalidArgument, "request id already outstanding")));
         return null;
+    }
+
+    internal StreamingDispatch? AcceptDataFrame(ClientFrame frame)
+    {
+        lock (_lock)
+        {
+            if (_earlyData && !_retired && !_attachmentRevoked.IsCompleted && frame.SessionId.IsEmpty && frame.Epoch == 0)
+            {
+                frame.SessionId = _session!.Id;
+                frame.Epoch = _binding.Epoch;
+            }
+            else
+            {
+                _earlyData = false;
+            }
+
+            return CheckDataFrame(frame);
+        }
     }
 
     internal StreamingDispatch? CheckDataFrame(ClientFrame frame)
@@ -107,10 +129,13 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
                 _session = registry.Begin(_owner, frame.Begin, WireSize(frame));
                 _binding = _session.Binding;
                 _attachmentRevoked = _session.AttachmentRevoked(_binding);
+                _earlyData = _allowEarlyData;
                 return StreamingDispatch.Reply(_session.Ready(_binding, frame.RequestId));
             case ClientFrame.KindOneofCase.Resume:
                 if (frame.SessionId.Length != 32) throw Error(StatusCode.InvalidArgument, "Resume requires a session id");
-                (_session, _binding, _attachmentRevoked) = registry.ResumeAttachment(_owner, frame.SessionId, _rollupId);
+                Resume? resume = _allowEarlyData ? frame.Resume : null;
+                (_session, _binding, _attachmentRevoked) = registry.ResumeAttachment(_owner, frame.SessionId, _rollupId, resume);
+                _earlyData = resume?.TargetCase is Resume.TargetOneofCase.Checkpoint or Resume.TargetOneofCase.ExpectedTip;
                 return StreamingDispatch.Reply(_session.Ready(_binding, frame.RequestId));
             default:
                 if (!frame.SessionId.IsEmpty) throw Error(frame.SessionId.Length == 32 ? StatusCode.PermissionDenied : StatusCode.InvalidArgument, "unbound session id");
@@ -136,6 +161,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
                 (ServerFrame response, SessionBinding binding, Task revoked) = _session!.RewindAttachment(_binding, frame.RequestId, frame.Rewind.AncestorHash);
                 _binding = binding;
                 _attachmentRevoked = revoked;
+                _earlyData = _allowEarlyData;
                 return StreamingDispatch.Reply(response);
             case ClientFrame.KindOneofCase.Cancel:
                 ServerFrame cancelled = _session!.Cancel(_binding, frame.RequestId);
