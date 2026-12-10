@@ -34,7 +34,7 @@ namespace Nethermind.Api
         public string RpcDbUrl { get; set; } = string.Empty;
         [Obsolete]
         public ulong? MemoryHint { get; set; }
-        public int? KeccakCacheBits { get; set; }
+        public int? KeccakCacheBits { get; set; } = 17;
         public long? BadBlocksStored { get; set; } = 100;
         public bool DisableGcOnNewPayload { get; set; } = true;
         public bool DisableMallocOpts { get; set; } = false;
