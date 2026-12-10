@@ -237,10 +237,14 @@ public class KademliaModuleTests
 
             // Serializing fills in the ping's MDC, which the bond handshake echoes back in the pong.
             serializer.SerializeToArray(ping);
-            PublicKey id = idsByEndpoint[ping.FarAddress!];
-            PongMsg pong = new(id, timestamper.UnixTime.SecondsLong + 1, ping.Mdc!.Value)
+            IPEndPoint farAddress = ping.FarAddress
+                ?? throw new InvalidOperationException("The outbound ping has no destination endpoint.");
+            ValueHash256 mdc = ping.Mdc
+                ?? throw new InvalidOperationException("Serialization must assign the ping's MDC.");
+            PublicKey id = idsByEndpoint[farAddress];
+            PongMsg pong = new(id, timestamper.UnixTime.SecondsLong + 1, mdc)
             {
-                FarAddress = ping.FarAddress
+                FarAddress = farAddress
             };
             return adapter.OnIncomingMsg(pong);
         }

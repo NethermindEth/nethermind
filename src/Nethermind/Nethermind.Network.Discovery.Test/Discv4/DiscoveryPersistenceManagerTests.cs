@@ -258,14 +258,14 @@ namespace Nethermind.Network.Discovery.Test.Discv4
 
             NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
 
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            NetworkNode persistedNode = persistedNodes[0];
+            NodeRecord persistedEnr = persistedNode.Enr
+                ?? throw new AssertionException("Expected the persisted entry to keep its record.");
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(persistedNodes, Has.Length.EqualTo(1));
-                NetworkNode persistedNode = persistedNodes[0];
-                NodeRecord? persistedEnr = persistedNode.Enr;
                 Assert.That(persistedNode.IsEnr, Is.True);
-                Assert.That(persistedEnr, Is.Not.Null);
-                Assert.That(persistedEnr!.ToString(), Is.EqualTo(enr.ToString()));
+                Assert.That(persistedEnr.ToString(), Is.EqualTo(enr.ToString()));
                 Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PrivateKeyA.PublicKey));
                 Assert.That(persistedNode.Host, Is.EqualTo("8.8.8.8"));
                 Assert.That(persistedNode.Port, Is.EqualTo(30303));
@@ -295,12 +295,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             NetworkNode persistedNode = persistedNodes[0];
             if (expectEnrForm)
             {
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(persistedNode.IsEnr, Is.True);
-                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
-                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
-                }
+                AssertPersistedEnrForm(persistedNode, record);
             }
             else
             {
@@ -357,12 +352,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             NetworkNode persistedNode = persistedNodes[0];
             if (expectEnrForm)
             {
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(persistedNode.IsEnr, Is.True);
-                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
-                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
-                }
+                AssertPersistedEnrForm(persistedNode, record);
             }
             else
             {
@@ -388,20 +378,19 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, selector: selector);
 
             Assert.That(persistedNodes, Has.Length.EqualTo(1));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(persistedNodes[0].IsEnr, Is.True);
-                Assert.That(persistedNodes[0].NodeId, Is.EqualTo(TestItem.PublicKeyA));
-                Assert.That(persistedNodes[0].Enr!.ToString(), Is.EqualTo(record.ToString()));
+            NodeRecord persistedEnr = AssertPersistedEnrForm(persistedNodes[0], record);
 
-                // The persisted ENR form round-trips through the real discv5 restore core back to
-                // the seated endpoint.
-                Assert.That(
-                    Discv5Kademlia.KademliaAdapter.TryGetAcceptableNode(
-                        persistedNodes[0].Enr!, allowNonRoutable: false, IPAddress.IPv6Any, out Node? restored),
-                    Is.True);
-                Assert.That(restored!.DiscoveryAddress, Is.EqualTo(node.DiscoveryAddress));
-            }
+            // The persisted ENR form round-trips through the real discv5 restore core back to
+            // the seated endpoint.
+#pragma warning disable NUnit2045 // The restore precondition is asserted before dereferencing its result.
+            Assert.That(
+                Discv5Kademlia.KademliaAdapter.TryGetAcceptableNode(
+                    persistedEnr, allowNonRoutable: false, IPAddress.IPv6Any, out Node? restored),
+                Is.True);
+#pragma warning restore NUnit2045
+            Assert.That(
+                (restored ?? throw new AssertionException("Expected the restore core to seat the persisted record.")).DiscoveryAddress,
+                Is.EqualTo(node.DiscoveryAddress));
         }
 
         [Test]
@@ -439,12 +428,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
 
             Assert.That(persistedNodes, Has.Length.EqualTo(1));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(persistedNodes[0].IsEnr, Is.True);
-                Assert.That(persistedNodes[0].NodeId, Is.EqualTo(TestItem.PublicKeyA));
-                Assert.That(persistedNodes[0].Enr!.ToString(), Is.EqualTo(record.ToString()));
-            }
+            AssertPersistedEnrForm(persistedNodes[0], record);
         }
 
         [Test]
@@ -471,6 +455,20 @@ namespace Nethermind.Network.Discovery.Test.Discv4
 
             Assert.That(persistedNodes, Has.Length.EqualTo(1));
             AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30303);
+        }
+
+        private static NodeRecord AssertPersistedEnrForm(NetworkNode persistedNode, NodeRecord expectedRecord)
+        {
+            NodeRecord persistedEnr = persistedNode.Enr
+                ?? throw new AssertionException("Expected the persisted entry to keep its record.");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNode.IsEnr, Is.True);
+                Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedEnr.ToString(), Is.EqualTo(expectedRecord.ToString()));
+            }
+
+            return persistedEnr;
         }
 
         private static void AssertPersistedEnodeForm(PublicKey expectedId, NetworkNode persistedNode, string host, int port, int discoveryPort)

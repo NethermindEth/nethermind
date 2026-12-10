@@ -265,12 +265,8 @@ public class DiscoveryNodeLimiterTests
         ManagedProvider
     }
 
-    [TestCase(Exemption.Self)]
-    [TestCase(Exemption.Bootnode)]
-    [TestCase(Exemption.StaticFlag)]
-    [TestCase(Exemption.TrustedFlag)]
-    [TestCase(Exemption.ManagedProvider)]
-    public void Exempt_nodes_are_admitted_and_never_consume_a_slot(Exemption exemption)
+    [Test]
+    public void Exempt_nodes_are_admitted_and_never_consume_a_slot([Values] Exemption exemption)
     {
         DiscoveryNodeLimiter limiter = CreateLimiter();
         AdmitNodes(limiter, DiscoveryNodeLimiter.TableLimit - 1);

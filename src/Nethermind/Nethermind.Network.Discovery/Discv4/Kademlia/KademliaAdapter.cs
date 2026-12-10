@@ -755,8 +755,8 @@ public class KademliaAdapter(
     private bool HandleViaMessageHandlers(Node node, DiscoveryMsg msg)
     {
         (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, msg.MsgType);
-        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return false;
-        foreach (IMessageHandler messageHandler in handlers!)
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers) || handlers is null) return false;
+        foreach (IMessageHandler messageHandler in handlers)
         {
             if (messageHandler.Handle(msg))
             {
@@ -794,8 +794,8 @@ public class KademliaAdapter(
     private PongMsgHandler? GetMatchingPongHandler(Node node, PongMsg pong)
     {
         (ValueHash256 IdHash, MsgType MsgType) key = (node.IdHash.ValueHash256, pong.MsgType);
-        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers)) return null;
-        foreach (IMessageHandler handler in handlers!)
+        if (!_incomingMessageHandlers.TryGetValue(key, out IMessageHandler[]? handlers) || handlers is null) return null;
+        foreach (IMessageHandler handler in handlers)
         {
             if (handler is PongMsgHandler pongHandler && pongHandler.Matches(pong)) return pongHandler;
         }

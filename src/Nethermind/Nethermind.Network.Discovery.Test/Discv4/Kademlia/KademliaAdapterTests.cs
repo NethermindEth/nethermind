@@ -253,7 +253,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 {
                     enrRequested.TrySetResult();
                     await releaseEnr.Task;
-                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
+                    EnrRequestMsg sent = callInfo.Arg<EnrRequestMsg>();
                     sent.Hash = TestItem.KeccakA.ValueHash256;
                     EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(
                         _receiver.Address,
@@ -314,11 +314,13 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
-        public async Task Ping_publishes_its_own_pong_verdict_despite_a_rejected_bond_during_the_enr_wait(CancellationToken token)
+        public async Task Ping_gates_on_its_own_pong_verdict_despite_a_second_bond_during_the_enr_wait(
+            [Values] bool firstBondAdmitted,
+            CancellationToken token)
         {
-            // The first bond is admitted and its waiter is parked in the ENR refresh; a second bond to
-            // the same peer is rejected before that waiter reaches the publish gate. The gate must
-            // consume the verdict carried by the first ping's matched pong, not the peer's newer one.
+            // The first bond's waiter is parked in the ENR refresh; a second bond to the same peer completes
+            // before that waiter reaches the publish gate. The gate must consume the verdict carried by the
+            // first ping's matched pong, never the peer's newer one.
             TaskCompletionSource enrRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource releaseEnr = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int bondCount = 0;
@@ -326,26 +328,32 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 .SendMsg(Arg.Any<PingMsg>())
                 .Returns(async callInfo =>
                 {
-                    PingMsg sent = (PingMsg)callInfo[0]!;
+                    PingMsg sent = callInfo.Arg<PingMsg>();
                     byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
                     PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
+                    PublicKey farPublicKey = msg.FarPublicKey
+                        ?? throw new InvalidOperationException("The serialized ping must carry the receiver's public key.");
+                    ValueHash256 mdc = sent.Mdc
+                        ?? throw new InvalidOperationException("Serialization must assign the ping's MDC.");
                     // Only the first bond advertises a newer ENR, so only it is parked in the refresh.
                     bool firstBond = Interlocked.Increment(ref bondCount) == 1;
                     PongMsg pong = new(
-                        msg.FarPublicKey!,
+                        farPublicKey,
                         _timestamper.UnixTime.SecondsLong + 1,
-                        sent.Mdc!.Value,
+                        mdc,
                         firstBond ? 2UL : null);
                     pong.FarAddress = sent.FarAddress;
                     await _adapter.OnIncomingMsg(pong);
                 });
 
-            // The first pong's verdict admits the peer; every later verdict, including the second
-            // bond's, rejects it.
+            // The first pong's verdict is the one the first waiter must consume; every later verdict,
+            // including the second bond's, says the opposite.
+            BucketAddResult firstVerdict = firstBondAdmitted ? BucketAddResult.Added : BucketAddResult.Rejected;
+            BucketAddResult laterVerdict = firstBondAdmitted ? BucketAddResult.Rejected : BucketAddResult.Added;
             int trackerCalls = 0;
             _nodeHealthTracker
                 .OnIncomingMessageFrom(Arg.Any<Node>())
-                .Returns(_ => Interlocked.Increment(ref trackerCalls) == 1 ? BucketAddResult.Added : BucketAddResult.Rejected);
+                .Returns(_ => Interlocked.Increment(ref trackerCalls) == 1 ? firstVerdict : laterVerdict);
 
             NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
                 TestItem.PrivateKeyB,
@@ -359,7 +367,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                 {
                     enrRequested.TrySetResult();
                     await releaseEnr.Task;
-                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
+                    EnrRequestMsg sent = callInfo.Arg<EnrRequestMsg>();
                     sent.Hash = TestItem.KeccakA.ValueHash256;
                     EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(
                         _receiver.Address,
@@ -371,85 +379,20 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             Task<bool> firstPing = _adapter.Ping(_receiver, token);
             await enrRequested.Task.WaitAsync(token);
 
+            // The second bond's own gate runs before this refresh completes, while the node carries no
+            // verified record, so it publishes nothing either way.
             Assert.That(await _adapter.Ping(_receiver, token), Is.True);
 
             releaseEnr.TrySetResult();
 #pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition with dependent state checks; preserve fail-fast ordering.
             Assert.That(await firstPing, Is.True);
-            // The published candidate is the first pong's decision; the second bond published nothing.
-            Assert.That((await ReadPeerCandidate(token)).Id, Is.EqualTo(_receiver.Id));
+            if (firstBondAdmitted)
+            {
+                Assert.That((await ReadPeerCandidate(token)).Id, Is.EqualTo(_receiver.Id));
+            }
+
+            await AssertNoPeerCandidate(token);
 #pragma warning restore NUnit2045
-            await AssertNoPeerCandidate(token);
-        }
-
-        [Test]
-        [CancelAfter(10000)]
-        public async Task Ping_suppresses_its_own_rejected_pong_verdict_despite_an_admitted_bond_during_the_enr_wait(CancellationToken token)
-        {
-            // Mirror of the admitted-first case: the first bond is rejected and its waiter is parked
-            // in the ENR refresh; a second bond to the same peer is admitted before that waiter
-            // reaches the publish gate. The gate must consume the first ping's own rejected verdict
-            // and publish nothing, even though the peer's newer verdict admits it.
-            TaskCompletionSource enrRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource releaseEnr = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            int bondCount = 0;
-            _msgSender
-                .SendMsg(Arg.Any<PingMsg>())
-                .Returns(async callInfo =>
-                {
-                    PingMsg sent = (PingMsg)callInfo[0]!;
-                    byte[] buffer = _receiverSerializationManager.SerializeToArray(sent);
-                    PingMsg msg = _receiverSerializationManager.Deserialize<PingMsg>(buffer);
-                    // Only the first bond advertises a newer ENR, so only it is parked in the refresh.
-                    bool firstBond = Interlocked.Increment(ref bondCount) == 1;
-                    PongMsg pong = new(
-                        msg.FarPublicKey!,
-                        _timestamper.UnixTime.SecondsLong + 1,
-                        sent.Mdc!.Value,
-                        firstBond ? 2UL : null);
-                    pong.FarAddress = sent.FarAddress;
-                    await _adapter.OnIncomingMsg(pong);
-                });
-
-            // The first pong's verdict rejects the peer; every later verdict, including the second
-            // bond's, admits it.
-            int trackerCalls = 0;
-            _nodeHealthTracker
-                .OnIncomingMessageFrom(Arg.Any<Node>())
-                .Returns(_ => Interlocked.Increment(ref trackerCalls) == 1 ? BucketAddResult.Rejected : BucketAddResult.Added);
-
-            NodeRecord remoteRecord = TestEnrBuilder.BuildSigned(
-                TestItem.PrivateKeyB,
-                _receiver.Address.Address,
-                tcpPort: _receiver.Port,
-                udpPort: _receiver.DiscoveryPort,
-                enrSequence: 2);
-            _msgSender
-                .SendMsg(Arg.Any<EnrRequestMsg>())
-                .Returns(async callInfo =>
-                {
-                    enrRequested.TrySetResult();
-                    await releaseEnr.Task;
-                    EnrRequestMsg sent = (EnrRequestMsg)callInfo[0]!;
-                    sent.Hash = TestItem.KeccakA.ValueHash256;
-                    EnrResponseMsg response = AddReceiverFarAddress(new EnrResponseMsg(
-                        _receiver.Address,
-                        remoteRecord,
-                        new Hash256(TestItem.KeccakA.ValueHash256)));
-                    await _adapter.OnIncomingMsg(response);
-                });
-
-            Task<bool> firstPing = _adapter.Ping(_receiver, token);
-            await enrRequested.Task.WaitAsync(token);
-
-            // The second bond is admitted, but its publish gate runs before the refresh completes
-            // while the node carries no verified record, so it publishes nothing either.
-            Assert.That(await _adapter.Ping(_receiver, token), Is.True);
-
-            releaseEnr.TrySetResult();
-            Assert.That(await firstPing, Is.True);
-            // The first ping's own verdict was rejection, so no candidate is published at all.
-            await AssertNoPeerCandidate(token);
         }
 
         [TearDown]
@@ -1003,7 +946,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             int pingCount = 0;
             _msgSender.SendMsg(Arg.Any<PingMsg>()).Returns(async callInfo =>
             {
-                PingMsg sent = (PingMsg)callInfo[0]!;
+                PingMsg sent = callInfo.Arg<PingMsg>();
                 // Concurrent same-endpoint bonds can carry the same ping hash; hold the first pending
                 // so both are registered when the second one's pong is dispatched.
                 sent.Mdc = sharedMdc;
