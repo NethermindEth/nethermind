@@ -58,6 +58,9 @@ public static class Eip8141Constants
     /// message call to it halts.</remarks>
     public static bool IsProtocolVerifier(Address address)
     {
+        // Every verifier sits in the precompile range, so the shape test spares the CALL hot path the comparisons.
+        if (!address.CouldBePrecompile()) return false;
+
         foreach (Address verifier in _protocolVerifierAddresses)
         {
             if (verifier == address) return true;
