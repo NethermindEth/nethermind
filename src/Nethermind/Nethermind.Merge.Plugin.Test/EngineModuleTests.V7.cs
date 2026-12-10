@@ -499,6 +499,8 @@ public partial class EngineModuleTests
         await rpc.engine_newPayloadV7(payload, [], Keccak.Zero, built.Data.ExecutionRequests);
         await rpc.engine_forkchoiceUpdatedV4(new ForkchoiceStateV1(payload.BlockHash, payload.BlockHash, payload.BlockHash), null);
         IDependencyProofStore proofStore = chain.Container.Resolve<IDependencyProofStore>();
+        // The block's own empty proof is a deferred write, which would shadow the direct insert below until it lands.
+        chain.Container.Resolve<IDeferredBlockDataWriter>().Drain();
 
         proofStore.Insert(payload.BlockNumber, payload.BlockHash, [0x01, 0xab]);
         string[] stored = await StreamedDependencyProofs(rpc, byHash, [payload.BlockHash]);
