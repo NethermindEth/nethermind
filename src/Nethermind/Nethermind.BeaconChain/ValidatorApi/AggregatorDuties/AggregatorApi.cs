@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -34,6 +35,9 @@ public sealed class AggregatorApi(
 {
     /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>
     private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+
+    // Accepted aggregates whose publication failed, by target epoch and aggregator, as gossip marks an aggregator seen.
+    private readonly ConcurrentDictionary<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> _unpublished = new();
 
     /// <inheritdoc/>
     /// <remarks>
@@ -69,16 +73,20 @@ public sealed class AggregatorApi(
         return default;
     }
 
-    // Accepted aggregates whose publication failed, by target epoch and aggregator, as gossip marks an aggregator seen.
-    private readonly ConcurrentDictionary<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> _unpublished = new();
-
     /// <inheritdoc/>
-    /// <remarks>Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote.</remarks>
+    /// <remarks>
+    /// Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote. beacon-APIs
+    /// <c>getAggregatedAttestationV2</c> answers 503 while the block voted for is optimistic, as fork choice holds it in the head snapshot.
+    /// </remarks>
     public ValueTask<Attestation> GetAggregateAttestation(ulong slot, Hash256 attestationDataRoot, ulong committeeIndex, CancellationToken cancellationToken)
     {
         apiHead.RefuseGloas(spec.GetEpoch(slot));
-        return new(attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
-            ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held."));
+        Attestation aggregate = attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
+            ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held.");
+        Hash256 blockRoot = aggregate.Data!.BeaconBlockRoot!;
+        if (headSnapshots.Current?.ForkChoice?.Nodes.FirstOrDefault(node => node.Root == blockRoot) is { ExecutionStatus: ExecutionStatus.Optimistic })
+            throw ValidatorApiHead.NotReady($"Block {blockRoot} is optimistic: its execution payload is not verified yet.");
+        return new(aggregate);
     }
 
     /// <inheritdoc/>

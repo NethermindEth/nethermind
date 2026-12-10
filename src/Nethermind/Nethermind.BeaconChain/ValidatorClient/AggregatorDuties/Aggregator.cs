@@ -87,12 +87,17 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
     }
 
     /// <returns>Each of <paramref name="duties"/> whose selection proof selects its validator to aggregate, with that proof.</returns>
+    /// <remarks>One the node was never told of is skipped, as the node has not joined its subnet to collect for it.</remarks>
     internal List<(AttesterDuty Duty, BlsSignature SelectionProof)> AggregationsOf(IReadOnlyList<AttesterDuty> duties)
     {
         List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = [];
         foreach (AttesterDuty duty in duties)
         {
-            if (_subscribedDuties.Contains(duty) && _selectionProofs.GetValueOrDefault(duty) is { } selectionProof) aggregations.Add((duty, selectionProof));
+            if (_selectionProofs.GetValueOrDefault(duty) is not { } selectionProof) continue;
+            if (_subscribedDuties.Contains(duty))
+                aggregations.Add((duty, selectionProof));
+            else
+                Skip("NotSubscribed", 1, $"the node was never told that validator {duty.ValidatorIndex} aggregates committee {duty.CommitteeIndex} at slot {duty.Slot}");
         }
 
         return aggregations;

@@ -25,7 +25,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
     }
 
     /// <summary>beacon-APIs <c>getAggregatedAttestationV2</c>: the Electra <c>Attestation</c>, versioned by its slot's fork.</summary>
-    [HttpGet("/eth/v2/validator/aggregate_attestation"), Negotiated]
+    [HttpGet("/eth/v2/validator/aggregate_attestation"), Negotiated(Ssz = true)]
     public async Task<IResult> AggregateAttestation([FromQuery(Name = "attestation_data_root")] string? root, [FromQuery(Name = "slot")] string? slot,
         [FromQuery(Name = "committee_index")] string? committeeIndex, CancellationToken cancellationToken)
     {
@@ -36,7 +36,9 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
 
         Attestation aggregate = await aggregatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
         BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
-        return ApiResults.Json(new VersionedDto<AttestationDto>(ResponseEnvelope.ForkName(fork), ToDto(aggregate))).WithConsensusVersion(fork);
+        return ApiResults.SszOrJson(
+            ssz: () => ApiResults.Ssz(Attestation.Encode(aggregate)),
+            json: () => ApiResults.Json(new VersionedDto<AttestationDto>(ResponseEnvelope.ForkName(fork), ToDto(aggregate)))).WithConsensusVersion(fork);
     }
 
     /// <summary>beacon-APIs <c>publishAggregateAndProofsV2</c>: from Electra the body is a list of Electra <c>SignedAggregateAndProof</c>.</summary>

@@ -7,12 +7,12 @@ using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.ServiceStopper;
-using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
-using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;

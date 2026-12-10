@@ -287,6 +287,8 @@ public class AttesterDutyRunnerTests
             .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotReady, "syncing")));
         yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignAggregateAndProof(Key(1), Arg.Any<AggregateAndProof>(), Arg.Any<CancellationToken>())
             .Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
+        yield return Failure("NotSubscribed", static harness => harness.Node.Configure().SubscribeToBeaconCommittees(Arg.Is<IReadOnlyList<BeaconCommitteeSubscription>>(batch => batch.Any(static subscription => subscription.Slot == FailingSlot)), Arg.Any<CancellationToken>())
+            .Throws(new BeaconNodeApiException(BeaconNodeApiError.NotReady, "busy")));
         yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitAggregateAndProofs(Arg.Is<IReadOnlyList<SignedAggregateAndProof>>(batch => batch[0].Message!.AggregatorIndex == 1), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>([new SubmissionFailure(0, "The aggregate fails a beacon_aggregate_and_proof gossip rule.")])));
 

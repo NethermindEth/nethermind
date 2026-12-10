@@ -5,6 +5,7 @@ using System.Collections;
 using System.Net;
 using Autofac;
 using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
@@ -42,6 +43,11 @@ public class AggregatorApiTests
         Attestation aggregate = await node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None);
         BeaconNodeApiError? otherHeadAggregate = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, SszRoots.HashTreeRoot(otherHead), 0, CancellationToken.None).AsTask());
         BeaconNodeApiError? otherCommittee = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 1, CancellationToken.None).AsTask());
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with
+        {
+            ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, [.. Nodes.Select(static block => block.Root == HeadRoot ? block with { ExecutionStatus = ExecutionStatus.Optimistic } : block)]),
+        };
+        BeaconNodeApiError? optimistic = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None).AsTask());
         node.Clock.Add(TimeSpan.FromSeconds(2 * node.Spec.SecondsPerSlot));
         BeaconNodeApiError? pruned = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None).AsTask());
 
@@ -54,6 +60,7 @@ public class AggregatorApiTests
         Assert.That(aggregate.Signature, Is.EqualTo(GloasTestFixtures.AggregateSignature(signingRoot, [committee[1], committee[0]])));
         Assert.That((otherHeadAggregate, otherCommittee, pruned), Is.EqualTo(((BeaconNodeApiError?)BeaconNodeApiError.NotFound, (BeaconNodeApiError?)BeaconNodeApiError.NotFound, (BeaconNodeApiError?)BeaconNodeApiError.NotFound)),
             "an attester's second vote for an accepted target epoch is not taken, so its head has no aggregate");
+        Assert.That(optimistic, Is.EqualTo(BeaconNodeApiError.NotReady), "beacon-APIs: 503 while the block voted for is optimistic");
 
         SingleAttestation Vote(int validator, AttestationData voted) => new() { CommitteeIndex = 0, AttesterIndex = (ulong)validator, Data = voted, Signature = Sign(state, validator, voted) };
     }

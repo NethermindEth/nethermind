@@ -184,26 +184,38 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Assert.That(submittedCount, Is.EqualTo(128));
     }
 
-    [Test]
-    public async Task Attestation_data_can_be_requested_as_ssz()
+    private static IEnumerable<TestCaseData> SszRoutes()
     {
-        _api.ProduceAttestationData(7, 0, Arg.Any<CancellationToken>()).Returns(new ValueTask<AttestationData>(Data()));
-        using HttpRequestMessage request = new(HttpMethod.Get, "/eth/v1/validator/attestation_data?slot=7");
+        byte[] data = new byte[128];
+        data[0] = 7;
+        data.AsSpan(16, 32).Fill(0xcd);
+        data[48] = 1;
+        data.AsSpan(56, 32).Fill(0xcd);
+        data[88] = 2;
+        data.AsSpan(96, 32).Fill(0xce);
+        yield return new TestCaseData("/eth/v1/validator/attestation_data?slot=7",
+            (Action<IValidatorApis>)(api => api.ProduceAttestationData(7, 0, Arg.Any<CancellationToken>()).Returns(new ValueTask<AttestationData>(Data()))), data, null)
+            .SetName("Attestation data as SSZ");
+        yield return new TestCaseData($"/eth/v2/validator/aggregate_attestation?attestation_data_root={OtherRoot}&slot={FuluSlot}&committee_index=2",
+            (Action<IValidatorApis>)(api => api.GetAggregateAttestation(FuluSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
+            Attestation.Encode(Aggregate()), "fulu")
+            .SetName("Aggregate attestation as SSZ, versioned by the fork of its slot");
+    }
+
+    [TestCaseSource(nameof(SszRoutes))]
+    public async Task Routes_serving_ssz_answer_a_request_for_it(string path, Action<IValidatorApis> arrange, byte[] expected, string? consensusVersion)
+    {
+        arrange(_api);
+        using HttpRequestMessage request = new(HttpMethod.Get, path);
         request.Headers.Accept.ParseAdd(ContentNegotiation.OctetStream);
 
         using HttpResponseMessage response = await _host.Client.SendAsync(request);
 
-        byte[] expected = new byte[128];
-        expected[0] = 7;
-        expected.AsSpan(16, 32).Fill(0xcd);
-        expected[48] = 1;
-        expected.AsSpan(56, 32).Fill(0xcd);
-        expected[88] = 2;
-        expected.AsSpan(96, 32).Fill(0xce);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
         Assert.That(response.Content.Headers.ContentType?.MediaType, Is.EqualTo(ContentNegotiation.OctetStream));
         Assert.That(await response.Content.ReadAsByteArrayAsync(), Is.EqualTo(expected));
+        Assert.That(response.Headers.TryGetValues(ResponseEnvelope.ConsensusVersionHeader, out IEnumerable<string>? version) ? version.Single() : null, Is.EqualTo(consensusVersion));
     }
 
     [Test]

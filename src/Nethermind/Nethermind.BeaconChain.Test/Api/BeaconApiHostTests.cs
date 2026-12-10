@@ -79,7 +79,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
         "GET /eth/v2/beacon/blocks/{blockId}/attestations json",
         "GET /eth/v2/debug/beacon/states/{stateId} ssz+json",
-        "GET /eth/v2/validator/aggregate_attestation json",
+        "GET /eth/v2/validator/aggregate_attestation ssz+json",
         "GET /eth/v2/validator/duties/proposer/{epoch} json",
         "POST /eth/v1/beacon/states/{stateId}/validator_balances json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validator_identities ssz+json body:*/*",
