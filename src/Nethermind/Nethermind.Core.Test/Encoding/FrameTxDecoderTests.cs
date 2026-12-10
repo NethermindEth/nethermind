@@ -150,6 +150,17 @@ public class FrameTxDecoderTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
+    /// <summary>The hash is also computed before validation, so it must not throw past <c>MAX_FRAMES</c> proof frames.</summary>
+    [Test]
+    public void CalculateHash_MoreProofFramesThanMaxFrames_DoesNotThrow([Values(Eip8141Constants.MaxFrames, Eip8141Constants.MaxFrames + 1)] int proofCount)
+    {
+        TxFrame[] frames = new TxFrame[proofCount + 1];
+        for (int i = 0; i < proofCount; i++) frames[i] = ProofFrame(0xab, FilledBytes(65, (byte)i));
+        frames[proofCount] = Frame();
+
+        Assert.DoesNotThrow(() => CreateFrameTx(frames).CalculateHash());
+    }
+
     [Test]
     public void ComputeSigHash_FrameFieldChanges_HashChanges()
     {
