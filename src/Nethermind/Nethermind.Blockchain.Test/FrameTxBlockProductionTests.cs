@@ -256,9 +256,9 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>The node's leanSPHINCS protocol verifier accepts a real witness and rejects a tampered one.</summary>
+    /// <summary>The node's managed leanSPHINCS verifier accepts a witness of leanVM's native signer and rejects a tampered one.</summary>
     [Test]
-    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
+    public void LeanSphincs_claim_by_the_native_signer_is_verified_by_the_managed_verifier([Values] bool tampered)
     {
         using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
         byte[] message = TestItem.KeccakB.BytesToArray();

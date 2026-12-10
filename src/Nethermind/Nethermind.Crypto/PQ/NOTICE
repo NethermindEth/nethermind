@@ -1,0 +1,15 @@
+The files in this directory are taken from nethermind-pq
+(https://github.com/NethermindEth/nethermind-pq), under the MIT License in LICENSE, from two commits that are not yet
+merged upstream:
+
+- f0ee3aced45147fe3cc5d94678967c5a5133f698 from nethermind-pq#5 (branch feature/leansphincs-ethereum-params of
+  https://github.com/Marchhill/nethermind-pq):
+
+  Hashing/Keccak.cs                       src/Nethermind.PQ/Hashing/Keccak.cs
+  LeanSphincs/LeanSphincsN18*.cs          src/Nethermind.PQ.Ethereum/LeanSphincs/LeanSphincsN18*.cs
+
+- 87ac29a2d7c7d4b7adf5e3db84752f93a9cab6b1 from nethermind-pq#3 (branch perf/arm64-neon-keccak of
+  https://github.com/Marchhill/nethermind-pq):
+
+  Hashing/KeccakF1600.cs                  src/Nethermind.PQ/Hashing/KeccakF1600.cs
+  Hashing/KeccakF1600Single.cs            src/Nethermind.PQ/Hashing/KeccakF1600Single.cs

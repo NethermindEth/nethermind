@@ -16,7 +16,7 @@ namespace Nethermind.Evm.Precompiles;
 /// <remarks>Input <c>key (32) || msg (32) || public key (36) || signature</c>; any other input fails. A verifier without a verdict throws
 /// <see cref="LeanBackendException"/>, a fault of the node rather than of the claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
-/// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
+/// <param name="verifier">Checks the signature; the managed verifier in a node.</param>
 public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>, IProtocolVerifier
 {
     // EIP8141-ISSUE: the spec's 32-byte key and msg predate leanSPHINCS's 36-byte ones: key = keccak256(pk), msg gets four

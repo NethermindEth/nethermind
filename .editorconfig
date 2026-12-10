@@ -194,3 +194,8 @@ dotnet_diagnostic.IDE0130.severity = none
 # usings are required in Merge.Plugin (ImplicitUsings disabled), so suppress the false positive.
 [src/Nethermind/Nethermind.Merge.Plugin/Data/{ExecutionPayload,ExecutionPayloadV4,IExecutionPayloadParams,PayloadTransactionCountGuard}.cs]
 dotnet_diagnostic.IDE0005.severity = none
+
+# Vendored from nethermind-pq (see its README.md): keep upstream's namespaces and file names so it resyncs verbatim.
+[src/Nethermind/Nethermind.Crypto/PQ/**.cs]
+dotnet_diagnostic.IDE0130.severity = none
+dotnet_diagnostic.NETH003.severity = none

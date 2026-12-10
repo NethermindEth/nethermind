@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NSubstitute" />
+    <PackageReference Include="Ethereum.LeanPq" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.AuRa.Test" />
@@ -21,6 +22,10 @@
     <ProjectReference Include="..\Nethermind.Facade\Nethermind.Facade.csproj" />
     <ProjectReference Include="..\Nethermind.Merge.Plugin\Nethermind.Merge.Plugin.csproj" />
     <ProjectReference Include="..\Nethermind.Specs.Test\Nethermind.Specs.Test.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsN18PrivateKey.cs" Link="Crypto\LeanSphincsN18PrivateKey.cs" />
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsN18Signer.cs" Link="Crypto\LeanSphincsN18Signer.cs" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="TestRopstenBlocks\*.*">

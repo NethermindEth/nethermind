@@ -7,5 +7,5 @@ namespace Nethermind.Evm.Precompiles;
 
 public sealed partial class LeanSphincsProtocolVerifier
 {
-    private static ILeanSphincsVerifier DefaultVerifier => LeanPqSphincsVerifier.Instance;
+    private static ILeanSphincsVerifier DefaultVerifier => ManagedLeanSphincsVerifier.Instance;
 }
