@@ -51,7 +51,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     private List<AddressAsKey> _removedWithStorage = [];
     // Handed back by a detached write-back once it is done with the list it took.
     private List<AddressAsKey>? _spareRemovedWithStorage;
-    private readonly List<AddressAsKey> _removedSinceCommit = [];
+    private List<AddressAsKey>? _removedSinceCommit;
 
     private readonly List<Change> _keptInCache = [];
     private readonly ILogger _logger = logManager?.GetClassLogger<StateProvider>() ?? throw new ArgumentNullException(nameof(logManager));
@@ -978,7 +978,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     }
 
     /// <summary>The accounts removed since the last commit while they may have held storage; the reader clears it.</summary>
-    internal List<AddressAsKey> RemovedSinceCommit => _removedSinceCommit;
+    internal List<AddressAsKey>? RemovedSinceCommit => _removedSinceCommit;
 
     internal void FlushToTree(IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch)
     {
@@ -1065,7 +1065,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             if (accountChanges.After is { } previous && (previous.HasStorage || !Tree.StorageRootsAreAuthoritative))
             {
                 _removedWithStorage.Add(address);
-                _removedSinceCommit.Add(address);
+                (_removedSinceCommit ??= []).Add(address);
             }
         }
 
@@ -1240,7 +1240,7 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
             _blockCodeInsertFilter.Clear();
             _blockChanges.Clear();
             _removedWithStorage.Clear();
-            _removedSinceCommit.Clear();
+            _removedSinceCommit?.Clear();
             _codeBatch?.Clear();
         }
         ResetTransientCode();

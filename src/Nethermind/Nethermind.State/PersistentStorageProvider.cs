@@ -848,8 +848,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     /// </summary>
     internal void ClearStorageOfRemovedAccounts()
     {
-        List<AddressAsKey> removed = _stateProvider.RemovedSinceCommit;
-        if (removed.Count == 0) return;
+        List<AddressAsKey>? removed = _stateProvider.RemovedSinceCommit;
+        if (removed is null || removed.Count == 0) return;
 
         foreach (AddressAsKey address in removed) ResetContractState(address);
         removed.Clear();
