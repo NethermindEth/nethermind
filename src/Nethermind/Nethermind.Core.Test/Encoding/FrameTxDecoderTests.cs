@@ -182,6 +182,7 @@ public class FrameTxDecoderTests
             Assert.That(FrameTxSigHash.Compute(tx), Is.EqualTo(new Hash256(sigHash)));
             Assert.That(tx.Hash, Is.EqualTo(new Hash256(txHash)));
             Assert.That(tx.CalculateHash(), Is.EqualTo(new Hash256(txHash)));
+            Assert.That(FrameTxHash.ComputeValue(Bytes.FromHexString(raw)), Is.EqualTo(new ValueHash256(txHash)));
         }
     }
 

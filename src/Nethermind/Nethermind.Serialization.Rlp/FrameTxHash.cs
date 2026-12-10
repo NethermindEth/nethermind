@@ -29,8 +29,12 @@ public static class FrameTxHash
             : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
 
     /// <inheritdoc cref="Compute(Transaction)"/>
+    public static ValueHash256 ComputeValue(Transaction transaction) => ComputeValue(transaction, memoizeDigests: true);
+
+    /// <param name="memoizeDigests">Whether to keep each proof digest on its frame; a transaction about to be discarded
+    /// would only allocate them.</param>
     [SkipLocalsInit]
-    public static ValueHash256 ComputeValue(Transaction transaction)
+    private static ValueHash256 ComputeValue(Transaction transaction, bool memoizeDigests)
     {
         TxFrame[] frames = transaction.Frames ?? [];
         int proofCount = 0;
@@ -42,7 +46,9 @@ public static class FrameTxHash
             : new byte[proofCount * Hash256.Size];
         for (int i = 0; i < proofCount; i++)
         {
-            frames[i].ProofDigest.Bytes.CopyTo(digests[(i * Hash256.Size)..]);
+            Span<byte> digest = digests.Slice(i * Hash256.Size, Hash256.Size);
+            if (memoizeDigests) frames[i].ProofDigest.Bytes.CopyTo(digest);
+            else ValueKeccak.Compute(frames[i].Proof.Span).Bytes.CopyTo(digest);
         }
 
         Span<byte> preimage = stackalloc byte[PreimageLength];
@@ -62,7 +68,7 @@ public static class FrameTxHash
         Transaction? transaction = null;
         RlpReader reader = new(typedEncoding);
         TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.ExcludeHashes);
-        ValueHash256 hash = ComputeValue(transaction!);
+        ValueHash256 hash = ComputeValue(transaction!, memoizeDigests: false);
         TxDecoder.TxObjectPool.Return(transaction!);
         return hash;
     }
