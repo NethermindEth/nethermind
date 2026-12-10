@@ -2,7 +2,7 @@ The files in this directory are taken from nethermind-pq
 (https://github.com/NethermindEth/nethermind-pq), under the MIT License in LICENSE, from two commits that are not yet
 merged upstream:
 
-- c53d9aaaf4e81d97fd0a6fa0cd9ecc183d5ab808 from nethermind-pq#5 (branch feature/leansphincs-ethereum-params of
+- f0ee3aced45147fe3cc5d94678967c5a5133f698 from nethermind-pq#5 (branch feature/leansphincs-ethereum-params of
   https://github.com/Marchhill/nethermind-pq):
 
   Hashing/Keccak.cs                       src/Nethermind.PQ/Hashing/Keccak.cs
