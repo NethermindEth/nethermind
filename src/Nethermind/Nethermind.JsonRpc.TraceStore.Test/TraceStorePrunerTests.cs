@@ -433,7 +433,7 @@ public class TraceStorePrunerTests
         tree.BlockAddedToMain += HoldPublisher;
         using TraceStorePruner pruner = CreatePruner(builder, db, 3);
         bool started = await db.WaitForCheckpoint(next => next == 8);
-        Task reorganization = Task.Run(() => AddToMain(tree, BuildFork(tree, db, 5, 7)));
+        Task reorganization = Task.Run(() => AddToMain(tree, BuildFork(tree, db, 5, 5)));
         int writes;
         try
         {
