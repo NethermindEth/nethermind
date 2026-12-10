@@ -329,28 +329,27 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
             long startTime = Stopwatch.GetTimestamp();
             TxPool.Metrics.PendingTransactionsHashesReceived += hashesSpan.Length;
 
-            for (int start = 0; start < hashesSpan.Length; start += MaxNumberOfTxsInOneMsg)
+            ArrayPoolListRef<long> requestGenerations = new(0);
+            try
             {
-                int count = Math.Min(MaxNumberOfTxsInOneMsg, hashesSpan.Length - start);
-                ArrayPoolList<long>? requestGenerations = registerForRetry ? new(count) : null;
-                try
+                for (int start = 0; start < hashesSpan.Length; start += MaxNumberOfTxsInOneMsg)
                 {
-                    ArrayPoolList<ValueHash256> newTxHashes = AddMarkUnknownHashes(hashesSpan.Slice(start, count), registerForRetry, requestGenerations);
+                    int count = Math.Min(MaxNumberOfTxsInOneMsg, hashesSpan.Length - start);
+                    requestGenerations.Clear();
+                    ArrayPoolList<ValueHash256> newTxHashes = AddMarkUnknownHashes(hashesSpan.Slice(start, count), registerForRetry, ref requestGenerations);
                     if (newTxHashes.Count is 0)
                     {
                         newTxHashes.Dispose();
                     }
                     else
                     {
-                        SendPooledTransactionRequest<TMessage>(
-                            newTxHashes,
-                            requestGenerations: requestGenerations is null ? default : requestGenerations.AsSpan());
+                        SendPooledTransactionRequest<TMessage>(newTxHashes, requestGenerations: requestGenerations.AsSpan());
                     }
                 }
-                finally
-                {
-                    requestGenerations?.Dispose();
-                }
+            }
+            finally
+            {
+                requestGenerations.Dispose();
             }
 
             if (Logger.IsTrace) Logger.Trace($"OUT {Counter:D5} {nameof(NewPooledTransactionHashesMessage)} to {Node?.ToString("c"):hide} " +
@@ -360,7 +359,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         private ArrayPoolList<ValueHash256> AddMarkUnknownHashes(
             ReadOnlySpan<ValueHash256> hashes,
             bool registerForRetry,
-            ArrayPoolList<long>? requestGenerations)
+            ref ArrayPoolListRef<long> requestGenerations)
         {
             ArrayPoolList<ValueHash256> discoveredTxHashesAndSizes = [with(hashes.Length)];
 
@@ -372,7 +371,12 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                     && (!registerForRetry || _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired))
                 {
                     discoveredTxHashesAndSizes.Add(hash);
-                    requestGenerations?.Add(requestGeneration);
+                    if (registerForRetry)
+                    {
+                        // Rent on the first unknown hash, at full chunk size, so all-known chunks rent nothing and no chunk regrows.
+                        if (requestGenerations.Capacity == 0) requestGenerations = new(hashes.Length);
+                        requestGenerations.Add(requestGeneration);
+                    }
                 }
             }
 
