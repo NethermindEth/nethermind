@@ -1,0 +1,36 @@
+import Nethermind.Evm.GasPolicy.Model
+import Nethermind.Evm.GasPolicy.Words
+
+/-! The `EthereumGasPolicy` fields of a by-reference argument, as the gates read them. -/
+
+namespace GasPolicyProof
+open CIL.Safety
+
+/-- The fields of the `EthereumGasPolicy` that `view` holds in `memory`. -/
+def Gas.of (view : ArgumentView) (memory : Memory) : Gas :=
+  ⟨view.word memory 0, view.word memory 8, view.word memory 16, view.word memory 24,
+    view.word memory 32, view.word memory 40⟩
+
+/-- The stepper's form of the word at offset 0. -/
+theorem word_zero (view : ArgumentView) (memory : Memory) :
+    BitVec.ofNat 64 (byteNumber ((view.bytes memory).take 8)) = view.word memory 0 := by
+  rw [ArgumentView.word_eq, List.drop_zero]
+
+/-- The stepper's form of the word at a later offset. -/
+theorem word_drop (view : ArgumentView) (memory : Memory) (offset : Nat) :
+    BitVec.ofNat 64 (byteNumber (((view.bytes memory).drop offset).take 8)) =
+      view.word memory offset :=
+  (ArgumentView.word_eq _ _ _).symm
+
+/-- The fields after memory kept below a watermark are the fields before. -/
+theorem Gas.of_below {watermark : Nat} {before after : Memory}
+    (preserved : MemoryBelow watermark before after) (view : ArgumentView)
+    (old : view.reference.allocation < watermark) : Gas.of view after = Gas.of view before := by
+  simp only [Gas.of, view.word_below preserved old]
+
+/-- The stepper names the fields at 32 and 40 by their index among the seven words. -/
+theorem offset4 : 8 * ((4 : Fin 7) : Nat) = 32 := rfl
+theorem offset5 : 8 * ((5 : Fin 7) : Nat) = 40 := rfl
+theorem offset6 : 8 * ((6 : Fin 7) : Nat) = 48 := rfl
+
+end GasPolicyProof

@@ -1,6 +1,6 @@
 name = "verification"
 version = "0.1.0"
-defaultTargets = ["Specs", "Nethermind"]
+defaultTargets = ["Specs", "EthLib", "Nethermind"]
 
 [[require]]
 name = "leancil"
@@ -12,6 +12,12 @@ rev = "b3e1a935a6339c974c0f3b318547d1da210486dd"
 name = "Specs"
 globs = ["Specs.LeanVm.Keccak"]
 
+# ethereum/EthLib modules keep their own module names, so they build from their own source root.
+[[lean_lib]]
+name = "EthLib"
+srcDir = "Specs/EthLib"
+globs = ["EthLib.+"]
+
 # Shared definitions and lemmas, mirroring the C# namespaces. Gate proofs under `Gates/` import the
 # extracted program and are checked by `leancil gates`, not built here.
 [[lean_lib]]
@@ -19,6 +25,13 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Evm.GasPolicy.Model",
+  "Nethermind.Evm.GasPolicy.Arith",
+  "Nethermind.Evm.GasPolicy.Refinement",
+  "Nethermind.Evm.GasPolicy.Words",
+  "Nethermind.Evm.GasPolicy.Fields",
+  "Nethermind.Evm.GasPolicy.StateGasVectorRunner",
+  "Nethermind.Evm.GasPolicy.StateGasVectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
