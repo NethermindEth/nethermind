@@ -202,6 +202,17 @@ public static class SszCodec
         ShouldOverrideBuilder = r.ShouldOverrideBuilder
     };
 
+    public static int EncodeGetPayloadV7Response(GetPayloadV7Result? r, IBufferWriter<byte> writer)
+        => EncodeToWriter(new GetPayloadResponseV7Wire
+        {
+            ExecutionPayload = new SszExecutionPayloadV4(r!.ExecutionPayload),
+            BlockValue = r.BlockValue,
+            BlobsBundle = r.BlobsBundle.ToWire(),
+            ExecutionRequests = r.ExecutionRequests.ToExecutionRequestsWire(),
+            ShouldOverrideBuilder = r.ShouldOverrideBuilder,
+            OmissionClaims = r.OmissionClaims.ToWire()
+        }, writer);
+
     public static byte[][] DecodeGetBlobsRequest(ReadOnlySequence<byte> buf)
     {
         GetBlobsRequestWire.Decode(buf, out GetBlobsRequestWire wire);
@@ -465,6 +476,17 @@ public static class SszCodec
             slotNumber: pa.SlotNumber,
             targetGasLimit: pa.TargetGasLimit);
         attributes.InclusionListTransactions = pa.InclusionListTransactions.ToExecutionRequests();
+        return attributes;
+    }
+
+    internal static PayloadAttributes PayloadAttributesFromWire(PayloadAttributesV5SeparateListsWire pa)
+    {
+        PayloadAttributes attributes = BuildPayloadAttributes(pa.Timestamp, pa.PrevRandao, pa.SuggestedFeeRecipient,
+            withdrawals: pa.Withdrawals.ToDomain(),
+            parentBeaconBlockRoot: pa.ParentBeaconBlockRoot,
+            slotNumber: pa.SlotNumber,
+            targetGasLimit: pa.TargetGasLimit);
+        attributes.InclusionLists = pa.InclusionLists.ToInclusionLists();
         return attributes;
     }
 

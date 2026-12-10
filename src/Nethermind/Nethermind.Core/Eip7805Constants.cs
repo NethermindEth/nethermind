@@ -29,4 +29,10 @@ public static class Eip7805Constants
 
     /// <summary>Entries the flattened aggregate can carry.</summary>
     public const int MaxAggregateInclusionListTransactions = InclusionListCommitteeSize * MaxTransactionsPerInclusionList;
+
+    /// <summary><c>TX_FRAMING_BYTES</c>: what a transaction adds to the payload around its own bytes.</summary>
+    public const uint TxFramingBytes = 4;
+
+    /// <summary>What <c>IL_PAYLOAD_SIZE_LIMIT</c> leaves under EIP-7934 <c>MAX_RLP_BLOCK_SIZE</c>.</summary>
+    public const uint PayloadSizeMargin = 4096;
 }

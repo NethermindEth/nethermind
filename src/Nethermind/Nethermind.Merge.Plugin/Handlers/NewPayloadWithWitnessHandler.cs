@@ -60,13 +60,16 @@ public sealed class NewPayloadWithWitnessHandler(
                 payload.ExecutionRequests));
 
     /// <remarks>Inclusion-list compliance is not part of the witness contract, so the V5 response shape is
-    /// kept and callers read compliance for this head off <c>engine_forkchoiceUpdatedV5</c>.</remarks>
+    /// kept and callers read compliance for this head off <c>engine_forkchoiceUpdatedV5</c>. The EIP-8369 inclusion
+    /// check, whose verdict the response cannot carry, is not run.</remarks>
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync(InclusionListExecutionPayloadParams request) =>
         HandleAsync(
             request,
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6),
             static async (module, payload) =>
             {
+                if (payload.InclusionLists is not null) return await module.NewPayloadV6WithoutInclusionCheck(payload);
+
                 ResultWrapper<PayloadStatusV2> result = await module.engine_newPayloadV6(
                     payload.ExecutionPayload,
                     payload.BlobVersionedHashes!,

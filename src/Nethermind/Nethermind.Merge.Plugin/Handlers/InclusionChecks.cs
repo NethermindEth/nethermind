@@ -22,7 +22,7 @@ public interface IInclusionChecks
 }
 
 /// <inheritdoc cref="IInclusionChecks"/>
-public sealed class InclusionChecks(IInclusionListComplianceEvaluator evaluator, ILogManager logManager) : IInclusionChecks
+public sealed class InclusionChecks(ISeparateInclusionListsEvaluator evaluator, ILogManager logManager) : IInclusionChecks
 {
     private readonly ILogger _logger = logManager.GetClassLogger<InclusionChecks>();
 

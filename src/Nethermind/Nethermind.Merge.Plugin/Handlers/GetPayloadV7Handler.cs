@@ -10,7 +10,7 @@ using Nethermind.Merge.Plugin.Data;
 
 namespace Nethermind.Merge.Plugin.Handlers;
 
-/// <summary><c>engine_getPayloadV7</c>: the Bogota payload with the builder's EIP-8369 inclusion-list claims.</summary>
+/// <summary><c>engine_getPayloadV7</c>: the EIP-8369 payload with the builder's EIP-8369 inclusion-list claims.</summary>
 public class GetPayloadV7Handler(
     IPayloadPreparationService payloadPreparationService,
     ISpecProvider specProvider,
@@ -18,7 +18,7 @@ public class GetPayloadV7Handler(
     IBuilderOverridePolicy builderOverridePolicy)
     : GetPayloadHandlerBase<GetPayloadV7Result>(EngineApiVersions.GetPayload.V7, payloadPreparationService, specProvider, logManager, builderOverridePolicy)
 {
-    protected override bool ValidateFork(IReleaseSpec spec) => spec.IsEip7805Enabled;
+    protected override bool ValidateFork(IReleaseSpec spec) => spec.IsEip8369Enabled;
 
     protected override GetPayloadV7Result GetPayloadResultFromBlock(IBlockProductionContext context) => new GetPayloadV7DirectResponse(context.CurrentBestBlock!, context.BlockFees, new BlobsBundleV2(context.CurrentBestBlock!), context.CurrentBestBlock!.ExecutionRequests!, ShouldOverrideBuilder(context.CurrentBestBlock!));
 }

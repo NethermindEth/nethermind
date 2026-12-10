@@ -391,7 +391,7 @@ public partial class EngineModuleTests
         ResultWrapper<ForkchoiceUpdatedV2Result> build = await rpc.engine_forkchoiceUpdatedV5(new(parent, Keccak.Zero, parent), attributes);
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(build.Data.PayloadId!));
         ExecutionPayloadV4 payload = built.Data!.ExecutionPayload;
-        ResultWrapper<PayloadStatusV2> initial = await rpc.engine_newPayloadV6(payload, [], Keccak.Zero, built.Data.ExecutionRequests, []);
+        ResultWrapper<PayloadStatusV2> initial = await rpc.engine_newPayloadV6(payload, [], Keccak.Zero, built.Data.ExecutionRequests, (byte[][])[]);
         Assert.That(initial.Data.Status, Is.EqualTo(PayloadStatus.Valid));
         await rpc.engine_forkchoiceUpdatedV5(new(payload.BlockHash, payload.BlockHash, payload.BlockHash), null);
         Transaction omitted = Build.A.Transaction.WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
@@ -451,7 +451,7 @@ public partial class EngineModuleTests
             blobVersionedHashes: [],
             parentBeaconBlockRoot: Keccak.Zero,
             executionRequests: payloadResult.Data!.ExecutionRequests,
-            inclusionListTransactions: []);
+            inclusionListTransactions: (byte[][])[]);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(newPayload.Result.ResultType, Is.EqualTo(ResultType.Success), newPayload.Result.Error);
@@ -493,7 +493,7 @@ public partial class EngineModuleTests
         ExecutionPayloadV4 executionPayload = chain.JsonSerializer.Deserialize<ExecutionPayloadV4>(payloadJson.ToJsonString())!;
 
         ResultWrapper<PayloadStatusV2> newPayload = await rpc.engine_newPayloadV6(
-            executionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, []);
+            executionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, (byte[][])[]);
 
         Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Data.ValidationError);
     }
@@ -516,7 +516,7 @@ public partial class EngineModuleTests
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei).WithGasLimit(100_000)
             .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         ResultWrapper<PayloadStatusV2> np = await rpc.engine_newPayloadV6(
-            emptyPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, [Rlp.Encode(censoredTx)]);
+            emptyPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, (byte[][])[Rlp.Encode(censoredTx)]);
         Assert.That(np.Data.InclusionListSatisfied, Is.False);
 
         // FCU V5 to that VALID head reports the retained compliance.
@@ -636,7 +636,7 @@ public partial class EngineModuleTests
             blobVersionedHashes: [],
             parentBeaconBlockRoot: Keccak.Zero,
             executionRequests: payloadResult.Data!.ExecutionRequests,
-            inclusionListTransactions: [member, member]);
+            inclusionListTransactions: (byte[][])[member, member]);
 
         Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
     }
@@ -678,13 +678,13 @@ public partial class EngineModuleTests
         // At the aggregate limit (IL_COMMITTEE_SIZE * MAX_BYTES_PER_INCLUSION_LIST): accepted.
         ResultWrapper<PayloadStatusV2> atLimit = await rpc.engine_newPayloadV6(
             emptyPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests,
-            [new byte[Eip7805Constants.MaxAggregateInclusionListBytes]]);
+            (byte[][])[new byte[Eip7805Constants.MaxAggregateInclusionListBytes]]);
         Assert.That(atLimit.Result.ResultType, Is.EqualTo(ResultType.Success), atLimit.Result.Error);
 
         // One byte over the limit: rejected before decode.
         ResultWrapper<PayloadStatusV2> overLimit = await rpc.engine_newPayloadV6(
             emptyPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests,
-            [new byte[Eip7805Constants.MaxAggregateInclusionListBytes + 1]]);
+            (byte[][])[new byte[Eip7805Constants.MaxAggregateInclusionListBytes + 1]]);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(overLimit.Result.ResultType, Is.EqualTo(ResultType.Failure));
@@ -744,7 +744,7 @@ public partial class EngineModuleTests
         using ResultWrapper<NewPayloadWithWitnessV1Result> v5 = await rpc.engine_newPayloadWithWitnessV5(
             executionPayload, [], Keccak.Zero, executionRequests);
         using ResultWrapper<NewPayloadWithWitnessV1Result> v6 = await rpc.engine_newPayloadWithWitnessV6(
-            executionPayload, [], Keccak.Zero, executionRequests, []);
+            executionPayload, [], Keccak.Zero, executionRequests, (byte[][])[]);
 
         using (Assert.EnterMultipleScope())
         {
@@ -770,7 +770,7 @@ public partial class EngineModuleTests
 
         // execution-apis#609: before Bogota, engine_newPayloadV6 must be rejected with -38005.
         ResultWrapper<PayloadStatusV2> result = await rpc.engine_newPayloadV6(
-            payloadResult.Data!.ExecutionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, []);
+            payloadResult.Data!.ExecutionPayload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, (byte[][])[]);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure));
@@ -845,7 +845,7 @@ public partial class EngineModuleTests
             blobVersionedHashes: [],
             parentBeaconBlockRoot: Keccak.Zero,
             executionRequests: [],
-            inclusionListTransactions: [txBytes]);
+            inclusionListTransactions: (byte[][])[txBytes]);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(verify.Result.ResultType, Is.EqualTo(ResultType.Success), verify.Result.Error);
@@ -1345,6 +1345,11 @@ public partial class EngineModuleTests
         public bool SupportsBlobs => inner.SupportsBlobs;
 
         public void Set(byte[][] inclusionListTransactions, IReleaseSpec spec) => inner.Set(inclusionListTransactions, spec);
+
+        public void Set(byte[][][] inclusionLists, IReleaseSpec spec) => inner.Set(inclusionLists, spec);
+
+        public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes) =>
+            inner.GetProfile2Candidates(payloadAttributes);
     }
 
     // bogota.md newPayloadV6 (2.1): a VALID response must carry a compliance answer. A canonical block this node ran
@@ -1374,7 +1379,7 @@ public partial class EngineModuleTests
         int processed = 0;
         chain.BranchProcessor.BlockProcessing += (_, _) => Interlocked.Increment(ref processed);
         ResultWrapper<PayloadStatusV2> resend = await rpc.engine_newPayloadV6(
-            first, [], Keccak.Zero, [], [Rlp.Encode(censoredTx)]);
+            first, [], Keccak.Zero, [], (byte[][])[Rlp.Encode(censoredTx)]);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1412,7 +1417,7 @@ public partial class EngineModuleTests
         ResultWrapper<GetPayloadV6Result?> built = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 block = built.Data!.ExecutionPayload;
         byte[][] requests = built.Data!.ExecutionRequests!;
-        Assert.That((await rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, [])).Data.Status, Is.EqualTo(PayloadStatus.Valid));
+        Assert.That((await rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, (byte[][])[])).Data.Status, Is.EqualTo(PayloadStatus.Valid));
         await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(block.BlockHash, Keccak.Zero, Keccak.Zero), payloadAttributes: null);
 
         // The Hive shape: the head moves back, the block's state is pruned, and the block is sent again and re-executed.
@@ -1421,7 +1426,7 @@ public partial class EngineModuleTests
 
         TaskCompletionSource commit = HoldCommit(chain, block.BlockHash);
 
-        Assert.That((await rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, [])).Data.Status, Is.EqualTo(PayloadStatus.Valid));
+        Assert.That((await rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, (byte[][])[])).Data.Status, Is.EqualTo(PayloadStatus.Valid));
         MoveHeadBeforeCommit(chain, block.BlockHash);
 
         // A different list misses the (block, IL) cache; release the commit once the re-send waits on it or answers.
@@ -1429,7 +1434,7 @@ public partial class EngineModuleTests
             .WithNonce(0).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei)
             .WithTo(TestItem.AddressA).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
         probe.Watch(block.BlockHash);
-        Task<ResultWrapper<PayloadStatusV2>> resent = rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, [Rlp.Encode(censoredTx)]);
+        Task<ResultWrapper<PayloadStatusV2>> resent = rpc.engine_newPayloadV6(block, [], Keccak.Zero, requests, (byte[][])[Rlp.Encode(censoredTx)]);
         await Task.WhenAny(probe.WaitEntered.Task, resent, Task.Delay(TimeSpan.FromSeconds(20)));
         bool waitedForCommit = probe.WaitEntered.Task.IsCompleted;
         commit.SetResult();
@@ -1657,7 +1662,7 @@ public partial class EngineModuleTests
         byte[][] inclusionList = [Rlp.Encode(BuildInclusionListTransfer())];
         await RetainInclusionListByPrunedResend(rpc, headState, first, inclusionList);
         await RetainInclusionListByPrunedResend(rpc, headState, second, inclusionList);
-        ResultWrapper<PayloadStatusV2> thirdResend = await rpc.engine_newPayloadV6(third, [], Keccak.Zero, [], []);
+        ResultWrapper<PayloadStatusV2> thirdResend = await rpc.engine_newPayloadV6(third, [], Keccak.Zero, [], (byte[][])[]);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1872,7 +1877,7 @@ public partial class EngineModuleTests
             await firstCopyQueued.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             probe.Watch(payload.BlockHash);
-            resend = rpc.engine_newPayloadV6(payload, [], Keccak.Zero, requests, [Rlp.Encode(BuildInclusionListTransfer())]);
+            resend = rpc.engine_newPayloadV6(payload, [], Keccak.Zero, requests, (byte[][])[Rlp.Encode(BuildInclusionListTransfer())]);
             await Task.WhenAny(secondCopyQueued.Task, probe.RemovalWaitPending.Task).WaitAsync(TimeSpan.FromSeconds(10));
         }
         finally
@@ -2322,7 +2327,7 @@ public partial class EngineModuleTests
         ResultWrapper<GetPayloadV6Result?> payloadResult = await rpc.engine_getPayloadV6(Bytes.FromHexString(fcu.Data.PayloadId!));
         ExecutionPayloadV4 payload = payloadResult.Data!.ExecutionPayload;
 
-        await rpc.engine_newPayloadV6(payload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, []);
+        await rpc.engine_newPayloadV6(payload, [], Keccak.Zero, payloadResult.Data!.ExecutionRequests, (byte[][])[]);
         await chain.WaitForCommitted(payload.BlockHash);
         Hash256 checkpoint = finalize ? payload.BlockHash : finalizedHash ?? parent;
         ResultWrapper<ForkchoiceUpdatedV2Result> head = await rpc.engine_forkchoiceUpdatedV5(
@@ -2553,7 +2558,7 @@ public partial class EngineModuleTests
 
         BlockHeader parent = validator.BlockTree.Head!.Header;
         ResultWrapper<NewPayloadWithWitnessV1Result> result = await validator.EngineRpcModule.engine_newPayloadWithWitnessV6(
-            executionPayload, [], Keccak.Zero, payload.Data.ExecutionRequests, []);
+            executionPayload, [], Keccak.Zero, payload.Data.ExecutionRequests, (byte[][])[]);
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid), result.Data.ValidationError);
 
         Block suggested = executionPayload.TryGetBlock().Data!;

@@ -164,6 +164,15 @@ public class Block
     [JsonIgnore]
     public bool IsInclusionListSatisfied { get; set; } = true;
 
+    /// <summary>The EIP-7805 omission claims a build committed to for the inclusion-list entries it omitted.</summary>
+    [JsonIgnore]
+    public OmissionClaim[]? OmissionClaims { get; set; }
+
+    /// <summary>The EIP-8037 execution and state gas the block used before each of its transactions, as its execution
+    /// recorded them, so a later inclusion check can fit an omission claim exactly; <c>null</c> when not recorded.</summary>
+    [JsonIgnore]
+    public (ulong Execution, ulong State)[]? GasUsedBeforeTransactions { get; set; }
+
     [JsonIgnore]
     public ArrayPoolList<AddressAsKey>? AccountChanges { get; set; }
 

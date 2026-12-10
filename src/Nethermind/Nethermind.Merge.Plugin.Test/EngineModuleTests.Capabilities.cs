@@ -102,9 +102,9 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public void Engine_forkchoiceUpdatedV5_capability_follows_deferred_payload_build_support([Values] bool supported)
+    public void Engine_forkchoiceUpdatedV5_capability_follows_deferred_payload_build_support_under_eip8369([Values] bool supported, [Values] bool eip8369)
     {
-        IReleaseSpec releaseSpec = new ReleaseSpec { IsEip7805Enabled = true };
+        IReleaseSpec releaseSpec = new ReleaseSpec { IsEip7805Enabled = true, IsEip8369Enabled = eip8369 };
         IForkchoiceUpdatedHandler handler = supported
             ? Substitute.For<IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler>()
             : new ThreeArgumentForkchoiceUpdatedHandler(Substitute.For<IForkchoiceUpdatedHandler>());
@@ -115,6 +115,6 @@ public partial class EngineModuleTests
             .Build();
         IRpcCapabilitiesProvider provider = container.Resolve<IRpcCapabilitiesProvider>();
 
-        Assert.That(provider.GetEngineCapabilities()[nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5)].IsEnabled(), Is.EqualTo(supported));
+        Assert.That(provider.GetEngineCapabilities()[nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5)].IsEnabled(), Is.EqualTo(supported || !eip8369));
     }
 }

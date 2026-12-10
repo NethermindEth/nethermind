@@ -29,6 +29,9 @@ public class PayloadAttributes
 
     public byte[][]? InclusionListTransactions { get; set; }
 
+    /// <summary>EIP-8369 separate inclusion lists for the build, one per committee position (<see cref="Core.InclusionLists"/>).</summary>
+    public byte[][][]? InclusionLists { get; set; }
+
     public ulong? SlotNumber { get; set; }
 
     public ulong? TargetGasLimit { get; set; }
@@ -132,7 +135,8 @@ public class PayloadAttributes
         + (ParentBeaconBlockRoot is null ? 0 : Keccak.Size) // parent beacon block root
         + (SlotNumber is null ? 0 : sizeof(ulong)) // slot number
         + (TargetGasLimit is null ? 0 : sizeof(ulong)) // target gas limit
-        + (InclusionListTransactions is null ? 0 : Keccak.Size); // inclusion list digest
+        + (InclusionListTransactions is null ? 0 : Keccak.Size) // inclusion list digest
+        + (InclusionLists is null ? 0 : Keccak.Size); // inclusion lists digest
 
     protected static string ComputePayloadId(Span<byte> inputSpan)
     {
@@ -187,7 +191,41 @@ public class PayloadAttributes
             position += Keccak.Size;
         }
 
+        // The lists decide what the build must include and, through each position's VERIFY budget fill, what it may
+        // claim, so builds of the same block under different lists must not share a payload.
+        if (InclusionLists is not null)
+        {
+            ComputeInclusionListsDigest(InclusionLists).BytesAsSpan.CopyTo(inputSpan.Slice(position, Keccak.Size));
+            position += Keccak.Size;
+        }
+
         return position;
+    }
+
+    /// <summary>A digest of <paramref name="inclusionLists"/> that keeps list boundaries, positions and entry order.</summary>
+    /// <remarks>Every list and entry is length-prefixed, so <c>[[a], []]</c> and <c>[[], [a]]</c> cannot collide.
+    /// Streamed: forkchoiceUpdated validates the lists' structure, not their total size.</remarks>
+    internal static ValueHash256 ComputeInclusionListsDigest(byte[][][] inclusionLists)
+    {
+        Span<byte> lengthPrefix = stackalloc byte[sizeof(uint)];
+        KeccakHash hash = KeccakHash.Create();
+        BinaryPrimitives.WriteUInt32BigEndian(lengthPrefix, (uint)inclusionLists.Length);
+        hash.Update(lengthPrefix);
+        foreach (byte[][]? inclusionList in inclusionLists)
+        {
+            byte[][] entries = inclusionList ?? [];
+            BinaryPrimitives.WriteUInt32BigEndian(lengthPrefix, (uint)entries.Length);
+            hash.Update(lengthPrefix);
+            foreach (byte[]? entry in entries)
+            {
+                byte[] bytes = entry ?? [];
+                BinaryPrimitives.WriteUInt32BigEndian(lengthPrefix, (uint)bytes.Length);
+                hash.Update(lengthPrefix);
+                if (bytes.Length > 0) hash.Update(bytes);
+            }
+        }
+
+        return hash.GenerateValueHash();
     }
 
     /// <summary>Largest buffer any inclusion list within the EIP-7805 aggregate bounds can need.</summary>
@@ -293,14 +331,15 @@ public class PayloadAttributes
         [NotNullWhen(false)] out string? error)
     {
         int actualVersion = this.GetVersion();
-        int timestampVersion = specProvider.GetSpec(ForkActivation.TimestampOnly(Timestamp)).ExpectedPayloadAttributesVersion();
+        IReleaseSpec spec = specProvider.GetSpec(ForkActivation.TimestampOnly(Timestamp));
+        int timestampVersion = spec.ExpectedPayloadAttributesVersion();
 
         // When attrs are below the timestamp-implied version and the FCU doesn't accept this
         // combination (i.e. it's not the V2-accepts-V1 backward-compat case), report the
         // specific missing field rather than a generic version-mismatch.
         if (actualVersion < timestampVersion && !IsSupportedFcuForkCombination(fcuVersion, actualVersion))
         {
-            string? fieldError = ValidateFields(timestampVersion);
+            string? fieldError = ValidateFields(timestampVersion, spec.IsEip8369Enabled);
             if (fieldError is not null)
             {
                 error = fieldError;
@@ -317,7 +356,7 @@ public class PayloadAttributes
 
         if (result == PayloadAttributesValidationResult.Success)
         {
-            error = ValidateFields(actualVersion);
+            error = ValidateFields(actualVersion, spec.IsEip8369Enabled);
             result = error is null
                 ? PayloadAttributesValidationResult.Success
                 : PayloadAttributesValidationResult.InvalidPayloadAttributes;
@@ -326,7 +365,7 @@ public class PayloadAttributes
         return result;
     }
 
-    private string? ValidateFields(int actualVersion)
+    private string? ValidateFields(int actualVersion, bool separateInclusionLists)
     {
         if (Timestamp == 0) return $"{nameof(Timestamp)} must be provided";
         if (PrevRandao is null) return $"{nameof(PrevRandao)} must be provided";
@@ -340,6 +379,7 @@ public class PayloadAttributes
             >= PayloadAttributesVersions.V3 when ParentBeaconBlockRoot is null => $"{nameof(ParentBeaconBlockRoot)} must be provided",
             >= PayloadAttributesVersions.V4 when SlotNumber is null => $"{nameof(SlotNumber)} must be provided",
             >= PayloadAttributesVersions.V4 when TargetGasLimit is null => $"{nameof(TargetGasLimit)} must be provided",
+            >= PayloadAttributesVersions.V5 when separateInclusionLists => Core.InclusionLists.Validate(InclusionLists),
             // bogota.md PayloadAttributesV5 appends this field unconditionally; an empty array is valid,
             // an absent one is not.
             >= PayloadAttributesVersions.V5 when InclusionListTransactions is null => $"{nameof(InclusionListTransactions)} must be provided",
@@ -361,7 +401,7 @@ public static class PayloadAttributesExtensions
     public static int GetVersion(this PayloadAttributes executionPayload) =>
         executionPayload switch
         {
-            { InclusionListTransactions: not null } => PayloadAttributesVersions.V5,
+            { InclusionListTransactions: not null } or { InclusionLists: not null } => PayloadAttributesVersions.V5,
             { SlotNumber: not null } or { TargetGasLimit: not null } => PayloadAttributesVersions.V4,
             { ParentBeaconBlockRoot: not null } => PayloadAttributesVersions.V3,
             { Withdrawals: not null } => PayloadAttributesVersions.V2,

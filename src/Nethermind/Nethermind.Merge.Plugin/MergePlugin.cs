@@ -186,6 +186,7 @@ public class BaseMergePluginModule : Module
                 .AddSingleton<NewPayloadHandler>()
                 .Bind<IAsyncHandler<ExecutionPayload, PayloadStatusV1>, NewPayloadHandler>()
                 .Bind<IInclusionListComplianceEvaluator, NewPayloadHandler>()
+                .Bind<ISeparateInclusionListsEvaluator, NewPayloadHandler>()
                 .AddSingleton<IInclusionChecks, InclusionChecks>()
                 .AddSingleton<IForkchoiceUpdatedHandler, ForkchoiceUpdatedHandler>()
                 .AddDecorator<IForkchoiceUpdatedHandler, ReprocessingForkchoiceUpdatedHandler>()

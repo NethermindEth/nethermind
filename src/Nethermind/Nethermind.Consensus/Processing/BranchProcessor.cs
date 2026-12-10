@@ -234,6 +234,15 @@ public class BranchProcessor(
                 processedBlock.IsInclusionListSatisfied = inclusionListSatisfied;
                 suggestedBlock.IsInclusionListSatisfied = inclusionListSatisfied;
 
+                // EIP-7805 fits an omission claim before the end of the payload against the gas used before its
+                // index, which only execution records. A deferred inclusion check reads it off the suggested block.
+                if (checkInclusionList)
+                {
+                    suggestedBlock.GasUsedBeforeTransactions = Eip8369Profile2.IsActive(spec)
+                        ? Eip8369InclusionListValidator.GasUsedBeforeEachTransaction(processedBlock, receipts)
+                        : null;
+                }
+
                 // The verdict is final here: the roots matched and the inclusion list is judged. The prewarm join,
                 // the commit and the chain update below are what the block's readers need, not its validity, so
                 // whoever only waits for the verdict is told now rather than after them. Only the last block of the

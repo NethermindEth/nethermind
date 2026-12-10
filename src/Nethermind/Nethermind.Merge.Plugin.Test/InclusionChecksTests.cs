@@ -25,7 +25,7 @@ public class InclusionChecksTests
     [TestCase(null)]
     public async Task Check_returns_the_evaluator_verdict(bool? expected)
     {
-        IInclusionListComplianceEvaluator evaluator = Substitute.For<IInclusionListComplianceEvaluator>();
+        ISeparateInclusionListsEvaluator evaluator = Substitute.For<ISeparateInclusionListsEvaluator>();
         evaluator.EvaluateAsync(Arg.Any<Block>(), Arg.Any<Transaction[][]>(), Arg.Any<OmissionClaim[]>(), Arg.Any<CancellationToken>()).Returns(expected);
         InclusionChecks checks = new(evaluator, LimboLogs.Instance);
 
@@ -35,7 +35,7 @@ public class InclusionChecksTests
     [Test]
     public async Task Empty_lists_without_claims_are_satisfied_without_evaluation()
     {
-        IInclusionListComplianceEvaluator evaluator = Substitute.For<IInclusionListComplianceEvaluator>();
+        ISeparateInclusionListsEvaluator evaluator = Substitute.For<ISeparateInclusionListsEvaluator>();
         InclusionChecks checks = new(evaluator, LimboLogs.Instance);
 
         Assert.That(await checks.CheckAsync(Payload(), [.. Enumerable.Repeat<byte[][]>([], Eip7805Constants.InclusionListCommitteeSize)], [], CancellationToken.None), Is.True);
@@ -45,7 +45,7 @@ public class InclusionChecksTests
     [Test]
     public async Task Failed_evaluation_is_undecided()
     {
-        IInclusionListComplianceEvaluator evaluator = Substitute.For<IInclusionListComplianceEvaluator>();
+        ISeparateInclusionListsEvaluator evaluator = Substitute.For<ISeparateInclusionListsEvaluator>();
         evaluator.EvaluateAsync(Arg.Any<Block>(), Arg.Any<Transaction[][]>(), Arg.Any<OmissionClaim[]>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<bool?>(new InvalidOperationException()));
         InclusionChecks checks = new(evaluator, LimboLogs.Instance);
@@ -57,7 +57,7 @@ public class InclusionChecksTests
     public async Task Check_judges_the_payload_with_its_execution_requests()
     {
         Block? judged = null;
-        IInclusionListComplianceEvaluator evaluator = Substitute.For<IInclusionListComplianceEvaluator>();
+        ISeparateInclusionListsEvaluator evaluator = Substitute.For<ISeparateInclusionListsEvaluator>();
         evaluator.EvaluateAsync(Arg.Do<Block>(block => judged = block), Arg.Any<Transaction[][]>(), Arg.Any<OmissionClaim[]>(), Arg.Any<CancellationToken>()).Returns(true);
         InclusionChecks checks = new(evaluator, LimboLogs.Instance);
         ExecutionPayload payload = Payload();

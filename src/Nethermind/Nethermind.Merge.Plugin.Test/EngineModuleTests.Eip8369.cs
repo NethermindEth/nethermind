@@ -148,7 +148,7 @@ public partial class EngineModuleTests
             .Where(tx => Keccak.Compute(tx).CompareTo(Keccak.Compute(candidate)) < 0).Take(4)];
         byte[] enabler = Encode(Profile2Enabler());
         // One payload, built with all of them at one position so the candidate is tried first and omitted.
-        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributes(AtPositions([.. stuffing, candidate, enabler])));
+        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributesWithSeparateLists(AtPositions([.. stuffing, candidate, enabler])));
         byte[][][] inclusionLists = samePosition ? AtPositions([.. stuffing, candidate, enabler]) : AtPositions([.. stuffing, enabler], [candidate]);
         Assume.That(built.ExecutionPayload.Transactions, Is.EqualTo(new[] { enabler }));
 
@@ -197,9 +197,9 @@ public partial class EngineModuleTests
     [TestCase(false, 6, true, TestName = "GetPayloadV6 serves an Amsterdam payload")]
     public async Task GetPayload_version_is_gated_by_fork(bool bogota, int version, bool served)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(bogota ? Bogota.Instance : Amsterdam.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        using MergeTestBlockchain chain = await CreateBlockchain(bogota ? Eip8369Prototype.Instance : Amsterdam.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         Hash256 head = chain.BlockTree.HeadHash;
-        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: bogota ? [] : null!);
+        PayloadAttributes attributes = BuildBogotaPayloadAttributesWithSeparateLists(inclusionList: bogota ? [] : null!);
         ForkchoiceStateV1 state = new(head, Keccak.Zero, head);
         string? id = bogota
             ? (await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(state, attributes)).Data.PayloadId
@@ -218,16 +218,16 @@ public partial class EngineModuleTests
     [TestCase(false, TestName = "Inclusion lists are required under EIP-7805 alone")]
     public async Task Inclusion_lists_are_required_with_or_without_frame_transactions(bool frames)
     {
-        using MergeTestBlockchain chain = frames ? await CreateProfile2Blockchain() : await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        using MergeTestBlockchain chain = frames ? await CreateProfile2Blockchain() : await CreateBlockchain(Eip8369Prototype.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
         Hash256 head = chain.BlockTree.HeadHash;
-        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributes(inclusionList: []));
+        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributesWithSeparateLists(inclusionList: []));
 
         ResultWrapper<PayloadStatusV2> withoutLists = await chain.EngineRpcModule.engine_newPayloadV6(
             built.ExecutionPayload, [], Keccak.Zero, built.ExecutionRequests, null, []);
         ResultWrapper<PayloadStatusV2> withoutClaims = await chain.EngineRpcModule.engine_newPayloadV6(
             built.ExecutionPayload, [], Keccak.Zero, built.ExecutionRequests, AtPositions(), null);
-        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(inclusionList: null!));
+        ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributesWithSeparateLists(inclusionList: null!));
 
         using (Assert.EnterMultipleScope())
         {
@@ -252,7 +252,7 @@ public partial class EngineModuleTests
         byte[][][] inclusionLists = AtPositions(stuffing, [frameBytes, enablerBytes]);
         Hash256[] admittedStuffing = [.. stuffing.Select(Keccak.Compute).Order().Take(4)];
 
-        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributes(inclusionLists));
+        (GetPayloadV7Result built, _) = await BuildWithFcu(chain, BuildBogotaPayloadAttributesWithSeparateLists(inclusionLists));
         ResultWrapper<PayloadStatusV2> newPayload = await chain.EngineRpcModule.engine_newPayloadV6(
             built.ExecutionPayload, [], Keccak.Zero, built.ExecutionRequests, inclusionLists, built.OmissionClaims);
 
@@ -274,7 +274,7 @@ public partial class EngineModuleTests
         byte[] frameBytes = Encode(Profile2FrameTx(chain, Profile2Sender, 100_000));
         byte[] enablerBytes = Encode(Profile2Enabler());
         Hash256 head = chain.BlockTree.HeadHash;
-        PayloadAttributes flat = BuildBogotaPayloadAttributes(inclusionList: []);
+        PayloadAttributes flat = BuildBogotaPayloadAttributesWithSeparateLists(inclusionList: []);
 
         string[][] inclusionLists = [[frameBytes.ToHexString(true)], [enablerBytes.ToHexString(true)], .. Enumerable.Repeat(System.Array.Empty<string>(), Eip7805Constants.InclusionListCommitteeSize - 2)];
         using JsonDocument parsed = JsonDocument.Parse(await RpcTest.TestSerializedRequest(chain.EngineRpcModule, "engine_forkchoiceUpdatedV5",
@@ -290,10 +290,10 @@ public partial class EngineModuleTests
                 targetGasLimit = flat.TargetGasLimit!.Value.ToHexString(true),
                 inclusionLists,
             }));
-        ResultWrapper<ForkchoiceUpdatedV1Result> samePositions = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(AtPositions([frameBytes], [enablerBytes])));
-        ResultWrapper<ForkchoiceUpdatedV1Result> otherPositions = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
-            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributes(AtPositions([frameBytes, enablerBytes])));
+        ResultWrapper<ForkchoiceUpdatedV2Result> samePositions = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributesWithSeparateLists(AtPositions([frameBytes], [enablerBytes])));
+        ResultWrapper<ForkchoiceUpdatedV2Result> otherPositions = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildBogotaPayloadAttributesWithSeparateLists(AtPositions([frameBytes, enablerBytes])));
 
         string? parsedId = parsed.RootElement.GetProperty("result").GetProperty("payloadId").GetString();
         using (Assert.EnterMultipleScope())
@@ -419,14 +419,14 @@ public partial class EngineModuleTests
     {
         byte[] frameBytes = Encode(Profile2FrameTx(chain, Profile2Sender, 100_000));
         byte[] enablerBytes = Encode(Profile2Enabler());
-        (GetPayloadV7Result built, string payloadId) = await BuildWithFcu(chain, BuildBogotaPayloadAttributes(AtPositions([frameBytes, enablerBytes])));
+        (GetPayloadV7Result built, string payloadId) = await BuildWithFcu(chain, BuildBogotaPayloadAttributesWithSeparateLists(AtPositions([frameBytes, enablerBytes])));
         return (built, frameBytes, enablerBytes, payloadId);
     }
 
     private static async Task<(GetPayloadV7Result Built, string PayloadId)> BuildWithFcu(MergeTestBlockchain chain, PayloadAttributes attributes)
     {
         Hash256 head = chain.BlockTree.HeadHash;
-        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(head, Keccak.Zero, head), attributes);
+        ResultWrapper<ForkchoiceUpdatedV2Result> fcu = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(head, Keccak.Zero, head), attributes);
         Assert.That(fcu.Data?.PayloadId, Is.Not.Null, fcu.Result.Error);
         ResultWrapper<GetPayloadV7Result?> built = await chain.EngineRpcModule.engine_getPayloadV7(Bytes.FromHexString(fcu.Data!.PayloadId!));
         return (built.Data!, fcu.Data.PayloadId!);

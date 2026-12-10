@@ -134,6 +134,7 @@ public class SszMiddlewareTests
             Eip7594TransitionTimestamp = 4_000,
             Eip7928TransitionTimestamp = 6_000,
             Eip7805TransitionTimestamp = 7_000,
+            Eip8369TransitionTimestamp = 8_000,
             BlobSchedule =
             [
                 new BlobScheduleSettings { Timestamp = 4_500, Target = 9, Max = 15 },
@@ -154,6 +155,7 @@ public class SszMiddlewareTests
         new TestCaseData(5_000UL, "osaka"),
         new TestCaseData(6_000UL, "amsterdam"),
         new TestCaseData(7_000UL, "bogota"),
+        new TestCaseData(8_000UL, "eip8369prototype"),
     ];
 
     [TestCaseSource(nameof(ChainSpecReleaseEngineApiForkCases))]
@@ -178,6 +180,8 @@ public class SszMiddlewareTests
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
         new TestCaseData(Bogota.Instance, "bogota"),
+        new TestCaseData(BogotaDevnet2.Instance, "bogota"),
+        new TestCaseData(Eip8369Prototype.Instance, "eip8369prototype"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]
@@ -1860,7 +1864,7 @@ public class SszMiddlewareTests
     public async Task NewPayloadV6_bogota_routes_to_engine_newPayloadV6()
     {
         _engineModule.engine_newPayloadV6(
-                Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>())
+                Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<InclusionListsParameter?>(), Arg.Any<OmissionClaim[]?>())
             .Returns(ResultWrapper<PayloadStatusV2>.Success(new PayloadStatusV2
             {
                 Status = PayloadStatus.Valid,
@@ -1883,7 +1887,122 @@ public class SszMiddlewareTests
             Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
         }
         await _engineModule.Received(1).engine_newPayloadV6(
-            Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>());
+            Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<InclusionListsParameter?>(), Arg.Any<OmissionClaim[]?>());
+    }
+
+    private static readonly byte[][][] InclusionListsFixture = [[[0x01]], [], [[0x02], [0x01]]];
+    private static readonly OmissionClaim[] ClaimsFixture = [new(TestItem.KeccakB, 1), new(TestItem.KeccakC, 7)];
+
+    private static SszInclusionList[] InclusionListsWire() =>
+        [.. InclusionListsFixture.Select(static list => new SszInclusionList { Transactions = [.. list.Select(static tx => new SszTransaction { Bytes = tx })] })];
+
+    private static NewPayloadV6SeparateListsRequestWire NewPayloadV6WireWithListsAndClaims() => new()
+    {
+        ExecutionPayload = new SszExecutionPayloadV4(SszTestData.MakeV4Payload(blockAccessList: [0xc0], slotNumber: 0)),
+        ParentBeaconBlockRoot = TestItem.KeccakA,
+        InclusionLists = InclusionListsWire(),
+        OmissionClaims = ClaimsFixture.ToWire(),
+    };
+
+    private static bool InclusionListsMatch(InclusionListsParameter? actual) => InclusionListsMatch(actual?.Lists);
+
+    private static bool InclusionListsMatch(byte[][][]? actual) =>
+        actual is { } lists && lists.Length == InclusionListsFixture.Length
+        && lists.Zip(InclusionListsFixture).All(static p => p.First.Length == p.Second.Length && p.First.Zip(p.Second).All(static t => t.First.AsSpan().SequenceEqual(t.Second)));
+
+    /// <summary>Under EIP-8369, SSZ-REST newPayloadV6 carries the separate lists and claims to the engine exactly as JSON does.</summary>
+    [Test]
+    public async Task NewPayloadV6_ssz_carries_inclusion_lists_and_claims()
+    {
+        _engineModule.engine_newPayloadV6(Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<InclusionListsParameter?>(), Arg.Any<OmissionClaim[]?>())
+            .Returns(ResultWrapper<PayloadStatusV2>.Success(new PayloadStatusV2 { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA, InclusionListSatisfied = true }));
+
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", NewPayloadV6SeparateListsRequestWire.Encode(NewPayloadV6WireWithListsAndClaims()), fork: "eip8369prototype");
+        await _middleware.InvokeAsync(ctx);
+        PayloadStatusV2Wire.Decode(new ReadOnlySequence<byte>(ResponseBytes(ctx)), out PayloadStatusV2Wire status);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+            Assert.That(status.InclusionListSatisfied, Is.EqualTo(new byte[] { 1 }));
+        }
+        await _engineModule.Received(1).engine_newPayloadV6(
+            Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(),
+            Arg.Is<InclusionListsParameter?>(lists => InclusionListsMatch(lists)),
+            Arg.Is<OmissionClaim[]?>(c => c != null && c.SequenceEqual(ClaimsFixture)));
+    }
+
+    /// <summary>An over-cap claim list decodes over SSZ and reaches the engine, so it is answered as the engine's
+    /// -32602 rather than as an SSZ decode failure.</summary>
+    [Test]
+    public async Task NewPayloadV6_ssz_reports_over_cap_claims_as_invalid_params()
+    {
+        _engineModule.engine_newPayloadV6(
+                Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<InclusionListsParameter?>(),
+                Arg.Is<OmissionClaim[]?>(c => c != null && c.Length > Eip8369Constants.MaxOmissionClaims))
+            .Returns(ResultWrapper<PayloadStatusV2>.Fail("Omission claims exceed the maximum", ErrorCodes.InvalidParams));
+
+        NewPayloadV6SeparateListsRequestWire wire = NewPayloadV6WireWithListsAndClaims();
+        wire.OmissionClaims = [.. Enumerable.Repeat(new OmissionClaimWire { TransactionHash = TestItem.KeccakA }, Eip8369Constants.MaxOmissionClaims + 1)];
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/payloads", NewPayloadV6SeparateListsRequestWire.Encode(wire), fork: "eip8369prototype");
+        await _middleware.InvokeAsync(ctx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            string body = System.Text.Encoding.UTF8.GetString(ResponseBytes(ctx));
+            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status422UnprocessableEntity));
+            Assert.That(body, Does.Contain("/engine-api/errors/invalid-body"));
+            Assert.That(body, Does.Contain("Omission claims exceed the maximum"));
+        }
+    }
+
+    /// <summary>Under EIP-8369, SSZ-REST newPayloadWithWitnessV6 carries the separate lists and claims to the engine exactly as JSON does.</summary>
+    [Test]
+    public async Task NewPayloadWithWitnessV6_ssz_carries_inclusion_lists_and_claims()
+    {
+        _engineModule.engine_newPayloadWithWitnessV6(Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<InclusionListsParameter?>(), Arg.Any<OmissionClaim[]?>())
+            .Returns(ResultWrapper<NewPayloadWithWitnessV1Result>.Success(NewPayloadWithWitnessV1Result.FromPayloadStatus(
+                new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA }, null)));
+
+        DefaultHttpContext ctx = MakePostContext(WitnessPath, NewPayloadV6SeparateListsRequestWire.Encode(NewPayloadV6WireWithListsAndClaims()), fork: "eip8369prototype");
+        await _middleware.InvokeAsync(ctx);
+
+        await _engineModule.Received(1).engine_newPayloadWithWitnessV6(
+            Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(),
+            Arg.Is<InclusionListsParameter?>(lists => InclusionListsMatch(lists)),
+            Arg.Is<OmissionClaim[]?>(c => c != null && c.SequenceEqual(ClaimsFixture)));
+    }
+
+    /// <summary>Under EIP-8369, SSZ-REST forkchoiceUpdatedV5 carries the attributes' separate lists to the engine.</summary>
+    [Test]
+    public async Task ForkchoiceUpdatedV5_ssz_carries_inclusion_lists()
+    {
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(Eip8369Prototype.Instance);
+        _engineModule.engine_forkchoiceUpdatedV5(Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>(), Arg.Any<BitArray?>())
+            .Returns(ResultWrapper<ForkchoiceUpdatedV2Result>.Success(new ForkchoiceUpdatedV2Result
+            {
+                PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Valid, LatestValidHash = TestItem.KeccakA }
+            }));
+
+        byte[] body = ForkchoiceUpdatedV5SeparateListsRequestWire.Encode(new ForkchoiceUpdatedV5SeparateListsRequestWire
+        {
+            ForkchoiceState = new ForkchoiceStateWire { HeadBlockHash = TestItem.KeccakA, SafeBlockHash = TestItem.KeccakB, FinalizedBlockHash = Keccak.Zero },
+            PayloadAttributes =
+            [
+                new PayloadAttributesV5SeparateListsWire
+                {
+                    Timestamp = 1, PrevRandao = TestItem.KeccakC, SuggestedFeeRecipient = TestItem.AddressA, Withdrawals = [],
+                    ParentBeaconBlockRoot = TestItem.KeccakD, SlotNumber = 1, TargetGasLimit = 30_000_000,
+                    InclusionLists = InclusionListsWire(),
+                },
+            ],
+            CustodyColumns = [],
+        });
+        DefaultHttpContext ctx = MakePostContext("/engine/v1/forkchoice", body, fork: "eip8369prototype");
+        await _middleware.InvokeAsync(ctx);
+
+        await _engineModule.Received(1).engine_forkchoiceUpdatedV5(
+            Arg.Any<ForkchoiceStateV1>(), Arg.Is<PayloadAttributes?>(pa => pa != null && InclusionListsMatch(pa.InclusionLists)), Arg.Any<BitArray?>());
     }
 
     [Test]

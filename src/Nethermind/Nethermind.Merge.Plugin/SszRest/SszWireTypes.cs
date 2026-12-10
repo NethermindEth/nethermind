@@ -142,6 +142,37 @@ public partial struct PayloadAttributesV5Wire : ISszPayloadAttributesWire
     [SszList(Eip7805Constants.MaxAggregateInclusionListTransactions)] public SszTransaction[]? InclusionListTransactions { get; set; }
 }
 
+/// <summary>execution-apis#911 <c>PayloadAttributesV5</c>: one inclusion list per committee position (EIP-8369).</summary>
+[SszContainer]
+public partial struct PayloadAttributesV5SeparateListsWire : ISszPayloadAttributesWire
+{
+    public ulong Timestamp { get; set; }
+    public Hash256 PrevRandao { get; set; }
+    public Address SuggestedFeeRecipient { get; set; }
+    [SszList(16)] public SszWithdrawal[]? Withdrawals { get; set; }
+    public Hash256 ParentBeaconBlockRoot { get; set; }
+    public ulong SlotNumber { get; set; }
+    public ulong TargetGasLimit { get; set; }
+    // A list rather than a vector, so a wrong count is answered as the JSON path answers it.
+    [SszList(Eip7805Constants.InclusionListCommitteeSize)] public SszInclusionList[]? InclusionLists { get; set; }
+}
+
+/// <summary>One committee position's inclusion list, in its original order with its duplicates.</summary>
+/// <remarks>The byte cap is checked by the engine, which answers it as it answers the JSON path.</remarks>
+[SszContainer(isCollectionItself: true)]
+public partial struct SszInclusionList
+{
+    [SszList(Eip7805Constants.MaxTransactionsPerInclusionList)] public SszTransaction[]? Transactions { get; set; }
+}
+
+/// <summary>An EIP-7805 omission claim, <c>OmissionClaimV1</c>.</summary>
+[SszContainer]
+public partial struct OmissionClaimWire
+{
+    public Hash256 TransactionHash { get; set; }
+    public ulong EvaluationIndex { get; set; }
+}
+
 [SszContainer]
 public partial struct ForkchoiceUpdatedV1RequestWire
 {
@@ -176,6 +207,14 @@ public partial struct ForkchoiceUpdatedV5RequestWire
 {
     public ForkchoiceStateWire ForkchoiceState { get; set; }
     [SszList(1)] public PayloadAttributesV5Wire[]? PayloadAttributes { get; set; }
+    [SszList(1)] public SszCustodyColumns[]? CustodyColumns { get; set; }
+}
+
+[SszContainer]
+public partial struct ForkchoiceUpdatedV5SeparateListsRequestWire
+{
+    public ForkchoiceStateWire ForkchoiceState { get; set; }
+    [SszList(1)] public PayloadAttributesV5SeparateListsWire[]? PayloadAttributes { get; set; }
     [SszList(1)] public SszCustodyColumns[]? CustodyColumns { get; set; }
 }
 
@@ -249,6 +288,18 @@ public partial struct NewPayloadV6RequestWire
     [SszList(256)] public SszTransaction[]? ExecutionRequests { get; set; }
     // Flattened aggregate: the per-member cap would reject aggregates the JSON path accepts.
     [SszList(Eip7805Constants.MaxAggregateInclusionListTransactions)] public SszTransaction[]? InclusionListTransactions { get; set; }
+}
+
+[SszContainer]
+public partial struct NewPayloadV6SeparateListsRequestWire
+{
+    public SszExecutionPayloadV4 ExecutionPayload { get; set; }
+    public Hash256 ParentBeaconBlockRoot { get; set; }
+    [SszList(256)] public SszTransaction[]? ExecutionRequests { get; set; }
+    [SszList(Eip7805Constants.InclusionListCommitteeSize)] public SszInclusionList[]? InclusionLists { get; set; }
+    // Decoded past MAX_OMISSION_CLAIMS so the engine answers an over-cap list with -32602, as over JSON; one claim
+    // per entry the lists can carry is the transport's own bound.
+    [SszList(Eip7805Constants.MaxAggregateInclusionListTransactions)] public OmissionClaimWire[]? OmissionClaims { get; set; }
 }
 
 [SszContainer]
@@ -331,6 +382,17 @@ public partial struct GetPayloadResponseV6Wire
     public BlobsBundleV2Wire BlobsBundle { get; set; }
     [SszList(256)] public SszTransaction[]? ExecutionRequests { get; set; }
     public bool ShouldOverrideBuilder { get; set; }
+}
+
+[SszContainer]
+public partial struct GetPayloadResponseV7Wire
+{
+    public SszExecutionPayloadV4 ExecutionPayload { get; set; }
+    public UInt256 BlockValue { get; set; }
+    public BlobsBundleV2Wire BlobsBundle { get; set; }
+    [SszList(256)] public SszTransaction[]? ExecutionRequests { get; set; }
+    public bool ShouldOverrideBuilder { get; set; }
+    [SszList(Eip8369Constants.MaxOmissionClaims)] public OmissionClaimWire[]? OmissionClaims { get; set; }
 }
 
 [SszContainer]

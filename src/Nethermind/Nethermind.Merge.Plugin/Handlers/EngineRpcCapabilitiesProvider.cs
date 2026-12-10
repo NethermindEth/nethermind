@@ -16,7 +16,7 @@ namespace Nethermind.HealthChecks;
 
 public class EngineRpcCapabilitiesProvider(
     ISpecProvider specProvider,
-    Lazy<IForkchoiceUpdatedHandler>? forkchoiceUpdatedHandler) : IRpcCapabilitiesProvider
+    Lazy<IForkchoiceUpdatedHandler>? forkchoiceUpdatedHandler = null) : IRpcCapabilitiesProvider
 {
     // Tables are built once on first access and never mutated afterwards. FrozenDictionary
     // pays a higher build cost for faster reads — fine because each call to GetXxx hits
@@ -139,13 +139,13 @@ public class EngineRpcCapabilitiesProvider(
         Configure(nameof(IEngineRpcModule.engine_getBlobsV4), SszRestPaths.PostBlobsV4, Gate(spec.IsEip7843Enabled));
 
         // Bogota
-        Configure(nameof(IEngineRpcModule.engine_getPayloadV7), SszRestPaths.GetPayloads, GateWithWarn(spec.IsEip7805Enabled));
+        Configure(nameof(IEngineRpcModule.engine_getPayloadV7), SszRestPaths.GetPayloads, GateWithWarn(spec.IsEip8369Enabled));
         Configure(nameof(IEngineRpcModule.engine_newPayloadV6), SszRestPaths.PostPayloads, GateWithWarn(spec.IsEip7805Enabled));
         Configure(nameof(IEngineRpcModule.engine_getInclusionListV1), SszRestPaths.GetInclusionList, GateWithWarn(spec.IsEip7805Enabled));
         bool deferredPayloadBuildSupported = forkchoiceUpdatedHandler?.Value is { } handler
             && EngineRpcModule.GetForkchoiceUpdatedBuildHandler(handler) is not null;
         Configure(nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5), SszRestPaths.PostForkchoice,
-            GateWithWarn(spec.IsEip7805Enabled && deferredPayloadBuildSupported));
+            GateWithWarn(spec.IsEip7805Enabled && (!spec.IsEip8369Enabled || deferredPayloadBuildSupported)));
         Configure(nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6), SszRestPaths.PostPayloadsWitness, Gate(spec.IsEip7805Enabled));
 
         json = jsonLocal;
