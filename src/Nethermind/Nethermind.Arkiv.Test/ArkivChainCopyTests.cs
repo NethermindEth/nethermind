@@ -637,7 +637,7 @@ public sealed class ArkivChainCopyTests
 
     private const string ARead = "a read", AnRpc = "an RPC", ACall = "a call", TheServingWorker = "the serving worker",
         AnAcceptance = "a block's acceptance", ABuildsPreparation = "a build's preparation", APurgeKeyQuery = "a purge-key query",
-        ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install";
+        ABuild = "a build", ABuildSession = "a build session", AnInstall = "an install", ARegisteredRead = "a registered read";
 
     /// <summary>
     /// A rollback that failed after a failed swap leaves the store closed, and each operation that needs the native store,
@@ -702,77 +702,172 @@ public sealed class ArkivChainCopyTests
 
     private const string ClosedSinceAFailedSwap = "Arkiv: the store has been closed since a failed swap could not be rolled back";
 
+    private const string Paused = "reads for requests and the serving worker try it again 5 s after that try";
+
     /// <summary>
     /// A rollback that failed after a failed swap, and keeps failing, tried again by reads for requests: the first read
-    /// tries at once; a read within <see cref="ArkivChain.RollbackRetryInterval"/> of a failed try does not try, and throws
-    /// that try's failure again, saying when the store is tried again; once the interval has passed, the next read tries
-    /// once. An import tries even within the interval, and its failed try does not hold the reads back. A fault that has
-    /// cleared within the interval is found by the first read after it, which reopens the store.
+    /// tries at once; a read within <see cref="ArkivChain.RollbackRetryInterval"/> of a failed try does not try, and
+    /// throws that try's failure again, saying when reads try again; once the interval has passed, the next read tries
+    /// once. An import tries even within the interval, and its failed try does not hold the reads back. A fault that
+    /// has cleared within the interval is found by the first read after it, which reopens the store.
     /// </summary>
-    [TestCase(ARead)]
-    [TestCase(AnRpc)]
-    public void A_rollback_retried_by_reads_is_tried_at_most_once_per_interval(string read)
+    [Test]
+    public void A_rollback_retried_by_reads_is_tried_at_most_once_per_interval([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    {
+        MemDb db = new();
+        using ClosedBySwap closed = CloseBySwap(db);
+        ArkivChain chain = closed.Chain;
+        TimeSpan almost = ArkivChain.RollbackRetryInterval - TimeSpan.FromMilliseconds(1);
+
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Not.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(1), "the first read tries at once");
+
+        closed.Clock.Advance(almost);
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(1), "a read within the interval does not try");
+
+        Assert.That(() => chain.Execute(closed.Fork, commit: true), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Not.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(2), "an import within the interval tries");
+
+        // The interval runs from the read's try: the import's failed try just before does not hold the next read back.
+        closed.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>()
+            .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Not.Contains(Paused));
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(3), "one try once the interval has passed");
+
+        // The fault clears within the interval: the store stays closed until the first read after it.
+        closed.Fault = null;
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Contains(Paused));
+        Assert.That((chain.Handle, closed.Opens), Is.EqualTo((0UL, 3)), "still closed within the interval");
+        closed.Clock.Advance(ArkivChain.RollbackRetryInterval);
+        closed.Read(read);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(closed.Opens, Is.EqualTo(4), "reopened by one try");
+            Assert.That(chain.Handle, Is.Not.Zero, "reopened by the first read after the interval");
+            Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
+            Assert.That(db[RestoreJournalKey], Is.Null);
+        }
+    }
+
+    /// <summary>
+    /// Reads for requests and the serving worker share the pause: once the worker alone has failed its try, a read
+    /// within <see cref="ArkivChain.RollbackRetryInterval"/> does not try, although the fault has cleared, and throws
+    /// the worker's failure, under the swap's; the first read after the interval reopens the store.
+    /// </summary>
+    [Test]
+    public void A_read_within_the_interval_after_the_serving_workers_failed_try_throws_its_failure([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    {
+        using ClosedBySwap closed = CloseBySwap(new MemDb());
+        closed.Fault = "the serving worker's open failure";
+        _ = closed.Chain.ServedCopy(120);
+        AwaitWorker(closed.Chain);
+        Assert.That(closed.Opens, Is.EqualTo(1), "the serving worker tries");
+
+        closed.Fault = null;
+        IOException paused = Assert.Throws<IOException>(() => closed.Read(read))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(paused.Message, Does.StartWith($"{ClosedSinceAFailedSwap} (injected open failure)").And.Contains(Paused));
+            Assert.That(paused.InnerException, Is.TypeOf<IOException>().With.Message.EqualTo("the serving worker's open failure"));
+            Assert.That((closed.Chain.Handle, closed.Opens), Is.EqualTo((0UL, 1)), "no try within the interval");
+        }
+
+        closed.Clock.Advance(ArkivChain.RollbackRetryInterval);
+        closed.Read(read);
+        Assert.That((closed.Chain.Handle != 0, closed.Opens), Is.EqualTo((true, 2)), "reopened by the first read after the interval");
+    }
+
+    /// <summary>
+    /// The pause between tries is elapsed time, not the wall clock's: a wall clock stepped a day ahead, with no time
+    /// elapsed, keeps a read within <see cref="ArkivChain.RollbackRetryInterval"/> from trying, and one stepped back a
+    /// day keeps no read from trying once the interval has elapsed.
+    /// </summary>
+    [Test]
+    public void A_rollback_retried_by_reads_is_paced_by_elapsed_time_not_by_the_wall_clock([Values(ARead, AnRpc, ARegisteredRead)] string read)
+    {
+        using ClosedBySwap closed = CloseBySwap(new MemDb());
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Not.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(1), "the first read tries at once");
+
+        closed.Clock.StepWall(TimeSpan.FromDays(1));
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(1), "a wall clock a day ahead does not end the pause");
+
+        closed.Clock.StepWall(-TimeSpan.FromDays(2));
+        closed.Clock.Advance(ArkivChain.RollbackRetryInterval);
+        Assert.That(() => closed.Read(read), Throws.TypeOf<IOException>().With.Message.Not.Contains(Paused));
+        Assert.That(closed.Opens, Is.EqualTo(2), "a wall clock a day behind does not hold a read back once the interval has elapsed");
+    }
+
+    /// <summary>
+    /// A node whose store a failed swap left closed, from <see cref="CloseBySwap"/>: it follows a block tree whose head
+    /// is block 120, on <see cref="Clock"/>. Each open of the store after the swap's is counted in <see cref="Opens"/>,
+    /// and fails with <see cref="Fault"/> while that is set.
+    /// </summary>
+    private sealed class ClosedBySwap(ArkivChain chain, Block fork, ArkivRpcModule module, ManualClock clock) : IDisposable
+    {
+        public ArkivChain Chain => chain;
+        public Block Fork => fork;
+        public ManualClock Clock => clock;
+        public string? Fault { get; set; } = "injected open failure";
+        public int Opens { get; set; }
+
+        /// <summary>
+        /// A read for a request that needs the native store: an account read (<see cref="ARead"/>), a direct RPC
+        /// (<see cref="AnRpc"/>), or a registered module's read (<see cref="ARegisteredRead"/>), which must answer.
+        /// </summary>
+        public void Read(string read)
+        {
+            switch (read)
+            {
+                case ARead: _ = chain.Account(Address.Zero); break;
+                case AnRpc: _ = chain.Rpc("arkiv_getEntityCount", "[]"); break;
+                case ARegisteredRead:
+                    Assert.That(module.arkiv_getEntityCount().Result.ResultType, Is.EqualTo(ResultType.Success));
+                    break;
+                default: throw new ArgumentOutOfRangeException(nameof(read), read, null);
+            }
+        }
+
+        public void Dispose() => chain.Dispose();
+    }
+
+    /// <summary>
+    /// Imports blocks 1-120 over <paramref name="db"/> on a test clock, then the fork that restores the copy at 100:
+    /// the restored store fails to open as the swap reopens it, and the rollback's reopen fails too, so the store stays
+    /// closed.
+    /// </summary>
+    private ClosedBySwap CloseBySwap(MemDb db)
     {
         HookLogger logger = new();
-        MemDb db = new();
         ManualClock clock = new();
-        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager, clock: clock);
-        bool faulty = true;
-        int tries = 0;
-        // The restored store fails to open as the swap reopens it, and every reopen after it fails too, while faulty.
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(120));
+        (ArkivChain chain, Block fork) = ImportWithCopies(db, logs: logger.Manager, tree: tree, clock: clock);
+        ClosedBySwap closed = new(chain, fork, new ArkivRpcModule(chain, tree), clock);
         logger.OnInfo = text =>
         {
             if (!text.StartsWith("Arkiv store at", StringComparison.Ordinal)) return;
-            tries++;
-            if (faulty) throw new IOException("injected open failure");
+            closed.Opens++;
+            if (closed.Fault is { } fault) throw new IOException(fault);
         };
-        using (chain)
+        try
         {
             Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>().With.Message.EqualTo("injected open failure"));
             Assert.That(chain.Handle, Is.Zero, "the store is closed");
-            tries = 0;
-            void Read()
-            {
-                if (read == ARead) _ = chain.Account(Address.Zero);
-                else _ = chain.Rpc("arkiv_getEntityCount", "[]");
-            }
-            const string Paused = "it is not tried again until 5 s after that try";
-            TimeSpan almost = ArkivChain.RollbackRetryInterval - TimeSpan.FromMilliseconds(1);
-
-            Assert.That(() => Read(), Throws.TypeOf<IOException>()
-                .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Not.Contains(Paused));
-            Assert.That(tries, Is.EqualTo(1), "the first read tries at once");
-
-            clock.Advance(almost);
-            Assert.That(() => Read(), Throws.TypeOf<IOException>()
-                .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Contains(Paused));
-            Assert.That(tries, Is.EqualTo(1), "a read within the interval does not try");
-
-            Assert.That(() => chain.Execute(fork, commit: true), Throws.TypeOf<IOException>()
-                .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Not.Contains(Paused));
-            Assert.That(tries, Is.EqualTo(2), "an import within the interval tries");
-
-            // The interval runs from the read's try: the import's failed try just before does not hold the next read back.
-            clock.Advance(TimeSpan.FromMilliseconds(1));
-            Assert.That(() => Read(), Throws.TypeOf<IOException>()
-                .With.Message.StartsWith(ClosedSinceAFailedSwap).And.Message.Contains("injected open failure").And.Message.Not.Contains(Paused));
-            Assert.That(() => Read(), Throws.TypeOf<IOException>().With.Message.Contains(Paused));
-            Assert.That(tries, Is.EqualTo(3), "one try once the interval has passed");
-
-            // The fault clears within the interval: the store stays closed until the first read after it.
-            faulty = false;
-            Assert.That(() => Read(), Throws.TypeOf<IOException>().With.Message.Contains(Paused));
-            Assert.That((chain.Handle, tries), Is.EqualTo((0UL, 3)), "still closed within the interval");
-            clock.Advance(ArkivChain.RollbackRetryInterval);
-            Read();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(tries, Is.EqualTo(4), "reopened by one try");
-                Assert.That(chain.Handle, Is.Not.Zero, "reopened by the first read after the interval");
-                Assert.That((chain.Head, NativeTag(chain)), Is.EqualTo(((120UL, B(120).Hash!), B(120).Hash!)));
-                Assert.That(db[RestoreJournalKey], Is.Null);
-            }
         }
+        catch
+        {
+            chain.Dispose();
+            throw;
+        }
+        closed.Opens = 0;
+        return closed;
     }
 
     /// <summary>
@@ -2242,18 +2337,29 @@ public sealed class ArkivChainCopyTests
         RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, db,
             tree ?? RabdiFixture.BlockTreeOver(_tree), logs, (probe ?? new SpaceProbe()).Probe, clock);
 
-    /// <summary>A clock that stands still until a test moves it on: its time and its timestamps, in ticks.</summary>
+    /// <summary>
+    /// A clock that stands still until a test moves it on, its timestamps in ticks: <see cref="Advance"/> moves its
+    /// time and its timestamps alike, as time passing does; <see cref="StepWall"/> moves its time alone, as a step of
+    /// the system's clock does.
+    /// </summary>
     internal sealed class ManualClock : TimeProvider
     {
-        private long _ticks;
+        private long _elapsed;
+        private long _wall;
 
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_ticks);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(_wall);
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
-        public override long GetTimestamp() => _ticks;
+        public override long GetTimestamp() => _elapsed;
 
-        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+        public void Advance(TimeSpan by)
+        {
+            _elapsed += by.Ticks;
+            _wall += by.Ticks;
+        }
+
+        public void StepWall(TimeSpan by) => _wall += by.Ticks;
     }
 
     /// <summary>Imports blocks 1-120 (copies at 50 and 100) and adds a sibling of 101, whose import restores the copy at 100.</summary>
