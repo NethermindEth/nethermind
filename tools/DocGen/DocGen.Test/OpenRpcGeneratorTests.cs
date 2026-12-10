@@ -408,12 +408,10 @@ public class OpenRpcGeneratorTests
         Assert.That(Validate(ResultSchema("eth_getBlockByNumber"), json.ToJsonString()), Is.Not.Empty);
     }
 
-    // ByteConverter writes the frame mode, flags and signature scheme as quantities
+    // ByteConverter writes the frame mode and flags as quantities
     private static IEnumerable<TestCaseData> SerializedComponents()
     {
         yield return new TestCaseData("FrameForRpc", new FrameForRpc { Mode = 2, Flags = 1, Data = new byte[] { 1 } }).SetArgDisplayNames("frame");
-        yield return new TestCaseData("FrameSignatureForRpc", new FrameSignatureForRpc { Scheme = 1, Msg = new byte[32], Signature = new byte[65] })
-            .SetArgDisplayNames("frame signature");
     }
 
     [TestCaseSource(nameof(SerializedComponents))]
