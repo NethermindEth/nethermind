@@ -351,13 +351,17 @@ public class PackedHistoryTests
             Assert.That(f.History.Coverage?.Hash, Is.EqualTo(f.Chain.BlockTree.Head?.Hash));
             Assert.That(f.History.Coverage?.To, Is.EqualTo(3 + delta));
             Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IBlockTree.FindHeader)), Is.EqualTo(delta - 1));
-            view.DidNotReceive().FindBlock(prior.Hash, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
+            view.DidNotReceive().FindBlock(prior.Hash ?? throw new AssertionException("Missing prior hash"), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
         }
         Block head = f.Chain.BlockTree.Head ?? throw new AssertionException("Missing head");
         f.History.StageProcessedBlock(head, Groups(1), CancellationToken.None);
         view.ClearReceivedCalls();
-        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
-        Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name is nameof(IBlockTree.FindHeader) or nameof(IBlockTree.FindBlock)), Is.Zero);
+        bool replayPublished = f.History.BuildNext(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replayPublished, Is.False);
+            Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name is nameof(IBlockTree.FindHeader) or nameof(IBlockTree.FindBlock)), Is.Zero);
+        }
         Block fork = f.Next(2, prior, 1);
         TraceAddressIndex.Candidates replaced = f.Find(false, int.MaxValue);
         using (Assert.EnterMultipleScope())
@@ -744,8 +748,12 @@ public class PackedHistoryTests
             Assert.That(f.History.Coverage?.Hash, Is.EqualTo(first.Hash));
             Assert.That(f.History.BufferStatus.ThresholdTriggers, Is.Zero);
         }
-        Assert.That(f.History.FlushBuffered(CancellationToken.None), Is.True);
-        Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(first.Hash));
+        bool flushed = f.History.FlushBuffered(CancellationToken.None);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(flushed, Is.True);
+            Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(first.Hash));
+        }
     }
 
     [Test]
