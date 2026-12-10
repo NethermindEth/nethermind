@@ -47,4 +47,8 @@ leancil gates gates.json
 
 `leancil gates` extracts each gate's method from the Release assembly, checks the proof in a clean
 package and audits its axioms. A cold run first builds LeanCIL's certified library (about 7
-minutes). No CI workflow runs the gates yet.
+minutes).
+
+CI runs the gates in [verification-gates.yml](../.github/workflows/verification-gates.yml) on pull
+requests and master pushes that touch a gate input, and weekly on master; extend its path filter when
+adding a target.
