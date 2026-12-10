@@ -30,7 +30,9 @@ Each gate's theorem is `GasPolicyProof.<Gate>.correctness`. Given a valid call w
 
 - returns without fault;
 - writes nothing outside the policy it takes by `ref`;
-- leaves that policy, and its return value, as the model says.
+- leaves the six counters of that policy, and its return value, as the model says.
+
+The two flag bytes, `OutOfGas` and `IndependentStatePool`, are not in the postconditions.
 
 Callees are covered by their own contracts in the same gate, with no assumed behaviour:
 
@@ -59,9 +61,11 @@ Under `Rel`, and `Small` where an addition could otherwise wrap, it proves the f
 - `refill_rel`: `RefundStateGas` followed by `AddStateGasRefundToReservoir` is
   `StateGasMeter.refill`.
 - `combineBlockGas_eq`: `combineBlockGas` is `BlockGas.gasUsed`.
-- `blockExecutionGas_eq`: `blockExecutionGas` is the floored execution gas.
-- `inclusionOutcome_ok_iff`: `Validate` returns 0 exactly when both of EthLib's inclusion checks
-  pass.
+- `blockExecutionGas_eq`: from Glamsterdam, `blockExecutionGas` is the execution count of
+  `transactionBlockGas`.
+- `inclusionOutcome_eq_checkBlockGas`: from Glamsterdam, `Validate` returns 0 exactly when
+  `checkBlockGas` admits the transaction, given that the blob check passes. `Validate` does not
+  check blob gas.
 
 ## Assumptions
 
@@ -70,8 +74,8 @@ Under `Rel`, and `Small` where an addition could otherwise wrap, it proves the f
 - **Disjoint policies.** `Refund`, `RestoreChildStateGas` and `RestoreChildStateGasOnHalt` take two
   policies. They assume the two do not overlap (`Disjoint56`). The interpreter's parent and child
   frames are distinct.
-- **`Small`.** The refinement lemmas assume no field reaches 2^60. A transaction's gas limit is
-  below 2^32 (EIP-8037's `TX_MAX_TOTAL_GAS_LIMIT`). The gates make no such assumption: they hold
+- **`Small`.** The refinement lemmas assume no field reaches 2^60. EIP-8037 caps a transaction's
+  whole gas limit at `TX_MAX_TOTAL_GAS_LIMIT` (2^32 - 1). The gates make no such assumption: they hold
   for every input word, wrapping included.
 - **Merges.** The merge lemmas take a child frame that has made no commit and whose state gas
   carries no refill advance (`mc.committed = 0`, child advance 0). The interpreter handles advances

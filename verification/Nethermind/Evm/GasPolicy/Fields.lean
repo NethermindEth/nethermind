@@ -33,4 +33,17 @@ theorem offset4 : 8 * ((4 : Fin 7) : Nat) = 32 := rfl
 theorem offset5 : 8 * ((5 : Fin 7) : Nat) = 40 := rfl
 theorem offset6 : 8 * ((6 : Fin 7) : Nat) = 48 := rfl
 
+/-- Two `EthereumGasPolicy` references that share no byte. -/
+def Disjoint56 (p c : CIL.Safety.Reference) : Prop :=
+  p.allocation ≠ c.allocation ∨ p.offset + 56 ≤ c.offset ∨ c.offset + 56 ≤ p.offset
+
+/-- A child policy disjoint from its parent lies apart from each of the parent's words. -/
+theorem Disjoint56.apartAt {p c : CIL.Safety.Reference} (apart : Disjoint56 p c) (k : Nat)
+    (_ : k + 8 ≤ 56) : c.allocation ≠ p.allocation ∨ c.offset + 56 ≤ p.offset + k ∨
+      p.offset + k + 8 ≤ c.offset := by
+  rcases apart with h | h | h
+  · exact Or.inl (Ne.symm h)
+  · exact Or.inr (Or.inr (by omega))
+  · exact Or.inr (Or.inl (by omega))
+
 end GasPolicyProof

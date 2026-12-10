@@ -2,6 +2,7 @@ import Nethermind.Evm.GasPolicy.Model
 import Nethermind.Evm.GasPolicy.Arith
 import EthLib.Execution.Evm.Gas.StateGas
 import EthLib.Execution.Transactions.Settlement
+import EthLib.Execution.Transactions.Inclusion
 
 namespace GasPolicyProof
 open EthLib.Execution.Evm
@@ -16,8 +17,8 @@ structure Rel (g : Gas) (m : StateGasMeter) (advance : Int) : Prop where
   spill : g.spill.toInt - g.spillRefunded.toInt = m.spill
   used : g.used.toInt - advance = m.stateGasUsed
 
-/-- No field of `g` reaches `2^60`, so no method wraps. The gas limit of a transaction is below
-    `2^32` (EIP-8037's `TX_MAX_TOTAL_GAS_LIMIT`), so a transaction keeps every field far below. -/
+/-- No field of `g` reaches `2^60`, so no method wraps. EIP-8037 caps a transaction's whole gas
+    limit at `TX_MAX_TOTAL_GAS_LIMIT` (`2^32 - 1`), so a transaction keeps every field far below. -/
 structure Small (g : Gas) : Prop where
   value : g.value.toNat < 2 ^ 60
   reservoir : g.reservoir.toInt < 2 ^ 60
@@ -281,6 +282,7 @@ end GasPolicyProof
 
 namespace GasPolicyProof
 open EthLib.Execution.Transactions
+open EthLib.Execution.Evm (BlockEnvironment)
 
 /-- `CombineBlockGas` is the gas used of EthLib's `BlockGas`. -/
 theorem combineBlockGas_eq (execution state blob : BitVec 64) :
@@ -289,14 +291,27 @@ theorem combineBlockGas_eq (execution state blob : BitVec 64) :
   unfold combineBlockGas BlockGas.gasUsed
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by have := execution.isLt; have := state.isLt; omega)]
 
-/-- `CalculateBlockExecutionGas` is the execution count of EthLib's `transactionBlockGas`, given
-    the gas used before the refund, the state gas and the call data floor. -/
-theorem blockExecutionGas_eq (gasUsed state floor : BitVec 64) :
+theorem blockExecutionGas_toNat (gasUsed state floor : BitVec 64) :
     (blockExecutionGas gasUsed state floor).toNat = max (gasUsed.toNat - state.toNat) floor.toNat := by
   unfold blockExecutionGas
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by have := gasUsed.isLt; have := floor.isLt; omega)]
 
-/-- `Validate` admits a transaction exactly when EthLib's two block gas checks pass. The
+/-- From Glamsterdam, `CalculateBlockExecutionGas` is the execution count of EthLib's
+    `transactionBlockGas`, given the gas used before the refund, the state gas and the call data
+    floor of the transaction. -/
+theorem blockExecutionGas_eq {fork : EthLib.Base.Fork} (glamsterdam : fork ≥ .glamsterdam)
+    (sender : EthLib.Base.Address) (tx : Transaction) (gasLeft refundCounter : Nat)
+    (stateGasUsed : Int) (gasUsed state floor : BitVec 64)
+    (used : gasUsed.toNat = tx.gas.toNat - gasLeft) (charged : state.toNat = stateGasUsed.toNat)
+    (floored : floor.toNat = calldataFloor fork sender tx) :
+    (blockExecutionGas gasUsed state floor).toNat =
+      (transactionBlockGas fork sender tx gasLeft refundCounter stateGasUsed).execution := by
+  rw [blockExecutionGas_toNat]
+  unfold transactionBlockGas
+  simp only [glamsterdam, ite_true]
+  omega
+
+/-- `Validate` returns 0 exactly when both reservations fit in what the block has left. The
     reservations are positive, as a transaction's gas limit is at least its intrinsic gas. -/
 theorem inclusionOutcome_ok_iff (limit execution state eRes sRes : BitVec 64)
     (ePos : 0 < eRes.toNat) (sPos : 0 < sRes.toNat) :
@@ -318,5 +333,25 @@ theorem inclusionOutcome_ok_iff (limit execution state eRes sRes : BitVec 64)
   split
   · exact ⟨fun h => absurd h (by decide), fun h => absurd h.2 (by omega)⟩
   exact ⟨fun _ => ⟨by omega, by omega⟩, fun _ => rfl⟩
+
+/-- From Glamsterdam, `Validate` returns 0 exactly when EthLib's `checkBlockGas` admits the
+    transaction, given the block's limit and use, the transaction's execution capacity and gas
+    limit as reservations, and a blob check that passes (`Validate` does not check blob gas). -/
+theorem inclusionOutcome_eq_checkBlockGas {fork : EthLib.Base.Fork}
+    (glamsterdam : fork ≥ .glamsterdam) (env : BlockEnvironment fork) (used : BlockGas)
+    (tx : Transaction) (lifted : LiftedRules) (limit execution state eRes sRes : BitVec 64)
+    (limited : limit.toNat = env.gasLimit) (executed : execution.toNat = used.execution)
+    (stated : state.toNat = used.state) (capacity : eRes.toNat = executionCapacity fork tx lifted)
+    (gasLimit : sRes.toNat = tx.gas.toNat) (ePos : 0 < eRes.toNat) (sPos : 0 < sRes.toNat)
+    (blob : ¬ maxBlobGasPerBlock env - used.blob <
+      EthLib.Execution.Fees.BlobBaseFee.calculateTotalBlobGas tx) :
+    inclusionOutcome limit execution state eRes sRes = 0 ↔
+      checkBlockGas env used tx lifted = .ok () := by
+  rw [inclusionOutcome_ok_iff limit execution state eRes sRes ePos sPos]
+  unfold checkBlockGas failIf
+  rw [← limited, ← executed, ← stated, ← capacity, ← gasLimit]
+  by_cases a : limit.toNat - execution.toNat < eRes.toNat <;>
+    by_cases b : limit.toNat - state.toNat < sRes.toNat <;>
+    simp [a, b, blob, glamsterdam, bind, Except.bind]
 
 end GasPolicyProof

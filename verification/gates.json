@@ -55,7 +55,7 @@
     },
     {
       "name": "Eip8037BlockGasInclusionCheckValidate-scalar",
-      "method": "Eip8037BlockGasInclusionCheck::Validate(ulong,ulong,ulong,ulong,ulong)",
+      "method": "Eip8037BlockGasInclusionCheck::Validate(System.UInt64,System.UInt64,System.UInt64,System.UInt64,System.UInt64)",
       "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
       "initializedTypes": [],
       "profiles": ["scalar"],

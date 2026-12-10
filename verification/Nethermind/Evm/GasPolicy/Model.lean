@@ -106,23 +106,6 @@ def addRefundToReservoir (g : Gas) (amount : BitVec 64) (track : Bool) : Gas :=
     reservoir := g.reservoir + (amount - toGasLeft)
     spillRefunded := if track then g.spillRefunded + toGasLeft else g.spillRefunded }
 
-/-- `RemoveStateGasRefundFromReservoir`: takes back an advanced refill, from the reservoir, then
-    from the state gas used, then below the reservoir. -/
-def removeRefundFromReservoir (g : Gas) (amount : BitVec 64) : Gas :=
-  let fromReservoir := BitVec.ofInt 64 (max 0 (min g.reservoir.toInt amount.toInt))
-  let g := { g with reservoir := g.reservoir - fromReservoir }
-  let rest := amount - fromReservoir
-  if rest.toInt ≤ 0 then g
-  else
-    let fromUsed := smin rest g.used
-    { g with used := g.used - fromUsed, reservoir := g.reservoir - (rest - fromUsed) }
-
-/-- `DiscardStateGas`: lowers the state gas used above `floor` by at most `amount`; the second
-    component is what it could not lower. -/
-def discardStateGas (g : Gas) (amount floor : BitVec 64) : Gas × BitVec 64 :=
-  let applied := smin amount (smax 0 (g.used - floor))
-  ({ g with used := g.used - applied }, amount - applied)
-
 /-- `CreateChildFrameGas`: the caller after passing on its reservoir, and the child's fields. -/
 def createChild (parent : Gas) (gas : BitVec 64) : Gas × Gas :=
   ({ parent with reservoir := 0 }, ⟨gas, parent.reservoir, 0, 0, 0, 0⟩)

@@ -16,10 +16,6 @@ set_option maxRecDepth 100000
 
 namespace GasPolicyProof.Refund
 
-/-- Two `EthereumGasPolicy` references that share no byte. -/
-def Disjoint56 (p c : Reference) : Prop :=
-  p.allocation ≠ c.allocation ∨ p.offset + 56 ≤ c.offset ∨ c.offset + 56 ≤ p.offset
-
 bind_entry entry (initial : Memory) (p c : Reference) (formed : initial.WellFormed) :=
   Extracted.method0 with [.reference (.address p), .reference (.address c)] from initial allocating formed
 
@@ -36,12 +32,7 @@ theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨p, c⟩ memory ⟨valid, apart⟩
   obtain ⟨entered, enter⟩ := entry.checked memory p c valid.wellFormed
   have frame := enter.frame [(p, 56)]
-  have apartAt : ∀ k, k + 8 ≤ 56 → c.allocation ≠ p.allocation ∨ c.offset + 56 ≤ p.offset + k ∨
-      p.offset + k + 8 ≤ c.offset := by
-    intro k hk; dsimp only [Disjoint56] at apart; rcases apart with h | h | h
-    · exact Or.inl (Ne.symm h)
-    · exact Or.inr (Or.inr (by omega))
-    · exact Or.inr (Or.inl (by omega))
+  have apartAt := apart.apartAt
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   refine ⟨?_, (), rfl, ?_⟩
   · exact ((((Confined.write_offset written (by simp [numberBytes])).trans
