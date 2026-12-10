@@ -99,9 +99,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     [Test]
     public void LeanSphincsVerifier_NativeBackendFault_Escapes()
     {
-        _leanVerifier.Fault = new NativeLeanBackendException("backend missing");
+        _leanVerifier.Fault = new LeanBackendException("backend missing");
 
-        Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
+        Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<LeanBackendException>());
     }
 
     /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
