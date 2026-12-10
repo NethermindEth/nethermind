@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Net;
 using Autofac;
+using Nethermind.Config;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -128,6 +129,29 @@ public class EezModuleTests
 
         Assert.That(booted, Is.False, "precondition: L1 serves no block here");
         await l1.Received(snapSync ? 1 : 0).GetFinalizedBlock(Arg.Any<CancellationToken>());
+    }
+
+    [TestCase(true, null, 0UL)]
+    [TestCase(true, "32", 32UL)]
+    [TestCase(false, null, 32UL)]
+    public void Resolve_Follower_UsesSnapSyncDistanceOnlyWhenUnset(bool snapSync, string? configuredDistance, ulong expectedDistance)
+    {
+        EezConfig config = new() { FollowerEnabled = true };
+        Dictionary<string, string> args = new()
+        {
+            ["Sync.FastSync"] = "true",
+            ["Sync.SnapSync"] = snapSync ? "true" : "false",
+        };
+        if (configuredDistance is not null) args["Sync.StateMinDistanceFromHead"] = configuredDistance;
+        ConfigProvider configProvider = new();
+        configProvider.AddSource(new ArgsConfigSource(args));
+
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(configProvider))
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .Build();
+
+        Assert.That(container.Resolve<ISyncConfig>().StateMinDistanceFromHead, Is.EqualTo(expectedDistance));
     }
 
     [Test]

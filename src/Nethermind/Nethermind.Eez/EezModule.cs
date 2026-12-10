@@ -6,6 +6,7 @@ using Autofac;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BeaconBlockRoot;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
@@ -67,6 +68,19 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
 
     private void LoadFollower(ContainerBuilder builder)
     {
+        if (config is { SequencerEnabled: false, ComposerEnabled: false })
+        {
+            builder.AddDecorator<ISyncConfig>(static (context, syncConfig) =>
+            {
+                if (syncConfig is { FastSync: true, SnapSync: true } &&
+                    string.IsNullOrWhiteSpace(context.Resolve<IConfigProvider>()
+                        .GetRawValue("Sync", nameof(ISyncConfig.StateMinDistanceFromHead)) as string))
+                    syncConfig.StateMinDistanceFromHead = 0;
+
+                return syncConfig;
+            });
+        }
+
         builder
             .AddKeyedSingleton<IJsonRpcClient>(L1RpcClientKey, static ctx =>
             {
