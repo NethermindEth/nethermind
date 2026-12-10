@@ -651,7 +651,8 @@ def main() -> None:
     OUT.mkdir(exist_ok=True)
     for name, text in [("Frame", frame_module()), ("Finish", finish_module()), ("Loop", loop_module()),
                        ("Entry", entry_module())]:
-        (OUT / f"{name}.lean").write_text(SPDX + text)
+        with open(OUT / f"{name}.lean", "w", encoding="utf-8", newline="\n") as f:
+            f.write(SPDX + text)
 
 
 if __name__ == "__main__":
