@@ -59,6 +59,37 @@ public class PackedHistoryPendingBlocksTests
     }
 
     [Test]
+    public void Repeated_noop_prune_does_not_allocate_or_touch_storage([Values] bool checkpoint)
+    {
+        using FaultDb db = new();
+        using PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: true);
+        for (int number = 1; number <= 64; number++) journal.Stage(Block(number), Groups(), CancellationToken.None);
+        if (checkpoint) journal.Checkpoint(CancellationToken.None);
+        journal.Prune(0, CancellationToken.None);
+        long bytes = journal.Bytes;
+        long reads = db.ReadsCount, writes = db.WritesCount;
+        int syncs = db.SyncCalls;
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        for (int attempt = 0; attempt < 16; attempt++) journal.Prune(0, CancellationToken.None);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(allocated, Is.Zero);
+            Assert.That(journal.Count, Is.EqualTo(64));
+            Assert.That(journal.Bytes, Is.EqualTo(bytes));
+            Assert.That(journal.DurableRecords, Is.EqualTo(checkpoint ? 64 : 0));
+            Assert.That(journal.UncheckpointedRecords, Is.EqualTo(checkpoint ? 0 : 64));
+            Assert.That(db.ReadsCount, Is.EqualTo(reads));
+            Assert.That(db.WritesCount, Is.EqualTo(writes));
+            Assert.That(db.SyncCalls, Is.EqualTo(syncs));
+        }
+        journal.Prune(1, CancellationToken.None);
+        Assert.That(journal.Count, Is.EqualTo(63));
+        journal.Prune(1, CancellationToken.None);
+        Assert.That(journal.FindPositions(Block(2), TestItem.AddressA, CancellationToken.None), Is.EqualTo(new[] { 0, 1 }));
+    }
+
+    [Test]
     public void Ram_retention_beyond_the_old_record_limit_checkpoints_and_reopens_with_fork_identity()
     {
         const int captured = 16_385;

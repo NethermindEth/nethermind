@@ -271,6 +271,13 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         Require(!_poisoned, "Pending membership write failed; reopen and validate");
         ct.ThrowIfCancellationRequested();
+        bool canPrune = false;
+        foreach (KeyValuePair<Hash256, (int Number, int Bytes)> entry in _entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (entry.Value.Number <= through) { canPrune = true; break; }
+        }
+        if (!canPrune) return;
         Dictionary<Hash256, (int Number, int Bytes)> retained = [];
         List<(byte[] Key, byte[]? Value)> deletes = [];
         foreach ((Hash256 hash, (int Number, int Bytes) entry) in _entries)

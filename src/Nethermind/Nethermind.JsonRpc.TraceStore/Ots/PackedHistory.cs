@@ -205,11 +205,6 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 if (target is null || target.Number <= (ulong)current.To) return false;
                 int next = checked(current.To + 1);
                 if (!_tail.TryGetValue(next, out BlockHeader? staged)) return false;
-                Block block = _blocks.FindBlock(RequiredHash(staged), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
-                Require(block.Hash == staged.Hash && block.ParentHash == staged.ParentHash && block.Number == staged.Number,
-                    "Certified tail block identity changed");
-                Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
-                    ?? throw new InvalidDataException("Certified tail record disappeared");
                 if (RamCoordinated)
                 {
                     long buffered = 0;
@@ -229,6 +224,11 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                         _publishing = true;
                     }
                 }
+                Block block = _blocks.FindBlock(RequiredHash(staged), BlockTreeLookupOptions.None) ?? throw new InvalidDataException("Certified tail block disappeared");
+                Require(block.Hash == staged.Hash && block.ParentHash == staged.ParentHash && block.Number == staged.Number,
+                    "Certified tail block identity changed");
+                Dictionary<Address, HashSet<int>> groups = Pending.Read(block, ct)
+                    ?? throw new InvalidDataException("Certified tail record disappeared");
                 List<(Block Block, Dictionary<Address, HashSet<int>> Groups)> batch = [(block, groups)];
                 if (RamCoordinated)
                 {
@@ -299,6 +299,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
         }
         if (head.Number - (ulong)current.To > MaxAncestryHeaders) return false;
         bool changed = _chainHead != hash;
+        TraceAddressIndex.Checkpoint? extension = null;
         if (changed)
         {
             List<BlockHeader> suffix = [];
@@ -308,21 +309,36 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 ct.ThrowIfCancellationRequested();
                 if (_chain.TryGetValue(cursor.Number, out BlockHeader? known) && known.Hash == cursor.Hash) break;
                 suffix.Add(cursor);
+                if (_coverage is { } covered && covered.To >= current.To && covered.Hash == _chainHead
+                    && cursor.Number == (ulong)covered.To + 1 && cursor.ParentHash == covered.Hash
+                    && _chain.TryGetValue((ulong)covered.To, out BlockHeader? anchor) && anchor.Hash == covered.Hash
+                    && _tail.TryGetValue(covered.To, out BlockHeader? retained) && retained.Hash == covered.Hash)
+                {
+                    extension = covered;
+                    cursor = anchor;
+                    break;
+                }
                 if (cursor.ParentHash is not { } parentHash || _blocks.FindHeader(parentHash, BlockTreeLookupOptions.None) is not { } parent
                     || parent.Hash != parentHash || parent.Number + 1 != cursor.Number) return false;
                 cursor = parent;
             }
             if (cursor.Number == (ulong)current.To) Require(cursor.Hash == current.Hash, "Canonical ancestry crosses finalized checkpoint");
-            List<ulong> remove = [];
-            foreach (ulong number in _chain.Keys)
-                if (number > cursor.Number || number <= (ulong)current.To) remove.Add(number);
-            foreach (ulong number in remove) _chain.Remove(number);
+            if (extension is null)
+            {
+                List<ulong> remove = [];
+                foreach (ulong number in _chain.Keys)
+                    if (number > cursor.Number || number <= (ulong)current.To) remove.Add(number);
+                foreach (ulong number in remove) _chain.Remove(number);
+            }
             foreach (BlockHeader header in suffix) _chain.Add(header.Number, header);
             _chainHead = hash;
-            List<int> displaced = [];
-            foreach ((int number, BlockHeader block) in _tail)
-                if (number <= current.To || !_chain.TryGetValue((ulong)number, out BlockHeader? header) || header.Hash != block.Hash) displaced.Add(number);
-            foreach (int number in displaced) RemoveTail(number);
+            if (extension is null)
+            {
+                List<int> displaced = [];
+                foreach ((int number, BlockHeader block) in _tail)
+                    if (number <= current.To || !_chain.TryGetValue((ulong)number, out BlockHeader? header) || header.Hash != block.Hash) displaced.Add(number);
+                foreach (int number in displaced) RemoveTail(number);
+            }
         }
         if (executed.To > current.To)
         {
@@ -330,8 +346,8 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
             Require(finalized.Hash == executed.Hash, "Canonical ancestry crosses durably observed finality");
         }
         if (!changed && _refreshedVersion == _stageVersion) return _blocks.Head?.Hash == hash;
-        int through = current.To;
-        Hash256 terminal = current.Hash;
+        int through = extension?.To ?? current.To;
+        Hash256 terminal = extension?.Hash ?? current.Hash;
         while ((ulong)through < head.Number && through < int.MaxValue - 1)
         {
             ct.ThrowIfCancellationRequested();

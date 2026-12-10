@@ -334,6 +334,50 @@ public class PackedHistoryTests
     }
 
     [Test]
+    public async Task Canonical_extension_reads_only_the_delta_and_preserves_replay_and_reorg([Values(1, 3)] int delta)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        await f.History.DisposeAsync();
+        IBlockTree view = AncestryFaultTree(f.Chain.BlockTree, _ => false);
+        f.History = new(f.Factory, view, new TraceStoreConfig(), LimboLogs.Instance, true, recovery: f.Recovery);
+        for (int i = 0; i < 3; i++) f.Next(1);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        Block prior = f.Chain.BlockTree.Head ?? throw new AssertionException("Missing prior head");
+        for (int i = 0; i < delta; i++) f.Next(1);
+        view.ClearReceivedCalls();
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.Coverage?.Hash, Is.EqualTo(f.Chain.BlockTree.Head?.Hash));
+            Assert.That(f.History.Coverage?.To, Is.EqualTo(3 + delta));
+            Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IBlockTree.FindHeader)), Is.EqualTo(delta - 1));
+            view.DidNotReceive().FindBlock(prior.Hash, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
+        }
+        Block head = f.Chain.BlockTree.Head ?? throw new AssertionException("Missing head");
+        f.History.StageProcessedBlock(head, Groups(1), CancellationToken.None);
+        view.ClearReceivedCalls();
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name is nameof(IBlockTree.FindHeader) or nameof(IBlockTree.FindBlock)), Is.Zero);
+        Block fork = f.Next(2, prior, 1);
+        TraceAddressIndex.Candidates replaced = f.Find(false, int.MaxValue);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(replaced.Coverage.Hash, Is.EqualTo(fork.Hash));
+            Assert.That(replaced.Blocks, Is.EqualTo(new[] { 1, 2, 3, 4 }));
+            Assert.That(replaced.Positions?[^1], Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(replaced.Hashes, Does.Not.Contain(head.Hash));
+        }
+        Adopt(f.Chain.BlockTree, head);
+        TraceAddressIndex.Candidates readopted = f.Find(false, int.MaxValue);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readopted.Coverage.Hash, Is.EqualTo(head.Hash));
+            Assert.That(readopted.Blocks, Is.EqualTo(Enumerable.Range(1, 3 + delta)));
+            Assert.That(readopted.Hashes, Does.Not.Contain(fork.Hash));
+        }
+    }
+
+    [Test]
     public async Task Durable_stage_survives_restart_before_or_after_adoption_without_certifying_a_speculative_block([Values] bool adoptBeforeReopen)
     {
         await using Fixture f = await Fixture.Create();
@@ -366,11 +410,13 @@ public class PackedHistoryTests
     }
 
     [Test]
-    public async Task Missing_staged_block_never_certifies_or_skips_a_gap()
+    public async Task Missing_staged_block_never_certifies_or_skips_a_gap([Values] bool reopenBeforeFill)
     {
         await using Fixture f = await Fixture.Create();
         Block first = f.Next(1), missing = f.Next(1, stage: false), third = f.Next(1);
-        f.Finalize(third);
+        _ = f.Find(false, 25);
+        Block fourth = f.Next(1);
+        f.Finalize(fourth);
         f.Drain();
         TraceAddressIndex.Candidates partial = f.Find(false, 25);
         using (Assert.EnterMultipleScope())
@@ -378,12 +424,12 @@ public class PackedHistoryTests
             Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(1));
             Assert.That(partial.Coverage.To, Is.EqualTo(1));
         }
-        await f.Reopen();
+        if (reopenBeforeFill) await f.Reopen();
         f.History.StageProcessedBlock(missing, Groups(1), CancellationToken.None);
         f.Drain();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(f.Find(false, 25).Blocks, Is.EqualTo(new[] { 1, 2, 3 }));
+            Assert.That(f.Find(false, 25).Blocks, Is.EqualTo(new[] { 1, 2, 3, 4 }));
             Assert.That(f.History.TailStatus.Records, Is.Zero);
         }
     }
@@ -669,6 +715,37 @@ public class PackedHistoryTests
             Assert.That(f.History.PublishedBlocks, Is.EqualTo(5));
             Assert.That(f.History.TailStatus.Records, Is.Zero);
         }
+    }
+
+    [Test]
+    public async Task Repeated_below_threshold_attempts_do_not_reload_publication_groups()
+    {
+        await using Fixture f = await Fixture.Create(buffer: 10_000);
+        await f.History.DisposeAsync();
+        IBlockTree view = AncestryFaultTree(f.Chain.BlockTree, _ => false);
+        f.History = new(f.Factory, view, new TraceStoreConfig(), LimboLogs.Instance, true, recovery: f.Recovery);
+        Block first = f.Next(1);
+        f.Finalize(first);
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        f.Recovery?.Checkpoint();
+        view.ClearReceivedCalls();
+        long reads = f.Factory.Pending.ReadsCount;
+        long writes = f.Factory.Pending.WritesCount;
+        int syncs = f.Factory.Pending.SyncCalls;
+        for (int attempt = 0; attempt < 16; attempt++)
+            Assert.That(f.History.BuildNext(CancellationToken.None), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IBlockTree.FindBlock)), Is.Zero);
+            Assert.That(f.Factory.Pending.ReadsCount, Is.EqualTo(reads));
+            Assert.That(f.Factory.Pending.WritesCount, Is.EqualTo(writes));
+            Assert.That(f.Factory.Pending.SyncCalls, Is.EqualTo(syncs));
+            Assert.That(f.History.PublishedBlocks, Is.Zero);
+            Assert.That(f.History.Coverage?.Hash, Is.EqualTo(first.Hash));
+            Assert.That(f.History.BufferStatus.ThresholdTriggers, Is.Zero);
+        }
+        Assert.That(f.History.FlushBuffered(CancellationToken.None), Is.True);
+        Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(first.Hash));
     }
 
     [Test]
