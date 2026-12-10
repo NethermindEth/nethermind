@@ -157,7 +157,7 @@ jobs:
     needs: create-runner
     if: always() && github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && (!(inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') || (needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt == github.run_attempt))
     runs-on: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && format('bdn-benchmark-{0}-{1}', github.run_id, matrix.arm) || 'ubuntu-latest' }}
-    timeout-minutes: 35
+    timeout-minutes: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && 60 || 35 }}
     strategy:
       fail-fast: false
       matrix:
@@ -207,7 +207,7 @@ jobs:
           from pathlib import Path
           p=Path('src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs')
           s=p.read_text()
-          edits=[('if (path is not null) builder.AddSingleton<IDbFactory, RocksDbFactory>();','if (path is not null) { builder.AddSingleton<IDbFactory, RocksDbFactory>(); builder.AddSingleton<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>(ctx => ctx.Resolve<IDbFactory>().CreateColumnsDb<Nethermind.State.Flat.FlatDbColumns>(new(DbNames.Flat, DbNames.Flat))); }'),('private const string CoreRevision = "3f59e0c12f0cab46f8102f70dfb6812a942ae050";','private const string CoreRevision = "8a7042541c437bf00e9dbfc8e2d032f1936110e1";'),('_blockCount is < 1 or > 256','_blockCount is < 1 or > 4096'),('NETHERMIND_PK64_BLOCKS must be in [1,256].','NETHERMIND_PK64_BLOCKS must be in [1,4096].'),('new FlatDbConfig { Enabled = false }','new FlatDbConfig { Enabled = true, HistoryEnabled = true, HistoryRetention = HistoryRetentionMode.None }'),('new[] { DbNames.State, DbNames.Blocks, DbNames.Receipts }','new[] { DbNames.Flat, DbNames.Blocks, DbNames.Receipts }'),('path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj", "Unagreed core change: " + path','path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj" || path == "src/Nethermind/Nethermind.Runner/packages.lock.json", "Unagreed core change: " + path')]
+          edits=[('using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(5));','using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(10));'),('if (path is not null) builder.AddSingleton<IDbFactory, RocksDbFactory>();','if (path is not null) { builder.AddSingleton<IDbFactory, RocksDbFactory>(); builder.AddSingleton<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>(ctx => ctx.Resolve<IDbFactory>().CreateColumnsDb<Nethermind.State.Flat.FlatDbColumns>(new(DbNames.Flat, DbNames.Flat))); }'),('private const string CoreRevision = "3f59e0c12f0cab46f8102f70dfb6812a942ae050";','private const string CoreRevision = "8a7042541c437bf00e9dbfc8e2d032f1936110e1";'),('_blockCount is < 1 or > 256','_blockCount is < 1 or > 16384'),('NETHERMIND_PK64_BLOCKS must be in [1,256].','NETHERMIND_PK64_BLOCKS must be in [1,16384].'),('new FlatDbConfig { Enabled = false }','new FlatDbConfig { Enabled = true, HistoryEnabled = true, HistoryRetention = HistoryRetentionMode.None }'),('new[] { DbNames.State, DbNames.Blocks, DbNames.Receipts }','new[] { DbNames.Flat, DbNames.Blocks, DbNames.Receipts }'),('path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj", "Unagreed core change: " + path','path == "src/Nethermind/Nethermind.Evm.Benchmark/Nethermind.Evm.Benchmark.csproj" || path == "src/Nethermind/Nethermind.Runner/packages.lock.json", "Unagreed core change: " + path')]
           for old,new in edits:
               assert s.count(old)==1, old
               s=s.replace(old,new)
@@ -244,25 +244,42 @@ jobs:
           NETHERMIND_PK64_STATE_COORDINATED: 'true'
           NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
           NETHERMIND_PK64_MEMORY_HEAP_CAPTURE: ${{ (inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-retention-large') && '1' || '0' }}
+          NETHERMIND_PK64_MEMORY_HEAP_REFERENCES: ${{ (inputs.filter == 'pk64-memory-retention-large') && '0' || '1' }}
+          NETHERMIND_PK64_MEMORY_SAFETY_GIB: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && '48' || '0' }}
         run: |
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
-          [[ "${NETHERMIND_PK64_BLOCKS}" =~ ^[0-9]+$ ]] && (( NETHERMIND_PK64_BLOCKS > 0 && NETHERMIND_PK64_BLOCKS <= 4096 ))
+          [[ "${NETHERMIND_PK64_BLOCKS}" =~ ^[0-9]+$ ]] && (( NETHERMIND_PK64_BLOCKS > 0 && NETHERMIND_PK64_BLOCKS <= 16384 ))
           echo "DIAGNOSTIC ONLY: synthetic ${NETHERMIND_PK64_BLOCKS}-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison." | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
-          capture=(timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect
+          capture_limit=900
+          if (( NETHERMIND_PK64_BLOCKS > 4096 )); then capture_limit=1800; fi
+          capture=(timeout --signal=TERM --kill-after=30s "${capture_limit}s" "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect
             --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1
             --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace"
             -- dotnet "${RUNNER_TEMP}/pk64-memory-repro/output/Repro.dll" "$INDEXED")
           if [[ "${NETHERMIND_PK64_MEMORY_HEAP_CAPTURE}" == 1 ]]; then
             collector_pid=""
+            pressure_guard_pid=""
             cleanup() {
               touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
               if [[ -n "${collector_pid}" ]]; then kill -TERM "${collector_pid}" 2>/dev/null || true; fi
+              if [[ -n "${pressure_guard_pid}" ]]; then kill -TERM "${pressure_guard_pid}" 2>/dev/null || true; fi
             }
             trap cleanup EXIT TERM INT
             "${capture[@]}" > "$NETHERMIND_PK64_EVIDENCE/capture.log" 2>&1 &
             collector_pid=$!
-            for _ in $(seq 1 600); do
+            (
+              while kill -0 "${collector_pid}" 2>/dev/null; do
+                if [[ -s "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json" ]]; then
+                  cat "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json"
+                  kill -TERM "${collector_pid}" 2>/dev/null || true
+                  break
+                fi
+                sleep 1
+              done
+            ) &
+            pressure_guard_pid=$!
+            for _ in $(seq 1 1500); do
               [[ -s "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" ]] && break
               kill -0 "${collector_pid}" 2>/dev/null || break
               sleep 1
@@ -275,7 +292,11 @@ jobs:
             capture_exit=0
             wait "${collector_pid}" || capture_exit=$?
             collector_pid=""
+            kill -TERM "${pressure_guard_pid}" 2>/dev/null || true
+            wait "${pressure_guard_pid}" 2>/dev/null || true
+            pressure_guard_pid=""
             cat "$NETHERMIND_PK64_EVIDENCE/capture.log"
+            test ! -s "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json"
             (( heap_exit == 0 && capture_exit == 0 ))
             test -s "$NETHERMIND_PK64_EVIDENCE/heap-retention/HEAP-CAPTURE-COMPLETE.json"
           else
@@ -292,6 +313,23 @@ jobs:
           dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
           dotnet "${RUNNER_TEMP}/pk64-trace-memory/bin/Release/net11.0/TraceMemory.dll" \
             "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/runtime.nettrace" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/analysis" --stacks
+      - name: Upload small diagnostic summaries before raw traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-memory-summaries-${{ matrix.arm }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/*.json
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/managed-process-memory.jsonl
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/heap-retention/
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/analysis/
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/packed-history-evidence-*/proof.json
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/packed-history-evidence-*/samples.jsonl
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/EXPLICIT-SYNTHETIC-FIXTURE-PATCH.diff
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/cpu-info.txt
+            ${{ runner.temp }}/pk64-hosted-memory-${{ matrix.arm }}/host-memory-info.txt
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload all diagnostic evidence including failures
         if: always()
         uses: actions/upload-artifact@v7

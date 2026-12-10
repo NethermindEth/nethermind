@@ -42,6 +42,13 @@ Task sampler = Task.Run(async () =>
                 interpretation = "GC info is the last observed GC snapshot; allocated bytes are cumulative approximate process allocations, NOT live heap. RSS and committed heap are distinct. No forced GC."
             }));
             stream.Flush();
+            if (long.TryParse(Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_SAFETY_GIB"), out long ceilingGiB) && ceilingGiB > 0)
+            {
+                string availableLine = File.ReadLines("/proc/meminfo").First(line => line.StartsWith("MemAvailable:", StringComparison.Ordinal));
+                long availableBytes = long.Parse(availableLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[1]) * 1024;
+                if (process.WorkingSet64 >= ceilingGiB * 1024 * 1024 * 1024 || availableBytes <= 8L * 1024 * 1024 * 1024)
+                    File.WriteAllText(Path.Combine(output, "MEMORY-SAFETY-ABORT.json"), JsonSerializer.Serialize(new { processID = process.Id, utc = DateTime.UtcNow, process.WorkingSet64, hostAvailableBytes = availableBytes, ceilingGiB, reason = "Isolated diagnostic memory safety threshold; not a completed benchmark" }));
+            }
         } while (await timer.WaitForNextTickAsync(stop.Token));
     }
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -93,6 +100,7 @@ try
         File.WriteAllText(Path.Combine(output, "HEAP-READY.json"), JsonSerializer.Serialize(new
         {
             processID = Environment.ProcessId, utc = DateTime.UtcNow, process.WorkingSet64,
+            withReferences = Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_REFERENCES") != "0",
             beforeHeapCapture.HeapSizeBytes, beforeHeapCapture.FragmentedBytes, beforeHeapCapture.TotalCommittedBytes,
             scope = "Natural execution completed; awaiting separately labeled induced-GC heap capture BEFORE final publication"
         }));

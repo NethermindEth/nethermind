@@ -13,6 +13,7 @@ string output = Path.GetFullPath(args[1]);
 Directory.CreateDirectory(output);
 using JsonDocument ready = JsonDocument.Parse(File.ReadAllText(marker));
 int pid = ready.RootElement.GetProperty("processID").GetInt32();
+bool withReferences = !ready.RootElement.TryGetProperty("withReferences", out JsonElement referencesRequested) || referencesRequested.GetBoolean();
 using Process target = Process.GetProcessById(pid);
 string command = File.ReadAllText($"/proc/{pid}/cmdline");
 if (!command.Contains("pk64-memory-repro/output/Repro.dll", StringComparison.Ordinal))
@@ -27,11 +28,13 @@ try
     Type collector = assembly.GetType("Nethermind.Tools.ProfilingMcp.Memory.GcHeapDump", throwOnError: true)!;
     MethodInfo collect = collector.GetMethod("CollectAsync", BindingFlags.Public | BindingFlags.Static)!;
     using CancellationTokenSource bound = new(TimeSpan.FromSeconds(120));
-    Task task = (Task)collect.Invoke(null, [pid, true, bound.Token])!;
+    Task task = (Task)collect.Invoke(null, [pid, withReferences, bound.Token])!;
     await task;
     object result = task.GetType().GetProperty("Result")!.GetValue(task)!;
     Type resultType = result.GetType();
-    object graph = resultType.GetProperty("CompleteGraph")!.GetValue(result)!;
+    int eventsLost = (int)resultType.GetProperty("EventsLost")!.GetValue(result)!;
+    if (eventsLost != 0) throw new InvalidDataException($"Heap snapshot lost {eventsLost} events");
+    object? graph = withReferences ? resultType.GetProperty("CompleteGraph")!.GetValue(result)! : null;
     HeapSnapshot snapshot = (HeapSnapshot)resultType.GetProperty("Snapshot")!.GetValue(result)!;
     snapshot.Save(Path.Combine(output, "live-heap-snapshot.json"));
     using Process afterCapture = Process.GetProcessById(pid);
@@ -39,13 +42,15 @@ try
         throw new InvalidOperationException("Target PID changed during heap capture");
     File.WriteAllText(Path.Combine(output, "HEAP-CAPTURE-COMPLETE.json"), JsonSerializer.Serialize(new
     {
-        processID = pid, utc = DateTime.UtcNow, completeGraph = true,
+        processID = pid, utc = DateTime.UtcNow, completeGraph = withReferences, snapshotOnly = !withReferences,
         eventsLost = resultType.GetProperty("EventsLost")!.GetValue(result),
         pauseMs = resultType.GetProperty("PauseMs")!.GetValue(result),
         elapsed = resultType.GetProperty("Elapsed")!.GetValue(result),
         reuse = "Existing ProfilingMcp GcHeapDump/HeapSnapshot/HeapGraph/RetentionAnalyzer, not a custom heap parser"
     }));
     File.WriteAllText(Path.Combine(Path.GetDirectoryName(marker)!, "HEAP-RELEASE"), "capture complete\n");
+
+    if (graph is null) return;
 
     Type analyzer = assembly.GetType("Nethermind.Tools.ProfilingMcp.Memory.RetentionAnalyzer", throwOnError: true)!;
     MethodInfo analyze = analyzer.GetMethods(BindingFlags.Public | BindingFlags.Static)
