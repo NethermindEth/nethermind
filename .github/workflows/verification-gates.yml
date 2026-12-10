@@ -127,6 +127,29 @@ jobs:
           path: ${{ runner.temp }}/gate-inputs.tar.gz
           retention-days: 7
 
+  # The specs, their `#guard` vectors and the lemmas outside the gates, which `leancil gates` does not build.
+  lean-build:
+    name: Build the Lean project
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Restore Lean toolchain
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.elan
+          key: *elan-key
+
+      - name: Install elan
+        run: *install-elan
+
+      - name: Build
+        working-directory: verification
+        run: lake build
+
   gates:
     name: Check gate ${{ matrix.gate }}
     needs: prepare
