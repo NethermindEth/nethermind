@@ -705,7 +705,8 @@ public class SszMiddlewareTests
         using System.Text.Json.JsonDocument response = System.Text.Json.JsonDocument.Parse(ResponseBytes(ctx));
         string[] forks = response.RootElement.GetProperty("supported_forks").EnumerateArray()
             .Select(static fork => fork.GetString()!).ToArray();
-        Assert.That(forks, Is.EqualTo(SszRestPaths.SupportedForksOrdered));
+        Assert.That(forks, Is.EqualTo(SszRestPaths.AdvertisedForksOrdered));
+        Assert.That(forks, Does.Not.Contain("eip8369prototype"));
     }
 
     [Test]

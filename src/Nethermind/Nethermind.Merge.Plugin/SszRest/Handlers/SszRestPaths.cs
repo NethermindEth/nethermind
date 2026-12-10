@@ -67,6 +67,9 @@ public static class SszRestPaths
 
     public static readonly IReadOnlyList<string> SupportedForksOrdered = [.. _forkSpecByUrl.Keys];
 
+    public static readonly IReadOnlyList<string> AdvertisedForksOrdered =
+        [.. _forkSpecByUrl.Where(static fork => !fork.Value.IsEip8369Enabled).Select(static fork => fork.Key)];
+
     public static readonly FrozenSet<string> SupportedForks =
         SupportedForksOrdered.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
