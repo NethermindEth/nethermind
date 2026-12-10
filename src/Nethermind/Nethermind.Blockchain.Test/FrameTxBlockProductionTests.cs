@@ -262,10 +262,12 @@ public class FrameTxBlockProductionTests
     {
         using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
         byte[] message = TestItem.KeccakB.BytesToArray();
-        byte[] signature = key.Sign(message);
+        byte[] publicKey = key.GetPublicKey();
+        byte[] signature = key.Sign([.. message, 0, 0, 0, 0]);
         if (tampered) signature[^1] ^= 1;
 
-        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run((byte[])[.. key.GetPublicKey(), .. message, .. signature], Eip8141Prototype.Instance);
+        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run(
+            FrameTxTestFrames.ProofData(Keccak.Compute(publicKey).Bytes, message, [.. publicKey, .. signature]), Eip8141Prototype.Instance);
 
         Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }

@@ -7,7 +7,6 @@ using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Ethereum.PostQuantum;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 
 namespace Nethermind.Crypto;
 
@@ -16,7 +15,7 @@ namespace Nethermind.Crypto;
 /// returning a verdict: reporting it as a rejection would mark a valid block invalid.</remarks>
 public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
 {
-    private const uint ExpectedProtocolVersion = 1;
+    private const uint ExpectedProtocolVersion = 6;
 
     public static readonly NativeLeanSphincsVerifier Instance = new(ProbeBackend);
 
@@ -29,13 +28,14 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
     internal NativeLeanSphincsVerifier(Func<uint> protocolVersion) => _protocolVersion = protocolVersion;
 
     /// <inheritdoc/>
-    public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature)
+    public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
     {
-        if (signature.Length != Eip8141Constants.LeanSphincsSignatureSize) return false;
+        if (publicKey.Length != Eip8141Constants.LeanSphincsPublicKeySize || message.Length != Eip8141Constants.LeanSphincsMessageSize
+            || signature.Length != Eip8141Constants.LeanSphincsSignatureSize) return false;
         EnsureAvailable();
         try
         {
-            return LeanPq.SphincsVerify(publicKey.Bytes, message.Bytes, signature);
+            return LeanPq.SphincsVerify(publicKey, message, signature);
         }
         // An invalid signature is a false verdict; LeanPqException is left for a contained native panic.
         catch (Exception e) when (e is LeanPqException or EntryPointNotFoundException)

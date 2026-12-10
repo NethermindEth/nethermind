@@ -617,8 +617,7 @@ public partial class FrameTxProcessorTests
             new CacheCodeInfoRepository(_stateProvider, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)));
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
-                new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost),
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes),
             SelfVerifyFrame());
 
         Assert.That(() => Process(processor, tx), Throws.TypeOf<NativeLeanBackendException>());
@@ -636,7 +635,7 @@ public partial class FrameTxProcessorTests
 
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             throw new NativeLeanBackendException("backend missing");
     }
 

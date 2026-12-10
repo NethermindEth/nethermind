@@ -332,8 +332,7 @@ internal class FrameTxProofFilterTests
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? faulting : FrameTxProofVerifier.GetProtocolVerifier(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA),
-            Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
-                new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost));
+            LeanSphincsProof(TestItem.KeccakB.Bytes));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
         long invalid = Metrics.PendingTransactionsFrameTxProofInvalid;
         long unavailable = Metrics.FrameTxProofVerificationsUnavailable;
@@ -353,7 +352,7 @@ internal class FrameTxProofFilterTests
 
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             throw new NativeLeanBackendException("native Lean backend unavailable");
     }
 
