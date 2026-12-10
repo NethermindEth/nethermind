@@ -197,6 +197,15 @@ public class BeaconApiHostTests : BeaconApiFixture
     }
 
     [Test]
+    public async Task Syncing_reports_syncing_before_any_head_is_known([Values(0, 5)] int wallSlot)
+    {
+        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * (ulong)wallSlot));
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/node/syncing");
+        using JsonDocument body = await ReadJsonAsync(response);
+        Assert.That(body.RootElement.GetProperty("data").GetProperty("is_syncing").GetBoolean(), Is.True);
+    }
+
+    [Test]
     public async Task Version_reports_the_same_client_string_the_libp2p_identify_protocol_advertises()
     {
         HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/node/version");

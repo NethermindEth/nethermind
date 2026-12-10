@@ -86,7 +86,7 @@ internal sealed class NodeEndpoints(BeaconApiHead view, SlotClock slotClock, IEn
         SyncingDto dto = new(
             status.HeadSlot.ToString(),
             distance.ToString(),
-            slotClock.IsSyncing(distance),
+            status.HeadRoot == Hash256.Zero || slotClock.IsSyncing(distance),
             ResponseEnvelope.ExecutionOptimistic(view.StatusSource),
             !engine.IsAvailable);
 
