@@ -115,7 +115,10 @@ internal class FrameTxProofFilterTests
             Assert.That(result == AcceptTxResult.Accepted, Is.EqualTo(expectedError is null), result.ToString());
             if (expectedError is not null)
             {
-                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+                // A claim that does not hold has a result of its own, so a relay classifies it without reading the message.
+                Assert.That(result, Is.EqualTo(expectedError == FrameTxValidation.ProofClaimDoesNotHold
+                    ? AcceptTxResult.FrameTxProofClaimDoesNotHold
+                    : AcceptTxResult.Invalid));
                 Assert.That(result.ToString(), Does.Contain(expectedError));
             }
 
@@ -167,7 +170,7 @@ internal class FrameTxProofFilterTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(failing < 0 ? AcceptTxResult.Accepted : AcceptTxResult.Invalid), result.ToString());
+            Assert.That(result, Is.EqualTo(failing < 0 ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxProofClaimDoesNotHold), result.ToString());
             _ = headInfo.Received(expectedPolls).IsProcessingBlock;
         }
     }
@@ -354,7 +357,7 @@ internal class FrameTxProofFilterTests
     }
 
     [Test]
-    public void Accept_RefutedLeanSphincsProof_IsForgettableOnlyUnderTheEip8288Id([Values] bool idEnabled, [Values] bool stripped)
+    public void Accept_RefutedLeanSphincsProof_IsForgettableOnlyUnderTheEip8288Id([Values] bool idEnabled)
     {
         IReleaseSpec spec = idEnabled ? Eip8288Prototype.Instance : Eip8141Prototype.Instance;
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
@@ -363,16 +366,62 @@ internal class FrameTxProofFilterTests
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? refuting : FrameTxProofVerifier.GetProtocolVerifier(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a));
-        if (stripped) tx = Eip8288Dependencies.Strip(tx);
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), spec);
 
         AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FrameTxProofClaimDoesNotHold));
             Assert.That(state.SidecarRejected, Is.EqualTo(idEnabled), "only an id that omits the proof is shared with a valid copy");
         }
+    }
+
+    /// <summary>A stripped proof frame, as an EIP-8437 proof wrapper or a reorged block hands it, is admitted only by a node
+    /// aggregating its mempool, only once EIP-8288 is active, and only while a held proof covers it, as EIP-8437 asks of a
+    /// transaction a reorg returns with omitted proofs; otherwise it is unavailable rather than invalid.</summary>
+    [TestCase(true, true, true, true)]
+    [TestCase(false, true, true, false)]
+    [TestCase(true, false, true, false)]
+    [TestCase(true, true, false, false, TestName = "Accept_StrippedProof_NoHeldCoverage_IsUnavailable")]
+    public void Accept_StrippedProof_OnlyWhileHeldCoverageProvesIt(bool aggregating, bool eip8288, bool covered, bool expected)
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
+            aggregatedProofCoverage: aggregating ? Coverage(covered) : null);
+        Transaction tx = Eip8288Dependencies.Strip(
+            SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a)));
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+
+        AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expected ? AcceptTxResult.Accepted : AcceptTxResult.AggregateNotCovered));
+            Assert.That(state.FrameProofsVerified, Is.EqualTo(expected), "the inline secp256k1 proof is still verified");
+            Assert.That(tx.Frames![1].IsProofAggregated, Is.EqualTo(expected));
+        }
+    }
+
+    /// <summary>EIP-8288 bounds a transaction's distinct dependencies by <c>MAX_SIGS_PER_TX</c> at admission, once it is
+    /// active; a repeated claim is one dependency.</summary>
+    [TestCase(Eip8288Constants.MaxSigsPerTx, 0, true)]
+    [TestCase(Eip8288Constants.MaxSigsPerTx, 1, true, TestName = "Accept_RepeatedClaimCountsOnce")]
+    [TestCase(Eip8288Constants.MaxSigsPerTx + 1, 0, false)]
+    public void Accept_BoundsDistinctDependenciesByMaxSigsPerTx(int distinct, int repeated, bool accepted)
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(Eip8288Prototype.Instance);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), aggregatedProofCoverage: Coverage(true));
+        TxFrame[] lean = new TxFrame[distinct + repeated];
+        for (int i = 0; i < lean.Length; i++) lean[i] = LeanSphincsProof(Keccak.Compute([(byte)(i % distinct)]).Bytes, publicKeyFill: 0x0a);
+        Transaction tx = Eip8288Dependencies.Strip(SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), lean));
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+
+        AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+        Assert.That(result.ToString(), accepted ? Does.Not.Contain(TxPoolErrorMessages.TooManyAggregatedDependencies) : Does.Contain(TxPoolErrorMessages.TooManyAggregatedDependencies));
     }
 
     private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier
@@ -460,5 +509,12 @@ internal class FrameTxProofFilterTests
         proof[offset] = edit(proof[offset]);
         return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value,
             ProofData(frame.GetProofKey(), frame.GetProofMsg(), proof));
+    }
+
+    private static IAggregatedProofCoverage Coverage(bool covers)
+    {
+        IAggregatedProofCoverage coverage = Substitute.For<IAggregatedProofCoverage>();
+        coverage.Covers(Arg.Any<Transaction>()).Returns(covers);
+        return coverage;
     }
 }

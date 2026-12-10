@@ -13,4 +13,8 @@ public enum DependencyProofAggregation
     /// <summary>The block producer aggregates its block's leanSPHINCS witnesses into one recursive proof (version <c>0x01</c>)
     /// when the proof is ready and smaller than the proofs it strips, and keeps them inline otherwise.</summary>
     BuilderOnly,
+
+    /// <summary>As <see cref="BuilderOnly"/>, and also aggregates pending transactions into EIP-8437 proof wrappers, relays
+    /// them over <c>eth/75</c>, and builds blocks from the transactions they cover.</summary>
+    Mempool,
 }

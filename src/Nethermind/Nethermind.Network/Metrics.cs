@@ -101,5 +101,26 @@ namespace Nethermind.Network
         [CounterMetric]
         [Description("Number of incoming transactions skipped before RLP decoding for exceeding the configured size limit.")]
         public static long OversizedTransactionsSkipped;
+
+        [CounterMetric]
+        [Description("EIP-8437 eth/75 proof wrapper events.")]
+        [KeyIsLabel("event")]
+        public static NonBlocking.ConcurrentDictionary<string, long> ProofWrapperEvents { get; } = new();
+
+        [GaugeMetric]
+        [Description("Number of eth/75 peers exchanging proof wrappers.")]
+        public static long ProofWrapperPeers { get; set; }
+
+        [GaugeMetric]
+        [Description("Number of validated proof wrappers held and offered to peers.")]
+        public static long ProofWrapperHeld { get; set; }
+
+        [GaugeMetric]
+        [Description("Bytes of the proof wrappers held.")]
+        public static long ProofWrapperHeldBytes { get; set; }
+
+        [GaugeMetric]
+        [Description("Number of announced proof wrappers waiting to be fetched or being fetched.")]
+        public static long ProofWrapperFetches { get; set; }
     }
 }

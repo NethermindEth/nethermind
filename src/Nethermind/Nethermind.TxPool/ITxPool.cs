@@ -148,6 +148,13 @@ namespace Nethermind.TxPool
             return false;
         }
 
+        /// <summary>Gets a pending transaction to serve to a peer, as <see cref="TryGetPendingTransaction"/> or, with
+        /// <paramref name="withoutBlobs"/>, <see cref="TryGetPendingTransactionWithoutBlobs"/> give it.</summary>
+        /// <remarks>EIP-8437: a transaction known only from a proof wrapper has no complete form to serve.</remarks>
+        sealed bool TryGetPendingTransactionToServe(in ValueHash256 hash, bool withoutBlobs, [NotNullWhen(true)] out MempoolTransaction? transaction) =>
+            (withoutBlobs ? TryGetPendingTransactionWithoutBlobs(hash, out transaction) : TryGetPendingTransaction(hash, out transaction))
+            && !FrameTxValidation.HasStrippedProof(transaction.Transaction);
+
         /// <summary>
         /// Gets the cell availability mask of a pending blob transaction, as <see cref="TryGetPendingBlobCellMask"/> does,
         /// and in the same lookup the network encoding of a type-3 transaction that holds every blob, read from

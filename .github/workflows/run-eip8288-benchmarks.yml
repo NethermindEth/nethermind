@@ -1,0 +1,443 @@
+name: Run EIP-8288 Benchmarks
+
+# Runs Nethermind's EIP-8288 benchmarks at a pull request's head, documented in tools/Eip8288Bench/README.md: the
+# builder-aggregation benchmark on the reproducible-benchmarks box, and the mempool benchmark on an ephemeral GCE VM created
+# through .github/actions/gcp-runner. A summary job reports every run as the median and its 95% bootstrap interval per metric,
+# in the run summary and in one pull request comment. Adding a label starts a run, and the run removes it, so re-adding it
+# runs again:
+#   eip8288-bench            both suites
+#   eip8288-bench:builder    the builder suite
+#   eip8288-bench:mempool    the mempool suite
+# The pull request body may override the defaults in `resolve` with key=value lines, and # comments, in an ```eip8288-bench
+# fenced block.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# No concurrency group: every run creates a VM of its own, named from the run id and attempt, so runs never share one, and a
+# group would let a newer run replace a pending one.
+
+jobs:
+  resolve:
+    name: Validate inputs
+    # Fork pull requests must not reach the self-hosted and GCE runners or the secrets.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["eip8288-bench", "eip8288-bench:builder", "eip8288-bench:mempool"]'), github.event.label.name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      builder: ${{ steps.resolve.outputs.builder }}
+      mempool: ${{ steps.resolve.outputs.mempool }}
+      runs: ${{ steps.resolve.outputs.runs }}
+      claims: ${{ steps.resolve.outputs.claims }}
+      machine_type: ${{ steps.resolve.outputs.machine_type }}
+      provisioning: ${{ steps.resolve.outputs.provisioning }}
+      nodes: ${{ steps.resolve.outputs.nodes }}
+      rate: ${{ steps.resolve.outputs.rate }}
+      duration: ${{ steps.resolve.outputs.duration }}
+      profiles: ${{ steps.resolve.outputs.profiles }}
+      arms: ${{ steps.resolve.outputs.arms }}
+      bench_env: ${{ steps.resolve.outputs.bench_env }}
+      timeout_minutes: ${{ steps.resolve.outputs.timeout_minutes }}
+      boot_disk_type: ${{ steps.resolve.outputs.boot_disk_type }}
+      job_timeout: ${{ steps.resolve.outputs.job_timeout }}
+      max_run_duration: ${{ steps.resolve.outputs.max_run_duration }}
+    steps:
+      - name: Resolve inputs
+        id: resolve
+        env:
+          LABEL: ${{ github.event.label.name }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          case $LABEL in
+            eip8288-bench) suite=both ;;
+            eip8288-bench:builder) suite=builder ;;
+            eip8288-bench:mempool) suite=mempool ;;
+            *) fail "the label selects no suite" ;;
+          esac
+
+          # runs: independent repeats; builder - separate builder.sh processes, mempool - runs per profile and arm.
+          # claims: builder - claim counts to aggregate. The rest are mempool settings; each node gets its EIP-7870 profile,
+          # scaled down to fit machine_type. SPOT provisioning is cheaper but can be reclaimed mid-run. bench_env holds
+          # space-separated NAME=value settings for run.sh from an allowlist. timeout_minutes is each suite's budget.
+          runs=5 claims=16,64,256,500 machine_type=c3-standard-88 provisioning=SPOT nodes=4 rate=5 duration=120
+          profiles=full-node,attester arms=Mempool,None bench_env='' timeout_minutes=240
+
+          body=${PR_BODY//$'\r'/}
+          overrides=$(awk '
+            !done && !open && /^[[:space:]]*```eip8288-bench[[:space:]]*$/ { open = 1; next }
+            open && /^[[:space:]]*```[[:space:]]*$/ { open = 0; done = 1; next }
+            open { print }
+            END { exit open ? 2 : 0 }' <<< "$body") || fail "the eip8288-bench block in the pull request body is not closed"
+          set_keys=' '
+          while IFS= read -r line; do
+            line=${line%%[[:space:]]#*}
+            [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+            [[ $line =~ ^[[:space:]]*([a-z_]+)[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$ ]] ||
+              fail "eip8288-bench overrides must be key=value lines"
+            key=${BASH_REMATCH[1]}
+            case $key in
+              runs|claims|machine_type|provisioning|nodes|rate|duration|profiles|arms|bench_env|timeout_minutes) ;;
+              *) fail "eip8288-bench does not take $key" ;;
+            esac
+            [[ $set_keys != *" $key "* ]] || fail "eip8288-bench sets $key twice"
+            set_keys+="$key "
+            printf -v "$key" '%s' "${BASH_REMATCH[2]}"
+          done <<< "$overrides"
+
+          if [[ ! $runs =~ ^[1-9][0-9]?$ ]] || (( runs > 20 )); then fail "runs must be 1-20"; fi
+          [[ $claims =~ ^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4})*$ ]] || fail "claims must be comma-separated positive integers"
+          [[ $machine_type =~ ^[a-z][a-z0-9]*-[a-z0-9-]+$ ]] || fail "machine_type is not a GCE machine type"
+          # The runner image and actions/runner download are x86-64 only.
+          case $machine_type in c4a-*|t2a-*|n4a-*|a4x-*) fail "$machine_type is Arm; the GCP runner is x86-64 only" ;; esac
+          # -lssd types bundle local SSDs, which the runner's provisioning rejects when it requests none.
+          case $machine_type in *-lssd) fail "$machine_type bundles local SSDs; this workflow requests none" ;; esac
+          [[ $provisioning =~ ^(SPOT|STANDARD)$ ]] || fail "provisioning must be SPOT or STANDARD"
+          if [[ ! $nodes =~ ^[1-9][0-9]?$ ]] || (( nodes < 2 || nodes > 32 )); then fail "nodes must be 2-32"; fi
+          [[ $rate =~ ^[0-9]{1,3}(\.[0-9]{1,3})?$ && ! $rate =~ ^[0.]+$ ]] || fail "rate must be a positive number"
+          if [[ ! $duration =~ ^[1-9][0-9]{1,3}$ ]] || (( duration > 3600 )); then fail "duration must be 10-3600"; fi
+          [[ $profiles =~ ^(full-node|attester)(,(full-node|attester))*$ ]] || fail "profiles must be full-node and/or attester"
+          [[ $arms =~ ^(Mempool|BuilderOnly|None)(,(Mempool|BuilderOnly|None))*$ ]] || fail "arms must be Mempool, BuilderOnly and/or None"
+          # Only settings run.sh and mempool.sh read that no other input sets, with plain values, so bench_env cannot set PATH,
+          # LD_PRELOAD, BASH_ENV or any other variable that changes what runs.
+          allowed=' CPU_SCALE MEMORY_SCALE LOAD_CPUS DEGREE DELAY_MS JITTER_MS LOSS_PCT WARMUP_SECONDS GRACE_SECONDS DEPS
+            DUP_FRACTION SHARED_FRACTION SEED ACCOUNTS '
+          read -ra settings <<< "$bench_env"
+          for setting in ${settings[@]+"${settings[@]}"}; do
+            [[ $setting =~ ^([A-Z][A-Z0-9_]*)=[A-Za-z0-9_.,:/-]*$ ]] || fail "bench_env must be space-separated NAME=value words"
+            [[ ${allowed//[[:space:]]/ } == *" ${BASH_REMATCH[1]} "* ]] || fail "bench_env does not take ${BASH_REMATCH[1]}"
+          done
+          if [[ ! $timeout_minutes =~ ^[1-9][0-9]{0,2}$ ]] || (( timeout_minutes > 360 )); then fail "timeout_minutes must be 1-360"; fi
+
+          case $machine_type in c4-*|c4d-*|n4-*|n4d-*) disk=hyperdisk-balanced ;; *) disk=pd-balanced ;; esac
+          {
+            echo "builder=$([[ $suite != mempool ]] && echo true || echo false)"
+            echo "mempool=$([[ $suite != builder ]] && echo true || echo false)"
+            echo "runs=$runs"
+            echo "claims=${claims//,/ }"
+            echo "machine_type=$machine_type"
+            echo "provisioning=$provisioning"
+            echo "nodes=$nodes"
+            echo "rate=$rate"
+            echo "duration=$duration"
+            echo "profiles=$profiles"
+            echo "arms=$arms"
+            echo "bench_env=$bench_env"
+            echo "timeout_minutes=$timeout_minutes"
+            echo "boot_disk_type=$disk"
+            # Each suite's budget plus checkout, build and image pulls; the VM's lifetime adds boot time on top, as the
+            # backstop GCE enforces if teardown fails.
+            echo "job_timeout=$(( timeout_minutes + 30 ))"
+            echo "max_run_duration=$(( timeout_minutes + 60 ))m"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  builder:
+    name: Builder aggregation
+    needs: resolve
+    if: needs.resolve.outputs.builder == 'true'
+    # Fixed hardware, so results compare across runs.
+    runs-on: reproducible-benchmarks
+    # Benchmark code runs here; it needs no token scope.
+    permissions: {}
+    timeout-minutes: ${{ fromJSON(needs.resolve.outputs.job_timeout) }}
+    env:
+      RUN_DIR: eip8288-builder-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Run the builder benchmark
+        env:
+          RUNS: ${{ needs.resolve.outputs.runs }}
+          CLAIMS: ${{ needs.resolve.outputs.claims }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/$RUN_DIR
+          rm -rf "$out"
+          mkdir -p "$out"
+          { echo "commit $(git rev-parse HEAD)"; echo "runner $RUNNER_NAME"; nproc; free -g; lscpu; } > "$out/host.txt"
+          # Each run is a process of its own, so the runs are independent samples.
+          for ((run = 1; run <= RUNS; run++)); do
+            tools/eip8288-bench/builder.sh --claims "$CLAIMS" --out "$out/run$run" 2>&1 | tee "$out/run$run.log"
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eip8288-builder-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.RUN_DIR }}
+          if-no-files-found: warn
+          retention-days: 30
+
+  create_a_runner:
+    name: Create the mempool runner
+    needs: resolve
+    if: needs.resolve.outputs.mempool == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runner_label: ${{ steps.label.outputs.value }}
+    steps:
+      - name: Derive runner label
+        id: label
+        run: echo "value=eip8288-bench-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Authenticate App
+        id: gh-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Create a Runner
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: create
+          runner_label: ${{ steps.label.outputs.value }}
+          github_token: ${{ steps.gh-app.outputs.token }}
+          machine_type: ${{ needs.resolve.outputs.machine_type }}
+          local_ssd_count: 0
+          boot_disk_size: 200
+          boot_disk_type: ${{ needs.resolve.outputs.boot_disk_type }}
+          provisioning_model: ${{ needs.resolve.outputs.provisioning }}
+          max_run_duration: ${{ needs.resolve.outputs.max_run_duration }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+  mempool:
+    name: Mempool propagation
+    needs: [resolve, create_a_runner]
+    # Benchmark code runs here; it needs no token scope.
+    permissions: {}
+    runs-on: ${{ needs.create_a_runner.outputs.runner_label }}
+    timeout-minutes: ${{ fromJSON(needs.resolve.outputs.job_timeout) }}
+    env:
+      RUN_DIR: eip8288-mempool-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Run the mempool benchmark
+        env:
+          MEMPOOL_RUNS: ${{ needs.resolve.outputs.runs }}
+          NODES: ${{ needs.resolve.outputs.nodes }}
+          RATE: ${{ needs.resolve.outputs.rate }}
+          SECONDS_TO_RUN: ${{ needs.resolve.outputs.duration }}
+          PROFILES: ${{ needs.resolve.outputs.profiles }}
+          ARMS: ${{ needs.resolve.outputs.arms }}
+          BENCH_ENV: ${{ needs.resolve.outputs.bench_env }}
+          BENCH_MACHINE_TYPE: ${{ needs.resolve.outputs.machine_type }}
+          TIMEOUT_MINUTES: ${{ needs.resolve.outputs.timeout_minutes }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/$RUN_DIR
+          rm -rf "$out"
+          mkdir -p "$out"
+          read -ra settings <<< "$BENCH_ENV"
+          timeout "${TIMEOUT_MINUTES}m" env ${settings[@]+"${settings[@]}"} tools/eip8288-bench/run.sh "$out" 2>&1 | tee "$out/run.log"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: eip8288-mempool-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/${{ env.RUN_DIR }}
+            !${{ runner.temp }}/${{ env.RUN_DIR }}/bin
+            !${{ runner.temp }}/${{ env.RUN_DIR }}/signatures.bin
+          if-no-files-found: warn
+          retention-days: 30
+
+  destroy_runner:
+    name: Destroy the mempool runner
+    needs: [create_a_runner, mempool]
+    if: always() && needs.create_a_runner.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Authenticate App
+        id: gh-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.ADMIN_APP_ID }}
+          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          repositories: "nethermind"
+
+      - name: Destroy Runner
+        id: destroy
+        uses: ./.github/actions/gcp-runner
+        with:
+          action: destroy
+          runner_label: ${{ needs.create_a_runner.outputs.runner_label || format('eip8288-bench-{0}-{1}', github.run_id, github.run_attempt) }}
+          github_token: ${{ steps.gh-app.outputs.token }}
+          expect_instance: ${{ needs.create_a_runner.result == 'success' }}
+          zones: ${{ vars.GCP_ZONES }}
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
+          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Report teardown
+        if: always()
+        env:
+          INSTANCE: ${{ steps.destroy.outputs.instance_name }}
+          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
+          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
+        run: echo "instance=${INSTANCE} terminated_by=${TERMINATED_BY} preempted=${PREEMPTED}"
+
+  summarize:
+    name: Summarise
+    needs: [resolve, builder, mempool]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the summariser
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: |
+            .github/actions
+            tools/eip8288-bench
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Download results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: eip8288-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+
+      - name: Publish summary
+        env:
+          RESULTS: ${{ runner.temp }}/results
+          SUMMARY: ${{ runner.temp }}/summary/summary.md
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$SUMMARY")"
+          {
+            echo "Nethermind \`$SHA\`; raw results and logs are in this run's artifacts."
+            echo
+            if [[ -d $RESULTS ]]; then
+              dotnet run --file tools/eip8288-bench/summarize.cs -- "$RESULTS"
+            else
+              echo "_No results to summarise; see the job logs._"
+            fi
+            # A pattern matching one artifact extracts it into $RESULTS itself, not a directory of its own.
+            find "$RESULTS" -name host.txt 2> /dev/null | sort | while IFS= read -r host; do
+              echo
+              echo "<details><summary>Hardware: $(grep -m 1 -E '^(runner|machine) ' "$host" || echo host)</summary>"
+              echo
+              echo '```'
+              cat "$host"
+              echo '```'
+              echo
+              echo '</details>'
+            done
+          } > "$SUMMARY"
+          { echo "# EIP-8288 benchmarks"; echo; cat "$SUMMARY"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: eip8288-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/summary/summary.md
+          retention-days: 30
+
+  report:
+    name: Report on the pull request
+    needs: [resolve, builder, mempool, destroy_runner, summarize]
+    if: always() && needs.resolve.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Download summary
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: eip8288-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/summary
+
+      - name: Post or update the results comment
+        env:
+          SUMMARY: ${{ runner.temp }}/summary/summary.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          LABEL: ${{ github.event.label.name }}
+          RESULTS: >-
+            inputs ${{ needs.resolve.result }}, builder ${{ needs.builder.result }}, mempool ${{ needs.mempool.result }},
+            teardown ${{ needs.destroy_runner.result }}
+        run: |
+          set -euo pipefail
+          marker='<!-- eip8288-bench-results -->'
+          body=$RUNNER_TEMP/comment.md
+          {
+            echo "$marker"
+            echo "## EIP-8288 benchmarks"
+            echo
+            echo "[Run]($RUN_URL) from \`$LABEL\`: $RESULTS."
+            echo
+            if [[ -f $SUMMARY ]]; then cat "$SUMMARY"; else echo "_No summary; see the run._"; fi
+          } > "$body"
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
+          id=${ids%%$'\n'*}
+          if [[ -n $id ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --jq .html_url
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$body" --jq .html_url
+          fi
+
+      - name: Remove the label
+        if: always()
+        env:
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$(jq -rn --arg label "$LABEL" '$label | @uri')" > /dev/null ||
+            echo "::warning::could not remove the label; remove it before adding it again"

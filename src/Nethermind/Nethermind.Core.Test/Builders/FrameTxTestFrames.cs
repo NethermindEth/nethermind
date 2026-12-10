@@ -46,18 +46,21 @@ public static class FrameTxTestFrames
         new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
 
     /// <summary>A leanSPHINCS proof frame's data over <paramref name="msg"/>: the key of a public key filled with
-    /// <paramref name="publicKeyFill"/>, then that key and an all-zero signature, which only a fake verifier accepts.</summary>
-    public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg, byte publicKeyFill = 0)
+    /// <paramref name="publicKeyFill"/>, then that key and a placeholder signature filled with <paramref name="signatureFill"/>,
+    /// which only a fake verifier accepts.</summary>
+    public static byte[] LeanSphincsProofData(ReadOnlySpan<byte> msg, byte publicKeyFill = 0, byte signatureFill = 0)
     {
         byte[] proof = new byte[Eip8141Constants.LeanSphincsPublicKeySize + Eip8141Constants.LeanSphincsSignatureSize];
         proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize).Fill(publicKeyFill);
+        proof.AsSpan(Eip8141Constants.LeanSphincsPublicKeySize).Fill(signatureFill);
         return ProofData(ValueKeccak.Compute(proof.AsSpan(0, Eip8141Constants.LeanSphincsPublicKeySize)).Bytes, msg, proof);
     }
 
     /// <summary>A leanSPHINCS proof frame carrying <see cref="LeanSphincsProofData"/>, with the gas its verification needs.</summary>
-    public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> msg, byte publicKeyFill = 0) =>
+    public static TxFrame LeanSphincsProof(ReadOnlySpan<byte> msg, byte publicKeyFill = 0, byte signatureFill = 0) =>
         new(FrameMode.Proof, FrameFlags.None, Eip8141Constants.LeanSphincsVerifierAddress,
-            Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost, UInt256.Zero, LeanSphincsProofData(msg, publicKeyFill));
+            Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost, UInt256.Zero,
+            LeanSphincsProofData(msg, publicKeyFill, signatureFill));
 
     /// <summary>A secp256k1 proof frame by <paramref name="signer"/> over the canonical signature hash, carrying a
     /// placeholder signature of the right length.</summary>
@@ -170,5 +173,39 @@ public static class FrameTxTestFrames
         byte[] data = new byte[Eip8141Constants.ExpiryDataLength];
         BinaryPrimitives.WriteUInt64BigEndian(data, deadline);
         return new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, gasLimit, UInt256.Zero, data);
+    }
+
+    /// <summary>A frame transaction with an aggregatable leanSPHINCS proof frame per public key fill and message, each
+    /// carrying a placeholder signature, and optionally a secp256k1 proof frame after them, which stays inline; hashed with the
+    /// EIP-8288 id.</summary>
+    public static Transaction LeanSphincsTx(ulong nonce, bool withSecp256k1Claim, params (byte PublicKeyFill, Hash256 Message)[] claims)
+    {
+        TxFrame[] frames = new TxFrame[claims.Length + (withSecp256k1Claim ? 2 : 1)];
+        for (int i = 0; i < claims.Length; i++) frames[i] = LeanSphincsProof(claims[i].Message.Bytes, claims[i].PublicKeyFill, (byte)(i + 1));
+        if (withSecp256k1Claim) frames[^2] = Secp256k1Proof(TestItem.AddressA);
+        frames[^1] = SelfVerify();
+
+        Transaction tx = FrameTx(TestItem.AddressA, frames);
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Nonce = nonce;
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
+        return tx;
+    }
+
+    /// <summary>A <see cref="LeanSphincsTx"/> carrying one blob, with a placeholder commitment and cell proofs filled with
+    /// <paramref name="proofFill"/>, and its blob data in full.</summary>
+    public static MempoolTransaction LeanSphincsBlobTx(ulong nonce, byte proofFill = 0)
+    {
+        Transaction tx = LeanSphincsTx(nonce, withSecp256k1Claim: false, ((byte)0x0a, TestItem.KeccakB));
+        byte[] commitment = new byte[CkzgLib.Ckzg.BytesPerCommitment];
+        commitment[0] = 0xc0;
+        commitment[1] = (byte)nonce;
+        byte[] versionedHash = new byte[32];
+        KzgPolynomialCommitments.TryComputeCommitmentHashV1(commitment, versionedHash);
+        byte[] proofs = new byte[CkzgLib.Ckzg.CellsPerExtBlob * ShardBlobNetworkWrapper.BytesPerProof];
+        Array.Fill(proofs, proofFill);
+        tx.BlobVersionedHashes = [versionedHash];
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
+        return new MempoolTransaction(tx, new ShardBlobNetworkWrapper([new byte[CkzgLib.Ckzg.BytesPerBlob]], [commitment], proofs, ProofVersion.V1));
     }
 }

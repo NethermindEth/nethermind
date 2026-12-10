@@ -127,9 +127,19 @@ namespace Nethermind.TxPool
         public static readonly AcceptTxResult IncompleteBlobData = new(TxErrorMessages.IncompleteBlobData);
 
         /// <summary>
+        /// No held EIP-8288 proof covers the transaction's aggregated claims; it may be admitted once one does.
+        /// </summary>
+        public static readonly AcceptTxResult AggregateNotCovered = new(TxPoolErrorMessages.AggregateNotCovered);
+
+        /// <summary>
+        /// An EIP-8141 proof frame's claim does not hold: the proof data is invalid.
+        /// </summary>
+        public static readonly AcceptTxResult FrameTxProofClaimDoesNotHold = new(TxPoolErrorMessages.TransactionInvalid, Core.FrameTxValidation.ProofClaimDoesNotHold);
+
+        /// <summary>
         /// The node is syncing and cannot accept transactions at this time.
         /// </summary>
-        public static readonly AcceptTxResult Syncing = new(TxPoolErrorMessages.NodeIsSyncing);
+        public static readonly AcceptTxResult Syncing = LocalRefusal(TxPoolErrorMessages.NodeIsSyncing);
 
         /// <summary>
         /// The signer could not produce a signature for the transaction (locked account, missing key, remote signer rejection).
@@ -148,16 +158,16 @@ namespace Nethermind.TxPool
         /// An EIP-8141 frame transaction whose validation prefix, its proof frames included, would cost a node more
         /// than the node verification budget to check. It stays consensus-valid; only public mempool propagation is refused.
         /// </summary>
-        public static readonly AcceptTxResult FrameTxVerifyGasTooHigh = new(TxPoolErrorMessages.FrameTxVerifyGasTooHigh);
+        public static readonly AcceptTxResult FrameTxVerifyGasTooHigh = LocalRefusal(TxPoolErrorMessages.FrameTxVerifyGasTooHigh);
 
         /// <summary>An EIP-8141 frame transaction whose validation prefix budgets more state gas than <c>MAX_VERIFY_STATE_GAS</c>. A propagation bound separate from <see cref="FrameTxVerifyGasTooHigh"/>, not a validity rule.</summary>
-        public static readonly AcceptTxResult FrameTxVerifyStateGasTooHigh = new(TxPoolErrorMessages.FrameTxVerifyStateGasTooHigh);
+        public static readonly AcceptTxResult FrameTxVerifyStateGasTooHigh = LocalRefusal(TxPoolErrorMessages.FrameTxVerifyStateGasTooHigh);
 
         /// <summary>An EIP-8250 transaction whose selected nonce keys are not all at its <c>nonce_seq</c>: an exact match, so neither old nor future.</summary>
         public static readonly AcceptTxResult KeyedNonceUnmet = new(TxPoolErrorMessages.KeyedNonceUnmet);
 
         /// <summary>An EIP-8141 frame transaction whose resolved payer's summed pending maximum cost would exceed the payer's balance.</summary>
-        public static readonly AcceptTxResult FrameTxPayerExposureExceeded = new(TxPoolErrorMessages.FrameTxPayerExposureExceeded);
+        public static readonly AcceptTxResult FrameTxPayerExposureExceeded = LocalRefusal(TxPoolErrorMessages.FrameTxPayerExposureExceeded);
 
         /// <summary>An EIP-8141 frame transaction whose validation prefix can never approve a payer: unincludable rather than malformed, so the relaying peer is not disconnected.</summary>
         public static readonly AcceptTxResult FrameTxNoPayer = new(TxPoolErrorMessages.FrameTxNoPayer);
@@ -187,10 +197,10 @@ namespace Nethermind.TxPool
         public static readonly AcceptTxResult FrameSimulationFailed = new(TxPoolErrorMessages.FrameSimulationFailed);
 
         /// <summary>An EIP-8141 frame transaction paying through an already fully-committed non-canonical paymaster.</summary>
-        public static readonly AcceptTxResult NonCanonicalPaymasterLimitReached = new(TxPoolErrorMessages.NonCanonicalPaymasterLimitReached);
+        public static readonly AcceptTxResult NonCanonicalPaymasterLimitReached = LocalRefusal(TxPoolErrorMessages.NonCanonicalPaymasterLimitReached);
 
         /// <summary>An EIP-8141 frame transaction whose prefix relies on an account whose code can change (EIP-8298), or that EIP-8151 ecRecover returned, already relied on by the maximum number of pending transactions, or by the pay frames of the maximum number of paymasters.</summary>
-        public static readonly AcceptTxResult FrameTxCodeDependencyLimitReached = new(TxPoolErrorMessages.FrameTxCodeDependencyLimitReached);
+        public static readonly AcceptTxResult FrameTxCodeDependencyLimitReached = LocalRefusal(TxPoolErrorMessages.FrameTxCodeDependencyLimitReached);
 
         /// <summary>
         /// The node declined to simulate an EIP-8141 validation prefix because its own admission bounds were spent,
@@ -201,7 +211,7 @@ namespace Nethermind.TxPool
         /// Distinct from <see cref="FrameSimulationFailed"/> so peer scoring can tell load shedding apart from
         /// a peer sending transactions this node rejects.
         /// </remarks>
-        public static readonly AcceptTxResult FrameSimulationDeferred = new(TxPoolErrorMessages.FrameSimulationDeferred);
+        public static readonly AcceptTxResult FrameSimulationDeferred = LocalRefusal(TxPoolErrorMessages.FrameSimulationDeferred);
 
         /// <summary>
         /// An EIP-8141 frame transaction dropped unvalidated because the peer that sent it had spent its validation
@@ -210,13 +220,13 @@ namespace Nethermind.TxPool
         /// <remarks>
         /// Unlike <see cref="FrameSimulationDeferred"/>, the peer caused this, so it counts towards flood disconnects.
         /// </remarks>
-        public static readonly AcceptTxResult FramePeerValidationBudgetSpent = new(TxPoolErrorMessages.FramePeerValidationBudgetSpent);
+        public static readonly AcceptTxResult FramePeerValidationBudgetSpent = LocalRefusal(TxPoolErrorMessages.FramePeerValidationBudgetSpent);
 
         /// <summary>
         /// An EIP-8250 keyed-nonce frame transaction beyond its sender's free pending baseline, submitted while
         /// the sender holds too little MATCHA width to admit another. A local mempool policy, not a validity rule.
         /// </summary>
-        public static readonly AcceptTxResult WidthUnmet = new(TxPoolErrorMessages.WidthUnmet);
+        public static readonly AcceptTxResult WidthUnmet = LocalRefusal(TxPoolErrorMessages.WidthUnmet);
 
         /// <summary>
         /// An EIP-8250 keyed-nonce frame transaction whose nonce-key set intersects a pending transaction of
@@ -229,7 +239,7 @@ namespace Nethermind.TxPool
         /// An EIP-8141 frame transaction beyond its non-canonical paymaster's free pending baseline, submitted
         /// while the paymaster holds too little MATCHA width to sponsor another. A local mempool policy, not a validity rule.
         /// </summary>
-        public static readonly AcceptTxResult PaymasterWidthUnmet = new(TxPoolErrorMessages.PaymasterWidthUnmet);
+        public static readonly AcceptTxResult PaymasterWidthUnmet = LocalRefusal(TxPoolErrorMessages.PaymasterWidthUnmet);
 
         /// <summary>
         /// Declares a result distinct from every other declared result.
@@ -243,20 +253,26 @@ namespace Nethermind.TxPool
         {
         }
 
-        private AcceptTxResult(int id, string code, string? message)
+        private AcceptTxResult(int id, string code, string? message, bool isLocalRefusal = false)
         {
             Id = id;
             Code = code;
             Message = message;
+            IsLocalRefusal = isLocalRefusal;
         }
+
+        private static AcceptTxResult LocalRefusal(string code) => new(Interlocked.Increment(ref _nextId) - 1, code, null, isLocalRefusal: true);
 
         private int Id { get; }
         private string Code { get; }
         private string? Message { get; }
 
+        /// <summary>Whether the node refused the transaction under a local budget or policy, which is no verdict on its validity.</summary>
+        public bool IsLocalRefusal { get; }
+
         public static implicit operator bool(AcceptTxResult result) => result.Id == Accepted.Id;
         public static implicit operator AcceptTxResult(bool result) => result ? Accepted : Invalid;
-        public AcceptTxResult WithMessage(string message) => new(Id, Code, message);
+        public AcceptTxResult WithMessage(string message) => new(Id, Code, message, IsLocalRefusal);
         public static bool operator ==(AcceptTxResult a, AcceptTxResult b) => a.Equals(b);
         public static bool operator !=(AcceptTxResult a, AcceptTxResult b) => !(a == b);
         public override bool Equals(object? obj) => obj is AcceptTxResult result && Equals(result);

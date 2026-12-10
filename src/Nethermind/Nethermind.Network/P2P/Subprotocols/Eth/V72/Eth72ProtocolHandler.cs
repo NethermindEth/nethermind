@@ -292,7 +292,7 @@ public class Eth72ProtocolHandler(
 
     protected override void SendNewTransactionCore(Transaction tx)
     {
-        if (!tx.SupportsBlobs)
+        if (!SamplesCellsOf(tx))
         {
             if (tx.CanBeBroadcast())
             {
@@ -314,7 +314,7 @@ public class Eth72ProtocolHandler(
 
     protected override bool ShouldNotifyTransactionCore(Transaction tx)
     {
-        if (!tx.SupportsBlobs || tx.Hash is null)
+        if (!SamplesCellsOf(tx) || tx.Hash is null)
         {
             return base.ShouldNotifyTransactionCore(tx);
         }
@@ -357,8 +357,9 @@ public class Eth72ProtocolHandler(
         BlobCellMask? pendingMask = null;
         foreach (Transaction tx in txs)
         {
-            BlobCellMask mask = tx.SupportsBlobs ? GetAnnouncementMask(tx) : BlobCellMask.Empty;
-            if (tx.SupportsBlobs && mask.IsEmpty)
+            bool samplesCells = SamplesCellsOf(tx);
+            BlobCellMask mask = samplesCells ? GetAnnouncementMask(tx) : BlobCellMask.Empty;
+            if (samplesCells && mask.IsEmpty)
             {
                 continue;
             }
@@ -449,7 +450,7 @@ public class Eth72ProtocolHandler(
                 continue;
             }
 
-            bool supportsBlobs = txType.SupportsBlobs();
+            bool supportsBlobs = SamplesCells(txType, hash, announcementMask);
             bool cellAnnouncementBackedOff = supportsBlobs && IsCellAnnouncementBackedOff(hash);
             bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff;
             if (tracksCells)
@@ -494,7 +495,7 @@ public class Eth72ProtocolHandler(
                 BlobCellMask requestMask = _sparseBlobPoolPeerRegistry.GetRequestMask(hash, announcementMask, _providerProbabilityPercent);
                 if (!requestMask.IsEmpty)
                 {
-                    RequestCellsWhenReady(hash, requestMask);
+                    RequestCellsWhenReady(hash, requestMask, requiresValidation: txType == TxType.FrameTx);
                 }
             }
         }
@@ -578,14 +579,14 @@ public class Eth72ProtocolHandler(
     // the sidecar-free record; a blob-carrying type-6 is served whole, as below.
     protected override bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
     {
-        if (!_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx))
+        if (!_txPool.TryGetPendingTransactionToServe(hash, withoutBlobs: true, out tx))
         {
             return false;
         }
 
-        // A type-6 is announced at its full network size and never joins the type-3 cell protocol, so the
-        // requester can neither size-match nor refill the elided record: its sidecar must travel with it.
-        if (!IsBlobCarryingFrameTransaction(tx.Transaction))
+        // Before eth/75 a type-6 never joins cell sampling, so its sidecar must travel with it; on eth/75 EIP-8437
+        // serves it elided instead.
+        if (!IsBlobCarryingFrameTransaction(tx.Transaction) || SamplesFrameTxCells)
         {
             return true;
         }
@@ -941,8 +942,20 @@ public class Eth72ProtocolHandler(
 
                 // Both submission and sparse-blob assembly may retain the transaction, even on failure.
                 currentIdx++;
-                if (!tx.SupportsBlobs)
+                if (IsElidedFrameBlobTransaction(tx))
                 {
+                    PrepareAndMaybeSubmitSparseBlobTransaction(tx, isTrace);
+                }
+                else if (!tx.SupportsBlobs)
+                {
+                    // A frame transaction announced with a cell mask that arrives whole, or without blobs, needs no sampling:
+                    // its cell state is dropped before submission, so admission does not request cells it already has.
+                    if (SamplesFrameTxCells && tx is { Type: TxType.FrameTx, Hash: { } frameHash })
+                    {
+                        RemoveCellState(frameHash.ValueHash256);
+                        _sparseBlobPoolPeerRegistry.Clear(frameHash);
+                    }
+
                     PrepareAndSubmitTransaction(tx, isTrace);
                 }
                 else if (tx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V0 } wrapper)
@@ -986,7 +999,7 @@ public class Eth72ProtocolHandler(
     private void OnNewPending(object? sender, TxEventArgs e)
     {
         Transaction tx = e.Transaction;
-        if (!tx.SupportsBlobs || tx.Hash is null)
+        if (!SamplesCellsOf(tx) || tx.Hash is null)
         {
             return;
         }
@@ -994,8 +1007,16 @@ public class Eth72ProtocolHandler(
         TryRequestPendingCells(tx.Hash);
     }
 
-    private void RequestCellsWhenReady(in ValueHash256 hash, BlobCellMask requestMask)
+    /// <param name="requiresValidation">Whether the cells may be requested only once the transaction is validated, as EIP-8437
+    /// requires of a frame transaction's.</param>
+    private void RequestCellsWhenReady(in ValueHash256 hash, BlobCellMask requestMask, bool requiresValidation = false)
     {
+        if (requiresValidation && !HasValidatedTransaction(hash))
+        {
+            AddPendingCellRequest(hash, requestMask, _timestamper.UtcNowOffset + SamplerProviderWait, fullFetchWhenDue: true, requiresValidation: true);
+            return;
+        }
+
         if (!CanRequestCellsNow(hash, requestMask))
         {
             // A second provider may never announce (small network, or a peer left), so maintenance
@@ -1198,7 +1219,8 @@ public class Eth72ProtocolHandler(
         BlobCellMask requestMask,
         DateTimeOffset? retryAt = null,
         BlobCellMask restoreMask = default,
-        bool fullFetchWhenDue = false)
+        bool fullFetchWhenDue = false,
+        bool requiresValidation = false)
     {
         if (requestMask.IsEmpty && restoreMask.IsEmpty)
         {
@@ -1227,7 +1249,8 @@ public class Eth72ProtocolHandler(
                     RetryAt = combinedRetryAt,
                     RestoreMask = existing.RestoreMask | restoreMask,
                     RestoreEpoch = restoreMask.IsEmpty ? existing.RestoreEpoch : NextCellStateRevision(),
-                    FullFetchWhenDue = existing.FullFetchWhenDue | fullFetchWhenDue
+                    FullFetchWhenDue = existing.FullFetchWhenDue | fullFetchWhenDue,
+                    RequiresValidation = existing.RequiresValidation | requiresValidation
                 };
                 TrimPendingCellRequests();
                 return;
@@ -1242,7 +1265,8 @@ public class Eth72ProtocolHandler(
                 RetryAt: retryAt,
                 RestoreMask: restoreMask,
                 RestoreEpoch: restoreMask.IsEmpty ? NoRestoreEpoch : NextCellStateRevision(),
-                FullFetchWhenDue: fullFetchWhenDue);
+                FullFetchWhenDue: fullFetchWhenDue,
+                RequiresValidation: requiresValidation);
             _pendingCellRequestCount++;
             _pendingCellRequestWork += requestMask.Count;
             _pendingCellRequestOrder.Enqueue(new CellStateKey(hash, revision));
@@ -1705,21 +1729,41 @@ public class Eth72ProtocolHandler(
         return Rlp.LengthOfSequence(contentLength);
     }
 
+    /// <summary>Whether an announced transaction's cells are sampled: a blob transaction's, or a frame transaction's whose
+    /// EIP-8437 elided copy awaits them or whose announcement promises cells on a sampling connection.</summary>
+    /// <remarks>A frame transaction's type does not tell whether it carries blobs, so only a nonempty mask counts.</remarks>
+    private bool SamplesCells(TxType txType, in ValueHash256 hash, BlobCellMask announcementMask) =>
+        txType.SupportsBlobs()
+        || (txType == TxType.FrameTx
+            && ((SamplesFrameTxCells && !announcementMask.IsEmpty) || _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash)));
+
+    /// <summary>Whether blob-carrying frame transactions use the sparse blobpool on this connection: announced with a cell
+    /// mask, served and received with elided blob data, and sampled, as EIP-8437 specifies for <c>eth/75</c>.</summary>
+    private protected virtual bool SamplesFrameTxCells => false;
+
+    /// <summary>Whether <paramref name="tx"/>'s blob availability is sampled through cells on this connection.</summary>
+    private bool SamplesCellsOf(Transaction tx) => tx.SupportsBlobs || (SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx));
+
+    private bool IsElidedFrameBlobTransaction(MempoolTransaction tx) =>
+        SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx.Transaction) && tx.NetworkWrapper is ShardBlobNetworkWrapper { Blobs.Length: 0 };
+
     private BlobCellMask ExtractAnnouncementMask(NewPooledTransactionHashesMessage72 message, ReadOnlySpan<byte> types)
     {
         bool containsBlobTransaction = false;
+        bool containsFrameTransaction = false;
         for (int i = 0; i < types.Length; i++)
         {
-            if (((TxType)types[i]).SupportsBlobs())
-            {
-                containsBlobTransaction = true;
-                break;
-            }
+            containsBlobTransaction |= ((TxType)types[i]).SupportsBlobs();
+            containsFrameTransaction |= (TxType)types[i] == TxType.FrameTx;
         }
 
+        // Only blob transactions require a mask, so whether one is required depends on the announced types alone. A frame
+        // transaction's mask is optional, and used only while an EIP-8437 wrapper's elided copy of it awaits cells.
         if (!containsBlobTransaction)
         {
-            return BlobCellMask.Empty;
+            return containsFrameTransaction && message.CellMask.Length == BlobCellMask.FixedByteLength
+                ? BlobCellMask.FromBytes(message.CellMask)
+                : BlobCellMask.Empty;
         }
 
         if (message.CellMask.Length != BlobCellMask.FixedByteLength)
@@ -1777,8 +1821,9 @@ public class Eth72ProtocolHandler(
 
         if (!tx.Type.SupportsBlobs())
         {
-            // A type-6 sidecar is verified here because it arrives whole; the sparse cell protocol that
-            // defers type-3 verification to a later Cells response does not cover it.
+            // A type-6 sidecar is verified here when it arrives whole; an elided one's cells are verified as they
+            // arrive, as a type-3's are.
+            if (IsElidedFrameBlobTransaction(tx)) return ValidateSparsePooledBlobTransaction(tx);
             return !IsBlobCarryingFrameTransaction(tx.Transaction) || ValidateFullPooledBlobSidecar(tx);
         }
 
@@ -1872,9 +1917,7 @@ public class Eth72ProtocolHandler(
             return true;
         }
 
-        bool hasValidatedTransaction = _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash)
-            || _txPool.TryGetPendingBlobCellMask(hash, out _);
-        return hasValidatedTransaction
+        return HasValidatedTransaction(hash)
             && _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements;
     }
 
@@ -1888,6 +1931,12 @@ public class Eth72ProtocolHandler(
             {
                 return false;
             }
+        }
+
+        // EIP-8437: a frame transaction's cells are retrieved only once its proofs validate, whatever was announced.
+        if (pendingRequestState.RequiresValidation && !HasValidatedTransaction(hash))
+        {
+            return false;
         }
 
         BlobCellMask requestMask = pendingRequestState.Mask;
@@ -1915,6 +1964,9 @@ public class Eth72ProtocolHandler(
     }
 
     private bool IsSupernode => SparseBlobPoolPeerRegistry.HasSupernodeCustody(_blobCustodyTracker.CurrentMask);
+
+    private bool HasValidatedTransaction(in ValueHash256 hash) =>
+        _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash) || _txPool.TryGetPendingBlobCellMask(hash, out _);
 
     private BlobCellMask GetAnnouncementMask(Transaction tx)
     {
@@ -1961,8 +2013,22 @@ public class Eth72ProtocolHandler(
         }
     }
 
-    private static int GetAnnouncementSize(Transaction tx)
+    private int GetAnnouncementSize(Transaction tx)
     {
+        // EIP-8437: a blob-carrying type-6 is announced at the size of the pooled form it is served in, with complete
+        // proofs and elided blob data, whose layout the type-3 size derivation below does not describe.
+        if (SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx))
+        {
+            // The sidecar, and for a light record the frames, are the pool's.
+            if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out MempoolTransaction? elided))
+            {
+                return elided.GetCompletePooledLength();
+            }
+
+            if (Logger.IsTrace) Logger.Trace($"{Node?.ToString("c"):hide} not announcing frame tx {tx.Hash}: it is no longer pending.");
+            return 0;
+        }
+
         if (!tx.SupportsBlobs)
         {
             return tx.GetNetworkLength();
@@ -1996,7 +2062,8 @@ public class Eth72ProtocolHandler(
         DateTimeOffset? RetryAt,
         long RestoreEpoch,
         BlobCellMask RestoreMask,
-        bool FullFetchWhenDue = false);
+        bool FullFetchWhenDue = false,
+        bool RequiresValidation = false);
 
     /// <summary>Why an in-flight cell request is being returned to the pending queue.</summary>
     private enum CellRequeueReason

@@ -119,7 +119,7 @@ namespace Nethermind.TxPool
 
         public AcceptTxResult ValidateTxForBlobSampling(MempoolTransaction tx)
         {
-            if (!tx.SupportsBlobs)
+            if (!tx.Transaction.SamplesBlobCells())
             {
                 return AcceptTxResult.Invalid;
             }

@@ -86,6 +86,15 @@ public static class Eip8288Dependencies
         return false;
     }
 
+    /// <summary>Marks the stripped proof frames of <paramref name="tx"/> as proven by a verified EIP-8288 aggregate.</summary>
+    public static void MarkAggregated(Transaction tx)
+    {
+        foreach (TxFrame frame in tx.Frames ?? [])
+        {
+            if (frame.IsProofStripped) frame.IsProofAggregated = true;
+        }
+    }
+
     /// <summary>A copy of <paramref name="tx"/>, with its hash, whose aggregatable proof frames are stripped; the
     /// transaction itself when it has none left to strip.</summary>
     public static Transaction Strip(Transaction tx)

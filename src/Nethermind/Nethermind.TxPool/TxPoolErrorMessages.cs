@@ -52,5 +52,9 @@ public static class TxPoolErrorMessages
     public const string WidthUnmet = "sender width insufficient for another pending keyed-nonce frame transaction";
     public const string PaymasterWidthUnmet = "paymaster width insufficient for another pending sponsored frame transaction";
 
+    public const string TooManyAggregatedDependencies = "frame transaction has more than MAX_SIGS_PER_TX distinct aggregatable dependencies";
+
+    public const string AggregateNotCovered = "no held proof covers the transaction's stripped proof frames";
+
     public const string KeyedNonceOverlap = "keyed nonce set intersects another pending frame transaction from the same sender";
 }

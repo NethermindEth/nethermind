@@ -86,12 +86,7 @@ public static class AggregatedDependencyProof
     {
         foreach (Transaction tx in block.Transactions)
         {
-            if (tx.Type != TxType.FrameTx) continue;
-
-            foreach (TxFrame frame in tx.Frames!)
-            {
-                if (frame.IsProofStripped) frame.IsProofAggregated = true;
-            }
+            if (tx.Type == TxType.FrameTx) Eip8288Dependencies.MarkAggregated(tx);
         }
     }
 
@@ -119,7 +114,9 @@ public static class AggregatedDependencyProof
         return stripped;
     }
 
-    private static AggregatedDependency Dependency(Transaction tx, TxFrame frame, ref ValueHash256? sigHash)
+    /// <summary>The dependency of an aggregatable proof frame of <paramref name="tx"/>, its zero <c>msg</c> resolved to
+    /// <paramref name="sigHash"/>, which is computed once per transaction.</summary>
+    internal static AggregatedDependency Dependency(Transaction tx, TxFrame frame, ref ValueHash256? sigHash)
     {
         ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
         return Eip8288Dependencies.Map(Eip8288Dependencies.PublicKey(frame), msg);

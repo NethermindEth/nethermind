@@ -1283,6 +1283,27 @@ public class Eth72ProtocolHandlerTests
             message.EthMessage.Transactions.Count == transactionCount));
     }
 
+    /// <summary>EIP-8437: a transaction known only from a proof wrapper is not served, while its complete form is.</summary>
+    [Test]
+    public void should_not_serve_a_transaction_with_stripped_proofs([Values] bool stripped)
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, ((byte)0x0a, TestItem.KeccakB));
+        if (stripped) tx = Eip8288Dependencies.Strip(tx);
+        _transactionPool.TryGetPendingTransactionWithoutBlobs(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+            .Returns(call =>
+            {
+                call[1] = new MempoolTransaction(tx, null);
+                return true;
+            });
+        using GetPooledTransactionsMessage request = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
+
+        HandleIncomingStatusMessage();
+        HandleZeroMessage(request, Eth66MessageCode.GetPooledTransactions);
+
+        _session.Received(1).DeliverMessage(Arg.Is<PooledTransactionsMessage>(message =>
+            message.EthMessage.Transactions.Count == (stripped ? 0 : 1)));
+    }
+
     [Test]
     public void should_reject_reordered_or_duplicate_pooled_response(
         [Values(true, false)] bool duplicate)

@@ -18,8 +18,13 @@ namespace Nethermind.Consensus.ProofAggregation;
 public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManager logManager) : ILeanProofVerifier
 {
     private const int MaxVerified = 256;
-    private const int MaxStatements = 16;
-    private const long MaxStatementBytes = 32 * 1024 * 1024;
+    /// <summary>The statements held.</summary>
+    /// <remarks>Mempool aggregation keeps its held wrappers to half of these, as it does their proof bytes.</remarks>
+    public const int MaxStatements = 512;
+    /// <summary>The proof bytes of the statements held.</summary>
+    /// <remarks>Mempool aggregation keeps the proofs of its held wrappers within half of it, so that they do not evict one
+    /// another, while builds and received blocks share the rest.</remarks>
+    public const long MaxStatementBytes = 96 * 1024 * 1024;
 
     private readonly ILogger _logger = logManager.GetClassLogger<DependencyProofCache>();
     private readonly Lock _cacheLock = new();
@@ -28,11 +33,16 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     private readonly LinkedList<ValueHash256> _verifiedOrder = [];
     private readonly LinkedList<Statement> _statements = [];
     private long _statementBytes;
+    private (ValueHash256 ClaimsHash, byte[] Proof)? _lastProven;
     private bool _running;
     private PendingStatement? _pending;
 
     /// <summary>A proven statement: the dependencies a proof covers.</summary>
-    public sealed record Statement(IReadOnlyList<AggregatedDependency> Deps, ValueHash256 DepsHash, byte[] Proof);
+    public sealed record Statement(IReadOnlyList<AggregatedDependency> Deps, ValueHash256 DepsHash, byte[] Proof)
+    {
+        internal HashSet<AggregatedDependency> DepsSet { get; } = [.. Deps];
+        internal ValueHash256 WireDepsHash { get; } = ProofWrapperCodec.ComputeDepsHash(Deps);
+    }
 
     private sealed record PendingStatement(IReadOnlyList<AggregatedDependency> Deps, ValueHash256 DepsHash, AggregationInput Input);
 
@@ -61,13 +71,24 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         return true;
     }
 
+    /// <summary>Whether this exact proof has verified already for <paramref name="claims"/>, so verifying it again costs no
+    /// native call.</summary>
+    public bool IsVerified(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
+    {
+        ValueHash256 key = VerifiedKey(proof, claims);
+        lock (_cacheLock) return _verified.ContainsKey(key);
+    }
+
     /// <inheritdoc/>
-    /// <remarks>Runs one proving step at a time: leanVM proves under a process-wide lock, so a second caller would only
-    /// queue inside it.</remarks>
+    /// <remarks>Runs one proving step at a time, as leanVM proves under a process-wide lock. A request for the statement proven
+    /// just before it, as the builder and the mempool aggregation of the same pending set make, reuses that proof.</remarks>
     public byte[] ProveAggregate(AggregationInput input)
     {
         lock (_provingLock)
         {
+            ValueHash256 claimsHash = Eip8288Dependencies.ComputeDepsHash(input.Claims);
+            if (_lastProven is { } last && last.ClaimsHash == claimsHash) return last.Proof;
+
             long started = Stopwatch.GetTimestamp();
             byte[] proof = verifier.ProveAggregate(input);
             long elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -79,6 +100,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
 
             // leanVM proves only what its inputs establish, so the aggregate it returns is of exactly the listed claims.
             RememberVerified(VerifiedKey(proof, input.Claims));
+            _lastProven = (claimsHash, proof);
             if (_logger.IsDebug)
                 _logger.Debug($"EIP-8288 proof in {elapsed} ms, {proof.Length} bytes: {input.Claims.Count} claims from {input.Deps.Count} signatures and {input.RecursiveProofs.Count} aggregates");
             return proof;
@@ -102,6 +124,20 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         return false;
     }
 
+    /// <summary>Whether a statement whose EIP-8437 <c>deps-hash</c> is <paramref name="wireDepsHash"/> is proven.</summary>
+    public bool IsProvenByWireDigest(in ValueHash256 wireDepsHash)
+    {
+        lock (_cacheLock)
+        {
+            foreach (Statement statement in _statements)
+            {
+                if (statement.WireDepsHash == wireDepsHash) return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The proven statement sharing the most dependencies with <paramref name="needed"/>.</summary>
     public Statement? BestOverlap(IReadOnlySet<AggregatedDependency> needed)
     {
@@ -122,6 +158,62 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         }
 
         return best;
+    }
+
+    /// <summary>Proven statements that together contain every dependency of <paramref name="needed"/>, chosen greedily, or
+    /// <see langword="null"/> when the statements held do not.</summary>
+    /// <remarks>They are inputs to a proving step: leanVM verifies exact claim sets, so none of them verifies a block itself.</remarks>
+    public List<Statement>? FindProvenCover(IReadOnlyCollection<AggregatedDependency> needed)
+    {
+        HashSet<AggregatedDependency> uncovered = [.. needed];
+        List<Statement> chosen = [];
+        lock (_cacheLock)
+        {
+            while (uncovered.Count > 0)
+            {
+                Statement? best = null;
+                int bestShared = 0;
+                foreach (Statement statement in _statements)
+                {
+                    int shared = 0;
+                    foreach (AggregatedDependency dependency in uncovered)
+                    {
+                        if (statement.DepsSet.Contains(dependency)) shared++;
+                    }
+
+                    if (shared > bestShared) (best, bestShared) = (statement, shared);
+                }
+
+                if (best is null) return null;
+                chosen.Add(best);
+                uncovered.ExceptWith(best.DepsSet);
+            }
+        }
+
+        return chosen;
+    }
+
+    /// <summary>Whether every dependency of <paramref name="needed"/> lies in some proven statement.</summary>
+    /// <remarks>Their proofs still need a proving step before they can verify a block.</remarks>
+    public bool HasProvenAll(IEnumerable<AggregatedDependency> needed)
+    {
+        lock (_cacheLock)
+        {
+            foreach (AggregatedDependency dependency in needed)
+            {
+                bool found = false;
+                foreach (Statement statement in _statements)
+                {
+                    if (!statement.DepsSet.Contains(dependency)) continue;
+                    found = true;
+                    break;
+                }
+
+                if (!found) return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The proven statement with the most dependencies, all of them in <paramref name="available"/>.</summary>
@@ -149,12 +241,20 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         return best;
     }
 
-    /// <summary>Records a proven statement for reuse.</summary>
+    /// <summary>Records a proven statement for reuse; one already held is only marked as recently used.</summary>
     public void Remember(IReadOnlyList<AggregatedDependency> deps, in ValueHash256 depsHash, byte[] proof)
     {
         Statement statement = new(deps, depsHash, proof);
         lock (_cacheLock)
         {
+            for (LinkedListNode<Statement>? node = _statements.First; node is not null; node = node.Next)
+            {
+                if (node.Value.DepsHash != depsHash) continue;
+                _statements.Remove(node);
+                _statements.AddLast(node);
+                return;
+            }
+
             while (_statements.Count > 0 && (_statements.Count >= MaxStatements || _statementBytes + proof.Length > MaxStatementBytes))
             {
                 _statementBytes -= _statements.First!.Value.Proof.Length;

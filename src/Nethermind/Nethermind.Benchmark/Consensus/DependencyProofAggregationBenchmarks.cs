@@ -9,6 +9,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using Ethereum.PostQuantum;
@@ -47,7 +49,7 @@ public class DependencyProofAggregationBenchmarks
     private byte[] _lastProof = [];
     private readonly Stopwatch _wall = new();
     private readonly List<double> _iterationMs = [];
-    private TimeSpan _cpu;
+    private readonly List<double> _iterationCpuMs = [];
     private TimeSpan _cpuAtStart;
     private bool _narrow;
 
@@ -84,7 +86,7 @@ public class DependencyProofAggregationBenchmarks
     {
         _wall.Stop();
         _iterationMs.Add(_wall.Elapsed.TotalMilliseconds);
-        _cpu += Process.GetCurrentProcess().TotalProcessorTime - _cpuAtStart;
+        _iterationCpuMs.Add((Process.GetCurrentProcess().TotalProcessorTime - _cpuAtStart).TotalMilliseconds);
     }
 
     [Benchmark]
@@ -121,10 +123,14 @@ public class DependencyProofAggregationBenchmarks
             claims = Claims,
             profile = Environment.GetEnvironmentVariable("EIP8288_BENCH_PROFILE") ?? "unspecified",
             processors = Environment.ProcessorCount,
+            physicalCores = PhysicalCores(),
+            cpuModel = CpuModel(),
+            leanVmTier = LeanVmTier(),
+            leanVmProtocolVersion = LeanPq.ProtocolVersion,
             // IterationSetup also runs around warmups; the --quick job's three measured iterations come last.
             proveMs = Median([.. _iterationMs.TakeLast(MeasuredIterations)]),
             slotMs = 12_000,
-            cpuCores = _cpu.TotalMilliseconds / Math.Max(1, _iterationMs.Sum()),
+            cpuCores = _iterationCpuMs.TakeLast(MeasuredIterations).Sum() / Math.Max(1, _iterationMs.TakeLast(MeasuredIterations).Sum()),
             peakRssMiB = Process.GetCurrentProcess().PeakWorkingSet64 / (1024.0 * 1024.0),
             nativeCallsPerProof = _verifier.Calls / (double)Math.Max(1, _verifier.Proofs),
             aggregatedProofBytes = _lastProof.Length,
@@ -144,6 +150,36 @@ public class DependencyProofAggregationBenchmarks
     }
 
     private static double BroadcastMs(int bytes) => bytes * 8 / BuilderUploadBitsPerSecond * 1000;
+
+    private static string? CpuModel() =>
+        File.Exists("/proc/cpuinfo")
+            ? File.ReadLines("/proc/cpuinfo").FirstOrDefault(static l => l.StartsWith("model name", StringComparison.Ordinal))?.Split(':', 2)[1].Trim()
+            : null;
+
+    /// <summary>Distinct (package, core) pairs in <c>/proc/cpuinfo</c>; null off Linux.</summary>
+    private static int? PhysicalCores()
+    {
+        if (!File.Exists("/proc/cpuinfo")) return null;
+        HashSet<string> cores = [];
+        string package = "";
+        foreach (string line in File.ReadLines("/proc/cpuinfo"))
+        {
+            if (line.StartsWith("physical id", StringComparison.Ordinal)) package = line.Split(':', 2)[1].Trim();
+            else if (line.StartsWith("core id", StringComparison.Ordinal)) cores.Add(package + "/" + line.Split(':', 2)[1].Trim());
+        }
+
+        return cores.Count == 0 ? null : cores.Count;
+    }
+
+    /// <summary><c>LEANVM_TIER</c> when set; otherwise the tier leanVM's native library would pick, inferred from the CPU's features.</summary>
+    private static string LeanVmTier() =>
+        Environment.GetEnvironmentVariable("LEANVM_TIER") is { Length: > 0 } tier ? tier
+        : RuntimeInformation.ProcessArchitecture != Architecture.X64 ? RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        : Avx512BW.IsSupported && Avx512Vbmi.IsSupported && Gfni.IsSupported ? "x86v4gfni"
+        : Avx512BW.IsSupported ? "x86v4"
+        : Avx2.IsSupported && Gfni.IsSupported ? "x86v3gfni"
+        : Avx2.IsSupported && Pclmulqdq.IsSupported ? "x86v3clmul"
+        : "x86avx2";
 
     /// <summary>The former schedule: leaves of <paramref name="leaf"/> signatures in order, merged pairwise.</summary>
     private byte[] ProveInLeavesOf(int leaf)

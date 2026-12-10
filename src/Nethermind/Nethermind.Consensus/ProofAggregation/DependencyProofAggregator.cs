@@ -36,20 +36,20 @@ public static class DependencyProofAggregator
         return (long)input.Deps.Count * SignatureCost + (input.RecursiveProofs.Count + merges) * MergeCost;
     }
 
-    /// <summary>The input proving exactly <paramref name="required"/> from raw signatures and, if given, an already proven
-    /// aggregate, so a changed dependency set is proven by extending an earlier one.</summary>
+    /// <summary>The input proving exactly <paramref name="required"/> from raw signatures and already proven aggregates,
+    /// so a changed dependency set is proven by extending earlier ones.</summary>
     /// <param name="deps">The dependencies with raw signatures, index for index with <paramref name="witnesses"/>.</param>
     /// <param name="witnesses">The raw leanSPHINCS signatures.</param>
     /// <param name="required">The final dependency set.</param>
-    /// <param name="parent">The proven aggregate to extend, if any.</param>
-    /// <exception cref="ArgumentException">A required dependency has neither a signature nor the parent's proof.</exception>
+    /// <param name="parents">The proven aggregates to extend, if any.</param>
+    /// <exception cref="ArgumentException">A required dependency has neither a signature nor a parent's proof.</exception>
     public static AggregationInput Combine(IReadOnlyList<AggregatedDependency> deps, IReadOnlyList<ReadOnlyMemory<byte>> witnesses,
-        IReadOnlyList<AggregatedDependency> required, RecursiveProofInput? parent = null)
+        IReadOnlyList<AggregatedDependency> required, params ReadOnlySpan<RecursiveProofInput> parents)
     {
         HashSet<AggregatedDependency> wanted = [.. required];
         HashSet<AggregatedDependency> covered = [];
         List<RecursiveProofInput> recursive = [];
-        if (parent is { } proven)
+        foreach (RecursiveProofInput proven in parents)
         {
             recursive.Add(proven);
             covered.UnionWith(proven.InnerDeps);

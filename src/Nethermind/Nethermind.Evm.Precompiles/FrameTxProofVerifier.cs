@@ -60,6 +60,14 @@ public static class FrameTxProofVerifier
         for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
             TxFrame frame = frames[i];
+            // EIP-8288: only a verified aggregate proves a stripped frame, whose proof bytes are gone.
+            if (!ZkEvmFlag.IsActive && frame.IsProofStripped)
+            {
+                if (frame.IsProofAggregated) continue;
+                error = FrameTxValidation.ProofClaimDoesNotHold;
+                return false;
+            }
+
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if ((protocolVerifiers ?? GetProtocolVerifier)(verifier) is not { } protocolVerifier) continue;
 
