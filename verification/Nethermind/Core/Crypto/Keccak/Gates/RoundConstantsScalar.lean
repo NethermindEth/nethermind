@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import Extracted
 import Nethermind.Core.Crypto.Keccak.RoundConstants
 
@@ -22,5 +25,10 @@ theorem scalar_correctness : (contract Extracted.program).Holds Extracted.progra
     staticReference_preserves_wellFormed _ _ _ _ formed resolved, nextWorld, ?_⟩
   exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel)
 #print axioms scalar_correctness
+
+/-- `contract`'s precondition is satisfiable: an empty caller memory, with no static bound yet. -/
+theorem pre_satisfiable : (contract Extracted.program).pre () (fixtureMemory 0 []) :=
+  ⟨fixtureMemory_wellFormed 0 [], fixtureMemory_staticWorld_compatible 0 [] _⟩
+#print axioms pre_satisfiable
 
 end KeccakProof.RoundConstants

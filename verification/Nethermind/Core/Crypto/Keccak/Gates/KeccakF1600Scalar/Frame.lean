@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import Extracted.KeccakHash_AbsorbBlocksScalar_c4f4a9f2
 import CIL
 import CIL.Verification

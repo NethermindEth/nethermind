@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
 import CIL
 import Specs.LeanVm.Keccak
 
@@ -37,5 +40,22 @@ theorem createSpan_static {memory : Memory} {descriptor : CIL.StaticDescriptor}
     aligned, staticSpanAligned, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure,
     CIL.MemoryOp.argumentCount]
 #print axioms createSpan_static
+
+/-- Binding a static into an empty static registry registers its identity. -/
+theorem staticReference_binds {descriptor : CIL.StaticDescriptor} {memory after : Memory}
+    {reference : Reference} (empty : memory.staticBindings = [])
+    (resolved : staticReference descriptor memory = .ok (after, reference)) :
+    ∃ binding ∈ after.staticBindings, binding.1 = descriptor.identity := by
+  simp only [staticReference, empty, List.find?_nil] at resolved
+  split at resolved
+  · cases resolved
+  cases allocated : allocate memory ⟨.immutableStatic,
+      ⟨descriptor.bytes.length, descriptor.alignment, []⟩, true, [descriptor.bytes.length]⟩ <;>
+    simp only [allocated, checkedAt, Except.mapError, Bind.bind, Except.bind,
+      Pure.pure, Except.pure] at resolved
+  · cases resolved
+  · cases resolved
+    exact ⟨_, List.mem_cons_self, rfl⟩
+#print axioms staticReference_binds
 
 end KeccakProof.RoundConstants

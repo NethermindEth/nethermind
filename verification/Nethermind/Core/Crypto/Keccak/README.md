@@ -111,6 +111,17 @@ admits it, so the contract states it rather than deriving it from the input's re
 Apache-2.0, `Specs/LeanVm/LICENSE-*`). It is vendored because leanVM's `formal/` targets Lean 4.36.0;
 the file imports only Lean core and builds on 4.35.0.
 
+`Round.lean` checks the vendored `keccakF1600` with `#guard` against the Keccak team's
+known-answer values (`KeccakF-1600-IntermediateValues.txt`: the zero state permuted once and
+twice). Two negative controls must not match: the expected output with one bit flipped, and the
+spec with its last round constant altered.
+
+## Hypothesis witnesses
+
+Each gate file proves its contract's precondition satisfiable (`pre_satisfiable`): the
+permutation's on the all-zero state in a 200-byte caller buffer with the round-constant static
+bound, the getter's on an empty caller memory.
+
 ## Cost
 
 With LeanCIL's library cached, on a 12-core, 32 GB Mac:
