@@ -371,6 +371,7 @@ public class ZeroNettyP2PHandlerTests
         yield return new TestCaseData(new byte[] { 0x01, 0x00, 0x41, 0x01 }).SetName("Incomplete_tag_after_declared_length");
         yield return new TestCaseData(new byte[] { 0x00, 0x00 }).SetName("Suffix_after_zero_length_block");
         yield return new TestCaseData(new byte[] { 0x80, 0x80, 0x80, 0x08 }).SetName("Declared_length_cannot_be_represented_by_payload");
+        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f }).SetName("Declared_length_overflows_int");
         // A frame sized exactly to its packet type prefix leaves no content bytes at all.
         yield return new TestCaseData(Array.Empty<byte>()).SetName("Empty_payload");
         foreach ((string hex, string name) in new (string, string)[]
@@ -465,8 +466,6 @@ public class ZeroNettyP2PHandlerTests
     {
         yield return new TestCaseData(Snappy.CompressToArray(Enumerable.Repeat<byte>(0, SnappyParameters.MaxSnappyLength + 1).ToArray()))
             .SetName("Declared_length_exceeds_limit");
-        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f })
-            .SetName("Declared_length_overflows_int");
     }
 
     [Test]
