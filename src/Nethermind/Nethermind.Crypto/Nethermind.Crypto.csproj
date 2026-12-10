@@ -23,7 +23,7 @@
 
   <!-- leanSPHINCS vendored from nethermind-pq (see PQ/README.md). Tests link the signer; the zkVM guest does not build it yet. -->
   <ItemGroup>
-    <Compile Remove="PQ/LeanSphincs/LeanSphincsPrivateKey.cs" />
+    <Compile Remove="PQ/LeanSphincs/LeanSphincsN18PrivateKey.cs;PQ/LeanSphincs/LeanSphincsN18Signer.cs" />
     <Compile Remove="PQ/**" Condition="'$(EnableZkEvm)' == 'true'" />
     <Content Include="PQ/LICENSE" Link="licenses/nethermind-pq/LICENSE" Condition="'$(EnableZkEvm)' != 'true'"
              CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />

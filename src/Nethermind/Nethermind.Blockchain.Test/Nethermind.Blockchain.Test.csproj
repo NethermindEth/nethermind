@@ -12,7 +12,6 @@
 
   <ItemGroup>
     <PackageReference Include="ConcurrentHashSet" />
-    <PackageReference Include="Ethereum.LeanPq" />
     <PackageReference Include="NSubstitute" />
   </ItemGroup>
   <ItemGroup>

@@ -5,12 +5,12 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Security.Cryptography;
-using Ethereum.PostQuantum;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -31,8 +31,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private const ulong TxGasLimit = 1_000_000;
 
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
-    private static readonly ValueHash256 LeanKey = Keccak.Compute("lean key").ValueHash256;
-    private static readonly byte[] LeanSignature = LeanSignatureBytes();
+    private static readonly byte[] LeanPublicKey = Pattern(Eip8141Constants.LeanSphincsPublicKeySize, 0x40);
+    private static readonly byte[] LeanSignature = Pattern(Eip8141Constants.LeanSphincsSignatureSize, 0);
+    private static readonly byte[] PaddedMessage = [.. Message.Bytes, 0, 0, 0, 0];
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -104,12 +105,12 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
     }
 
-    /// <summary>The node's verifier reaches a verdict on a leanVM signature.</summary>
+    /// <summary>The node's verifier accepts a signature of <c>msg || 0x00000000</c> under a public key whose hash is the
+    /// claim key, and rejects a changed one.</summary>
     [Test]
-    public void LeanSphincsVerifier_Instance_VerifiesLeanVmSignature()
+    public void LeanSphincsVerifier_Instance_VerifiesSignature()
     {
-        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
-        byte[] input = FrameTxTestFrames.ProofData(key.GetPublicKey(), Message.Bytes, key.Sign(Message.ToByteArray()));
+        byte[] input = LeanSphincsTestSigner.ProofData(TestItem.KeccakA.BytesToArray(), Message);
         byte[] tampered = (byte[])input.Clone();
         tampered[^1] ^= 1;
 
@@ -338,6 +339,8 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         yield return Invalid(lean, "short", validLean[..^1]);
         yield return Invalid(lean, "long", [.. validLean, 0]);
         yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
+        yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
+        yield return Invalid(lean, "pk not under key", Mutate(validLean, input => input[TxFrame.ClaimLength] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -364,13 +367,14 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, Message.Bytes,
             FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(TestItem.PrivateKeyB, in Message)));
 
-    private static byte[] LeanInput() => FrameTxTestFrames.ProofData(LeanKey.Bytes, Message.Bytes, LeanSignature);
+    private static byte[] LeanInput() =>
+        FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
 
-    private static byte[] LeanSignatureBytes()
+    private static byte[] Pattern(int length, int first)
     {
-        byte[] signature = new byte[Eip8141Constants.LeanSphincsSignatureSize];
-        for (int i = 0; i < signature.Length; i++) signature[i] = (byte)i;
-        return signature;
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(first + i);
+        return bytes;
     }
 
     /// <summary>A P-256 proof frame by a fresh key over <paramref name="msg"/>, its <c>s</c> normalized to the low half.</summary>
@@ -411,9 +415,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     {
         public Exception? Fault { get; set; }
 
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             Fault is null
-                ? publicKey == LeanKey && message == Message && signature.SequenceEqual(LeanSignature)
+                ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(PaddedMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
     }
 

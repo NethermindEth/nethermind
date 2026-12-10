@@ -10,7 +10,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Ethereum.LeanPq" />
     <PackageReference Include="FodyHelpers" PrivateAssets="all" />
     <PackageReference Include="NSubstitute" />
     <PackageReference Include="Testably.Abstractions.Testing" />
