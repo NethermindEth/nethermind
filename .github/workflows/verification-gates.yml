@@ -355,12 +355,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      # Only LeanCIL's own build output is cached; this project's modules are always rebuilt.
-      - name: Name the LeanCIL build
+      # Only the pinned Lake dependencies' build output is cached; this project's modules are always rebuilt.
+      - name: Name the dependency build
         id: key
-        env:
-          PIN: ${{ needs.changes.outputs.pin }}
-        run: echo "key=verification-leancil-lake-v1-$RUNNER_OS-$PIN-${{ hashFiles('verification/lean-toolchain') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=verification-lake-packages-v2-$RUNNER_OS-${{ hashFiles('verification/lake-manifest.json', 'verification/lean-toolchain') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Lean toolchain
         uses: actions/cache/restore@v5
@@ -376,11 +374,11 @@ jobs:
         working-directory: verification
         run: lake resolve-deps
 
-      - name: Restore the LeanCIL build from the cache
+      - name: Restore the dependency build from the cache
         id: cache
         uses: actions/cache/restore@v5
         with:
-          path: verification/.lake/packages/leancil/.lake
+          path: verification/.lake/packages/*/.lake
           key: ${{ steps.key.outputs.key }}
 
       # `lake build` only warns on `sorry`; this catches one in an `example` or `def` too.
@@ -396,11 +394,11 @@ jobs:
           echo "LeanCIL modules compiled: $built"
           echo "- LeanCIL modules compiled by \`lake build\`: $built" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Save the LeanCIL build to the cache
+      - name: Save the dependency build to the cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: verification/.lake/packages/leancil/.lake
+          path: verification/.lake/packages/*/.lake
           key: ${{ steps.key.outputs.key }}
 
       - name: Set up .NET
