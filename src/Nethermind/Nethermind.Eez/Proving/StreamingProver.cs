@@ -25,7 +25,7 @@ internal sealed record StreamingProveRequest(Begin Begin, IReadOnlyList<BlockWit
 /// <summary>The gRPC service an attester serves <c>ProveStream</c> on; the frames are the same in both.</summary>
 /// <param name="Capabilities">Whether the service advertises its limits and binds sessions to its validation identity.</param>
 /// <param name="RetriesExhausted">Whether a prover out of resources may take the same request later.</param>
-internal readonly record struct ProveService(string Name, bool Capabilities, bool RetriesExhausted)
+internal readonly record struct ProveService(string Name, bool Capabilities, bool RetriesExhausted, bool EarlyWindow = false)
 {
     public static ProveService V1 => new("prove.v1.Prover", false, false);
 
@@ -65,8 +65,9 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
         try
         {
             await session.Write(new ClientFrame { Begin = request.Begin }, token);
-            session.Bind(await session.Read(ServerFrame.KindOneofCase.Ready, token));
-            sending = Send(session, request, window, abort);
+            if (service.EarlyWindow) sending = Send(session, request, window, abort);
+            session.Bind(await session.Read(ServerFrame.KindOneofCase.Ready, token), request.Begin);
+            if (!service.EarlyWindow) sending = Send(session, request, window, abort);
             foreach (BlockWitness block in request.Blocks)
             {
                 Validated validated = (await session.Read(ServerFrame.KindOneofCase.Validated, token)).Validated;
@@ -92,11 +93,8 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
         }
         finally
         {
-            if (!sending.IsCompleted)
-            {
-                await abort.CancelAsync();
-                await sending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
+            if (!sending.IsCompleted) await abort.CancelAsync();
+            await sending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
@@ -194,17 +192,25 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
 
     private sealed class Session(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call, StreamingProver prover)
     {
-        private ByteString _id = ByteString.Empty;
-        private ulong _epoch;
+        private ServerFrame? _binding;
         private ulong _written;
         private ulong _read;
 
-        public void Bind(ServerFrame ready) => (_id, _epoch) = (ready.SessionId, ready.Epoch);
+        public void Bind(ServerFrame ready, Begin anchor)
+        {
+            if (ready.SessionId.Length != 32 || ready.Epoch == 0 || ready.Ready.ValidatedThrough != anchor.AnchorNumber ||
+                ready.Ready.ValidatedHash != anchor.AnchorHash)
+                throw new ProveException(ProveFailureKind.Backend, "The prover returned a different session anchor.");
+            Volatile.Write(ref _binding, ready);
+        }
 
         public Task Write(ClientFrame frame, CancellationToken token)
         {
-            frame.SessionId = _id;
-            frame.Epoch = _epoch;
+            if (Volatile.Read(ref _binding) is { } binding)
+            {
+                frame.SessionId = binding.SessionId;
+                frame.Epoch = binding.Epoch;
+            }
             frame.RequestId = ++_written;
             return call.RequestStream.WriteAsync(frame, token);
         }
@@ -223,6 +229,9 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
             {
                 { RequestId: var id } when id != request =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {id} instead of {request}."),
+                _ when _binding is { } binding && (response.SessionId != binding.SessionId || response.Epoch != binding.Epoch) &&
+                    (response.Rejected is null || !response.SessionId.IsEmpty || response.Epoch != 0) =>
+                    throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {request} outside the current attachment."),
                 { KindCase: ServerFrame.KindOneofCase.Rejected } => throw prover.Rejection(request, response.Rejected),
                 _ when response.KindCase != expected =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {request} with {response.KindCase} instead of {expected}."),

@@ -256,7 +256,7 @@ public class EezModuleTests
         ProveRequest request = new(1, 79, 84, EezCalldata.DecodePostAndVerifyBatch(server.Window.Calldata.Span), server.Anchor, server.Window.Blocks);
         byte[] proof = await attester.Prove(request, token);
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1), "Rollup0 attesters speak prove.v1, as upstream");
+        Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1 with { EarlyWindow = true }));
         Assert.That(proof.ToHexString(true), Is.EqualTo(oracle.GetProperty("expected_test_signature").GetString()), "the attester signs the window it executed");
     }
 

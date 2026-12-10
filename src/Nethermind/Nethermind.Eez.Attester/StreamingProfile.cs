@@ -42,6 +42,7 @@ internal sealed record StreamingProtocolRules(
     bool RetainsProvedWindow,
     bool ChargesWireFrames,
     bool ReturnsBoundControlErrors,
+    bool AllowsEarlyData,
     StatusCode ZeroRollup,
     StatusCode UnboundControl,
     StatusCode InvalidRange,

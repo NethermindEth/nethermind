@@ -21,7 +21,7 @@ internal sealed class RollupXProvingProfile : StreamingProfile
     private RollupXProvingProfile() { }
 
     internal override StreamingProtocolRules Protocol { get; } = new(HasNativeHistory: true, RetainsProvedWindow: false,
-        ChargesWireFrames: true, ReturnsBoundControlErrors: true, ZeroRollup: StatusCode.InvalidArgument,
+        ChargesWireFrames: true, ReturnsBoundControlErrors: true, AllowsEarlyData: false, ZeroRollup: StatusCode.InvalidArgument,
         UnboundControl: StatusCode.PermissionDenied, InvalidRange: StatusCode.FailedPrecondition, InvalidAncestor: StatusCode.FailedPrecondition,
         RetiredAttachment: StatusCode.PermissionDenied, MessageSize: StatusCode.OutOfRange,
         ValidateSettlement: NativeOfflineFinalizer.ValidateSettlement);

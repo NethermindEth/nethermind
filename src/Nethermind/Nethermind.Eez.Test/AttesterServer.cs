@@ -66,13 +66,17 @@ internal sealed class AttesterServer(WebApplication app, GrpcChannel channel, At
         {
             Methods.Add(context.Method);
             IdentityHeaders.Add(context.RequestHeaders.Get(StreamingProver.ValidationIdentityHeader) is not null);
+            ByteString sessionId = ByteString.CopyFrom(new byte[32]);
             while (await requests.MoveNext(context.CancellationToken))
             {
                 ClientFrame frame = requests.Current;
                 Frames.Add(frame);
                 ServerFrame response = frame.KindCase switch
                 {
-                    ClientFrame.KindOneofCase.Begin => new ServerFrame { SessionId = ByteString.CopyFromUtf8("session"), Ready = new Ready() },
+                    ClientFrame.KindOneofCase.Begin => new ServerFrame
+                    {
+                        Ready = new Ready { ValidatedThrough = frame.Begin.AnchorNumber, ValidatedHash = frame.Begin.AnchorHash },
+                    },
                     ClientFrame.KindOneofCase.Block => new ServerFrame { Validated = new Validated { Number = frame.Block.Data.Number, Hash = frame.Block.Data.Hash } },
                     _ => new ServerFrame
                     {
@@ -84,6 +88,8 @@ internal sealed class AttesterServer(WebApplication app, GrpcChannel channel, At
                     },
                 };
                 response.RequestId = frame.RequestId;
+                response.SessionId = sessionId;
+                response.Epoch = 1;
                 await responses.WriteAsync(response);
             }
         }

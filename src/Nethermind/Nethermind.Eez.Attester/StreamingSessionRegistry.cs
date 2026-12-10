@@ -49,14 +49,14 @@ internal sealed class StreamingSessionRegistry : IDisposable
         }
     }
 
-    internal (StreamingSession Session, SessionBinding Binding, Task Revoked) ResumeAttachment(string authenticatedOwner, ByteString id, ulong rollupId)
+    internal (StreamingSession Session, SessionBinding Binding, Task Revoked) ResumeAttachment(string authenticatedOwner, ByteString id, ulong rollupId, Resume? resume = null)
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(id, out Entry? entry) || entry.Session.RollupId != rollupId)
                 throw new RpcException(new Status(StatusCode.NotFound, "session unavailable"));
-            (SessionBinding binding, Task revoked) = entry.Session.ResumeAttachment(authenticatedOwner);
+            (SessionBinding binding, Task revoked) = entry.Session.ResumeAttachment(authenticatedOwner, resume);
             return (entry.Session, binding, revoked);
         }
     }

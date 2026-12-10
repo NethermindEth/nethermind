@@ -35,6 +35,7 @@ public class EezConfig : IEezConfig
     public uint ProofTimeMs { get; set; } = 2_000;
     public uint SubmissionSlackMs { get; set; } = 100;
     public string[] Provers { get; set; } = [];
+    public bool ProverEarlyWindow { get; set; } = true;
     public int AttestationGraceMs { get; set; } = 250;
     public string? PosterAddress { get; set; }
     public string? PosterPasswordFile { get; set; }

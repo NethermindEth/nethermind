@@ -53,6 +53,72 @@ public class StreamingRegistryTests
         Assert.Throws<ObjectDisposedException>(() => registry.Begin("first", Anchor()));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Begin_AllowsEarlyDataOnlyOnTheRollup0Wire(bool allowEarlyData)
+    {
+        using StreamingSessionRegistry registry = Registry();
+        StreamingConnection connection = new(registry, "first", 1, allowEarlyData);
+        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        ClientFrame early = new() { RequestId = 2, Block = new Block { Data = Block() } };
+        StreamingDispatch? rejection = connection.AcceptDataFrame(early);
+        if (allowEarlyData)
+        {
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(rejection, Is.Null);
+            Assert.That((early.SessionId, early.Epoch), Is.EqualTo((ready.SessionId, ready.Epoch)));
+            Assert.That(connection.CheckDataFrame(early), Is.Null);
+        }
+        else
+        {
+            Assert.That(rejection!.Response!.Rejected.Code, Is.EqualTo((int)StatusCode.InvalidArgument));
+        }
+    }
+
+    [Test]
+    public void BoundData_ClosesTheEarlyWindow_UntilRewind()
+    {
+        using IDisposable scope = Assert.EnterMultipleScope();
+        using StreamingSessionRegistry registry = Registry();
+        StreamingConnection connection = new(registry, "first", 1, allowEarlyData: true);
+        ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        Assert.That(connection.AcceptDataFrame(Frame(ready, 2, Block())), Is.Null);
+        ClientFrame early = new() { RequestId = 3, Block = new Block { Data = Block() } };
+        Assert.That(connection.AcceptDataFrame(early)!.Response!.Rejected.Code, Is.EqualTo((int)StatusCode.InvalidArgument));
+        ServerFrame rewound = connection.Dispatch(Frame(ready, 4, new Rewind { AncestorHash = ready.Ready.ValidatedHash })).Response!;
+        Assert.That(connection.AcceptDataFrame(early), Is.Null);
+        Assert.That((early.SessionId, early.Epoch), Is.EqualTo((rewound.SessionId, rewound.Epoch)));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TargetedResume_ValidatesNumberAndHashBeforeRevokingTheOldBinding(bool expectedTip)
+    {
+        using IDisposable scope = Assert.EnterMultipleScope();
+        using StreamingSessionRegistry registry = Registry();
+        (StreamingConnection original, ServerFrame ready) = Connect(registry);
+        Commit(original, ready, 2);
+        StreamingConnection replacement = new(registry, "first", 1, allowEarlyData: true);
+        Ready checkpoint = new() { ValidatedThrough = 10, ValidatedHash = Hash(11) };
+        Resume resume = expectedTip ? new Resume { ExpectedTip = checkpoint } : new Resume { Checkpoint = checkpoint };
+        ClientFrame request = new() { RequestId = 3, SessionId = ready.SessionId, Resume = resume };
+
+        ServerFrame rejected = replacement.Dispatch(request).Response!;
+        Assert.That((rejected.SessionId.IsEmpty, rejected.Epoch, rejected.Rejected.Code),
+            Is.EqualTo((true, 0UL, (int)StatusCode.FailedPrecondition)));
+        Assert.That(original.AttachmentRevoked.IsCompleted, Is.False);
+
+        checkpoint.ValidatedHash = expectedTip ? Hash(11) : ready.Ready.ValidatedHash;
+        checkpoint.ValidatedThrough = expectedTip ? 11UL : 10UL;
+        ServerFrame resumed = replacement.Dispatch(request).Response!;
+        Assert.That(resumed.Ready, Is.EqualTo(checkpoint));
+        Assert.That(original.AttachmentRevoked.IsCompleted, Is.True);
+
+        ClientFrame early = new() { RequestId = 4, Block = new Block { Data = Block() } };
+        Assert.That(replacement.AcceptDataFrame(early), Is.Null);
+        Assert.That((early.SessionId, early.Epoch), Is.EqualTo((resumed.SessionId, resumed.Epoch)));
+    }
+
     [TestCase("empty", StatusCode.InvalidArgument)]
     [TestCase("short", StatusCode.InvalidArgument)]
     [TestCase("long", StatusCode.InvalidArgument)]

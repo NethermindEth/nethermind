@@ -53,7 +53,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
     {
         RollupTiming timing = RollupTiming.From(config);
         Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
-        LoadSettlement(builder, config, timing, ProveService.V1,
+        LoadSettlement(builder, config, timing, ProveService.V1 with { EarlyWindow = config.ProverEarlyWindow },
             () => new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
                 config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), TimeSpan.FromMinutes(5));
         builder

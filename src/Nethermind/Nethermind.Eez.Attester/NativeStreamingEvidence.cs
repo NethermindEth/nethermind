@@ -20,7 +20,7 @@ internal sealed class NativeStreamingEvidence
 
     internal NativeStreamingEvidence(long maxItems)
     {
-        if (maxItems <= 0) throw new ArgumentOutOfRangeException(nameof(maxItems));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxItems);
         _limit = (int)Math.Min(maxItems, NativeL1HeaderChain.MaxHeaders);
         _headers = new NativeL1HeaderChain(_limit);
     }

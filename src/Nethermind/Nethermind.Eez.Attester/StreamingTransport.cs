@@ -36,7 +36,7 @@ internal sealed class StreamingTransport
         Func<SessionOperation, CancellationToken, Task<Proof>>? finalize = null)
     {
         limits.Validate();
-        if (rollupId == 0) throw new ArgumentOutOfRangeException(nameof(rollupId));
+        ArgumentOutOfRangeException.ThrowIfZero(rollupId);
         _registry = registry;
         _admission = admission;
         _execute = execute;
@@ -50,7 +50,7 @@ internal sealed class StreamingTransport
     internal async Task Run(IAsyncStreamReader<ClientFrame> input, IServerStreamWriter<ServerFrame> output,
         string authenticatedOwner, CancellationToken cancellation, string wire = "prove.v2")
     {
-        StreamingConnection connection = new(_registry, authenticatedOwner, _rollupId);
+        StreamingConnection connection = new(_registry, authenticatedOwner, _rollupId, allowEarlyData: wire == "prove.v1");
         if (Interlocked.Increment(ref _connections) > _limits.MaxConnections)
         {
             Interlocked.Decrement(ref _connections);
@@ -105,7 +105,7 @@ internal sealed class StreamingTransport
                         StreamingDispatch? dispatch;
                         if (frame.KindCase is ClientFrame.KindOneofCase.Block or ClientFrame.KindOneofCase.Finalize)
                         {
-                            dispatch = connection.CheckDataFrame(frame);
+                            dispatch = connection.AcceptDataFrame(frame);
                             if (dispatch is null)
                             {
                                 queued = frame;

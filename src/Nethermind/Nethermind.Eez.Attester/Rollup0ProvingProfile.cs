@@ -14,7 +14,7 @@ internal sealed class Rollup0ProvingProfile : StreamingProfile
     private Rollup0ProvingProfile() { }
 
     internal override StreamingProtocolRules Protocol { get; } = new(HasNativeHistory: false, RetainsProvedWindow: true,
-        ChargesWireFrames: false, ReturnsBoundControlErrors: false, ZeroRollup: StatusCode.Unimplemented,
+        ChargesWireFrames: false, ReturnsBoundControlErrors: false, AllowsEarlyData: true, ZeroRollup: StatusCode.Unimplemented,
         UnboundControl: StatusCode.InvalidArgument, InvalidRange: StatusCode.InvalidArgument, InvalidAncestor: StatusCode.InvalidArgument,
         RetiredAttachment: StatusCode.Aborted, MessageSize: StatusCode.ResourceExhausted,
         ValidateSettlement: Rollup0ConditionalFinalizer.ValidateSupportedSettlement);
