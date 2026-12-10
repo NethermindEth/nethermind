@@ -35,6 +35,12 @@ namespace Nethermind.Serialization.Rlp
                 // The type byte without the byte string around it, as the receipt trie holds it.
                 reader.ReadRaw(1);
                 txReceipt.TxType = (TxType)first;
+                if (txReceipt.TxType == TxType.FrameTx)
+                {
+                    FrameReceiptSszCodec.Read(txReceipt, reader.ReadRaw(reader.Remaining));
+                    return txReceipt;
+                }
+
                 DecodeReceipt<TCanonicalChecks>(ref reader, txReceipt, rlpBehaviors);
             }
             else
@@ -43,6 +49,12 @@ namespace Nethermind.Serialization.Rlp
                 if (envelope.IsEmpty) ThrowEmptyEnvelope();
 
                 txReceipt.TxType = (TxType)envelope[0];
+                if (txReceipt.TxType == TxType.FrameTx)
+                {
+                    FrameReceiptSszCodec.Read(txReceipt, envelope[1..]);
+                    return txReceipt;
+                }
+
                 RlpReader payload = new(envelope[1..]);
                 DecodeReceipt<TCanonicalChecks>(ref payload, txReceipt, rlpBehaviors);
                 payload.CheckEnd();
@@ -54,13 +66,6 @@ namespace Nethermind.Serialization.Rlp
         private void DecodeReceipt<TCanonicalChecks>(ref RlpReader reader, TxReceipt txReceipt, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
         {
             RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int receiptLength);
-            if (txReceipt.TxType == TxType.FrameTx)
-            {
-                FrameReceiptRlp.DecodePayload<TCanonicalChecks>(ref fields, txReceipt);
-                reader.ExitSequence(in fields, receiptLength, rlpBehaviors);
-                return;
-            }
-
             ReadOnlySpan<byte> firstItem = fields.ReadBytes<TCanonicalChecks>();
             if (firstItem.Length == 1 && (firstItem[0] == 0 || firstItem[0] == 1))
             {
@@ -117,11 +122,6 @@ namespace Nethermind.Serialization.Rlp
                 return (0, 0);
             }
 
-            if (item.TxType == TxType.FrameTx)
-            {
-                return (FrameReceiptRlp.GetPayloadLength(item, out int framesLength), framesLength);
-            }
-
             int contentLength = 0;
             contentLength += Rlp.LengthOf(item.GasUsedTotal);
             if (!skipBloom)
@@ -171,6 +171,7 @@ namespace Nethermind.Serialization.Rlp
             }
 
             if (IsOnePass(item, rlpBehaviors)) return GetOnePassLength(item, rlpBehaviors, out _, out _);
+            if (item.TxType == TxType.FrameTx) return GetFrameReceiptLength(item, rlpBehaviors);
 
             (int Total, _) = GetContentLength(item, rlpBehaviors);
             int receiptPayloadLength = Rlp.LengthOfSequence(Total);
@@ -182,6 +183,26 @@ namespace Nethermind.Serialization.Rlp
                     : Rlp.LengthOfSequence(1 + receiptPayloadLength) // Rlp(TransactionType || TransactionPayload)
                 : receiptPayloadLength;
             return result;
+        }
+
+        /// <summary>The length of a frame transaction receipt: its type byte and its SSZ <c>ReceiptPayload</c>, in a byte
+        /// string unless <see cref="RlpBehaviors.SkipTypedWrapping"/>.</summary>
+        private static int GetFrameReceiptLength(TxReceipt item, RlpBehaviors rlpBehaviors)
+        {
+            int typedLength = 1 + FrameReceiptSszCodec.GetLength(item);
+            return (rlpBehaviors & RlpBehaviors.SkipTypedWrapping) != 0 ? typedLength : Rlp.LengthOfSequence(typedLength);
+        }
+
+        private static void EncodeFrameReceipt(ref RlpWriter writer, TxReceipt item, RlpBehaviors rlpBehaviors)
+        {
+            byte[] payload = FrameReceiptSszCodec.Write(item);
+            if ((rlpBehaviors & RlpBehaviors.SkipTypedWrapping) == RlpBehaviors.None)
+            {
+                writer.StartByteArray(payload.Length + 1, false);
+            }
+
+            writer.WriteByte((byte)TxType.FrameTx);
+            writer.WriteEncoded(payload);
         }
 
         public byte[] EncodeNew(TxReceipt? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
@@ -213,6 +234,12 @@ namespace Nethermind.Serialization.Rlp
                 return;
             }
 
+            if (item.TxType == TxType.FrameTx)
+            {
+                EncodeFrameReceipt(ref writer, item, rlpBehaviors);
+                return;
+            }
+
             (int totalContentLength, int innerLength) = GetContentLength(item, rlpBehaviors);
             int sequenceLength = Rlp.LengthOfSequence(totalContentLength);
 
@@ -229,13 +256,6 @@ namespace Nethermind.Serialization.Rlp
             }
 
             RlpSequence sequence = writer.StartSequence(totalContentLength);
-
-            if (item.TxType == TxType.FrameTx)
-            {
-                FrameReceiptRlp.EncodePayload(ref writer, item, innerLength);
-                writer.EndSequence(sequence);
-                return;
-            }
 
             if (!skipStateAndStatus)
             {

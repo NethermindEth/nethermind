@@ -77,27 +77,17 @@ public class ReceiptMessageDecoderTests
     // consumes the same bytes as the canonical one and every checkpoint one level out still holds.
     [TestCase(TxType.Legacy, false, TestName = "Decode_CanonicalLogsHeader_IsAccepted")]
     [TestCase(TxType.Legacy, true, TestName = "Decode_UnderDeclaredLogsHeader_Throws")]
-    [TestCase(TxType.FrameTx, false, TestName = "Decode_CanonicalFrameLogsHeader_IsAccepted")]
-    [TestCase(TxType.FrameTx, true, TestName = "Decode_UnderDeclaredFrameLogsHeader_Throws")]
     public void Decode_LogsHeaderMustMatchItsContent(TxType txType, bool underDeclare)
     {
         LogEntry log = ReceiptRlpBuilder.PaddedLog();
-        TxReceipt receipt = txType == TxType.FrameTx
-            ? new TxReceipt
-            {
-                TxType = TxType.FrameTx,
-                GasUsedTotal = 21_000,
-                Payer = TestItem.AddressA,
-                FrameReceipts = [new TxFrameReceipt(TxFrameReceipt.StatusSuccess, 21_000, 0, [log])],
-            }
-            : new TxReceipt
-            {
-                TxType = TxType.Legacy,
-                StatusCode = 1,
-                GasUsedTotal = 21_000,
-                Bloom = new Bloom(),
-                Logs = [log],
-            };
+        TxReceipt receipt = new()
+        {
+            TxType = txType,
+            StatusCode = 1,
+            GasUsedTotal = 21_000,
+            Bloom = new Bloom(),
+            Logs = [log],
+        };
 
         ReceiptMessageDecoder decoder = new();
         byte[] encoded = decoder.EncodeNew(receipt, RlpBehaviors.Eip658Receipts);

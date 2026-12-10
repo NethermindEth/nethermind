@@ -45,7 +45,9 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 
         foreach (TxReceipt receipt in receipts)
         {
-            CappedArray<byte> buffer = _decoder.EncodeToCappedArray(receipt, rlpBehaviors: behavior, bufferPool: _bufferPool);
+            CappedArray<byte> buffer = IsFrameReceipt(receipt)
+                ? CopyToBuffer(FrameTrieValue.Of(receipt), _bufferPool)
+                : _decoder.EncodeToCappedArray(receipt, rlpBehaviors: behavior, bufferPool: _bufferPool);
             CappedArray<byte> keyBuffer = Rlp.EncodeToCappedArray(key, _bufferPool);
             key++;
 
@@ -54,6 +56,16 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     }
 
     protected override void Initialize(ReadOnlySpan<TxReceipt> list) => throw new NotSupportedException();
+
+    /// <summary>Whether <paramref name="receipt"/> is a frame transaction's; a receipts message can carry null receipts.</summary>
+    private static bool IsFrameReceipt(TxReceipt? receipt) => receipt is { TxType: TxType.FrameTx };
+
+    private static CappedArray<byte> CopyToBuffer(ReadOnlySpan<byte> value, ICappedArrayPool? bufferPool)
+    {
+        CappedArray<byte> buffer = bufferPool.SafeRent(value.Length);
+        value.CopyTo(buffer.AsSpan());
+        return buffer;
+    }
 
     public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder)
     {
@@ -233,7 +245,12 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.MultiBlock;
         public void PreparePositions(ReadOnlySpan<TxReceipt> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(TxReceipt item) => default;
-        public int GetLength(TxReceipt item) => decoder.GetLength(item, behavior);
-        public void Encode(ref RlpWriter writer, TxReceipt item) => decoder.Encode(ref writer, item, behavior);
+        public int GetLength(TxReceipt item) => IsFrameReceipt(item) ? FrameTxSsz<Sha256SszTreeHasher>.TrieValueLength : decoder.GetLength(item, behavior);
+
+        public void Encode(ref RlpWriter writer, TxReceipt item)
+        {
+            if (IsFrameReceipt(item)) writer.WriteEncoded(FrameTrieValue.Of(item));
+            else decoder.Encode(ref writer, item, behavior);
+        }
     }
 }

@@ -222,49 +222,6 @@ public class ReceiptMessageDecoder69Tests
 
     // The frame count only requires a frame to start before the declared end, so an under-declared frames
     // header consumes the same bytes as the canonical one and the enclosing receipt checkpoint still holds.
-    [TestCase(false, TestName = "Decode_CanonicalFramesHeader_IsAccepted")]
-    [TestCase(true, TestName = "Decode_UnderDeclaredFramesHeader_Throws")]
-    public void Decode_FramesHeaderMustMatchItsContent(bool underDeclare)
-    {
-        TxFrameReceipt[] frameReceipts = [new TxFrameReceipt(TxFrameReceipt.StatusSuccess, 0, 0, [])];
-        TxReceipt receipt = new()
-        {
-            TxType = TxType.FrameTx,
-            GasUsedTotal = 21_000,
-            Payer = TestItem.AddressA,
-            FrameReceipts = frameReceipts,
-            StatusCode = TxFrameReceipt.AggregateStatus(frameReceipts),
-            Logs = TxFrameReceipt.ConcatLogs(frameReceipts),
-        };
-
-        AssertHeaderMustMatchItsContent(receipt, FramesHeaderIndex, underDeclare,
-            static decoded => Assert.That(decoded.FrameReceipts, Has.Length.EqualTo(1)));
-    }
-
-    /// <summary>Locates the header of the frames list, and asserts that the list runs to the payload end.</summary>
-    /// <remarks>Walking the payload fields places the header exactly, where a byte scan could hit an unrelated
-    /// field and make the under-declared case throw for the wrong reason.</remarks>
-    private static int FramesHeaderIndex(byte[] encoded)
-    {
-        RlpReader outer = new(encoded);
-        RlpReader locator = outer.EnterSequence(out int payloadEnd);
-        int contentStart = payloadEnd - locator.Remaining;
-        locator.DecodeByte();
-        locator.DecodeULong();
-        locator.DecodeAddress();
-
-        int headerIndex = contentStart + locator.BytesRead;
-        RlpReader frames = locator.EnterSequence(out int framesItemLength);
-        int framesContentLength = frames.Remaining;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(headerIndex + framesItemLength, Is.EqualTo(payloadEnd),
-                "the frames list is not the last item of the payload");
-            Assert.That(encoded[headerIndex], Is.EqualTo((byte)(ShortSequenceHeaderBase + framesContentLength)),
-                "the frames list header is not a single byte");
-        }
-        return headerIndex;
-    }
 
     private static byte[] Encode(ReceiptMessageDecoder69 decoder, TxReceipt receipt)
     {

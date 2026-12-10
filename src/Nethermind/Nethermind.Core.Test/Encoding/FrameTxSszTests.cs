@@ -122,9 +122,39 @@ public class FrameTxSszTests
     [Test]
     public void Receipt_root_matches_reference()
     {
-        // The receipt of test_receipts in assets/eip-8141/tests.py.
+        UInt256 root = FrameTxSsz<Sha256SszTreeHasher>.ReceiptRoot(ReferenceReceipt());
+        Assert.That(FrameTxSsz<Sha256SszTreeHasher>.ToHash(root), Is.EqualTo(new ValueHash256(ReferenceReceiptRoot)));
+    }
+
+    [Test]
+    public void Receipt_serialization_matches_reference()
+    {
+        TxReceipt receipt = ReferenceReceipt();
+        byte[] expected = Bytes.FromHexString(ReferenceReceiptSsz);
+        TxReceipt decoded = new() { TxType = TxType.FrameTx };
+        FrameReceiptSszCodec.Read(decoded, expected);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameReceiptSszCodec.Write(receipt), Is.EqualTo(expected));
+            Assert.That(FrameReceiptSszCodec.Write(decoded), Is.EqualTo(expected));
+            Assert.That(FrameTrieValue.Of(receipt), Is.EqualTo(Bytes.FromHexString("0x06" + ReferenceReceiptRoot[2..])));
+        }
+    }
+
+    [Test]
+    public void Receipt_serialization_rejects_a_trailing_byte() =>
+        Assert.That(() => FrameReceiptSszCodec.Read(new TxReceipt { TxType = TxType.FrameTx }, [.. Bytes.FromHexString(ReferenceReceiptSsz), 0x00]),
+            Throws.InstanceOf<RlpReaderException>());
+
+    private const string ReferenceReceiptRoot = "0x3f3e7983830488e65ac01775115047df92b1d644a089de428c2235f4124ea779";
+    private const string ReferenceReceiptSsz = "0x01a8d8010000000000111111111111111111111111111111111111111120000000100000002600000002010000180100000101401f000000000000000000000000000015000000010128a0000000000000007d00000000000015000000080000006700000022222222222222222222222222222222222222221c0000005c000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020080ff22222222222222222222222222222222222222221c0000005c000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020080ff0100307500000000000000000000000000001500000001020000000000000000000000000000000015000000";
+
+    /// <summary>The receipt of test_receipts in assets/eip-8141/tests.py.</summary>
+    private static TxReceipt ReferenceReceipt()
+    {
         LogEntry log = new(VerifierAddress, [0x00, 0x80, 0xff], [new Hash256(Word(1)), new Hash256(Word(2))]);
-        TxReceipt receipt = new()
+        return new TxReceipt
         {
             TxType = TxType.FrameTx,
             GasUsedTotal = 121_000,
@@ -137,9 +167,6 @@ public class FrameTxSszTests
                 new(2, 0, 0, []),
             ],
         };
-
-        UInt256 root = FrameTxSsz<Sha256SszTreeHasher>.ReceiptRoot(receipt);
-        Assert.That(FrameTxSsz<Sha256SszTreeHasher>.ToHash(root), Is.EqualTo(new ValueHash256("0x3f3e7983830488e65ac01775115047df92b1d644a089de428c2235f4124ea779")));
     }
 
     /// <summary>The "partial" of the mixed vector: the first proof known only by its root.</summary>

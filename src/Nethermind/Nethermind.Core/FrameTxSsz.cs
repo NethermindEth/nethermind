@@ -78,6 +78,9 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
 
     private const int MaxStackChunks = 64;
 
+    /// <summary>The length of <see cref="TrieValue"/>: the type byte and a 32-byte root.</summary>
+    public const int TrieValueLength = 1 + 32;
+
     /// <summary><c>DOMAIN_FRAME_TX</c>, <c>DomainType('0x06000008')</c> zero-padded to a <c>Domain</c>.</summary>
     private static readonly UInt256 DomainFrameTx = BytesChunk([(byte)TxType.FrameTx, 0x00, 0x00, 0x08]);
 
@@ -85,7 +88,14 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
     public static ValueHash256 ComputeSigHash(Transaction transaction) => THasher.SigningHash(PayloadRoot(transaction), DomainFrameTx);
 
     /// <summary>EIP-8141 <c>compute_tx_hash(tx)</c>: <c>keccak256(FRAME_TX_TYPE || hash_tree_root(tx))</c>.</summary>
-    public static ValueHash256 ComputeTxHash(Transaction transaction)
+    public static ValueHash256 ComputeTxHash(Transaction transaction) => HashTrieValue(TxRoot(transaction));
+
+    /// <summary>The transaction hash from the payload root and the root of each proof, in frame order.</summary>
+    /// <remarks>EIP-8141 § Aggregation: a proof's root stands in for its bytes, so a stripped proof keeps the hash.</remarks>
+    public static ValueHash256 ComputeTxHash(in UInt256 payloadRoot, ReadOnlySpan<UInt256> proofRoots) => HashTrieValue(TxRoot(payloadRoot, proofRoots));
+
+    /// <summary><c>hash_tree_root(tx)</c> of the SSZ <c>Transaction</c>.</summary>
+    public static UInt256 TxRoot(Transaction transaction)
     {
         TxFrame[] frames = transaction.Frames ?? [];
         Span<UInt256> proofRoots = stackalloc UInt256[MaxStackChunks];
@@ -97,17 +107,31 @@ public static class FrameTxSsz<THasher> where THasher : struct, ISszTreeHasher
             proofRoots[count++] = ByteListRoot(frame.Proof.Span);
         }
 
-        return ComputeTxHash(PayloadRoot(transaction), proofRoots[..count]);
+        return TxRoot(PayloadRoot(transaction), proofRoots[..count]);
     }
 
-    /// <summary>The transaction hash from the payload root and the root of each proof, in frame order.</summary>
-    /// <remarks>EIP-8141 § Aggregation: a proof's root stands in for its bytes, so a stripped proof keeps the hash.</remarks>
-    public static ValueHash256 ComputeTxHash(in UInt256 payloadRoot, ReadOnlySpan<UInt256> proofRoots)
+    /// <summary><c>hash_tree_root(tx)</c> from the payload root and the root of each proof, in frame order.</summary>
+    public static UInt256 TxRoot(in UInt256 payloadRoot, ReadOnlySpan<UInt256> proofRoots) =>
+        THasher.Hash(payloadRoot, ListRoot(THasher.MerkleizeProgressive(proofRoots), proofRoots.Length));
+
+    /// <summary>The trie value <c>FRAME_TX_TYPE || root</c> the transaction and receipt tries hold for a frame transaction.</summary>
+    public static byte[] TrieValue(in UInt256 root)
     {
-        UInt256 txRoot = THasher.Hash(payloadRoot, ListRoot(THasher.MerkleizeProgressive(proofRoots), proofRoots.Length));
-        Span<byte> trieValue = stackalloc byte[1 + 32];
-        trieValue[0] = (byte)TxType.FrameTx;
-        MemoryMarshal.Write(trieValue[1..], in txRoot);
+        byte[] trieValue = new byte[TrieValueLength];
+        WriteTrieValue(trieValue, root);
+        return trieValue;
+    }
+
+    private static void WriteTrieValue(Span<byte> destination, in UInt256 root)
+    {
+        destination[0] = (byte)TxType.FrameTx;
+        MemoryMarshal.Write(destination[1..], in root);
+    }
+
+    private static ValueHash256 HashTrieValue(in UInt256 root)
+    {
+        Span<byte> trieValue = stackalloc byte[TrieValueLength];
+        WriteTrieValue(trieValue, root);
         return ValueKeccak.Compute(trieValue);
     }
 
