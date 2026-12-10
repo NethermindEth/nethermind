@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: LGPL-3.0-only
 
 import CIL.ScalarIntrinsics
+import CIL.Safety.LoopObligations
 import EthLib.Base.Proofs.ByteOrder
 
 /-!
@@ -58,5 +59,21 @@ theorem lengthOfLength_eq (x : BitVec 32) (nonzero : x.toNat ≠ 0) :
   omega
 
 #print axioms lengthOfLength_eq
+
+/-- A word has at most as many leading zeros as bits. -/
+theorem leadingZeros_le {w : Nat} (x : BitVec w) : CIL.leadingZeros x ≤ w :=
+  (List.takeWhile_sublist _).length_le.trans (by simp)
+
+/-- The signed `div` by 8 of a small nonnegative word is the natural-number quotient. -/
+theorem divideValues_eight (n : Nat) (small : n < 2 ^ 31) :
+    CIL.divideValues true false (.i32 (BitVec.ofNat 32 n)) (.i32 8#32) =
+      .ok (.i32 (BitVec.ofNat 32 (n / 8))) := by
+  have signed : (BitVec.ofNat 32 n).toInt = n := CIL.Safety.toInt_ofNat_of_lt (by omega)
+  simp [CIL.divideValues, CIL.divideBits, signed]
+  all_goals
+    rw [show ((n : Int) / 8) = ((n / 8 : Nat) : Int) by omega, BitVec.ofInt_natCast]
+    rfl
+
+#print axioms divideValues_eight
 
 end RlpProof
