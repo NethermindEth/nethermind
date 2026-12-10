@@ -52,7 +52,7 @@ public sealed partial class CodeInfo
     /// allocates add up to less than twice the largest capacity, which is less than four times the largest init code run
     /// at that depth. Each buffer also holds the execution padding and comes with a bitmap of a bit per byte of its capacity.
     /// </remarks>
-    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth)
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer)
     {
         int length = initCode.Length;
         if (length == 0) return new CodeInfo(initCode);
@@ -60,7 +60,7 @@ public sealed partial class CodeInfo
         ref InitCodeBuffers buffers = ref GetInitCodeBuffers(callDepth, length);
         byte[] code = buffers.Code!;
         ReadOnlySpan<byte> source = initCode.Span;
-        // Where memory is swizzled, TryLoadInitCode has loaded the init code into the buffer already.
+        // Where memory is swizzled, LoadInitCode has loaded the init code into the buffer already.
         if (!EvmPooledMemory.IsSwizzled || !Unsafe.AreSame(ref MemoryMarshal.GetReference(source), ref MemoryMarshal.GetArrayDataReference(code)))
             source.CopyTo(code);
 
@@ -76,12 +76,12 @@ public sealed partial class CodeInfo
     /// into that buffer in natural order here instead, rather than into a copy of its own.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode)
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer)
     {
-        if (!EvmPooledMemory.IsSwizzled) return memory.TryLoad(in location, in length, out initCode);
-
-        initCode = LoadSwizzledInitCode(ref memory, in location, in length, callDepth);
-        return true;
+        executionBuffer = null;
+        return EvmPooledMemory.IsSwizzled
+            ? LoadSwizzledInitCode(ref memory, in location, in length, callDepth)
+            : memory.LoadAfterGas(in location, in length);
     }
 
     /// <summary>Reads the init code from swizzled memory into the code buffer of <paramref name="callDepth"/>, in natural byte order.</summary>

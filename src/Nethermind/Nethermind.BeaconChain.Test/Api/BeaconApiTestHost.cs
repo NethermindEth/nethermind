@@ -52,7 +52,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         Db = db ?? new MemColumnsDb<BeaconChainDbColumns>();
         Timestamper = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)spec.GenesisTime).UtcDateTime);
         StatusHolder = new BeaconChainStatusHolder(spec, Timestamper);
-        Store = new BeaconChainStore(Db, forkAwareStore ? spec : null);
+        Store = new BeaconChainStore(Db, forkAwareStore ? spec : BeaconTestServices.FuluSpec);
         Clock = new SlotClock(spec, Timestamper);
         BeaconChainConfig chainConfig = new();
         LocalMetadataSource metadataSource = new();
