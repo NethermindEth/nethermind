@@ -772,9 +772,11 @@ public class KademliaAdapter(
     /// <param name="node">The sender the pong was attributed to.</param>
     /// <param name="pong">The pong to match against the pending bond.</param>
     /// <remarks>
-    /// The outbound publish gate runs after an ENR round-trip, so the verdict is stored on the matched
-    /// handler before it wakes the bonder: the woken bonder then reads exactly this pong's verdict, and
-    /// a later bond for the same peer cannot replace it. An unmatched pong records nothing, as before.
+    /// The outbound publish gate runs after an ENR round-trip, so the verdict is recorded and carried
+    /// before the bonder wakes: the woken bonder then reads exactly this pong's verdict, and a later
+    /// bond for the same peer cannot replace it. Completion targets the handler matched above; a
+    /// rescan could complete another concurrently registered bond whose verdict is unset, suppressing
+    /// its candidate. An unmatched pong records nothing, as before.
     /// </remarks>
     private void HandlePongResponse(Node node, PongMsg pong)
     {
@@ -782,10 +784,7 @@ public class KademliaAdapter(
         if (handler is null) return;
 
         GetSession(node).RecordStatsForIncomingMsg(pong);
-        // Record the verdict on the matched handler before the waiter wakes; the handler publishes it
-        // onto the response it completes, so the gate never observes another bond's decision.
-        handler.AdmissionVerdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
-        HandleViaMessageHandlers(node, pong);
+        handler.Complete(pong, nodeHealthTracker.Value.OnIncomingMessageFrom(node));
     }
 
     /// <summary>Finds the pending bond whose ping the pong echoes.</summary>

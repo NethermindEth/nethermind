@@ -993,6 +993,55 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
         [Test]
         [CancelAfter(10000)]
+        public async Task Pong_should_not_complete_another_pending_bond_when_the_matched_one_expires(CancellationToken token)
+        {
+            await UseExpiringRequestTimeouts();
+            ValueHash256 sharedMdc = TestItem.KeccakA.ValueHash256;
+            using CancellationTokenSource firstPingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            TaskCompletionSource firstPingRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseFirstSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int pingCount = 0;
+            _msgSender.SendMsg(Arg.Any<PingMsg>()).Returns(async callInfo =>
+            {
+                PingMsg sent = (PingMsg)callInfo[0]!;
+                // Concurrent same-endpoint bonds can carry the same ping hash; hold the first pending
+                // so both are registered when the second one's pong is dispatched.
+                sent.Mdc = sharedMdc;
+                if (Interlocked.Increment(ref pingCount) == 1)
+                {
+                    firstPingRegistered.TrySetResult();
+                    await releaseFirstSend.Task;
+                    return;
+                }
+
+                PongMsg pong = new(_receiver.Id, _timestamper.UnixTime.SecondsLong + 1, sharedMdc)
+                {
+                    FarAddress = sent.FarAddress
+                };
+                await _adapter.OnIncomingMsg(pong);
+            });
+
+            // Expire the first bond's waiter while the pong is being dispatched: the pong must complete
+            // only the handler it was matched against, never a concurrently registered bond left without
+            // a verdict, so the second bond's own pong (which never arrives) cannot be forged by this one.
+            INodeStats nodeStats = Substitute.For<INodeStats>();
+            _nodeStatsManager.GetOrAdd(Arg.Any<Node>()).Returns(nodeStats);
+            nodeStats.When(stats => stats.AddNodeStatsEvent(NodeStatsEventType.DiscoveryPongIn))
+                .Do(_ => firstPingCts.Cancel());
+
+            Task<bool> firstPing = _adapter.Ping(_receiver, firstPingCts.Token);
+            await firstPingRegistered.Task.WaitAsync(token);
+
+#pragma warning disable NUnit2045 // The assertion depends on the pong dispatch triggered by the second send.
+            Assert.That(await _adapter.Ping(_receiver, token), Is.False);
+#pragma warning restore NUnit2045
+
+            releaseFirstSend.TrySetResult();
+            await Assert.CatchAsync<OperationCanceledException>(async () => await firstPing);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
         public async Task FindNeighbours_should_return_nodes(CancellationToken token)
         {
             Node[] expected = Enumerable.Repeat(new Node(TestItem.PublicKeyD, "192.168.1.3", 30303), 16).ToArray();
