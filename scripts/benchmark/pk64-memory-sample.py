@@ -25,6 +25,7 @@ def sample(pid, proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
     namespace_pids = next(([int(value) for value in line.split()[1:]] for line in status_text.splitlines() if line.startswith('NSpid:')), [])
     mappings = fields((base / 'smaps_rollup').read_text())
     info = fields((proc / 'meminfo').read_text())
+    host_boot_id = (proc / 'sys/kernel/random/boot_id').read_text().strip()
     group = next(line.split(':', 2)[2] for line in (base / 'cgroup').read_text().splitlines() if line.startswith('0::'))
     path = (cgroups / group.lstrip('/')).resolve()
     assert path.is_relative_to(cgroups.resolve()), 'Invalid cgroup path'
@@ -34,7 +35,7 @@ def sample(pid, proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
     limit = (path / 'memory.max').read_text().strip()
     assert identity == (base / 'stat').read_text().rsplit(')', 1)[1].split()[19], 'PID identity changed during sample'
     return {'utc': dt.datetime.now(dt.timezone.utc).isoformat(), 'monotonicSeconds': time.monotonic(), 'pid': pid,
-            'processStartTicks': identity, 'namespacePids': namespace_pids, 'statusBytes': {k: status[k] for k in ['VmRSS', 'VmHWM', 'VmSize', 'VmData', 'VmSwap'] if k in status},
+            'processStartTicks': identity, 'namespacePids': namespace_pids, 'hostBootID': host_boot_id, 'statusBytes': {k: status[k] for k in ['VmRSS', 'VmHWM', 'VmSize', 'VmData', 'VmSwap'] if k in status},
             'smapsBytes': mappings, 'hostMemoryBytes': {k: info[k] for k in ['MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'] if k in info},
             'cgroup': group, 'cgroupCurrentBytes': current, 'cgroupLimit': limit, 'cgroupMemory': memory, 'cgroupEvents': events,
             'scope': 'Process and cgroup observations; NOT managed live heap or an allocation profile'}
