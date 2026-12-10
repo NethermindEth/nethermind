@@ -21,6 +21,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Evm;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Facade.Find;
@@ -172,7 +173,8 @@ public class SlicedReceiptRetentionTests
             testBlockchain.ReceiptStorage,
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
-            testBlockchain.SpecProvider);
+            testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance);
 
         LogFilter filter = new(0, new BlockParameter(0UL), BlockParameter.Latest, new AddressFilter(slicedAddress), new SequenceTopicsFilter());
 
@@ -288,7 +290,8 @@ public class SlicedReceiptRetentionTests
             testBlockchain.ReceiptStorage,
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
-            testBlockchain.SpecProvider);
+            testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance);
 
         LogFilter filter = new(0, new BlockParameter(blockNumber), new BlockParameter(blockNumber), new AddressFilter(address), new SequenceTopicsFilter());
 
@@ -343,6 +346,7 @@ public class SlicedReceiptRetentionTests
             LimboLogs.Instance,
             Substitute.For<IReceiptsRecovery>(),
             testBlockchain.SpecProvider,
+            NullBlockTimestampMsProvider.Instance,
             prunedLogsRetention: logsRetention);
 
         LogFilter slicedFilter = new(0, new BlockParameter(prunedBlockNumber), BlockParameter.Latest, new AddressFilter(slicedAddress), new SequenceTopicsFilter());
