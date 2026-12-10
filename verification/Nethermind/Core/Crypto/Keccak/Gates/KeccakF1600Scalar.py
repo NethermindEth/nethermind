@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+# SPDX-License-Identifier: LGPL-3.0-only
 """Writes the support modules of the `KeccakF1600-scalar` gate.
 
 `AbsorbBlocksScalar` keeps the lanes, the temporaries of its unrolled double round and the round
@@ -16,6 +18,11 @@ in.
 """
 
 import pathlib
+
+SPDX = """-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-License-Identifier: LGPL-3.0-only
+
+"""
 
 OUT = pathlib.Path(__file__).resolve().parent / "KeccakF1600Scalar"
 MODULE = "Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar"
@@ -630,7 +637,8 @@ def main() -> None:
     OUT.mkdir(exist_ok=True)
     for name, text in [("Frame", frame_module()), ("Finish", finish_module()), ("Loop", loop_module()),
                        ("Entry", entry_module())]:
-        (OUT / f"{name}.lean").write_text(text)
+        with open(OUT / f"{name}.lean", "w", encoding="utf-8", newline="\n") as f:
+            f.write(SPDX + text)
 
 
 if __name__ == "__main__":
