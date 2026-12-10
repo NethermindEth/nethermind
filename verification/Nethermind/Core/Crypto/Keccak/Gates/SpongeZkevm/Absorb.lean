@@ -6,9 +6,6 @@ open CIL (W32 W64)
 namespace KeccakProof.SpongeZkevm.Gate
 
 set_option maxRecDepth 100000
-set_option pp.deepTerms true
-set_option pp.maxSteps 100000000
-set_option pp.proofs true
 
 /-- A method that keeps caller memory, stores one word and leaves its frame is confined to that
     word and keeps the caller's views valid. -/

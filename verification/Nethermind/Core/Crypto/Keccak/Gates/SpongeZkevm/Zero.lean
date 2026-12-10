@@ -6,9 +6,6 @@ open CIL (W32 W64)
 namespace KeccakProof.SpongeZkevm.Gate
 
 set_option maxRecDepth 100000
-set_option pp.deepTerms true
-set_option pp.maxSteps 100000000
-set_option pp.proofs true
 
 /-- A word store just past a run extends that run's contents by the stored word. -/
 theorem Contents.snoc_write {m after : Memory} {base r : Reference} {xs : List (BitVec 64)}

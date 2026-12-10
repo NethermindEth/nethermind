@@ -11,9 +11,6 @@ open CIL (W32 W64)
 namespace KeccakProof.SpongeZkevm.Gate
 
 set_option maxRecDepth 100000
-set_option pp.deepTerms true
-set_option pp.maxSteps 100000000
-set_option pp.proofs true
 
 /-- A formed reference has a native-width offset. -/
 theorem form_offset_lt {m : Memory} {r r' : Reference} (formed : form m r = .ok r') :

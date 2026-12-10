@@ -1,4 +1,4 @@
-import Nethermind.Core.Crypto.Keccak.Gates.SpongeZkevm.ShortFixed
+import Nethermind.Core.Crypto.Keccak.Gates.SpongeZkevm.AbsorbFixed
 
 /-! The `KeccakHash.Sponge` gate on the zkEVM guest, with every guest flag off, for the message
     lengths it hands to `AbsorbShortFixed`: 20, 32 and 64 bytes. The `Accelerators.KeccakF` call is

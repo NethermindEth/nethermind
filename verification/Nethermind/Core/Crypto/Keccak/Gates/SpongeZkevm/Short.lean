@@ -6,9 +6,6 @@ open CIL (W32 W64)
 namespace KeccakProof.SpongeZkevm.Gate
 
 set_option maxRecDepth 100000
-set_option pp.deepTerms true
-set_option pp.maxSteps 100000000
-set_option pp.proofs true
 
 /-- Byte-pointer arithmetic `r - 8` lands `8` bytes back when both ends are formed. -/
 theorem sub_eight {m : Memory} {r : Reference}
