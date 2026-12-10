@@ -22,7 +22,32 @@ verbatim. They are about the spec, not about Nethermind's code:
 
 ### Nethermind's code
 
-No gate yet; see [Not covered](#not-covered).
+| Gate | Method | Theorem |
+| --- | --- | --- |
+| `LengthOfString-scalar` | `RlpCodec.LengthOfString(int)` | `RlpProof.LengthOfPrefixed.correctness` |
+| `LengthOfSequence-scalar` | `RlpCodec.LengthOfSequence(int)` | `RlpProof.LengthOfPrefixed.correctness` |
+
+Both methods forward to `LengthOfPrefixed`, so one proof, `Gates/LengthOfPrefixed.lean`, serves
+the two gates. It proves that for every `length` from 0 to `int.MaxValue - 5` the method returns
+`length + prefixSize length`, the size of the encoding of a payload of `length` bytes, and leaves
+memory unchanged. `Prefix.lean` relates `prefixSize` to EthLib: `lengthPrefix` writes exactly
+`prefixSize length` bytes (`lengthPrefix_ok_size`), so `encodeBytes` of a byte string other than
+a single byte below `0x80` has `prefixSize n + n` bytes (`encodeBytes_ok_size`). The ladder of
+comparisons the method runs equals `prefixSize` below `2^32` (`prefixLadder_eq`).
+
+Assumptions, as preconditions of the contract:
+
+- `length ≤ int.MaxValue - 5`. Above it, the checked sum overflows and the method throws
+  `OverflowException`. A negative length throws `ArgumentOutOfRangeException`. Neither case is
+  covered.
+- The caller's memory holds the string literal `"length"`, which `ThrowIfNegative` takes as its
+  parameter name. LeanCIL models string literals as objects that the caller binds.
+
+The axioms of both gates are `propext`, `Classical.choice` and `Quot.sound`.
+
+`LeadingZeros.lean` proves that `4 - LeadingZeroCount(x) / 8` is `byteLength x` for a positive
+32-bit `x` (`lengthOfLength_eq`), which is what `RlpWriter.LengthOfLength` computes. No gate uses
+it yet; see [Not covered](#not-covered).
 
 ## Spec and vectors
 
@@ -54,6 +79,14 @@ can be extracted:
 | `RlpReader` instance methods (`ReadBytes`, `ReadIntegerBytes`, `ReadEncodedItem`, `SkipItem`, `EnterSequence`, `ExitSequence`, `CountItems`, `HasNext`) | the `ReadOnlySpan<byte>` field of a ref struct; generic calls over `OnFlag`'s static abstract `IsActive` |
 | `RlpReader` static helpers (`ReadLongLength`, `ReadMultiByteLength`, `ReadLongBytesStart`, `ReadLongListLength`) and every throw helper | a thrown `RlpReaderException`, an exception class of Nethermind's own; messages built with `DefaultInterpolatedStringHandler` |
 | `Rlp.Encode(ReadOnlySpan<byte>, Span<byte>)`, `Rlp.LengthOf*`, `Rlp.LengthOfLength` | `Nethermind.Core.Extensions.Bytes`: static initialisation in a referenced assembly, which `gates.json` cannot pin |
+
+`RlpWriter.WriteLongPrefix`, `WriteBigEndian` and `LengthOfLength` extract. `LengthOfLength`
+steps to its result. `WriteBigEndian` assigns its `ulong` parameter (`starg 1`) and also takes the
+address of its `Span<byte>` parameter (`ldarga 0`). `bind_entry ... allocating` cannot set up a
+frame whose span parameter home comes before a numeric parameter home: it rewrites numeric homes
+with `makeParameterHomes_cons_of_makeLocal`, which only matches when the numeric home comes first
+in the list. Without that entry, neither the loop of `WriteBigEndian` nor `WriteLongPrefix`, which
+calls it, can be stepped.
 
 So the round trip, the rejection of non-canonical input and the absence of faults are proved of
 the spec only. Proving them of `RlpReader` needs those LeanCIL capabilities.
