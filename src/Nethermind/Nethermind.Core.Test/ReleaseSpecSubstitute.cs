@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core.Specs;
-using Nethermind.Int256;
 using NSubstitute;
 
 namespace Nethermind.Core.Test;
@@ -24,11 +23,6 @@ public static class ReleaseSpecSubstitute
         {
             Address address = (Address)call[0];
             return address.CouldBePrecompile() && sub.Precompiles?.Contains(address) == true;
-        });
-        sub.BaseFeeCalculator.TryCalculate(Arg.Any<BlockHeader>(), Arg.Any<IEip1559Spec>(), out Arg.Any<UInt256>()).Returns(call =>
-        {
-            call[2] = sub.BaseFeeCalculator.Calculate((BlockHeader)call[0], (IEip1559Spec)call[1]);
-            return true;
         });
         return sub;
     }

@@ -90,7 +90,7 @@ public static class BlockErrorMessages
         $"InvalidBaseFeePerGas: Does not match calculated. Expected {expected}, got {actual}";
 
     public const string BaseFeePerGasOverflow =
-        "InvalidBaseFeePerGas: Does not match calculated. Calculated base fee exceeds 2^256 - 1";
+        "InvalidBaseFeePerGas: Calculated base fee exceeds 2^256 - 1";
 
     public const string NotAllowedBlobGasUsed =
         "NotAllowedBlobGasUsed: Cannot be set.";
