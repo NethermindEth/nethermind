@@ -749,7 +749,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
                 // A deploy frame that leaves tx.sender codeless would have the VERIFY frames behind it
                 // validate against default code instead of the account being deployed.
-                if (isDeployFrame && WorldState.GetCodeHash(sender) == Keccak.OfAnEmptyString)
+                if (isDeployFrame && !WorldState.IsContract(sender))
                 {
                     return TransactionResult.ErrorType.MalformedTransaction.WithDetail("deploy frame installed no code at tx.sender");
                 }
@@ -870,7 +870,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         if (frame.Mode == FrameMode.Verify
             && !Eip8141Constants.IsProtocolVerifier(resolvedTarget)
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
-            && WorldState.GetCodeHash(resolvedTarget) == Keccak.OfAnEmptyString)
+            && !WorldState.IsContract(resolvedTarget))
         {
             TransactionSubstate defaultCode = ExecuteDefaultVerifyCode(frame, resolvedTarget, frameContext, spec, in accessTracker, isTracingInstructions, entryExecution, out gasUsed, out stateGasUsed);
             // The entry charge warms the target on this path too; a failing default-code frame is a failing
