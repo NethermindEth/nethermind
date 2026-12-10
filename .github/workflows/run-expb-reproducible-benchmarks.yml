@@ -1703,8 +1703,16 @@ jobs:
           fi
 
           if [[ -n "${memory_sampler_pid}" ]]; then
-            kill -TERM "${memory_sampler_pid}" 2>/dev/null || true
-            wait "${memory_sampler_pid}" 2>/dev/null || true
+            sampler_terminated=false
+            if kill -0 "${memory_sampler_pid}" 2>/dev/null; then
+              kill -TERM "${memory_sampler_pid}" 2>/dev/null && sampler_terminated=true
+            fi
+            sampler_exit=0
+            wait "${memory_sampler_pid}" 2>/dev/null || sampler_exit=$?
+            if (( sampler_exit != 0 )) && ! { [[ "${sampler_terminated}" == true ]] && (( sampler_exit == 143 )); }; then
+              echo "Owned memory sampler failed with exit ${sampler_exit}."
+              expb_exit_code=1
+            fi
             [[ -s "${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}/process.jsonl" ]] || expb_exit_code=1
           fi
           rm -f "${fifo}"

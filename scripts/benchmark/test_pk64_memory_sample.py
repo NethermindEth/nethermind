@@ -23,7 +23,7 @@ class MemorySampleTests(unittest.TestCase):
             group = root / 'cgroups/owned'
             group.mkdir(parents=True)
             (process / 'stat').write_text('123 (name with spaces) ' + ' '.join(['0'] * 19 + ['987']))
-            (process / 'status').write_text('VmRSS: 8 kB\nVmHWM: 10 kB\nVmSize: 100 kB\n')
+            (process / 'status').write_text('VmRSS: 8 kB\nVmHWM: 10 kB\nVmSize: 100 kB\nNSpid: 123 1\n')
             (process / 'smaps_rollup').write_text('Rss: 8 kB\nPss_Anon: 6 kB\nPrivate_Dirty: 5 kB\n')
             (process / 'cgroup').write_text('0::/owned\n')
             (proc / 'meminfo').write_text('MemTotal: 1000 kB\nMemAvailable: 100 kB\n')
@@ -33,6 +33,7 @@ class MemorySampleTests(unittest.TestCase):
             (group / 'memory.max').write_text('max')
             value = SAMPLER.sample(123, proc, root / 'cgroups')
             self.assertEqual(value['processStartTicks'], '987')
+            self.assertEqual(value['namespacePids'], [123, 1])
             self.assertEqual(value['statusBytes']['VmRSS'], 8192)
             self.assertEqual(value['smapsBytes']['Pss_Anon'], 6144)
             self.assertEqual(value['cgroupMemory']['pgfault'], 7)
