@@ -454,17 +454,23 @@ public class JsonRpcGeneratorTests
                 int version = int.Parse(method.Name[prefix.Length..], CultureInfo.InvariantCulture);
                 string note = JsonRpcGenerator.GetVersionNote(method)!;
                 Match bounds = Regex.Match(note, "[Ff]or a block (?:from (?<from>[A-Z][a-z]+))?(?: and )?(?:before (?<before>[A-Z][a-z]+))?");
+                Match eip = Regex.Match(note, "[Ff]or a block with EIP-(?<eip>[0-9]+) active");
                 List<string> checkedForks = [];
+                List<(string Fork, bool IsFrom)> forkBounds = [];
 
-                Assert.That(bounds.Groups["from"].Success || bounds.Groups["before"].Success, Is.True, $"{method.Name} names no fork");
+                if (bounds.Groups["from"].Success) forkBounds.Add((bounds.Groups["from"].Value, true));
+                if (bounds.Groups["before"].Success) forkBounds.Add((bounds.Groups["before"].Value, false));
+                if (eip.Success) forkBounds.Add(($"Eip{eip.Groups["eip"].Value}Prototype", true));
+
+                Assert.That(forkBounds, Is.Not.Empty, $"{method.Name} names no fork");
 
                 // A block of the fork it is from is taken and one of the fork before is not; the fork it is before the other way round
-                foreach ((Group bound, bool isFrom) in new[] { (bounds.Groups["from"], true), (bounds.Groups["before"], false) }.Where(b => b.Item1.Success))
+                foreach ((string bound, bool isFrom) in forkBounds)
                 {
-                    NamedReleaseSpec fork = GetFork(bound.Value);
-                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound.Value}");
-                    Assert.That(Takes(method.Method, version, fork.Parent!, fork.Parent!.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound.Value}");
-                    checkedForks.Add(bound.Value);
+                    NamedReleaseSpec fork = GetFork(bound);
+                    Assert.That(Takes(method.Method, version, fork, fork.WithdrawalsEnabled), Is.EqualTo(isFrom), $"{method.Name} at {bound}");
+                    Assert.That(Takes(method.Method, version, fork.Parent!, fork.Parent!.WithdrawalsEnabled), Is.EqualTo(!isFrom), $"{method.Name} before {bound}");
+                    checkedForks.Add(bound);
                 }
 
                 // `withdrawals` must be absent before the fork that brings them and present from it

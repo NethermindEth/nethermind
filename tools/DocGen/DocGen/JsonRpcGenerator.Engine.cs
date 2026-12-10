@@ -59,6 +59,7 @@ internal static partial class JsonRpcGenerator
         [nameof(IEngineRpcModule.engine_getPayloadV4)] = "Returns a payload built for a block from Prague and before Osaka. " + UnsupportedFork,
         [nameof(IEngineRpcModule.engine_getPayloadV5)] = "Returns a payload built for a block from Osaka and before Amsterdam. " + UnsupportedFork,
         [nameof(IEngineRpcModule.engine_getPayloadV6)] = "Returns a payload built for a block from Amsterdam (EIP-7928 block-level access lists). " + UnsupportedFork,
+        [nameof(IEngineRpcModule.engine_getPayloadV7)] = "Returns a payload built for a block with EIP-8369 active, with the omission claims of the build. " + UnsupportedFork,
     };
 
     /// <summary>
