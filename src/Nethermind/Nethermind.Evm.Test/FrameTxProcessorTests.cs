@@ -620,7 +620,7 @@ public partial class FrameTxProcessorTests
             FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes),
             SelfVerifyFrame());
 
-        Assert.That(() => Process(processor, tx), Throws.TypeOf<NativeLeanBackendException>());
+        Assert.That(() => Process(processor, tx), Throws.TypeOf<LeanBackendException>());
     }
 
     private static void AssertProofClaimDoesNotHold(TransactionResult result)
@@ -636,7 +636,7 @@ public partial class FrameTxProcessorTests
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
-            throw new NativeLeanBackendException("backend missing");
+            throw new LeanBackendException("backend missing");
     }
 
     private sealed class FixedPrecompileProvider(FrozenDictionary<AddressAsKey, CodeInfo> precompiles) : IPrecompileProvider

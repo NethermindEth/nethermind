@@ -11,13 +11,13 @@ using Nethermind.Core;
 namespace Nethermind.Crypto;
 
 /// <summary>Checks leanSPHINCS signatures with leanVM's native backend from the <c>Ethereum.LeanPq</c> package.</summary>
-/// <remarks>A missing library, a protocol mismatch or a native fault throws <see cref="NativeLeanBackendException"/> instead of
+/// <remarks>A missing library, a protocol mismatch or a native fault throws <see cref="LeanBackendException"/> instead of
 /// returning a verdict: reporting it as a rejection would mark a valid block invalid.</remarks>
-public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
+public sealed class LeanPqSphincsVerifier : ILeanSphincsVerifier
 {
     private const uint ExpectedProtocolVersion = 6;
 
-    public static readonly NativeLeanSphincsVerifier Instance = new(ProbeBackend);
+    public static readonly LeanPqSphincsVerifier Instance = new(ProbeBackend);
 
     private readonly Func<uint> _protocolVersion;
     private volatile bool _available;
@@ -25,7 +25,7 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
     private Exception? _fault;
 
     /// <param name="protocolVersion">Reads the backend's protocol version, loading its library on first use.</param>
-    internal NativeLeanSphincsVerifier(Func<uint> protocolVersion) => _protocolVersion = protocolVersion;
+    internal LeanPqSphincsVerifier(Func<uint> protocolVersion) => _protocolVersion = protocolVersion;
 
     /// <inheritdoc/>
     public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
@@ -40,7 +40,7 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
         // An invalid signature is a false verdict; LeanPqException is left for a contained native panic.
         catch (Exception e) when (e is LeanPqException or EntryPointNotFoundException)
         {
-            throw new NativeLeanBackendException($"leanVM's leanSPHINCS verifier faulted: {e.Message}", e);
+            throw new LeanBackendException($"leanVM's leanSPHINCS verifier faulted: {e.Message}", e);
         }
     }
 
@@ -91,6 +91,6 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
             Volatile.Write(ref _fault, fault);
         }
 
-        throw new NativeLeanBackendException("leanSPHINCS verification requires leanVM's native backend from the Ethereum.LeanPq package.", fault);
+        throw new LeanBackendException("leanSPHINCS verification requires leanVM's native backend from the Ethereum.LeanPq package.", fault);
     }
 }

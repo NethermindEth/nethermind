@@ -353,7 +353,7 @@ internal class FrameTxProofFilterTests
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
-            throw new NativeLeanBackendException("native Lean backend unavailable");
+            throw new LeanBackendException("native Lean backend unavailable");
     }
 
     /// <summary>A P-256 proof frame over an explicit digest ending in <paramref name="fill"/>, signed by a fresh key.</summary>

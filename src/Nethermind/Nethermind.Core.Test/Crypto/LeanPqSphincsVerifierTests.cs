@@ -9,7 +9,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Crypto;
 
-public class NativeLeanSphincsVerifierTests
+public class LeanPqSphincsVerifierTests
 {
     public enum Tamper { None, Signature, Message, PublicKey, Length }
 
@@ -28,7 +28,7 @@ public class NativeLeanSphincsVerifierTests
             case Tamper.Length: signature = signature[..^1]; break;
         }
 
-        bool valid = NativeLeanSphincsVerifier.Instance.Verify(publicKey, message, signature);
+        bool valid = LeanPqSphincsVerifier.Instance.Verify(publicKey, message, signature);
 
         Assert.That(valid, Is.EqualTo(tamper == Tamper.None));
     }
@@ -40,7 +40,7 @@ public class NativeLeanSphincsVerifierTests
     {
         DllNotFoundException missing = new("lean_pq_native");
         int probes = 0;
-        NativeLeanSphincsVerifier verifier = new(() =>
+        LeanPqSphincsVerifier verifier = new(() =>
         {
             probes++;
             throw missing;
@@ -56,17 +56,17 @@ public class NativeLeanSphincsVerifierTests
 
     [Test]
     public void Verify_WithAnotherProtocolVersion_IsANodeFault() =>
-        Assert.That(FaultOf(new NativeLeanSphincsVerifier(static () => 2)), Is.TypeOf<NotSupportedException>());
+        Assert.That(FaultOf(new LeanPqSphincsVerifier(static () => 2)), Is.TypeOf<NotSupportedException>());
 
     /// <remarks>On x64 the backend needs AVX2 and PCLMULQDQ; without them it must not be entered.</remarks>
     [Test]
     public void Verify_OnAnUnsupportedCpu_IsANodeFault()
     {
         PlatformNotSupportedException unsupported = new("AVX2");
-        Assert.That(FaultOf(new NativeLeanSphincsVerifier(() => throw unsupported)), Is.SameAs(unsupported));
+        Assert.That(FaultOf(new LeanPqSphincsVerifier(() => throw unsupported)), Is.SameAs(unsupported));
     }
 
-    private static Exception? FaultOf(NativeLeanSphincsVerifier verifier)
+    private static Exception? FaultOf(LeanPqSphincsVerifier verifier)
     {
         try
         {
@@ -74,7 +74,7 @@ public class NativeLeanSphincsVerifierTests
                 new byte[Eip8141Constants.LeanSphincsSignatureSize]);
             return null;
         }
-        catch (NativeLeanBackendException e)
+        catch (LeanBackendException e)
         {
             return e.InnerException;
         }
