@@ -129,36 +129,6 @@ jobs:
           path: ${{ runner.temp }}/gate-inputs.tar.gz
           retention-days: 7
 
-  # Temporary: the EIP-7928 extraction survey. Removed before review.
-  bal-blockers:
-    name: Survey BAL extraction blockers
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up .NET
-        uses: ./.github/actions/setup-dotnet
-
-      - name: Build the surveyed assemblies
-        run: |
-          for project in Nethermind.Core Nethermind.Serialization.Rlp Nethermind.Consensus; do
-            dotnet build "src/Nethermind/$project/$project.csproj" -c release -p:NuGetAudit=false
-          done
-
-      - *install-leancil
-
-      - name: Run leancil blockers
-        run: scripts/verification/bal-blockers.sh "$RUNNER_TEMP/leancil-tool/leancil" "$GITHUB_WORKSPACE/src/Nethermind/artifacts/bin" "$RUNNER_TEMP/bal-blockers"
-
-      - name: Upload the survey
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: bal-blockers
-          path: ${{ runner.temp }}/bal-blockers
-
   # The specs, their `#guard` vectors and the lemmas outside the gates, which `leancil gates` does not build.
   # Independent of `prepare`, so a failing C# build cannot hide a broken spec; on a cold cache the
   # install step downloads elan.
