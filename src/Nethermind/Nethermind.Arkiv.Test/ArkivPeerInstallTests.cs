@@ -78,6 +78,7 @@ public class ArkivPeerInstallTests
         PeerInfo peer = new(SyncPeer(TestItem.PublicKeyA, Serving(replayed.Chain, copy)));
         ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
         peers.InitializedPeers.Returns([peer]);
+        INodeStorage nodes = installed.Container.Resolve<INodeStorage>();
         ArkivStateSyncRunner runner = new(
             installed.Chain,
             new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
@@ -86,10 +87,12 @@ public class ArkivPeerInstallTests
             peers,
             trustedNodes,
             installed.BlockTree,
-            installed.Container.Resolve<INodeStorage>(),
+            nodes,
             Substitute.For<ITreeSyncStore>(),
             new RealFileSystem(),
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            ArkivStateSyncTests.Recorded(),
+            ArkivStateSyncTests.StateIn(nodes));
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
         await runner.Run(timeout.Token);
         Assert.That(installed.Chain.Head, Is.EqualTo((at.Number, at.Hash)), "installed at the copy's block");

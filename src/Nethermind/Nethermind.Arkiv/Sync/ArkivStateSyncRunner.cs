@@ -89,13 +89,12 @@ namespace Nethermind.Arkiv.Sync;
 /// </remarks>
 /// <param name="stateBoundary">
 /// The oldest block with state on record, read before state found at a hidden install's block is recorded
-/// (<see cref="HasStateOfItsOwn"/>). Without it nothing is recorded there.
+/// (<see cref="HasStateOfItsOwn"/>).
 /// </param>
 /// <param name="worldStateManager">
 /// The node's state, through which the trie of a hidden install's block is looked up as the node serves it, from the
 /// trie store's cache too, and persisted from that cache before the block is recorded (<see cref="HasStateOfItsOwn"/>),
-/// again after state sync while it is served but not yet written (<see cref="RecordStateOnceStored"/>). Without it only
-/// a trie already in <paramref name="nodeStorage"/> counts.
+/// again after state sync while it is served but not yet written (<see cref="RecordStateOnceStored"/>).
 /// </param>
 public sealed class ArkivStateSyncRunner(
     ArkivChain chain,
@@ -109,8 +108,8 @@ public sealed class ArkivStateSyncRunner(
     ITreeSyncStore treeSyncStore,
     IFileSystem fileSystem,
     ILogManager logManager,
-    IStateBoundary? stateBoundary = null,
-    IWorldStateManager? worldStateManager = null) : IStateSyncRunner
+    IStateBoundary stateBoundary,
+    IWorldStateManager worldStateManager) : IStateSyncRunner
 {
     private const int ChunkSize = ArkivSyncProtocol.MaxChunk;
     // With MaxChunk, at most 2 MiB queued at the serving peer: under its 3 MB outbound buffer.
@@ -447,7 +446,7 @@ public sealed class ArkivStateSyncRunner(
         // store is not finalized. A fork after that check can still race the finalization, whose own storage flush and
         // write of the oldest block the runner does not see into. Shutdown is checked again before the sync store is
         // finalized: a trie a persistence wrote is left for a later start, and nothing more is written.
-        if (stateBoundary is not { OldestStateBlock: null }
+        if (stateBoundary.OldestStateBlock is not null
             || chain.InstalledPeerStore is not { } installed || installed.Number != found || !chain.KeepsInstallRecord(installed.Hash)
             || blockTree.FindHeader(installed.Hash, BlockTreeLookupOptions.None) is not { } header || header.Number != installed.Number
             || !chain.IsCanonical(installed.Number, installed.Hash))
@@ -525,8 +524,8 @@ public sealed class ArkivStateSyncRunner(
     /// Whether the local account trie of root <paramref name="trieRoot"/>, the root written for <paramref name="header"/>'s
     /// block, is held where it outlasts a restart: its root node is in <see cref="INodeStorage"/>, looked up by that root
     /// itself, not through a block's hash; <paramref name="servedOnly"/> when the node serves it but persisting the
-    /// cache did not write it there. With the node's state at hand, the trie is first looked up as the node serves
-    /// it (the block's header with that root and no hash, which the state reader passes on without mapping the block, as
+    /// cache did not write it there. The trie is first looked up as the node serves it (the block's header with that
+    /// root and no hash, which the state reader passes on without mapping the block, as
     /// <see cref="ArkivFullStateFinder"/> does), from the trie store's cache too; for a served trie whose root node is not
     /// in the node storage the trie store's cache is persisted (<see cref="IWorldStateManager.FlushCache"/>), and the node
     /// storage is looked up again.
@@ -545,15 +544,12 @@ public sealed class ArkivStateSyncRunner(
     {
         servedOnly = false;
         if (trieRoot == Keccak.EmptyTreeHash) return true;
-        if (worldStateManager is not null)
-        {
-            BlockHeader lookup = header.Clone();
-            lookup.StateRoot = trieRoot;
-            lookup.Hash = null;
-            if (!worldStateManager.GlobalStateReader.HasStateForBlock(lookup)) return false;
-        }
+        BlockHeader lookup = header.Clone();
+        lookup.StateRoot = trieRoot;
+        lookup.Hash = null;
+        if (!worldStateManager.GlobalStateReader.HasStateForBlock(lookup)) return false;
         if (nodeStorage.KeyExists(null, TreePath.Empty, trieRoot.ValueHash256)) return true;
-        if (worldStateManager is null || !chain.IsCanonical(header.Number, header.Hash!)) return false;
+        if (!chain.IsCanonical(header.Number, header.Hash!)) return false;
         token.ThrowIfCancellationRequested();
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: persisting the trie store's cache, so that the local trie of block {header.ToString(BlockHeader.Format.Short)} (root {trieRoot}), which the node serves, is in its database before that block is recorded as the oldest with state");
         worldStateManager.FlushCache(token);

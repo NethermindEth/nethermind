@@ -188,6 +188,7 @@ public class ArkivStateSyncTests
         PeerInfo[] connected = [new(SyncPeer(TestItem.PublicKeyB, untrusted)), new(SyncPeer(TestItem.PublicKeyA, trusted))];
         ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
         peers.InitializedPeers.Returns(connected);
+        NodeStorage nodes = new(new MemDb());
         ArkivStateSyncRunner runner = new(
             node,
             new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
@@ -196,10 +197,12 @@ public class ArkivStateSyncTests
             peers,
             trustedNodes,
             RabdiFixture.BlockTreeOver(_tree),
-            new NodeStorage(new MemDb()),
+            nodes,
             Substitute.For<ITreeSyncStore>(),
             Roomy(),
-            LimboLogs.Instance);
+            LimboLogs.Instance,
+            Recorded(),
+            StateIn(nodes));
 
         using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
         await runner.Run(timeout.Token);
@@ -2789,8 +2792,9 @@ public class ArkivStateSyncTests
         progress.FindBestFullState().Returns(20UL);
         ITreeSyncStore store = Substitute.For<ITreeSyncStore>();
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        // The node's state reads the node storage beneath the hook, which counts the runner's own lookups.
         await Runner(restarted, Joining(), Pool(), await Trusting(TestItem.PublicKeyA), RabdiFixture.BlockTreeOver(_tree), store, progress,
-            nodes: nodes, boundary: Substitute.For<IStateBoundary>()).Run(timeout.Token);
+            nodes: nodes, boundary: Substitute.For<IStateBoundary>(), state: StateIn(accepted)).Run(timeout.Token);
 
         using (Assert.EnterMultipleScope())
         {
@@ -3491,25 +3495,56 @@ public class ArkivStateSyncTests
         INodeStorage? nodes = null, IStateBoundary? boundary = null, IWorldStateManager? state = null, TimeProvider? time = null) =>
         Runner(node, config, peers, trustedNodes, blockTree, treeSyncStore, new StaticSelector(mode), progress, nodes, boundary, state, time);
 
+    /// <summary>
+    /// A runner over <paramref name="node"/>. Without <paramref name="boundary"/>, the oldest block with state is already
+    /// recorded (<see cref="Recorded"/>), so the runner records none; without <paramref name="state"/>, the node serves a
+    /// trie only once its root node is in the node storage (<see cref="StateIn"/>).
+    /// </summary>
     private static ArkivStateSyncRunner Runner(ArkivChain node, ArkivConfig config, ISyncPeerPool peers, ITrustedNodesManager trustedNodes,
         IBlockTree blockTree, ITreeSyncStore treeSyncStore, ISyncModeSelector selector, ISyncProgressResolver? progress = null,
-        INodeStorage? nodes = null, IStateBoundary? boundary = null, IWorldStateManager? state = null, TimeProvider? time = null) => new(
-        node,
-        config,
-        selector,
-        progress ?? Substitute.For<ISyncProgressResolver>(),
-        peers,
-        trustedNodes,
-        blockTree,
-        nodes ?? new NodeStorage(new MemDb()),
-        treeSyncStore,
-        Roomy(),
-        LimboLogs.Instance,
-        boundary,
-        state)
+        INodeStorage? nodes = null, IStateBoundary? boundary = null, IWorldStateManager? state = null, TimeProvider? time = null)
+    {
+        INodeStorage storage = nodes ?? new NodeStorage(new MemDb());
+        return new(
+            node,
+            config,
+            selector,
+            progress ?? Substitute.For<ISyncProgressResolver>(),
+            peers,
+            trustedNodes,
+            blockTree,
+            storage,
+            treeSyncStore,
+            Roomy(),
+            LimboLogs.Instance,
+            boundary ?? Recorded(),
+            state ?? StateIn(storage))
         {
             StateRecordClock = time ?? TimeProvider.System,
         };
+    }
+
+    /// <summary>A boundary on which the oldest block with state is already recorded, at genesis: the runner records none.</summary>
+    internal static IStateBoundary Recorded()
+    {
+        IStateBoundary boundary = Substitute.For<IStateBoundary>();
+        boundary.OldestStateBlock.Returns((ulong?)0);
+        return boundary;
+    }
+
+    /// <summary>
+    /// The node's state as far as <paramref name="nodes"/> holds it: a trie is served only once its root node is there,
+    /// and persisting the trie store's cache writes nothing.
+    /// </summary>
+    internal static IWorldStateManager StateIn(INodeStorage nodes)
+    {
+        IStateReader reader = Substitute.For<IStateReader>();
+        reader.HasStateForBlock(Arg.Any<BlockHeader?>())
+            .Returns(c => c.Arg<BlockHeader?>()?.StateRoot is { } root && nodes.KeyExists(null, TreePath.Empty, root.ValueHash256));
+        IWorldStateManager state = Substitute.For<IWorldStateManager>();
+        state.GlobalStateReader.Returns(reader);
+        return state;
+    }
 
     /// <summary>A clock whose timers fire at once, keeping each pause asked for.</summary>
     private sealed class ImmediateClock : TimeProvider
