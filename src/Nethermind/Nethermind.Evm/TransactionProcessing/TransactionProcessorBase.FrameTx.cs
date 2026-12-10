@@ -122,7 +122,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(malformed!);
         }
 
-        if (!ZkEvmFlag.IsActive && FrameTxValidation.HasStrippedProof(tx))
+        if (FrameTxValidation.HasStrippedProof(tx))
         {
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(FrameTxValidation.ProofNotAvailable);
         }

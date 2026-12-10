@@ -36,7 +36,8 @@ namespace Nethermind.Stateless.Execution.IO;
 /// <list type="bullet">
 /// <item>A <see cref="HeaderLength"/>-byte header: magic, version, chain id, <see cref="ProtocolFork"/>, the offset and
 /// length of the block header, withdrawals and block access list RLP and of the sender hints, the offsets of the four
-/// item lists, the total length, and the offset and length of the recovery hints.</item>
+/// item lists, the total length, and the offset and length of the recovery hints and of the EIP-8141 dependency proof,
+/// which the block's transactions carry their segregated proofs elided against.</item>
 /// <item>Sender hints, empty or one per transaction: the signers' public keys (x || y, 64 bytes each), then the y of
 /// each signature's R (32 bytes each), all big-endian. A guest may check every signature against its hint in one
 /// batch, and recovers the senders when the batch fails, so a wrong hint costs time but never changes the result.</item>
@@ -59,8 +60,8 @@ public static partial class TrustedInput
     public const ushort SchemaId = 0x8001;
 
     public const uint Magic = 0x4E49544E; // "NTIN"
-    public const uint Version = 1;
-    public const int HeaderLength = 88;
+    public const uint Version = 2;
+    public const int HeaderLength = 96;
 
     /// <summary>The bytes before every item: its length, then room for an array header.</summary>
     public const int ItemPrefixLength = 24;
@@ -89,6 +90,7 @@ public static partial class TrustedInput
     private const int CodesList = 68;
     private const int TotalLengthOffset = 72;
     private const int RecoveryHintsSection = 80;
+    private const int DependencyProofSection = 88;
     private const int ListPrefixLength = 8;
 
     /// <summary>Encodes <paramref name="block"/> and <paramref name="witness"/> as a trusted input under the chain's own
@@ -125,9 +127,10 @@ public static partial class TrustedInput
         byte[] header = Rlp.Encode(block.Header);
         byte[] withdrawals = block.Withdrawals is null ? [] : Rlp.Encode(block.Withdrawals);
         byte[] blockAccessList = block.EncodedBlockAccessList ?? [];
+        byte[] dependencyProof = block.DependencyProof ?? [];
 
         int length = HeaderLength + Align(header.Length) + Align(withdrawals.Length) + Align(blockAccessList.Length)
-            + Align(senderHints.Length) + Align(recoveryHints.Length) + ListLength(encodedTransactions, 0) + ListLength(witness.Headers, 0) + ListLength(witness.State, 0)
+            + Align(senderHints.Length) + Align(recoveryHints.Length) + Align(dependencyProof.Length) + ListLength(encodedTransactions, 0) + ListLength(witness.Headers, 0) + ListLength(witness.State, 0)
             + ListLength(witness.Codes, CodeInfo.ExecutionPadding);
         byte[] input = new byte[length];
         Span<byte> span = input;
@@ -144,6 +147,7 @@ public static partial class TrustedInput
         position = WriteSection(span, BlockAccessListSection, position, blockAccessList);
         position = WriteSection(span, SenderHintsSection, position, senderHints);
         position = WriteSection(span, RecoveryHintsSection, position, recoveryHints);
+        position = WriteSection(span, DependencyProofSection, position, dependencyProof);
         position = WriteList(span, TransactionsList, position, encodedTransactions, 0);
         position = WriteList(span, WitnessHeadersList, position, witness.Headers, 0);
         position = WriteList(span, StateNodesList, position, witness.State, 0);
@@ -369,9 +373,11 @@ public static partial class TrustedInput
         ISpecProvider specProvider = StatelessSpecProvider.Create(chainId, fork, activation);
         Withdrawal[]? withdrawals = withdrawalsRlp.IsEmpty ? null : DecodeWithdrawals(withdrawalsRlp);
         byte[]? encodedBlockAccessList = blockAccessListRlp.IsEmpty ? null : blockAccessListRlp.ToArray();
+        ReadOnlySpan<byte> dependencyProofSection = Section(data, DependencyProofSection);
+        byte[]? dependencyProof = dependencyProofSection.IsEmpty ? null : dependencyProofSection.ToArray();
 
         return new TrustedPayload(
-            GetBlock: () => CreateBlock(header, transactions, withdrawals, encodedBlockAccessList),
+            GetBlock: () => CreateBlock(header, transactions, withdrawals, encodedBlockAccessList, dependencyProof),
             Witness: witness,
             EncodedTransactions: transactions,
             SenderHints: RetainHints ? senderHints.ToArray() : [],
@@ -382,7 +388,8 @@ public static partial class TrustedInput
             SpecProvider: specProvider);
     }
 
-    private static Block CreateBlock(BlockHeader header, byte[][] encodedTransactions, Withdrawal[]? withdrawals, byte[]? encodedBlockAccessList)
+    private static Block CreateBlock(BlockHeader header, byte[][] encodedTransactions, Withdrawal[]? withdrawals, byte[]? encodedBlockAccessList,
+        byte[]? dependencyProof)
     {
         // EIP-3675: the SSZ payload fixes these fields, but a raw header must be checked.
         if (!header.Difficulty.IsZero || header.Nonce != 0)
@@ -392,7 +399,7 @@ public static partial class TrustedInput
         if (decoded.Error is not null) throw new InvalidOperationException(decoded.Error);
 
         // The encodings are the block's own, so its size is their sum rather than a pass over the decoded transactions.
-        Block block = new(header, decoded.Transactions, [], withdrawals) { EncodedTransactions = encodedTransactions };
+        Block block = new(header, decoded.Transactions, [], withdrawals) { EncodedTransactions = encodedTransactions, DependencyProof = dependencyProof };
         if (encodedBlockAccessList is not null)
         {
             if (!ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, out ReadOnlyBlockAccessList? blockAccessList, out string? error))
@@ -427,9 +434,9 @@ public static partial class TrustedInput
     // so every prehashed code and state node keeps the bytes its digest authenticates.
     private static void ValidateLayout(ReadOnlySpan<byte> data)
     {
-        Span<(int Start, int End)> ranges = stackalloc (int, int)[9];
+        Span<(int Start, int End)> ranges = stackalloc (int, int)[10];
         int used = 0;
-        ReadOnlySpan<int> sections = [BlockHeaderSection, WithdrawalsSection, BlockAccessListSection, SenderHintsSection, RecoveryHintsSection];
+        ReadOnlySpan<int> sections = [BlockHeaderSection, WithdrawalsSection, BlockAccessListSection, SenderHintsSection, RecoveryHintsSection, DependencyProofSection];
         foreach (int field in sections)
         {
             int length = Section(data, field).Length;

@@ -345,44 +345,6 @@ public class FrameTxDependencyProofTests
         }
     }
 
-    /// <summary>The zkEVM guest rebuilds the dependency proof from inline proofs and refuses a block whose proofs do not
-    /// match the header, as <see cref="FrameTxDependencyProof.Attach"/> does.</summary>
-    [TestCase(InlineDefect.None, null)]
-    [TestCase(InlineDefect.HashMismatch, BlockDependencyProof.HashMismatch)]
-    [TestCase(InlineDefect.TamperedProof, BlockDependencyProof.HashMismatch)]
-    [TestCase(InlineDefect.VerifierGasPastTheGasLimit, FrameTxDependencyProof.VerifierGasExceedsBlockGasLimit)]
-    [TestCase(InlineDefect.ProofStripped, FrameTxDependencyProof.MissingProof)]
-    public void CheckInline_RebuildsTheCommittedProofFromTheInlineProofs(InlineDefect defect, string expectedError)
-    {
-        Block block = ProducedBlock();
-        switch (defect)
-        {
-            case InlineDefect.HashMismatch:
-                block.Header.DependencyProofHash = Keccak.Compute("another proof"u8);
-                break;
-            case InlineDefect.TamperedProof:
-                TxFrame frame = block.Transactions[0].Frames![0];
-                block.Transactions[0].Frames![0] = frame.Strip().WithProof(Flipped(frame.Proof.ToArray()))!;
-                break;
-            case InlineDefect.VerifierGasPastTheGasLimit:
-                block.Header.GasLimit = block.Transactions[0].Frames![0].ExecutionGasLimit;
-                break;
-            case InlineDefect.ProofStripped:
-                block.Transactions[0] = Stripped(block.Transactions[0]);
-                break;
-        }
-
-        if (expectedError is null)
-        {
-            Assert.That(() => FrameTxDependencyProof.CheckInline(block), Throws.Nothing);
-        }
-        else
-        {
-            Assert.That(() => FrameTxDependencyProof.CheckInline(block),
-                Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
-        }
-    }
-
     /// <summary>A stored block re-joined with its proof leaves the block store's cached instance without it, so cached
     /// blocks stay small.</summary>
     [Test]
@@ -403,29 +365,6 @@ public class FrameTxDependencyProofTests
             Assert.That(withProof.Transactions[0].Frames![0].IsProofStripped, Is.False, "the copy is re-joined");
             Assert.That(cached.Transactions[0].Frames![0].IsProofStripped, Is.True, "the cached block keeps no proof");
         }
-    }
-
-    /// <summary>A rebuilt proof past <c>MAX_DEPENDENCY_PROOF_BYTES</c> invalidates the block in the guest too.</summary>
-    [Test]
-    public void CheckInline_ProofPastTheSizeCap_InvalidatesTheBlock()
-    {
-        byte[] proof = new byte[Eip8141Constants.MaxDependencyProofBytes];
-        Transaction tx = FrameTxWith(TestItem.AddressA,
-            FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, default, proof, gasLimit: 10_000));
-        Block block = Build.A.Block.WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
-        block.Header.DependencyProofHash = Keccak.Compute(Encode([proof]));
-
-        Assert.That(() => FrameTxDependencyProof.CheckInline(block),
-            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(BlockDependencyProof.TooLarge));
-    }
-
-    public enum InlineDefect
-    {
-        None,
-        HashMismatch,
-        TamperedProof,
-        VerifierGasPastTheGasLimit,
-        ProofStripped,
     }
 
     private static IDisposable Attach(Block block) => BlockDependencyProof.Attach(block, Handler, Spec, trusted: false);
@@ -476,11 +415,4 @@ public class FrameTxDependencyProofTests
 
     private static byte[] Encode(byte[][] proofs) =>
         FrameTxDependencyProof.Encode(Array.ConvertAll(proofs, static proof => (ReadOnlyMemory<byte>)proof));
-
-    private static byte[] Flipped(byte[] proof)
-    {
-        byte[] flipped = (byte[])proof.Clone();
-        flipped[0] ^= 0xff;
-        return flipped;
-    }
 }

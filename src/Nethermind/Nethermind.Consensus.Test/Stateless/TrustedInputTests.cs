@@ -14,15 +14,19 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.Tracing;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Proofs;
 using Nethermind.Stateless.Execution;
 using Nethermind.Stateless.Execution.IO;
@@ -110,6 +114,7 @@ public class TrustedInputTests
     }
 
     private const int RecoveryHintsSection = 80;
+    private const int DependencyProofSection = 88;
     private const int SenderHintsSection = 48;
     private const int TransactionsList = 56;
     private const int WitnessHeadersList = 60;
@@ -151,6 +156,58 @@ public class TrustedInputTests
             byte[] input = TrustedInput.Write(specProvider.ChainId, block, witness);
 
             Assert.That(Execute(input).IsSuccess, Is.True);
+        }
+    }
+
+    public enum ProofTampering { None, FlippedByte, Dropped }
+
+    /// <summary>A produced block whose frame transaction carries its proof segregated keeps its dependency proof through
+    /// the input, so the guest re-joins the proof as a node does: it accepts the block and refuses a tampered proof.</summary>
+    [Test]
+    public void Produced_block_with_segregated_proofs_round_trips([Values] ProofTampering tampering)
+    {
+        (Block produced, Witness witness, ISpecProvider specProvider) = StatelessInputGeneratorTests.CreateBlock(amsterdam: true,
+            requests: false, releaseSpec: Eip8141Prototype.Instance, createTransactions: static specProvider => [FrameTxWithSegregatedProof(specProvider)]);
+        using (witness)
+        {
+            BlockDependencyProof.Build(produced, new FrameTxDependencyProof(), Eip8141Prototype.Instance);
+            produced.Header.Hash = produced.Header.CalculateHash();
+            Assume.That(produced.DependencyProof, Is.Not.Empty, "precondition: the block has a dependency proof");
+
+            byte[] input = TrustedInput.Write(specProvider.ChainId, produced, witness);
+            Span<byte> dependencyProof = input.AsSpan(
+                (int)BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(DependencyProofSection)),
+                (int)BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(DependencyProofSection + 4)));
+            Assert.That(dependencyProof.ToArray(), Is.EqualTo(produced.DependencyProof), "precondition: the input carries the block's proof");
+            switch (tampering)
+            {
+                case ProofTampering.FlippedByte:
+                    dependencyProof[^1] ^= 1;
+                    break;
+                case ProofTampering.Dropped:
+                    BinaryPrimitives.WriteUInt32LittleEndian(input.AsSpan(DependencyProofSection + 4), 0);
+                    break;
+            }
+
+            TrustedPayload payload = TrustedInput.Read(input);
+            using Witness read = payload.Witness;
+            Block block = payload.GetBlock();
+            Assume.That(FrameTxValidation.HasStrippedProof(block.Transactions[0]), "precondition: the input carries the transaction in its block form");
+
+            switch (tampering)
+            {
+                case ProofTampering.None:
+                    Assert.That(StatelessExecutor.Execute(block, read, specProvider), Is.True);
+                    break;
+                case ProofTampering.FlippedByte:
+                    Assert.That(() => StatelessExecutor.Execute(block, read, specProvider),
+                        Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(BlockDependencyProof.HashMismatch));
+                    break;
+                default:
+                    Assert.That(() => StatelessExecutor.Execute(block, read, specProvider),
+                        Throws.InstanceOf<InvalidOperationException>().With.Message.Contains(BlockDependencyProof.Unavailable));
+                    break;
+            }
         }
     }
 
@@ -351,7 +408,7 @@ public class TrustedInputTests
     }
 
     [Test]
-    public async Task Malformed_input_reports_the_sentinel([Values(0, 4, 17, SenderHintsSection + 4, 72, RecoveryHintsSection + 4)] int corruptedOffset)
+    public async Task Malformed_input_reports_the_sentinel([Values(0, 4, 17, SenderHintsSection + 4, 72, RecoveryHintsSection + 4, DependencyProofSection + 4)] int corruptedOffset)
     {
         (byte[] input, _) = await CreateInput(amsterdam: false);
         input[corruptedOffset] ^= 1;
@@ -419,6 +476,26 @@ public class TrustedInputTests
             byte[] stateless = (await InputGenerator.EncodeInput(block, witness, specProvider))!;
             return (includeHints ? TrustedInput.FromStatelessInput(stateless) : TrustedInput.FromStatelessInput(stateless, includeHints: false), block);
         }
+    }
+
+    /// <summary>A frame transaction from <see cref="TestItem.PrivateKeyA"/> approved on a segregated secp256k1 proof frame.</summary>
+    private static Transaction FrameTxWithSegregatedProof(ISpecProvider specProvider)
+    {
+        PrivateKey signer = TestItem.PrivateKeyA;
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = specProvider.ChainId,
+            SenderAddress = signer.Address,
+            Frames = [FrameTxTestFrames.Secp256k1Proof(signer.Address), FrameTxTestFrames.SelfVerify(gasLimit: 60_000)],
+            GasPrice = 1,
+            MaxFee = 1.GWei,
+        };
+        tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+        tx.DecodedMaxFeePerGas = FrameTxValidation.ImpliedMaxFeePerGas(tx.MaxFee, tx.GasLimit);
+        FrameTxTestFrames.SignSecp256k1(tx, signer);
+        tx.Hash = tx.CalculateHash();
+        return tx;
     }
 
     private static byte[] RecoveryCall(in ValueHash256 message, Signature signature)

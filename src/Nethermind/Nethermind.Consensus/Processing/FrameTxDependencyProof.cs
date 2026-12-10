@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
@@ -137,20 +136,6 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         byte[] dependencyProof = Encode(CollectProofs(block));
         if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, BlockDependencyProof.TooLarge);
         return dependencyProof;
-    }
-
-    /// <summary>Checks the header's dependency proof commitment against the proofs <paramref name="block"/> carries inline, as the zkEVM guest receives them.</summary>
-    /// <remarks>Applies the checks <see cref="Attach"/> applies, so the guest's verdict matches a node's.</remarks>
-    /// <exception cref="InvalidBlockException">A proof is missing, or the rebuilt proof mismatches the header, exceeds
-    /// <c>MAX_DEPENDENCY_PROOF_BYTES</c> or the block gas limit in verifier gas.</exception>
-    public static void CheckInline(Block block)
-    {
-        if (block.Header.DependencyProofHash is not { } proofHash) return;
-
-        byte[] dependencyProof = Encode(CollectProofs(block));
-        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, BlockDependencyProof.TooLarge);
-        if (proofHash != Keccak.Compute(dependencyProof)) throw new InvalidBlockException(block, BlockDependencyProof.HashMismatch);
-        if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
     }
 
     private static List<ReadOnlyMemory<byte>> CollectProofs(Block block)

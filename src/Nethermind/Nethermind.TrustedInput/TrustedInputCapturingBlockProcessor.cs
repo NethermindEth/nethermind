@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
@@ -40,7 +41,8 @@ public sealed class TrustedInputCapturingBlockProcessor(
     WitnessRendezvous rendezvous,
     TrustedInputStore store,
     ISpecProvider specProvider,
-    ILogManager logManager) : IBlockProcessor, IAsyncDisposable
+    ILogManager logManager,
+    IDependencyProofStore? proofStore = null) : IBlockProcessor, IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<TrustedInputCapturingBlockProcessor>();
     private readonly Lock _captureLock = new();
@@ -92,6 +94,8 @@ public sealed class TrustedInputCapturingBlockProcessor(
             // The import frees the block's access list (BlockAccessListStore) while the capture still reads it.
             Block block = suggestedBlock.WithReplacedBody(suggestedBlock.Body);
             block.EncodedBlockAccessList = suggestedBlock.EncodedBlockAccessList;
+            // A synced block's dependency proof arrives beside it, into the store.
+            block.DependencyProof ??= proofStore?.Get(block.Number, block.Hash!);
             return () => Capture(block, captured, collector.Inputs);
         });
 

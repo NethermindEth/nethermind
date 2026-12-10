@@ -140,9 +140,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             if (items.IsNextItemEmptyList()) ThrowNullArrayElement(i);
             frames[i] = TxFrameDecoder.Decode<TCanonicalChecks>(ref items, source, rlpBehaviors);
-            // The payload has one form, FrameProofForm.Segregated, so the transaction id is unique. The zkVM guest's
-            // input carries every proof inline instead, as a block's proofs are not part of it.
-            if (!ZkEvmFlag.IsActive && frames[i].IsProofStripped != frames[i].IsProofSegregated) ThrowNonSegregatedFrame(i);
+            // The payload has one form, FrameProofForm.Segregated, so the transaction id is unique.
+            if (frames[i].IsProofStripped != frames[i].IsProofSegregated) ThrowNonSegregatedFrame(i);
         }
 
         reader.ExitSequence(in items, itemLength);

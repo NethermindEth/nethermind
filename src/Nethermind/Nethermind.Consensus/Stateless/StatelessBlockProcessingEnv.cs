@@ -72,7 +72,10 @@ public partial class StatelessBlockProcessingEnv(
     private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager);
 
     /// <summary>Wraps <paramref name="processor"/> with the processing the block's EIP-8141 dependency proof needs.</summary>
-    private static partial IBlockProcessor WithDependencyProof(BlockProcessor processor, IBlockProcessor.IBlockTransactionsExecutor executor);
+    /// <remarks>The guest checks the proof as a node does, from <see cref="Block.DependencyProof"/>; re-joined secp256k1
+    /// signers are recovered on execution.</remarks>
+    private static IBlockProcessor WithDependencyProof(BlockProcessor processor, IBlockProcessor.IBlockTransactionsExecutor executor) =>
+        new DependencyProofBlockProcessor(processor, handler: new FrameTxDependencyProof(), executor: executor);
 
     private IBlockProcessor GetProcessor()
     {
