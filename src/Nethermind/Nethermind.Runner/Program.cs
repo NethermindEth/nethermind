@@ -552,6 +552,8 @@ ILogger GetCriticalLogger() => NLogConfigurator.GetCriticalLogger(logger);
 void ResolveDatabaseDirectory(string? path, string? configuredDbPath, IInitConfig initConfig)
 {
     initConfig.BaseDbPath = DatabaseDirectory.Resolve(path, configuredDbPath, initConfig.BaseDbPath, logger);
+    DatabaseDirectory.WarnIfLeftInStartDirectory(Path.GetFullPath(initConfig.BaseDbPath.GetApplicationResourcePath()),
+        Path.GetDirectoryName(Environment.ProcessPath), PathUtils.ExecutingDirectory, logger);
 
     if (!string.IsNullOrWhiteSpace(path) && logger.IsInfo) logger.Info($"{nameof(initConfig.BaseDbPath)}: {Path.GetFullPath(initConfig.BaseDbPath):hide}");
 }

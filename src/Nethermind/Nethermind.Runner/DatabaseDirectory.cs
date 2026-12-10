@@ -38,5 +38,32 @@ internal static class DatabaseDirectory
         return previous;
     }
 
+    /// <summary>
+    /// Warns when the database at <paramref name="path"/> is empty but the same location relative to <paramref name="startDirectory"/>
+    /// rather than <paramref name="executingDirectory"/> holds one.
+    /// </summary>
+    /// <param name="path">The full database path.</param>
+    /// <param name="startDirectory">The directory of the path the process was started through, before links are followed.</param>
+    /// <param name="executingDirectory">The directory relative paths are resolved against.</param>
+    /// <param name="logger">Receives the warning.</param>
+    /// <remarks>
+    /// Earlier versions resolved relative paths against the directory of a link the node was started through on Windows,
+    /// such as the WinGet command alias in <c>%LOCALAPPDATA%\Microsoft\WinGet\Links</c>, so the data of such a node is still there.
+    /// </remarks>
+    public static void WarnIfLeftInStartDirectory(string path, string? startDirectory, string executingDirectory, ILogger logger)
+    {
+        if (startDirectory is null) return;
+
+        string relativePath = Path.GetRelativePath(executingDirectory, path);
+
+        if (Path.IsPathRooted(relativePath) || relativePath == ".." || PathUtils.IsExplicitlyRelative(relativePath)) return;
+
+        string previous = Path.GetFullPath(relativePath, startDirectory);
+
+        if (previous == path || !HasEntries(previous) || HasEntries(path)) return;
+
+        if (logger.IsWarn) logger.Warn($"Found a database at {previous:hide}, where earlier versions kept it when started through a link in {startDirectory:hide}, while this node uses {path:hide}. To keep its state, stop the node and move the database, keystore and logs to the new location, or pass an absolute --data-dir.");
+    }
+
     private static bool HasEntries(string path) => Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any();
 }
