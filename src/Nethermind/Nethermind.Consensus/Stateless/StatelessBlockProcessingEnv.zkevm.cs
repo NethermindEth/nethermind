@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
@@ -38,10 +37,6 @@ public partial class StatelessBlockProcessingEnv
         // Must not share nodes between lookups: the guest's TrieNode.Unseal mutates written nodes in place.
         return new TrieStoreScopeProvider(WitnessNodeStorage.CreateTrieStore(witness.State), codeDb, UnavailableStateHeaderProvider.Instance, logManager);
     }
-
-    /// <remarks>The guest's input carries no dependency proof.</remarks>
-    private static partial IBlockProcessor WithDependencyProof(BlockProcessor processor, IBlockProcessor.IBlockTransactionsExecutor executor) =>
-        processor;
 
     // Enabled only in the test builds of the Airbender guest. Production guests print neither line.
     private static bool ReportScopeProvider => false;

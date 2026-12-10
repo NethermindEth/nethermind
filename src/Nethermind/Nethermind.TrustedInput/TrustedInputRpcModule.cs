@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
@@ -20,7 +21,8 @@ public sealed class TrustedInputRpcModule(
     TrustedInputStore store,
     IBlockFinder blockFinder,
     IBlockchainBridge blockchainBridge,
-    ISpecProvider specProvider) : ITrustedInputRpcModule
+    ISpecProvider specProvider,
+    IDependencyProofStore proofStore) : ITrustedInputRpcModule
 {
     private readonly ConcurrentDictionary<Hash256, Lazy<ResultWrapper<byte[]>>> _pending = new();
 
@@ -59,8 +61,10 @@ public sealed class TrustedInputRpcModule(
         if (!store.TryGet(block.Hash!, out byte[] input))
         {
             StatelessExecutor.EcRecoverInputCollector collector = new();
-            using Witness witness = blockchainBridge.GenerateExecutionWitness(parent, block, collector);
-            input = Stateless.Execution.IO.TrustedInput.Write(specProvider.ChainId, block, witness, collector.Inputs);
+            // A block read back from the store carries no dependency proof, which the input must.
+            Block withProof = proofStore.WithProof(block);
+            using Witness witness = blockchainBridge.GenerateExecutionWitness(parent, withProof, collector);
+            input = Stateless.Execution.IO.TrustedInput.Write(specProvider.ChainId, withProof, witness, collector.Inputs);
             store.Add(block.Number, block.Hash!, input);
         }
         return ResultWrapper<byte[]>.Success(input);

@@ -169,6 +169,32 @@ namespace Ethereum.Test.Base
                 : throw new FormatException($"Invalid engine payload errorCode: '{engineNewPayload.ErrorCode}'");
         }
 
+        /// <summary>Decodes a fixture's raw transaction, a frame transaction from its pooled wrapper, the only form carrying its segregated proofs.</summary>
+        internal static Transaction DecodeRawTransaction(byte[] bytes)
+        {
+            if (!IsFramePooledWrapper(bytes)) return Rlp.Decode<Transaction>(bytes, RlpBehaviors.SkipTypedWrapping);
+
+            RlpReader reader = new(bytes);
+            return MempoolTxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping)!.Transaction;
+        }
+
+        /// <remarks>The pooled wrapper is a list that starts with the payload list; the payload starts with the chain id.</remarks>
+        private static bool IsFramePooledWrapper(byte[] bytes)
+        {
+            if (bytes is not [(byte)TxType.FrameTx, _, ..]) return false;
+
+            try
+            {
+                RlpReader reader = new(bytes.AsSpan(1));
+                RlpReader items = reader.EnterSequence(out _);
+                return items.HasNext && items.IsNextSequence;
+            }
+            catch (RlpReaderException)
+            {
+                return false;
+            }
+        }
+
         public static Transaction Convert(PostStateJson postStateJson, TransactionJson transactionJson, ulong chainId = BlockchainIds.Mainnet)
         {
             // A fixture that pins an explicit v/r/s carries no secret key that could reproduce it.
@@ -184,7 +210,7 @@ namespace Ethereum.Test.Base
             {
                 try
                 {
-                    Transaction decoded = Rlp.Decode<Transaction>(postStateJson.Txbytes, RlpBehaviors.SkipTypedWrapping);
+                    Transaction decoded = DecodeRawTransaction(postStateJson.Txbytes);
                     decoded.SenderAddress ??= privateKey?.Address ?? new EthereumEcdsa(chainId).RecoverAddress(decoded);
                     return decoded;
                 }

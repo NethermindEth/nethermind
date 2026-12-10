@@ -13,7 +13,6 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
-using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -313,6 +312,35 @@ public class TransactionJsonTest : GeneralStateTestBase
             Assert.That(converted.SenderAddress, Is.EqualTo(TestItem.AddressA));
             Assert.That(converted.Frames, Has.Length.EqualTo(2));
             Assert.That(converted.Frames![1].Value, Is.EqualTo(TransferredValue));
+        }
+    }
+
+    /// <summary>State-test txbytes may carry a frame transaction's pooled wrapper with its segregated proofs, while a
+    /// blob-carrying one without proofs stays in the payload form.</summary>
+    [Test]
+    public void Frame_transaction_txbytes_decode_from_the_pooled_wrapper_or_the_payload([Values] bool pooled)
+    {
+        Nethermind.Core.Transaction frameTx = pooled
+            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify())
+            : FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify());
+        frameTx.ChainId = BlockchainIds.Mainnet;
+        frameTx.DecodedMaxFeePerGas = 7;
+        if (!pooled) frameTx.BlobVersionedHashes = [TestItem.KeccakA.BytesToArray()];
+        PostStateJson postStateJson = new()
+        {
+            Indexes = new IndexesJson(),
+            Txbytes = pooled
+                ? MempoolTxDecoder.Instance.Encode(new MempoolTransaction(frameTx, null), RlpBehaviors.SkipTypedWrapping)
+                : TxDecoder.Instance.Encode(frameTx, RlpBehaviors.SkipTypedWrapping),
+        };
+
+        Nethermind.Core.Transaction converted = JsonToEthereumTest.Convert(postStateJson, new TransactionJson { Sender = TestItem.AddressA });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(converted.SenderAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(converted.Frames![0].Data.ToArray(), Is.EqualTo(frameTx.Frames![0].Data.ToArray()));
+            Assert.That(converted.CarriesBlobs, Is.EqualTo(!pooled));
         }
     }
 

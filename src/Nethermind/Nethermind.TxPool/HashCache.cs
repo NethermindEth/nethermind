@@ -55,11 +55,9 @@ namespace Nethermind.TxPool
             _longTermCache.Set(in valueHash);
         }
 
-        public void SetForCurrentBlock(Hash256 hash)
-        {
-            ref readonly ValueHash256 valueHash = ref hash.ValueHash256;
-            _currentBlockCache.Set(in valueHash);
-        }
+        public void SetForCurrentBlock(Hash256 hash) => SetForCurrentBlock(in hash.ValueHash256);
+
+        public void SetForCurrentBlock(in ValueHash256 hash) => _currentBlockCache.Set(in hash);
 
         public void DeleteFromLongTerm(Hash256 hash)
         {

@@ -1951,7 +1951,7 @@ namespace Nethermind.TxPool
                 {
                     if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        ForgetSeen(tx, in state);
                     }
                     else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
                         && tx.SenderAddress is { } sender)
@@ -1961,12 +1961,19 @@ namespace Nethermind.TxPool
                         if (GapNonceFilter.IsNonceInOrder(tx.Nonce, state.SenderAccount.Nonce, _blobTransactions.GetAccountDomainBucketCount(sender)))
                         {
                             _hashCache.DeleteNonceGap(sender, predecessorNonce);
-                            _hashCache.DeleteFromCurrentBlock(hash);
+                            ForgetSeen(tx, in state);
                         }
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
                         _hashCache.SetInvalidBlobProofs(tx.Hash);
+                    }
+                    else if (FrameTxSeenKey.IsAlsoRememberedByItsId(tx, accepted, in state))
+                    {
+                        // Also remembered by its hash so announcements are not refetched this block; a yielded deferral (no
+                        // verdict) is remembered by its hash alone, which a re-announcement clears.
+                        _hashCache.SetForCurrentBlock(tx.Hash!.ValueHash256);
+                        if (state.FrameValidationYielded) _hashCache.DeleteFromCurrentBlock(state.SeenKey);
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -2008,7 +2015,7 @@ namespace Nethermind.TxPool
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(tx.Hash!))
             {
-                _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                ForgetSeen(tx, in state);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
@@ -2027,6 +2034,13 @@ namespace Nethermind.TxPool
                 bool managedNonce = (handlingOptions & TxHandlingOptions.ManagedNonce) == TxHandlingOptions.ManagedNonce;
                 _logger.Trace($"Adding transaction {tx.ToString("  ")} - managed nonce: {managedNonce} | persistent broadcast {startBroadcast}");
             }
+        }
+
+        /// <summary>Forgets <paramref name="tx"/> for the current block under every key it was remembered by.</summary>
+        private void ForgetSeen(Transaction tx, scoped in TxFilteringState state)
+        {
+            _hashCache.DeleteFromCurrentBlock(tx.Hash!.ValueHash256);
+            if (state.SeenKey != default) _hashCache.DeleteFromCurrentBlock(state.SeenKey);
         }
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)

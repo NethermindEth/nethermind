@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -22,6 +24,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     // EIP8141-DEVIATION: the spec bounds frame data only through gas, which is charged after
     // decoding; this mirrors the base tx data cap to guard the allocation.
     private static readonly RlpLimit _dataRlpLimit = RlpLimit.For<TxFrame>((int)30.MiB, nameof(TxFrame.Data));
+    private static readonly RlpLimit _claimRlpLimit = RlpLimit.For<TxFrame>(TxFrame.ClaimLength, nameof(TxFrame.Data));
 
     protected override TxFrame DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         => rlpBehaviors.IsTrustedInput()
@@ -45,6 +48,13 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         fields.ExitSequence(in limits, limitsLength);
 
         UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
+        if (fields.IsNextSequence)
+        {
+            TxFrame elided = DecodeElided<TCanonicalChecks>(ref fields, source, (FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value);
+            reader.ExitSequence(in fields, itemLength, rlpBehaviors);
+            return elided;
+        }
+
         ReadOnlyMemory<byte> data = fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
 
         reader.ExitSequence(in fields, itemLength, rlpBehaviors);
@@ -54,16 +64,38 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
     }
 
-    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
-        Encode(ref writer, item, elideProof: false);
+    /// <summary>Reads a proof frame's elided data, <c>[claim, len(proof)]</c>.</summary>
+    /// <remarks>Only the form the encoder writes is accepted, so a frame has one elided encoding: the claim is the whole
+    /// data when it is shorter than <see cref="TxFrame.ClaimLength"/>, leaving no proof.</remarks>
+    private static TxFrame DecodeElided<TCanonicalChecks>(ref RlpReader fields, Memory<byte> source, FrameMode mode, FrameFlags flags,
+        Address? target, ulong executionGasLimit, ulong stateGasLimit, UInt256 value)
+        where TCanonicalChecks : struct, IFlag
+    {
+        if (mode != FrameMode.Proof) ThrowMalformedElidedData("only a PROOF frame may carry elided data");
 
-    /// <param name="elideProof">Writes a proof frame's data in the form EIP-8141 <c>compute_sig_hash</c> hashes:
-    /// <c>[claim, len(proof)]</c>.</param>
+        RlpReader elided = fields.EnterSequence<TCanonicalChecks>(out int elidedLength);
+        ReadOnlyMemory<byte> claim = elided.DecodeByteArrayMemory<TCanonicalChecks>(source, _claimRlpLimit);
+        ulong proofLength = elided.DecodeULong<TCanonicalChecks>();
+        if (proofLength > (ulong)(_dataRlpLimit.Limit - TxFrame.ClaimLength)) ThrowMalformedElidedData("elided proof exceeds the frame data limit");
+        if (proofLength != 0 && claim.Length != TxFrame.ClaimLength) ThrowMalformedElidedData("elided proof must follow a 64-byte claim");
+
+        fields.ExitSequence(in elided, elidedLength);
+        return TxFrame.CreateStripped(FrameMode.Proof, flags, target, executionGasLimit, stateGasLimit, value, claim, (int)proofLength);
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowMalformedElidedData(string reason) => throw new RlpReaderException($"Malformed elided {nameof(TxFrame)} data: {reason}");
+
+    public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
+        Encode(ref writer, item, FrameProofForm.Inline);
+
+    /// <param name="form">How a proof frame's proof is written.</param>
+    /// <exception cref="InvalidOperationException">The frame's proof is elided and <paramref name="form"/> writes it inline.</exception>
     // A root of its own, so that the writes of each frame keep their inline budget.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof)
+    public void Encode(ref RlpWriter writer, TxFrame item, FrameProofForm form)
     {
-        bool elide = elideProof && item.IsProof;
+        bool elide = IsElided(item, form);
         RlpSequence sequence = writer.StartSequence(GetContentLength(item, elide));
         writer.Encode((ulong)item.Mode);
         writer.Encode((ulong)item.Flags);
@@ -75,10 +107,9 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.Encode(item.Value);
         if (elide)
         {
-            ReadOnlyMemory<byte> proof = item.Proof;
             RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
-            writer.Encode(item.Data[..(item.Data.Length - proof.Length)]);
-            writer.Encode((ulong)proof.Length);
+            writer.Encode(GetClaim(item).Span);
+            writer.Encode((ulong)item.ProofLength);
             writer.EndSequence(elided);
         }
         else
@@ -89,8 +120,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
-    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items, bool elideProof = false)
+    /// <param name="form">See <see cref="Encode(ref RlpWriter, TxFrame, FrameProofForm)"/>.</param>
+    public void EncodeArray(ref RlpWriter writer, TxFrame[]? items, FrameProofForm form = FrameProofForm.Inline)
     {
         if (items is null)
         {
@@ -98,30 +129,50 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             return;
         }
 
-        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items, elideProof));
+        RlpSequence sequence = writer.StartSequence(GetArrayContentLength(items, form));
         for (int i = 0; i < items.Length; i++)
         {
-            Encode(ref writer, items[i], elideProof);
+            Encode(ref writer, items[i], form);
         }
 
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: false));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, IsElided(item, FrameProofForm.Inline)));
 
-    /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
-    public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));
+    /// <param name="form">See <see cref="Encode(ref RlpWriter, TxFrame, FrameProofForm)"/>.</param>
+    public int GetArrayLength(TxFrame[]? items, FrameProofForm form = FrameProofForm.Inline) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, form));
 
-    private static int GetArrayContentLength(TxFrame[] items, bool elideProof)
+    private static int GetArrayContentLength(TxFrame[] items, FrameProofForm form)
     {
         int length = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            length += Rlp.LengthOfSequence(GetContentLength(items[i], elideProof && items[i].IsProof));
+            length += Rlp.LengthOfSequence(GetContentLength(items[i], IsElided(items[i], form)));
         }
 
         return length;
     }
+
+    private static bool IsElided(TxFrame item, FrameProofForm form)
+    {
+        bool elide = form switch
+        {
+            FrameProofForm.Elided => item.IsProof,
+            FrameProofForm.Segregated => item.IsProofSegregated,
+            _ => false,
+        };
+
+        if (!elide && item.IsProofStripped) ThrowProofNotAvailable();
+        return elide;
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowProofNotAvailable() =>
+        throw new InvalidOperationException($"The elided proof of a {nameof(TxFrame)} is not available to encode inline.");
+
+    private static ReadOnlyMemory<byte> GetClaim(TxFrame item) =>
+        item.IsProofStripped ? item.Data : item.Data[..(item.Data.Length - item.Proof.Length)];
 
     private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)
@@ -131,13 +182,24 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         + Rlp.LengthOf(item.Value)
         + (elideProof ? Rlp.LengthOfSequence(GetElidedDataContentLength(item)) : Rlp.LengthOf(item.Data));
 
-    private static int GetElidedDataContentLength(TxFrame item)
-    {
-        int proofLength = item.Proof.Length;
-        return Rlp.LengthOf(item.Data.Span[..(item.Data.Length - proofLength)])
-            + Rlp.LengthOf((ulong)proofLength);
-    }
+    private static int GetElidedDataContentLength(TxFrame item) =>
+        Rlp.LengthOf(GetClaim(item).Span)
+        + Rlp.LengthOf((ulong)item.ProofLength);
 
     private static int GetLimitsContentLength(TxFrame item) =>
         Rlp.LengthOf(item.ExecutionGasLimit) + Rlp.LengthOf(item.StateGasLimit);
+}
+
+/// <summary>How <see cref="TxFrameDecoder"/> writes an EIP-8141 proof frame's proof.</summary>
+public enum FrameProofForm
+{
+    /// <summary>Every proof inline, in its frame's full <c>data</c>.</summary>
+    Inline,
+
+    /// <summary>The form a block carries and the transaction id hashes: every proof frame's proof elided.</summary>
+    /// <remarks>An elided proof travels in the pooled wrapper or in the block's <c>dependency_proof</c>.</remarks>
+    Segregated,
+
+    /// <summary>Every proof elided, the form <c>compute_sig_hash</c> hashes.</summary>
+    Elided,
 }

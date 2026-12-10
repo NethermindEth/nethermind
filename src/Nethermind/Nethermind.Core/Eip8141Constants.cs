@@ -18,6 +18,9 @@ public static class Eip8141Constants
     /// <summary><c>MAX_DEPENDENCY_PROOF_BYTES</c>: the largest dependency proof a block may carry, whatever its version.</summary>
     /// <remarks>A proof version may bound its own proofs lower.</remarks>
     public const int MaxDependencyProofBytes = 8_388_608;
+
+    /// <summary>The version of the pooled wrapper that carries a frame transaction's segregated proofs and blob sidecar.</summary>
+    public const byte PooledWrapperVersion = 0;
     public const long IntrinsicGasCost = 12_000;
     public const long PerFrameGasCost = 475;
     public const ulong Secp256k1VerifierGasCost = 3_000;

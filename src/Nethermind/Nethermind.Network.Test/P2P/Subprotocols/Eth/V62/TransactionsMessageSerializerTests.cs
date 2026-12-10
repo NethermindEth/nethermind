@@ -25,10 +25,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62;
 public class TransactionsMessageSerializerTests
 {
     [Test]
-    public void Length_matches_the_wire_encoding([Values(TxType.Legacy, TxType.AccessList, TxType.EIP1559, TxType.SetCode)] TxType type)
+    public void Length_matches_the_wire_encoding([Values(TxType.Legacy, TxType.AccessList, TxType.EIP1559, TxType.SetCode, TxType.FrameTx)] TxType type)
     {
         TransactionsMessageSerializer serializer = new();
-        Transaction transaction = Build.A.Transaction.WithType(type).WithAuthorizationCodeIfAuthorizationListTx().SignedAndResolved().TestObject;
+        // A frame transaction with a segregated proof travels in the pooled wrapper, which is longer than its canonical form.
+        Transaction transaction = type == TxType.FrameTx
+            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify())
+            : Build.A.Transaction.WithType(type).WithAuthorizationCodeIfAuthorizationListTx().SignedAndResolved().TestObject;
         using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
 
         int length = serializer.GetLength(message);
@@ -39,6 +42,7 @@ public class TransactionsMessageSerializerTests
         {
             Assert.That(length, Is.EqualTo(Rlp.LengthOfSequence(2 * MempoolTxDecoder.Instance.GetLength(transaction))));
             Assert.That(buffer.ReadableBytes, Is.EqualTo(length));
+            Assert.That(((MempoolTransaction)transaction).GetLength(), Is.EqualTo(MempoolTxDecoder.Instance.GetLength(transaction, RlpBehaviors.SkipTypedWrapping)));
         }
     }
 

@@ -21,16 +21,21 @@ namespace Nethermind.TxPool.Filters
 
         public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
-            if (_hashCache.Get(tx.Hash!))
+            if (!_hashCache.Get(tx.Hash!))
             {
-                if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx.Transaction.Hash}, Tx: {tx.Transaction}");
-                Metrics.PendingTransactionsKnown++;
-                return AcceptTxResult.AlreadyKnown;
+                // Computed only past the id, which pooled and included transactions are remembered by.
+                state.SeenKey = FrameTxSeenKey.Of(tx);
+
+                if (!_hashCache.Get(state.SeenKey))
+                {
+                    _hashCache.SetForCurrentBlock(state.SeenKey);
+                    return AcceptTxResult.Accepted;
+                }
             }
 
-            _hashCache.SetForCurrentBlock(tx.Hash!);
-
-            return AcceptTxResult.Accepted;
+            if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx.Transaction.Hash}, Tx: {tx.Transaction}");
+            Metrics.PendingTransactionsKnown++;
+            return AcceptTxResult.AlreadyKnown;
         }
     }
 }

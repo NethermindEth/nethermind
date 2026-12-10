@@ -91,6 +91,7 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
+                FrameTxDependencyProof.Budget? proofBudget = _spec?.IsEip8141Enabled == true ? new() : null;
                 IReleaseSpec? admissionSpec = null;
                 BlockBuildingSession? session = OpenSession(blockToProduce, receiptsTracer.OtherTracer);
                 BlockBuildingSession? encodingSession = session;
@@ -108,7 +109,7 @@ namespace Nethermind.Consensus.Processing
                     }
                     ulong previousBlockGas = currentTx.BlockGasUsed;
                     bool previouslyMeasured = currentTx.HasBlockGasUsed;
-                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed, session);
+                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, proofBudget, out bool executed, session);
                     if (blockToProduce?.ArrivalWatermark is { } arrival)
                     {
                         if (standardAdmission && arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
@@ -188,7 +189,7 @@ namespace Nethermind.Consensus.Processing
                                             continue;
                                         }
 
-                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed);
+                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, proofBudget, out bool executed);
                                         if (action == TxAction.Stop)
                                         {
                                             added = false;
@@ -318,6 +319,17 @@ namespace Nethermind.Consensus.Processing
                 return new BlockAccessListItemBudget(limit - reserve - blockAccessList.ItemCount);
             }
 
+            /// <summary>Whether <paramref name="tx"/>'s segregated proofs still fit the block's dependency proof.</summary>
+            private static bool FitsDependencyProof(FrameTxDependencyProof.Budget? proofBudget, Transaction tx, out int addedLength) =>
+                FitsDependencyProof(proofBudget, tx, out addedLength, out _);
+
+            private static bool FitsDependencyProof(FrameTxDependencyProof.Budget? proofBudget, Transaction tx, out int addedLength, out string? error)
+            {
+                addedLength = 0;
+                error = null;
+                return proofBudget is null || !tx.SupportsFrames || proofBudget.TryFit(tx, out addedLength, out error);
+            }
+
             private TxAction ProcessTransaction(
                 Block block,
                 Transaction currentTx,
@@ -327,12 +339,14 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction> transactionsInBlock,
                 ref BlockAccessListItemBudget itemBudget,
                 ref IReleaseSpec? admissionSpec,
+                FrameTxDependencyProof.Budget? proofBudget,
                 out bool executed,
                 BlockBuildingSession? session = null)
             {
                 // The standard picker admitted this exact prefix with the same header and byte limit.
                 // A failed finalization can increase the BAL reserve between attempts.
                 if (session?.Match(index, currentTx) is { } entry &&
+                    FitsDependencyProof(proofBudget, currentTx, out int reusedProofLength) &&
                     (!itemBudget.Enabled || itemBudget.TryConsume(entry.BalItems)))
                 {
                     executed = true;
@@ -343,6 +357,7 @@ namespace Nethermind.Consensus.Processing
                     currentTx.SpentGas = entry.Receipt.GasUsed;
                     if (entry.Bal is { } slice) ((BlockAccessListManager)balManager).ApplyProductionSlice(slice);
                     ((BlockToProduce)block).ReusedReceiptCount++;
+                    proofBudget?.Include(reusedProofLength);
                     return TxAction.Add;
                 }
 
@@ -356,6 +371,12 @@ namespace Nethermind.Consensus.Processing
                         requireArgs: false, explainRejection: _logger.IsDebug)
                     : txPicker.CanAddTransaction(block, currentTx, transactionsInBlock, stateProvider,
                         receiptsTracer.CumulativeExecutionGasUsed, receiptsTracer.BlockStateGasUsed);
+
+                int addedProofLength = 0;
+                if (args is not { Action: not TxAction.Add } && !FitsDependencyProof(proofBudget, currentTx, out addedProofLength, out string? proofError))
+                {
+                    args = (args ?? new AddingTxEventArgs(index, currentTx, block, transactionsInBlock)).Set(TxAction.Skip, proofError!);
+                }
 
                 if (args is { Action: not TxAction.Add })
                 {
@@ -387,6 +408,7 @@ namespace Nethermind.Consensus.Processing
                     }
                     else if (result)
                     {
+                        proofBudget?.Include(addedProofLength);
                         _transactionProcessed?.Invoke(this,
                             new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
                         WorldState.TransactionChanges? changes = null;

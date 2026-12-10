@@ -382,9 +382,12 @@ public class StatelessInputGeneratorTests
             new TestSpecProvider(Osaka.Instance), new CancellationToken(canceled: true)), Throws.InstanceOf<OperationCanceledException>());
     }
 
-    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam, bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null)
+    /// <param name="releaseSpec">Overrides the fork <paramref name="amsterdam"/> selects.</param>
+    /// <param name="createTransactions">Overrides the block's transactions, sent from <see cref="TestItem.PrivateKeyA"/>.</param>
+    internal static (Block Block, Witness Witness, ISpecProvider SpecProvider) CreateBlock(bool amsterdam, bool currentChainActivation = false, bool requests = true, byte[]? recoveryCall = null,
+        IReleaseSpec? releaseSpec = null, Func<ISpecProvider, Transaction[]>? createTransactions = null)
     {
-        IReleaseSpec spec = amsterdam ? Amsterdam.Instance : Osaka.Instance;
+        IReleaseSpec spec = releaseSpec ?? (amsterdam ? Amsterdam.Instance : Osaka.Instance);
         ISpecProvider specProvider = new TestSpecProvider(spec);
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(spec))
@@ -434,7 +437,7 @@ public class StatelessInputGeneratorTests
         {
             Transaction tx = Build.A.Transaction.WithTo(requests ? spec.DepositContractAddress! : TestItem.AddressB).WithGasLimit(1_000_000)
                 .WithGasPrice(1).SignedAndResolved(new EthereumEcdsa(specProvider.ChainId), TestItem.PrivateKeyA).TestObject;
-            Transaction[] transactions = recoveryCall is null ? [tx] :
+            Transaction[] transactions = createTransactions is not null ? createTransactions(specProvider) : recoveryCall is null ? [tx] :
             [
                 tx,
                 Build.A.Transaction.WithTo(ECRecoverPrecompile.Address).WithData(recoveryCall).WithNonce(1).WithGasLimit(1_000_000)

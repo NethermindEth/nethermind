@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Stateless;
@@ -53,7 +54,7 @@ public class TrustedInputPluginTests
             });
         TrustedInputStore store = new(new TrustedInputConfig(), LimboLogs.Instance);
         await using TrustedInputCapturingBlockProcessor processor = new(inner, rendezvous, store,
-            MainnetSpecProvider.Instance, LimboLogs.Instance);
+            MainnetSpecProvider.Instance, LimboLogs.Instance, Substitute.For<IDependencyProofStore>());
 
         Block? processed = null;
         if (fail)
@@ -84,7 +85,7 @@ public class TrustedInputPluginTests
                 return (block, Array.Empty<TxReceipt>());
             });
         await using TrustedInputCapturingBlockProcessor processor = new(inner, rendezvous,
-            new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance), MainnetSpecProvider.Instance, LimboLogs.Instance);
+            new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance), MainnetSpecProvider.Instance, LimboLogs.Instance, Substitute.For<IDependencyProofStore>());
         using ManualResetEventSlim release = new();
         try
         {
@@ -126,7 +127,7 @@ public class TrustedInputPluginTests
                 return (block, Array.Empty<TxReceipt>());
             });
         TrustedInputStore store = new(new TrustedInputConfig(), LimboLogs.Instance);
-        TrustedInputCapturingBlockProcessor processor = new(inner, rendezvous, store, MainnetSpecProvider.Instance, LimboLogs.Instance);
+        TrustedInputCapturingBlockProcessor processor = new(inner, rendezvous, store, MainnetSpecProvider.Instance, LimboLogs.Instance, Substitute.For<IDependencyProofStore>());
 
         processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Prague.Instance);
         block.EncodedBlockAccessList = null;
@@ -213,7 +214,7 @@ public class TrustedInputPluginTests
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         Block block = await chain.AddBlock(Transfer(chain));
         TrustedInputRpcModule module = new(new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance),
-            chain.BlockTree, chain.Bridge, chain.SpecProvider);
+            chain.BlockTree, chain.Bridge, chain.SpecProvider, Substitute.For<IDependencyProofStore>());
 
         ResultWrapper<byte[]> first = module.trustedinput_getInput(new BlockParameter(block.Number));
         ResultWrapper<byte[]> second = module.trustedinput_getInput(new BlockParameter(block.Hash!));
@@ -244,7 +245,7 @@ public class TrustedInputPluginTests
         bridge.GenerateExecutionWitness(Arg.Any<BlockHeader>(), block, Arg.Any<IBlockTracer>())
             .Returns(call => chain.Bridge.GenerateExecutionWitness(call.Arg<BlockHeader>(), block, call.Arg<IBlockTracer>()));
         TrustedInputRpcModule module = new(new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance),
-            finder, bridge, chain.SpecProvider);
+            finder, bridge, chain.SpecProvider, Substitute.For<IDependencyProofStore>());
 
         ResultWrapper<byte[]>[] results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(
             () => module.trustedinput_getInput(new BlockParameter(block.Hash!)), CancellationToken.None,
@@ -271,7 +272,7 @@ public class TrustedInputPluginTests
             .Returns(_ => throw new InvalidOperationException(),
                 call => chain.Bridge.GenerateExecutionWitness(call.Arg<BlockHeader>(), block, call.Arg<IBlockTracer>()));
         TrustedInputRpcModule module = new(new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance),
-            chain.BlockTree, bridge, chain.SpecProvider);
+            chain.BlockTree, bridge, chain.SpecProvider, Substitute.For<IDependencyProofStore>());
 
         Assert.Throws<InvalidOperationException>(() => module.trustedinput_getInput(new BlockParameter(block.Hash!)));
         ResultWrapper<byte[]> result = module.trustedinput_getInput(new BlockParameter(block.Hash!));
@@ -300,7 +301,7 @@ public class TrustedInputPluginTests
             return EmptyWitness();
         });
         TrustedInputRpcModule module = new(new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance),
-            finder, bridge, MainnetSpecProvider.Instance);
+            finder, bridge, MainnetSpecProvider.Instance, Substitute.For<IDependencyProofStore>());
 
         ResultWrapper<byte[]> result = module.trustedinput_getInput(new BlockParameter(block.Hash!));
 
@@ -315,7 +316,7 @@ public class TrustedInputPluginTests
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         TrustedInputRpcModule module = new(new TrustedInputStore(new TrustedInputConfig(), LimboLogs.Instance),
-            chain.BlockTree, chain.Bridge, chain.SpecProvider);
+            chain.BlockTree, chain.Bridge, chain.SpecProvider, Substitute.For<IDependencyProofStore>());
 
         Assert.That(module.trustedinput_getInput(new BlockParameter(0UL)).Result.ResultType, Is.EqualTo(ResultType.Failure));
     }

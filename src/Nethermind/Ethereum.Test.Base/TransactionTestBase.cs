@@ -7,7 +7,6 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 
 namespace Ethereum.Test.Base;
@@ -78,7 +77,7 @@ public abstract class TransactionTestBase
                 return false;
             }
 
-            tx = Rlp.Decode<Transaction>(bytes, RlpBehaviors.SkipTypedWrapping);
+            tx = JsonToEthereumTest.DecodeRawTransaction(bytes);
             return tx is not null;
         }
         catch (Exception ex)

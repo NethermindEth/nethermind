@@ -18,7 +18,7 @@ internal sealed class SizeTxFilter(ITxPoolConfig txPoolConfig, ILogger logger) :
     {
         long maxSize = tx.CarriesBlobs ? _configuredMaxBlobTxSize : _configuredMaxTxSize;
 
-        if (tx.Transaction.GetLength() > maxSize)
+        if (tx.Transaction.GetLengthWithoutSidecar() > maxSize)
         {
             Metrics.PendingTransactionsSizeTooLarge++;
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, max tx size exceeded.");
