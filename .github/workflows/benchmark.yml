@@ -145,6 +145,32 @@ jobs:
           run-id: ${{ inputs.pk64_memory_run_id }}
           name: ${{ inputs.pk64_memory_artifact_name || format('pk64-hosted-memory-{0}-{1}', matrix.arm, inputs.pk64_memory_run_id) }}
           path: ${{ runner.temp }}/memory-input
+      - name: Unpack one bounded EventPipe trace from profiling archive
+        if: inputs.pk64_memory_artifact_name != ''
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, shutil, zipfile
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'memory-input'
+          output = Path(os.environ['RUNNER_TEMP']) / 'memory-analysis'
+          output.mkdir(exist_ok=True)
+          archives = list(root.glob('*.zip'))
+          assert len(archives) == 1, 'Exactly one profiling archive required'
+          with zipfile.ZipFile(archives[0]) as archive:
+              traces = [item for item in archive.infolist() if item.filename.endswith('.nettrace')]
+              assert len(traces) == 1 and 0 < traces[0].file_size <= 1024**3, 'Expected one bounded trace'
+              with archive.open(traces[0]) as source, (root / 'runtime.nettrace').open('xb') as target:
+                  shutil.copyfileobj(source, target)
+              for item in archive.infolist():
+                  if item.filename.endswith('dotnet-trace-collect.log'):
+                      assert item.file_size <= 1024**2, 'Oversized collector log'
+                      (output / 'dotnet-trace-collect.log').write_bytes(archive.read(item))
+              with archives[0].open('rb') as archive_file:
+                  digest = hashlib.file_digest(archive_file, 'sha256').hexdigest()
+              (output / 'PROFILE-ARCHIVE-IDENTITY.json').write_text(json.dumps(dict(
+                  archiveSHA256=digest, traceMember=traces[0].filename, traceBytes=traces[0].file_size)) + '\n')
+          PY
       - name: Validate exact immutable workload manifest identity
         if: inputs.pk64_memory_artifact_name == ''
         shell: bash
