@@ -37,6 +37,8 @@ def prepare(args):
         raise ValueError("upstream relay startup boundary changed")
     if native:
         prepare_native_evidence(package)
+        if os.environ["EEZ_SUITE"] == "protocol":
+            prepare_protocol_evidence(package, source)
     main.write_text('nethermind = import_module("./nethermind.star")\n' + original +
         '\n    nethermind.add_initial(plan, eez, l1_el.rpc_http_url, chain_id, deploy.files_artifacts[0]' + beacon + ')\n')
     shutil.copyfile(source / "nethermind.star", package / "nethermind.star")
@@ -119,6 +121,34 @@ def prepare_native_evidence(package):
         text = text.replace(argument, '--rawfile ' + name + ' "' + source + '"')
         text = text.replace(field, name + ': ($' + name + ' | fromjson),')
     path.write_text(text)
+
+
+def prepare_protocol_evidence(package, source):
+    scripts = package / "scripts"
+    collector = scripts / "collect-protocol-e2e-evidence.sh"
+    text = collector.read_text()
+    old = r'''mapfile -t upstream_errors < <(grep '^ERROR:' "$SCENARIO_LOG" || true)
+refused_submissions=()
+refusal_pattern='^ERROR: submission refused \((reconciliation|quote_busy|stale_context)\) chain=([0-9]+) nonce=([0-9]+) hash=(0x[[:xdigit:]]{64}): ERROR: eth_sendRawTransaction failed$'
+for diagnostic in "${upstream_errors[@]}"; do
+    [[ "$diagnostic" =~ $refusal_pattern ]] || die "upstream log contains an unreconciled ERROR"
+    refused_submissions+=("${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]}")
+done
+'''
+    text = replace_once(text, old,
+        'refusals="$(python3 "$(dirname "$0")/protocol-submissions.py" "$SCENARIO_LOG")" \\\n'
+        '    || die "upstream log contains an unreconciled ERROR"\n'
+        'refused_submissions=()\n'
+        'if [[ -n "$refusals" ]]; then mapfile -t refused_submissions <<<"$refusals"; fi\n')
+    text = replace_once(text, 'read -r refused_chain refused_nonce refused_hash <<<"$refused"',
+                        'read -r refused_chain refused_nonce refused_hash _ <<<"$refused"')
+    text = replace_once(text, '# Upstream logs a refusal before retrying the identical signed transaction.',
+                        '# Check the mined trigger for every retry, including fresh fee quotes.')
+    text = replace_once(text, '{chain_id: .[0], nonce: .[1], hash: .[2]}',
+        '{chain_id: .[0], nonce: .[1], hash: .[2]} + (if length == 4 then {rejected_hash: .[3]} else {} end)')
+    collector.write_text(text)
+    shutil.copyfile(source / "protocol-submissions.py", scripts / "protocol-submissions.py")
+
 
 def late(args):
     source = Path(__file__).resolve().parent

@@ -24,6 +24,7 @@ var binary = Path.Combine(upstream, inventoryFile.RootElement.GetProperty(rollup
 if (rollupx)
 {
     Environment.SetEnvironmentVariable("EEZ_TEST_PREBUILT", "true");
+    Environment.SetEnvironmentVariable("EEZ_TEST_DOCKER_PROVER", "1");
     Environment.SetEnvironmentVariable("EEZ_TEST_RUNTIME_BIN_DIR", runtime);
     Environment.SetEnvironmentVariable("CARGO_MANIFEST_DIR", Path.Combine(upstream, "crates", "eez-testkit"));
 }

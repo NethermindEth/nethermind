@@ -312,6 +312,24 @@ def prepare_native_finality(upstream):
     control.write_text(original + "\n" + method)
 
 
+def prepare_quorum_prover_startup(upstream):
+    fixture = upstream / "crates/eez-testkit/src/lib.rs"
+    source = fixture.read_text()
+    marker = ('        let mut child = command.spawn().context("spawn eez-proof-signer")?;\n\n'
+              '        for _ in 0..100 {')
+    source = replace_once(source, marker,
+        '        let mut child = command.spawn().context("spawn eez-proof-signer")?;\n\n'
+        '        // The Docker launcher waits for the prover and then starts its proxy.\n'
+        '        let startup_secs = if std::env::var("EEZ_TEST_DOCKER_PROVER").as_deref() == Ok("1") {\n'
+        '            75\n'
+        '        } else {\n'
+        '            10\n'
+        '        };\n'
+        '        for _ in 0..startup_secs * 10 {')
+    fixture.write_text(replace_once(source, 'eez-proof-signer did not bind within 10s;',
+                                    'eez-proof-signer did not bind within {startup_secs}s;'))
+
+
 def tests(source):
     return set(re.findall(r"#\[tokio::test[^\n]*\n(?:[ \t]*#\[[^\n]*\n)*[ \t]*async fn ([a-zA-Z0-9_]+)\(", source))
 
@@ -334,6 +352,7 @@ def prepare(args):
     if profile == "rollupx":
         helper.with_name("snap_sync.rs").write_text(Path(__file__).with_name("embedded.snap-sync.rs").read_text())
         prepare_native_finality(upstream)
+        prepare_quorum_prover_startup(upstream)
     for path, changed in changes:
         path.write_text(changed)
 
