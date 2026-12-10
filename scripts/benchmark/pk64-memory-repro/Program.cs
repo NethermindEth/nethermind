@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -71,17 +72,19 @@ try
     string stateManager = container.Resolve<IWorldStateManager>().GetType().FullName!;
     IFlatDbConfig flat = container.Resolve<IFlatDbConfig>();
     bool? ramCoordinated = null;
+    object? historyService = null;
     if (indexed)
     {
         object bridge = typeof(PackedHistoryProcessingBenchmark).GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture)!;
-        object history = bridge.GetType().GetField("_service", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bridge)!;
-        ramCoordinated = (bool)history.GetType().GetProperty("RamCoordinated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(history)!;
+        historyService = bridge.GetType().GetField("_service", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bridge)!;
+        ramCoordinated = (bool)historyService.GetType().GetProperty("RamCoordinated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(historyService)!;
     }
     if (!stateManager.Contains("FlatWorldStateManager", StringComparison.Ordinal) || !flat.Enabled || !flat.HistoryEnabled || flat.HistoryRetention != HistoryRetentionMode.None || (indexed && ramCoordinated != true))
         throw new InvalidOperationException("Requested full-archive FlatDb/RAM coordination was not actually loaded");
     File.WriteAllText(Path.Combine(output, "actual-mode.json"), JsonSerializer.Serialize(new { stateManager, flat.Enabled, flat.HistoryEnabled, flat.HistoryRetention, flat.EnableLongFinality, ramCoordinated, flatColumnsType = container.Resolve<IColumnsDb<Nethermind.State.Flat.FlatDbColumns>>().GetType().FullName, scope = "Synthetic test module retains FlatDbManagerTestCompat and disables long-finality; not production state-memory qualification" }));
     Volatile.Write(ref phase, "validated-processing-and-state-flush");
     fixture.ProcessSegment();
+    if (historyService is not null) WriteIndexStatus(historyService, Path.Combine(output, "INDEX-AFTER-PROCESSING.json"));
     if (Environment.GetEnvironmentVariable("NETHERMIND_PK64_MEMORY_HEAP_CAPTURE") == "1")
     {
         Volatile.Write(ref phase, "separate-forced-GC-retention-capture");
@@ -98,13 +101,12 @@ try
         if (!File.Exists(Path.Combine(output, "HEAP-RELEASE"))) throw new TimeoutException("Bounded retention capture was not released");
     }
     Volatile.Write(ref phase, "final-publication");
-    if (indexed)
+    if (historyService is not null)
     {
-        object bridge = typeof(PackedHistoryProcessingBenchmark).GetField("_index", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture)!;
-        object history = bridge.GetType().GetField("_service", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bridge)!;
-        MethodInfo flush = history.GetType().GetMethod("FlushBuffered", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
+        MethodInfo flush = historyService.GetType().GetMethod("FlushBuffered", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!;
         using CancellationTokenSource bound = new(TimeSpan.FromMinutes(2));
-        while ((bool)flush.Invoke(history, [bound.Token])!) bound.Token.ThrowIfCancellationRequested();
+        while ((bool)flush.Invoke(historyService, [bound.Token])!) bound.Token.ThrowIfCancellationRequested();
+        WriteIndexStatus(historyService, Path.Combine(output, "INDEX-AFTER-PUBLICATION.json"));
     }
     Volatile.Write(ref phase, "membership-receipt-hash-validation");
     fixture.IterationCleanup();
@@ -125,4 +127,21 @@ finally
         await stop.CancelAsync();
         await sampler;
     }
+}
+
+
+static void WriteIndexStatus(object history, string path)
+{
+    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+    Type type = history.GetType();
+    ITuple tail = (ITuple)type.GetProperty("TailStatus", flags)!.GetValue(history)!;
+    File.WriteAllText(path, JsonSerializer.Serialize(new
+    {
+        utc = DateTime.UtcNow,
+        publishedBatches = (long)type.GetProperty("PublishedBatches", flags)!.GetValue(history)!,
+        publishedBlocks = (long)type.GetProperty("PublishedBlocks", flags)!.GetValue(history)!,
+        pendingRecords = (int)tail[0]!, pendingEncodedBytes = (long)tail[1]!, canonicalTailBlocks = (int)tail[2]!,
+        configuredFinalizedBufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB"),
+        scope = "Publication counters are actual append batches/blocks, not threshold-trigger counts or physical device write amplification"
+    }));
 }

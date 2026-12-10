@@ -51,7 +51,7 @@ try
     MethodInfo analyze = analyzer.GetMethods(BindingFlags.Public | BindingFlags.Static)
         .Single(method => method.Name == "Analyze" && method.GetParameters()[0].ParameterType == graph.GetType());
     RetentionReport retention = (RetentionReport)analyze.Invoke(null,
-        [graph, new Regex("Nethermind\\.JsonRpc\\.TraceStore\\.Ots\\.PackedHistory", RegexOptions.CultureInvariant), 20, 1_000_000L])!;
+        [graph, new Regex("^Nethermind\\.JsonRpc\\.TraceStore\\.Ots\\.PackedHistory(?:PendingBlocks|Recovery)?$", RegexOptions.CultureInvariant), 20, 1_000_000L])!;
     File.WriteAllText(Path.Combine(output, "index-root-paths.json"), JsonSerializer.Serialize(retention, new JsonSerializerOptions { WriteIndented = true }));
 
     Type graphType = graph.GetType();
