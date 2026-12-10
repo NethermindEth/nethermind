@@ -332,7 +332,7 @@ internal class FrameTxProofFilterTests
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? faulting : FrameTxProofVerifier.GetProtocolVerifier(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA),
-            LeanSphincsPlaceholderProof(TestItem.KeccakB.Bytes));
+            LeanSphincsProof(TestItem.KeccakB.Bytes));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
         long invalid = Metrics.PendingTransactionsFrameTxProofInvalid;
         long unavailable = Metrics.FrameTxProofVerificationsUnavailable;

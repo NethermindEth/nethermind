@@ -80,7 +80,7 @@ public partial class FrameTxProcessorTests
     {
         CountingLeanSphincsVerifier backend = new() { Accepts = accepted };
         LeanSphincsProtocolVerifier lean = new(backend);
-        byte[] input = FrameTxTestFrames.LeanSphincsPlaceholderProofData(TestItem.KeccakB.Bytes);
+        byte[] input = FrameTxTestFrames.LeanSphincsProofData(TestItem.KeccakB.Bytes);
 
         bool first = lean.Run(input, Spec);
         bool second = lean.Run(input, Spec);
@@ -93,7 +93,7 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    private static TxFrame LeanProof() => FrameTxTestFrames.LeanSphincsPlaceholderProof(TestItem.KeccakB.Bytes);
+    private static TxFrame LeanProof() => FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes);
 
     private static CacheCodeInfoRepository WithVerifier(IWorldState state, LeanSphincsProtocolVerifier lean)
     {

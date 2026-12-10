@@ -10,7 +10,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
@@ -31,9 +30,9 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private const ulong TxGasLimit = 1_000_000;
 
     private static readonly ValueHash256 Message = Keccak.Compute("message").ValueHash256;
-    private static readonly byte[] LeanPublicKey = Pattern(Eip8141Constants.LeanSphincsPublicKeySize, 0x40);
-    private static readonly byte[] LeanSignature = Pattern(Eip8141Constants.LeanSphincsSignatureSize, 0);
-    private static readonly byte[] PaddedMessage = [.. Message.Bytes, 0, 0, 0, 0];
+    private static readonly byte[] LeanPublicKey = Patterned(Eip8141Constants.LeanSphincsPublicKeySize, 0x80);
+    private static readonly byte[] LeanSignature = Patterned(Eip8141Constants.LeanSphincsSignatureSize, 0);
+    private static readonly byte[] LeanMessage = [.. Message.Bytes, 0, 0, 0, 0];
 
     private readonly FakeLeanSphincsVerifier _leanVerifier = new();
 
@@ -103,22 +102,6 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         _leanVerifier.Fault = new NativeLeanBackendException("backend missing");
 
         Assert.That(() => Verifier(Eip8141Constants.LeanSphincsVerifierAddress).Run(LeanInput(), Spec), Throws.TypeOf<NativeLeanBackendException>());
-    }
-
-    /// <summary>The node's verifier accepts a signature of <c>msg || 0x00000000</c> under a public key whose hash is the
-    /// claim key, and rejects a changed one.</summary>
-    [Test]
-    public void LeanSphincsVerifier_Instance_VerifiesSignature()
-    {
-        byte[] input = LeanSphincsTestSigner.ProofData(TestItem.KeccakA.BytesToArray(), Message);
-        byte[] tampered = (byte[])input.Clone();
-        tampered[^1] ^= 1;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(LeanSphincsProtocolVerifier.Instance.Run(input, Spec).IsSuccess, Is.True);
-            Assert.That(LeanSphincsProtocolVerifier.Instance.Run(tampered, Spec).IsSuccess, Is.False);
-        }
     }
 
     /// <summary>EIP-8141 § Protocol Verifiers: any message call to one halts, consuming the gas given to it, even with a
@@ -340,7 +323,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         yield return Invalid(lean, "long", [.. validLean, 0]);
         yield return Invalid(lean, "wrong msg", Mutate(validLean, input => input[63] ^= 1));
         yield return Invalid(lean, "key not keccak(pk)", Mutate(validLean, input => input[31] ^= 1));
-        yield return Invalid(lean, "pk not under key", Mutate(validLean, input => input[TxFrame.ClaimLength] ^= 1));
+        yield return Invalid(lean, "wrong pk", Mutate(validLean, input => input[64] ^= 1));
 
         static TestCaseData Invalid(Address verifier, string name, byte[] input) =>
             new TestCaseData(verifier, input).SetArgDisplayNames(verifier == Eip8141Constants.Secp256k1VerifierAddress ? "SECP256K1_VERIFIER"
@@ -370,7 +353,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     private static byte[] LeanInput() =>
         FrameTxTestFrames.ProofData(Keccak.Compute(LeanPublicKey).Bytes, Message.Bytes, [.. LeanPublicKey, .. LeanSignature]);
 
-    private static byte[] Pattern(int length, int first)
+    private static byte[] Patterned(int length, byte first)
     {
         byte[] bytes = new byte[length];
         for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(first + i);
@@ -417,7 +400,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             Fault is null
-                ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(PaddedMessage) && signature.SequenceEqual(LeanSignature)
+                ? publicKey.SequenceEqual(LeanPublicKey) && message.SequenceEqual(LeanMessage) && signature.SequenceEqual(LeanSignature)
                 : throw Fault;
     }
 

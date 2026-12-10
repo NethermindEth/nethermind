@@ -6,12 +6,11 @@ using System;
 namespace Nethermind.Crypto;
 
 /// <summary>Verifies leanSPHINCS signatures for the EIP-8141 <c>LEANSPHINCS_VERIFIER</c> precompile.</summary>
-/// <remarks>leanSPHINCS is the scheme of ethereum/lean-sphincs (<c>formal/Scheme/Spec.lean</c> at 164608f): a 36-byte
-/// public key, a 36-byte message and a 5,646-byte signature.</remarks>
+/// <remarks>leanSPHINCS uses leanVM's parameters, the scheme the EIP-8288 aggregation guest verifies, so a raw witness
+/// and an aggregated one get the same verdict.</remarks>
 public interface ILeanSphincsVerifier
 {
-    /// <summary>Whether <paramref name="signature"/> is a valid signature of <paramref name="message"/> under
-    /// <paramref name="publicKey"/>, its 18-byte <c>P</c> followed by its 18-byte root. Inputs of other lengths are
-    /// invalid.</summary>
+    /// <summary>Whether <paramref name="signature"/> is a valid signature of the 36-byte <paramref name="message"/> under
+    /// the 36-byte <paramref name="publicKey"/>, its 18-byte <c>P</c> followed by its 18-byte root.</summary>
     bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature);
 }

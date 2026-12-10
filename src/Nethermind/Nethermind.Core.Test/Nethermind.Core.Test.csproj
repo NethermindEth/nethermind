@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NSubstitute" />
+    <PackageReference Include="Ethereum.LeanPq" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Nethermind.AuRa.Test" />
