@@ -8,7 +8,6 @@
     <StartupObject Condition="'$(EnableZkEvm)' != 'true'">Nethermind.Core.Test.Threading.ParallelUnbalancedWorkTests</StartupObject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Ethereum.LeanPq" />
     <PackageReference Include="NSubstitute" />
   </ItemGroup>
   <ItemGroup>
@@ -24,7 +23,8 @@
     <ProjectReference Include="..\Nethermind.Specs.Test\Nethermind.Specs.Test.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsPrivateKey.cs" Link="Crypto\LeanSphincsPrivateKey.cs" />
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsN18PrivateKey.cs" Link="Crypto\LeanSphincsN18PrivateKey.cs" />
+    <Compile Include="..\Nethermind.Crypto\PQ\LeanSphincs\LeanSphincsN18Signer.cs" Link="Crypto\LeanSphincsN18Signer.cs" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="TestRopstenBlocks\*.*">

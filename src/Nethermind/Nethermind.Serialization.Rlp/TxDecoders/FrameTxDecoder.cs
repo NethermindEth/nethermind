@@ -12,9 +12,8 @@ using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp.TxDecoders;
 
-/// <summary>Decodes the EIP-8141 frame transaction payload <c>[chain_id, nonce, sender, frames, fees,
-/// blob_versioned_hashes]</c>, where <c>fees = [max_fee, max_priority_fee_per_gas]</c>,
-/// with EIP-8250's <c>nonce_keys, nonce_seq</c> in place of <c>nonce</c>.</summary>
+/// <summary>Decodes the EIP-8141 frame transaction payload <c>[chain_id, nonce_keys, nonce, sender, frames, fees,
+/// blob_versioned_hashes]</c>, where <c>fees = [max_fee, max_priority_fee_per_gas]</c>.</summary>
 /// <remarks>The sender is explicit, so there is no envelope signature or recovery.</remarks>
 public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(TxType.FrameTx, transactionFactory)
@@ -52,7 +51,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         // EIP8141-DEVIATION: the spec allows chain_id < 2^256; decoded as u64, the codebase-wide ChainId width.
         transaction.ChainId = reader.DecodeULong<TCanonicalChecks>();
-        transaction.NonceKeys = reader.IsNextSequence ? FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader) : null;
+        UInt256[] nonceKeys = FrameTxNonceCalldata.DecodeKeys<TCanonicalChecks>(ref reader);
+        transaction.NonceKeys = nonceKeys.Length == 0 ? null : nonceKeys;
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
         transaction.SenderAddress = reader.DecodeAddress();
         transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
@@ -69,10 +69,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         // consumers reading it do not see ~0 gas. The processor derives the real tx_gas_limit.
         transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
 
-        if (transaction.NonceKeys is not null)
-        {
-            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
-        }
+        transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
     }
 
     private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
@@ -187,7 +184,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
 /// <summary>
 /// <see href="https://eips.ethereum.org/EIPS/eip-8250">EIP-8250</see>'s <c>nonce_calldata</c> —
-/// <c>rlp(nonce_keys) || rlp(nonce_seq)</c>, the key sequence being absent on a plain-nonce transaction.
+/// <c>rlp(nonce_keys) || rlp(nonce_seq)</c>, the key sequence being empty on a plain-nonce transaction.
 /// </summary>
 /// <remarks>Shared by the payload encoder and the intrinsic-gas path, so the charge is priced off exactly the bytes
 /// the wire form carries.</remarks>
@@ -197,11 +194,7 @@ public static class FrameTxNonceCalldata
 
     public static void Encode(Transaction transaction, ref RlpWriter writer)
     {
-        if (transaction.NonceKeys is { } nonceKeys)
-        {
-            EncodeKeys(nonceKeys, ref writer);
-        }
-
+        EncodeKeys(transaction.NonceKeys ?? [], ref writer);
         writer.Encode(transaction.Nonce);
     }
 
@@ -249,7 +242,7 @@ public static class FrameTxNonceCalldata
 
     /// <summary>Length in bytes of what <see cref="Encode"/> writes for <paramref name="transaction"/>.</summary>
     public static int Length(Transaction transaction) =>
-        (transaction.NonceKeys is { } nonceKeys ? KeysLength(nonceKeys) : 0)
+        KeysLength(transaction.NonceKeys ?? [])
         + Rlp.LengthOf(transaction.Nonce);
 
     /// <summary>Length in bytes of what <see cref="EncodeKeys"/> writes for <paramref name="nonceKeys"/>.</summary>

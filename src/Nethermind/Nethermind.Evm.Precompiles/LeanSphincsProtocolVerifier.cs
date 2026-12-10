@@ -9,16 +9,20 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
 
-/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a leanSPHINCS
-/// signature of <c>msg</c> under the public key <c>key</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || signature</c>; any other input fails. A verifier without a verdict throws
-/// <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the claim.
+/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a public key whose
+/// Keccak-256 is <c>key</c>, followed by its leanSPHINCS signature of <c>msg || 0x00000000</c>.</summary>
+/// <remarks>Input <c>key (32) || msg (32) || pk (36) || signature (5,646)</c>; any other input fails. The claim key is a
+/// word, so it commits to the 36-byte public key by its hash, and the 32-byte message is padded to the scheme's 36. A
+/// verifier without a verdict throws <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the
+/// claim.
 /// <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
 /// <param name="verifier">Checks the signature; the managed verifier in a node and in the zkEVM guest.</param>
 public sealed class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>
 {
-    // EIP8141-ISSUE: the spec fixes a 7,740-byte signature; the verifier uses leanVM's parameters, which agree.
-    private const int InputLength = 2 * 32 + Eip8141Constants.LeanSphincsSignatureSize;
+    // EIP8141-ISSUE: the spec fixes a 7,740-byte signature of leanVM's draft; this follows ethereum/lean-sphincs.
+    private const int InputLength = TxFrame.ClaimLength + Eip8141Constants.LeanSphincsProofSize;
+
+    private const int MessageSize = 36;
 
     private const int VerifiedInputCapacity = 1 << 12;
 
@@ -53,9 +57,20 @@ public sealed class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) :
         ValueHash256 key = default;
         // Tested on the flag, not the null field, so the guest links none of the cache.
         if (!ZkEvmFlag.IsActive && _verified!.Contains(input, out key)) return Array.Empty<byte>();
-        if (!verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])) return Errors.Failed;
+        if (!Verify(verifier, input)) return Errors.Failed;
 
         if (!ZkEvmFlag.IsActive) _verified!.Add(in key);
         return Array.Empty<byte>();
+    }
+
+    private static bool Verify(ILeanSphincsVerifier verifier, ReadOnlySpan<byte> input)
+    {
+        ReadOnlySpan<byte> publicKey = input.Slice(TxFrame.ClaimLength, Eip8141Constants.LeanSphincsPublicKeySize);
+        if (!ValueKeccak.Compute(publicKey).Bytes.SequenceEqual(input[..32])) return false;
+
+        Span<byte> message = stackalloc byte[MessageSize];
+        message.Clear();
+        input[32..64].CopyTo(message);
+        return verifier.Verify(publicKey, message, input[(TxFrame.ClaimLength + Eip8141Constants.LeanSphincsPublicKeySize)..]);
     }
 }

@@ -3,15 +3,16 @@
 
 using System.IO;
 using System.Runtime.InteropServices;
-using Ethereum.PostQuantum;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.Precompiles;
+using Nethermind.PQ.Ethereum.LeanSphincs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Core.ZkEvm.Test.Crypto;
 
-/// <summary>Tests that the guest's <c>LEANSPHINCS_VERIFIER</c> reaches leanVM's verdict, with its Keccak on the zkVM accelerator.</summary>
+/// <summary>Tests that the guest's <c>LEANSPHINCS_VERIFIER</c> reaches the host signer's verdict, with its Keccak on the
+/// zkVM accelerator.</summary>
 /// <remarks>The host cannot bind the accelerator, so a C Keccak-f[1600] built by <see cref="NativeStub"/> stands in for
 /// it and counts its calls.</remarks>
 [NonParallelizable]
@@ -65,8 +66,8 @@ public class GuestLeanSphincsVerifierTests
         __attribute__((visibility("default"))) long keccak_f_call_count(void) { return calls; }
         """;
 
-    /// <summary>One per hash of a verification, none for idle states.</summary>
-    private const long PermutationsPerVerify = 515;
+    /// <summary>829 for the signature, whatever its bits, and one for <c>keccak256(pk)</c>.</summary>
+    private const long PermutationsPerVerify = 830;
 
     private nint _stub;
     private string? _stubDirectory;
@@ -87,11 +88,13 @@ public class GuestLeanSphincsVerifierTests
     }
 
     [Test]
-    public void Accepts_a_leanVM_signature_and_rejects_a_changed_one([Values] bool changed)
+    public void Accepts_a_signature_and_rejects_a_changed_one([Values] bool changed)
     {
-        using SphincsSecretKey key = SphincsSecretKey.FromSeed(Keccak.Compute("guest"u8).BytesToArray());
-        byte[] message = Keccak.Compute("message"u8).BytesToArray();
-        byte[] input = [.. key.GetPublicKey(), .. message, .. key.Sign(message)];
+        using LeanSphincsN18PrivateKey key = LeanSphincsN18PrivateKey.FromSeed(Keccak.Compute("guest"u8).Bytes);
+        Hash256 msg = Keccak.Compute("message"u8);
+        byte[] signature = new byte[LeanSphincsN18.SignatureSize];
+        key.Sign([.. msg.Bytes, 0, 0, 0, 0], signature);
+        byte[] input = [.. Keccak.Compute(key.PublicKey).Bytes, .. msg.Bytes, .. key.PublicKey, .. signature];
         if (changed) input[^1] ^= 1;
         long callsBefore = CallCount();
 

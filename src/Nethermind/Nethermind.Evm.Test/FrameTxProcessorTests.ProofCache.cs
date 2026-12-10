@@ -81,7 +81,7 @@ public partial class FrameTxProcessorTests
     {
         CountingLeanSphincsVerifier backend = new() { Accepts = accepted };
         LeanSphincsProtocolVerifier lean = new(backend);
-        byte[] input = FrameTxTestFrames.ProofData(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
+        byte[] input = FrameTxTestFrames.LeanSphincsPlaceholderProofData(TestItem.KeccakB.Bytes);
 
         bool first = lean.Run(input, Spec);
         bool second = lean.Run(input, Spec);
@@ -94,9 +94,7 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    private static TxFrame LeanProof() =>
-        FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
-            new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost);
+    private static TxFrame LeanProof() => FrameTxTestFrames.LeanSphincsPlaceholderProof(TestItem.KeccakB.Bytes);
 
     private static CacheCodeInfoRepository WithVerifier(IWorldState state, LeanSphincsProtocolVerifier lean)
     {
@@ -113,7 +111,7 @@ public partial class FrameTxProcessorTests
 
         public int Calls { get; private set; }
 
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature)
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
         {
             Calls++;
             return Accepts;

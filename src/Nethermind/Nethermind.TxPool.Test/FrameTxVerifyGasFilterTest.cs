@@ -36,11 +36,11 @@ internal class FrameTxVerifyGasFilterTest
             .SetName("a prefix exactly at the configured ceiling is accepted");
         yield return new TestCaseData(new[] { ApprovingDefault(ConfiguredMaxVerifyGas + 1) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)ConfiguredMaxVerifyGas)
             .SetName("a prefix one gas over the configured ceiling is rejected");
-        yield return new TestCaseData(new[] { SelfVerify(235_800) }, AcceptTxResult.Accepted, null)
-            .SetName("the node default admits the soispoke profile budget");
-        yield return new TestCaseData(new[] { SelfVerify(300_000) }, AcceptTxResult.Accepted, null)
+        yield return new TestCaseData(new[] { SelfVerify(235_800) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+            .SetName("the node default rejects the soispoke profile budget");
+        yield return new TestCaseData(new[] { SelfVerify(Eip8141Constants.MaxVerifyGas) }, AcceptTxResult.Accepted, null)
             .SetName("the node default admits work at the shared floor");
-        yield return new TestCaseData(new[] { SelfVerify(300_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+        yield return new TestCaseData(new[] { SelfVerify(Eip8141Constants.MaxVerifyGas + 1) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
             .SetName("the node default rejects work above the shared floor");
         yield return new TestCaseData(new[] { SelfVerify(500_000) }, AcceptTxResult.Accepted, (ulong?)500_000)
             .SetName("raised headroom accepts its configured limit");
@@ -74,9 +74,9 @@ internal class FrameTxVerifyGasFilterTest
 
     [Test]
     public void Accept_PositiveBudgetCannotFallBelowTheSharedFloor(
-        [Values(1UL, 100_000UL, 299_999UL, 300_000UL)] ulong configured, [Values(0UL, 1UL)] ulong excessGas)
+        [Values(1UL, 99_999UL, Eip8141Constants.MaxVerifyGas)] ulong configured, [Values(0UL, 1UL)] ulong excessGas)
     {
-        Transaction tx = FrameTx(SelfVerify(300_000 + excessGas));
+        Transaction tx = FrameTx(SelfVerify(Eip8141Constants.MaxVerifyGas + excessGas));
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = configured }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
