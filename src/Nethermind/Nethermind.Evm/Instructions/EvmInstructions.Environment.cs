@@ -781,8 +781,11 @@ public static partial class EvmInstructions
         if (!indicator.AsSpan().SequenceEqual(current))
         {
             if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateWriteGas)) goto OutOfGas;
-            // EIP-8279: the static per-auth term covers only authorization-list delegations, so meter this write here.
-            if (TSpec.IsEip8279Enabled && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes)) goto OutOfGas;
+            // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
+            // metered only when the pending code leaves the code the account held; the static per-auth term covers
+            // only authorization-list delegations.
+            if (TSpec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
+                goto OutOfGas;
         }
 
         vmState.AccessTracker.RecordPendingDelegation(authority, indicator);

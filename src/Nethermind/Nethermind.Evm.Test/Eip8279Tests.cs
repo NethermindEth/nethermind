@@ -430,11 +430,67 @@ public class Eip8279Tests : VirtualMachineTestsBase
         return (gasSpent, IntrinsicGasCalculator.Calculate(tx, Spec8279).FloorGas, tracer, bal);
     }
 
-    private (ulong GasSpent, CallOutputTracer Tracer) RunSelfDelegatingWallet(byte[] walletCode, ulong gasLimit)
+    public enum Redelegation
+    {
+        /// <summary>The same delegate recorded twice: one code change.</summary>
+        SameTwice,
+        /// <summary>One delegate, then another: still one code change.</summary>
+        OneThenAnother,
+        /// <summary>An ECDSA-disabled account naming its current delegate: no code change.</summary>
+        CurrentDelegate,
+    }
+
+    // The block access list holds one code change per account, so the indicator bytes are metered once at most,
+    // however many times the account records one.
+    [TestCase(Redelegation.SameTwice, 1)]
+    [TestCase(Redelegation.OneThenAnother, 1)]
+    [TestCase(Redelegation.CurrentDelegate, 0)]
+    public void SetSelfDelegate_meters_at_most_one_code_change_per_account(Redelegation redelegation, int meterings)
+    {
+        Address[] delegates = redelegation switch
+        {
+            Redelegation.SameTwice => [CodeSource, CodeSource],
+            Redelegation.OneThenAnother => [CodeSource, Callee],
+            _ => [SelfDelegatingWallet],
+        };
+        bool ecdsaDisabled = redelegation == Redelegation.CurrentDelegate;
+        ulong baseline = RunSelfDelegatingWallet(ReentrantSelfDelegatingWallet(delegates, redelegate: false), GasLimit, ecdsaDisabled).GasSpent;
+
+        (ulong gasSpent, CallOutputTracer tracer) = RunSelfDelegatingWallet(ReentrantSelfDelegatingWallet(delegates, redelegate: true), GasLimit, ecdsaDisabled);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(gasSpent, Is.EqualTo(baseline + (ulong)meterings * Eip8279Constants.DelegationCodeBytes * Eip8131Constants.FloorGasPerByte));
+            Assert.That(TestState.GetCode(Executing).ToArray(), Is.EqualTo(Eip7851Constants.CreateEcdsaDisabledDelegation(delegates[^1])));
+        }
+    }
+
+    /// <summary>
+    /// Wallet code that calls its account once per delegate, passing it as calldata; a call carrying a delegate runs
+    /// <c>SETSELFDELEGATE</c> with it, or only stops when <paramref name="redelegate"/> is off. The transaction's own
+    /// calldata is zero, so it takes the calling path.
+    /// </summary>
+    private static byte[] ReentrantSelfDelegatingWallet(Address[] delegates, bool redelegate)
+    {
+        Prepare body = Prepare.EvmCode.Op(Instruction.POP);
+        foreach (Address delegateAddress in delegates)
+            body = body.CallWithInput(Executing, 100_000, [.. new byte[32 - Address.Size], .. delegateAddress.Bytes]).Op(Instruction.POP);
+        byte[] calls = body.STOP().Done;
+        const int headLength = 7;
+        byte[] head = Prepare.EvmCode.PushData(0).Op(Instruction.CALLDATALOAD).Op(Instruction.DUP1).PushData((byte)(headLength + calls.Length)).Op(Instruction.JUMPI).Done;
+        Assert.That(head.Length, Is.EqualTo(headLength));
+        return [.. head, .. calls, (byte)Instruction.JUMPDEST, redelegate ? (byte)Instruction.SETSELFDELEGATE : (byte)Instruction.POP];
+    }
+
+    private (ulong GasSpent, CallOutputTracer Tracer) RunSelfDelegatingWallet(byte[] walletCode, ulong gasLimit, bool ecdsaDisabled = false)
     {
         TestState.CreateAccount(SelfDelegatingWallet, 0);
         TestState.InsertCode(SelfDelegatingWallet, walletCode, Spec7851);
-        (Block block, Transaction tx) = PrepareFloorBindingTx([.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes], gasLimit);
+        byte[] delegation = ecdsaDisabled
+            ? Eip7851Constants.CreateEcdsaDisabledDelegation(SelfDelegatingWallet)
+            : [.. Eip7702Constants.DelegationHeader, .. SelfDelegatingWallet.Bytes];
+        (Block block, Transaction tx) = PrepareFloorBindingTx(delegation, gasLimit);
         (ulong gasSpent, CallOutputTracer tracer, _, _) = Execute(block, tx, Spec7851);
         return (gasSpent, tracer);
     }
