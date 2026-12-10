@@ -47,7 +47,7 @@ public static class FrameTxProofVerifier
     /// <see langword="false"/> and <paramref name="error"/> is <see langword="null"/>.</param>
     /// <param name="protocolVerifiers">Resolves a protocol verifier; <see cref="GetProtocolVerifier"/> by default.</param>
     /// <param name="heldClaims">Accepted proofs keyed by verifier and resolved input; gas is still checked every time.</param>
-    /// <exception cref="Crypto.NativeLeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
+    /// <exception cref="Crypto.LeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
     public static bool VerifyProtocolVerifierClaims(Transaction tx, IReleaseSpec spec, Func<bool>? preempt, out bool preempted, out string? error,
         Func<Address, IPrecompile?>? protocolVerifiers = null, LruKeyCache<ValueHash256>? heldClaims = null)
     {

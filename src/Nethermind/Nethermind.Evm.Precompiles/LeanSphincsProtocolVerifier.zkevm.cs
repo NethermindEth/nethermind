@@ -16,6 +16,6 @@ public sealed partial class LeanSphincsProtocolVerifier
         public static readonly GuestLeanSphincsVerifier Instance = new();
 
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
-            throw new NativeLeanBackendException("leanSPHINCS verification is not available in the zkEVM guest.");
+            throw new LeanBackendException("leanSPHINCS verification is not available in the zkEVM guest.");
     }
 }

@@ -1953,7 +1953,7 @@ public partial class VirtualMachine<TGasPolicy>(
     /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A missing native Lean backend is the
     /// exception: it escapes as a node fault, so the block reaches no verdict and the node keeps running.</remarks>
     protected static Exception? GetFatalLoadFailure(Exception exception) =>
-        exception is NativeLeanBackendException ? null
+        exception is LeanBackendException ? null
         : IsNodeFault(exception)
             ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
             : FindNativeLoadFailure(exception);
@@ -1970,7 +1970,7 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     private static bool IsNodeFault(Exception exception) =>
-        exception is KzgSetupUnavailableException or NativeLeanBackendException or OutOfMemoryException or { InnerException: OutOfMemoryException };
+        exception is KzgSetupUnavailableException or LeanBackendException or OutOfMemoryException or { InnerException: OutOfMemoryException };
 
     /// <summary>The error of a call whose precompile rejected its input: the precompile's own reason, as go-ethereum reports it.</summary>
     protected static string GetErrorString(string? error)
