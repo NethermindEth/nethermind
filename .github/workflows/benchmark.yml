@@ -79,7 +79,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-retention'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -153,9 +153,10 @@ jobs:
           retention-days: 14
 
   memory-diagnostics:
-    name: Hosted memory attribution (${{ matrix.arm }})
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention')
-    runs-on: ubuntu-latest
+    name: Memory attribution (${{ matrix.arm }})
+    needs: create-runner
+    if: always() && github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && (!(inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') || (needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt == github.run_attempt))
+    runs-on: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && format('bdn-benchmark-{0}-{1}', github.run_id, matrix.arm) || 'ubuntu-latest' }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -192,7 +193,7 @@ jobs:
         shell: bash
         env:
           ARM: ${{ matrix.arm }}
-          HEAP_CAPTURE: ${{ inputs.filter == 'pk64-memory-retention' && '1' || '0' }}
+          HEAP_CAPTURE: ${{ (inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-retention-large') && '1' || '0' }}
         run: |
           set -euo pipefail
           evidence="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
@@ -200,6 +201,8 @@ jobs:
           git rev-parse HEAD > "$evidence/subject-revision.txt"
           git -C ../harness rev-parse HEAD > "$evidence/harness-revision.txt"
           dotnet --info > "$evidence/dotnet-info.txt"
+          lscpu > "$evidence/cpu-info.txt"
+          cat /proc/meminfo > "$evidence/host-memory-info.txt"
           python3 - <<'PY'
           from pathlib import Path
           p=Path('src/Nethermind/Nethermind.Evm.Benchmark/PackedHistoryProcessingBenchmark.cs')
@@ -240,7 +243,7 @@ jobs:
           NETHERMIND_PK64_FINALITY_STEP: '32'
           NETHERMIND_PK64_STATE_COORDINATED: 'true'
           NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
-          NETHERMIND_PK64_MEMORY_HEAP_CAPTURE: ${{ inputs.filter == 'pk64-memory-retention' && '1' || '0' }}
+          NETHERMIND_PK64_MEMORY_HEAP_CAPTURE: ${{ (inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-retention-large') && '1' || '0' }}
         run: |
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
@@ -322,7 +325,11 @@ jobs:
 
   create-runner:
     name: Create benchmark runner
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_fixture_inventory != true && inputs.pk64_source_qualification != true
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_fixture_inventory != true && (inputs.pk64_source_qualification != true || ((inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && (inputs.filter == 'pk64-memory-diagnostics' || inputs.filter == 'pk64-memory-retention' || inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large')))
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ${{ fromJSON((inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && '["baseline-no-index","baseline-full-index","incremental-full-index"]' || '["benchmark"]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -346,13 +353,13 @@ jobs:
         uses: ./.github/actions/gcp-runner
         with:
           action: create
-          runner_label: bdn-benchmark-${{ github.run_id }}
+          runner_label: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && format('bdn-benchmark-{0}-{1}', github.run_id, matrix.arm) || format('bdn-benchmark-{0}', github.run_id) }}
           github_token: ${{ steps.gh-admin-app.outputs.token }}
-          machine_type: c2-standard-4
+          machine_type: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && 'c2-standard-16' || 'c2-standard-4' }}
           local_ssd_count: 1
           provisioning_model: SPOT
           spot_fallback_to_standard: true
-          max_run_duration: 4h
+          max_run_duration: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && '2h' || '4h' }}
           zones: ${{ vars.GCP_ZONES }}
           project_id: ${{ vars.GCP_PROJECT_ID }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -493,9 +500,13 @@ jobs:
 
   destroy-runner:
     name: Destroy benchmark runner
-    needs: [create-runner, benchmark]
+    needs: [create-runner, benchmark, memory-diagnostics]
     # Also runs on cancellation. A failed create still needs teardown: creation may have got part way.
-    if: always() && inputs.pk64_source_qualification != true && needs.create-runner.result != 'skipped'
+    if: always() && (inputs.pk64_source_qualification != true || (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large')) && needs.create-runner.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ${{ fromJSON((inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && '["baseline-no-index","baseline-full-index","incremental-full-index"]' || '["benchmark"]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -517,7 +528,7 @@ jobs:
         uses: ./.github/actions/gcp-runner
         with:
           action: destroy
-          runner_label: bdn-benchmark-${{ github.run_id }}
+          runner_label: ${{ (inputs.filter == 'pk64-memory-large' || inputs.filter == 'pk64-memory-retention-large') && format('bdn-benchmark-{0}-{1}', github.run_id, matrix.arm) || format('bdn-benchmark-{0}', github.run_id) }}
           github_token: ${{ steps.gh-admin-app.outputs.token }}
           expect_instance: ${{ needs.create-runner.result == 'success' }}
           run_attempt: ${{ needs.create-runner.outputs.attempt || github.run_attempt }}
