@@ -615,6 +615,7 @@ public static partial class EvmInstructions
         bool newIsZero = false;
 
         ulong traceExecutionCost = TTracingInst.IsActive ? traceStorageAccessCost + (Eip8038.IsActive ? 0 : spec.GasCosts.NetMeteredSStoreCost) : 0;
+        long traceStateGasCost = 0;
 
         if (newSameAsCurrent)
         {
@@ -663,6 +664,7 @@ public static partial class EvmInstructions
                         if (TTracingInst.IsActive) vm.TraceOperationReady(traceExecutionCost, "out of gas");
                         goto OutOfGas;
                     }
+                    if (TTracingInst.IsActive && TEip8037.IsActive) traceStateGasCost = TGasPolicy.GetStorageSetStateCost();
                     if (TEip8037.IsActive && vm.TxExecutionContext.FrameTxContext is { } chargeFrameCtx)
                     {
                         chargeFrameCtx.RecordStateChargeOwner(in storageCell, chargeFrameCtx.CurrentFrameIndex);
@@ -751,6 +753,7 @@ public static partial class EvmInstructions
                     if (TEip8037.IsActive && originalIsZero)
                     {
                         long stateGasCost = TGasPolicy.GetStorageSetStateCost();
+                        if (TTracingInst.IsActive) traceStateGasCost = -stateGasCost;
                         FrameTxContext? reversalFrameCtx = vm.TxExecutionContext.FrameTxContext;
                         if (reversalFrameCtx is not null
                             && reversalFrameCtx.TryResolveStateChargeOwner(in storageCell, out int chargeOwner)
@@ -777,7 +780,11 @@ public static partial class EvmInstructions
         {
             // EIP-8037: as in Geth, the step's cost is its execution charge alone; state gas spilled into gas_left
             // or refilled from it shows only in the remaining gas.
-            if (TEip8037.IsActive) vm.TraceOperationGasCost(traceExecutionCost);
+            if (TEip8037.IsActive)
+            {
+                vm.TraceOperationGasCost(traceExecutionCost);
+                if (traceStateGasCost != 0) vm.TraceOperationStateGasCost(traceStateGasCost);
+            }
             vm.TraceOperationReady(traceExecutionCost);
         }
 

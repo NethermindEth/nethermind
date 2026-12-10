@@ -76,6 +76,11 @@ public class ParityTraceActionConverter : JsonConverter<ParityTraceAction>
                 reader.Read();
                 value.Gas = TypeInfoJsonSerializer.Deserialize<ulong>(ref reader, options);
             }
+            else if (reader.ValueTextEquals("stateGasReservoir"u8))
+            {
+                reader.Read();
+                value.StateGasReservoir = TypeInfoJsonSerializer.Deserialize<ulong>(ref reader, options);
+            }
             else if (reader.ValueTextEquals("value"u8))
             {
                 reader.Read();
@@ -170,6 +175,11 @@ public class ParityTraceActionConverter : JsonConverter<ParityTraceAction>
         TypeInfoJsonSerializer.Serialize(writer, value.From, options);
         writer.WritePropertyName("gas"u8);
         TypeInfoJsonSerializer.Serialize(writer, value.Gas, options);
+        if (value.StateGasReservoir is { } stateGasReservoir)
+        {
+            writer.WritePropertyName("stateGasReservoir"u8);
+            TypeInfoJsonSerializer.Serialize(writer, stateGasReservoir, options);
+        }
 
         if (value.CallType == "create")
         {

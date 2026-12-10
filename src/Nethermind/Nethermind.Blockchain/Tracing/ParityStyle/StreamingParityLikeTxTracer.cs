@@ -47,6 +47,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private Instruction _pendingOpcode;
     private ulong _pendingCost;
     private ulong _pendingUsed;
+    private long _pendingStateGasCost;
+    private ulong _pendingStateUsed;
     private bool _pendingHalted;
 
     private byte[]? _memoryBuffer;
@@ -318,8 +320,25 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         _pendingOpcode = opcode;
         _pendingCost = gas;
         _pendingUsed = 0;
+        _pendingStateGasCost = 0;
+        _pendingStateUsed = 0;
         _gasAlreadySetForCurrentOp = false;
+        ClearOperationExecutionCost();
         ReleaseOpBuffers();
+    }
+
+    protected override void SetOperationStateGasCost(long stateGasCost)
+    {
+        if (!_streamVmTrace) { base.SetOperationStateGasCost(stateGasCost); return; }
+
+        if (_hasPendingOp) _pendingStateGasCost = stateGasCost;
+    }
+
+    protected override void SetOperationRemainingStateGas(ulong reservoir)
+    {
+        if (!_streamVmTrace) { base.SetOperationRemainingStateGas(reservoir); return; }
+
+        if (_hasPendingOp) _pendingStateUsed = reservoir;
     }
 
     public override void ReportOperationRemainingGas(ulong gas)
@@ -329,7 +348,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         if (_gasAlreadySetForCurrentOp || !_hasPendingOp) return;
         _gasAlreadySetForCurrentOp = true;
 
-        _pendingCost -= _treatGasParityStyle ? 0UL : gas;
+        if (!_treatGasParityStyle) _pendingCost = GetOperationCost(_pendingCost, gas, _pendingStateGasCost);
         _pendingUsed = gas;
         _pushAssigned = true;
         _treatGasParityStyle = false;
@@ -468,6 +487,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             _writer.WritePropertyName("sub"u8);
             frame.OuterPendingPc = _pendingPc;
             frame.OuterPendingCost = _pendingCost;
+            frame.OuterPendingStateGasCost = _pendingStateGasCost;
             _hasPendingOp = false;
             frame.HasPendingParentOpToClose = true;
         }
@@ -502,6 +522,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         bool hadPendingParent = frame.HasPendingParentOpToClose;
         int outerPc = frame.OuterPendingPc;
         ulong outerCost = frame.OuterPendingCost;
+        long outerStateGasCost = frame.OuterPendingStateGasCost;
         ReturnFrame(frame);
 
         if (hadPendingParent)
@@ -510,6 +531,8 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             _pendingPc = outerPc;
             _pendingCost = outerCost;
             _pendingUsed = 0;
+            _pendingStateGasCost = outerStateGasCost;
+            _pendingStateUsed = 0;
             _pushAssigned = false;
             _gasAlreadySetForCurrentOp = false;
             _hasPendingOp = true;
@@ -578,6 +601,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private void EmitOuterOpTail(VmFrame? frame)
     {
         _writer.WriteNumber("cost"u8, _pendingCost);
+        WritePendingStateGasCost();
         WritePendingEx();
         WritePendingOpName(frame);
         _writer.WriteNumber("pc"u8, _pendingPc);
@@ -588,6 +612,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     {
         _writer.WriteStartObject();
         _writer.WriteNumber("cost"u8, _pendingCost);
+        WritePendingStateGasCost();
         WritePendingEx();
         WritePendingOpName(frame);
         _writer.WriteNumber("pc"u8, _pendingPc);
@@ -600,6 +625,11 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         {
             _writer.WriteString("op"u8, OpcodeJsonNames.Get((Instruction)frame.CodeBuffer![_pendingPc]));
         }
+    }
+
+    private void WritePendingStateGasCost()
+    {
+        if (_pendingStateGasCost != 0) _writer.WriteNumber("stateGasCost"u8, _pendingStateGasCost);
     }
 
     private void WritePendingEx()
@@ -658,6 +688,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             _writer.WriteNullValue();
         }
 
+        if (_pendingStateUsed != 0) _writer.WriteNumber("stateUsed"u8, _pendingStateUsed);
         _writer.WriteNumber("used"u8, _pendingUsed);
         _writer.WriteEndObject();
     }
@@ -742,6 +773,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         public bool HasPendingParentOpToClose;
         public int OuterPendingPc;
         public ulong OuterPendingCost;
+        public long OuterPendingStateGasCost;
 
         public void Reset()
         {
@@ -751,6 +783,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
             HasPendingParentOpToClose = false;
             OuterPendingPc = 0;
             OuterPendingCost = 0;
+            OuterPendingStateGasCost = 0;
         }
 
         public void ReleaseBuffers()

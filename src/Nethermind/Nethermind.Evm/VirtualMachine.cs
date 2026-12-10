@@ -328,7 +328,9 @@ public partial class VirtualMachine<TGasPolicy>(
     protected VmStateStack<TGasPolicy> StateStack => _stateStack;
     // Tracer capabilities are fixed for one execution. IsCancelable also selects both the dispatch table
     // and its matching loop specialization; IsTracingImplicitStop avoids walking the tracer graph at frame exit,
-    // and IsTracingOperationGasCost and IsTracingOperationStart avoid walking it per traced opcode. _stackPushTracer,
+    // and IsTracingOperationGasCost, IsTracingOperationStart and IsTracingOperationStateGas avoid walking it per traced
+    // opcode, as IsTracingOperationRemainingStateGas does per traced opcode end and IsTracingActionStateGas and
+    // IsTracingActionStateGasUsed do per traced action. _stackPushTracer,
     // null when no tracer observes stack pushes, saves resolving that for each frame's stack.
     private VmTracerFlags _tracerFlags;
     internal bool IsTracingActions => _tracerFlags.IsTracingActions;
@@ -338,6 +340,13 @@ public partial class VirtualMachine<TGasPolicy>(
     private bool IsTracingImplicitStop { get => DispatchFlags.Tracing(field); set; }
     internal bool IsTracingOperationGasCost { get => DispatchFlags.Tracing(field); private set; }
     internal bool IsTracingOperationStart { get => DispatchFlags.Tracing(field); private set; }
+    private bool IsTracingOperationStateGas { get => DispatchFlags.Tracing(field); set; }
+    private bool IsTracingActionStateGas { get => DispatchFlags.Tracing(field); set; }
+    private bool IsTracingOperationRemainingStateGas { get => DispatchFlags.Tracing(field); set; }
+    private bool IsTracingActionStateGasUsed { get => DispatchFlags.Tracing(field); set; }
+    // Traced only: state gas the transaction charged its top-level frame before entering it, such as a creation's,
+    // which the frame's InitialStateGasUsed precedes because it is also the frame's refund floor.
+    private long _topLevelPreFrameStateGas;
     private ITxTracer? _stackPushTracer;
 
     private BlockExecutionContext _blockExecutionContext;
@@ -433,6 +442,11 @@ public partial class VirtualMachine<TGasPolicy>(
         IsTracingImplicitStop = TTracingInst.IsActive && txTracer.Any<ITraceImplicitStop>(static tracer => tracer.IsTracingInstructions);
         IsTracingOperationGasCost = TTracingInst.IsActive && txTracer.Any<ITraceOperationGasCost>(static tracer => tracer.IsTracingInstructions);
         IsTracingOperationStart = TTracingInst.IsActive && txTracer.Any<ITraceOperationStart>(static tracer => tracer.IsTracingInstructions);
+        IsTracingOperationStateGas = TTracingInst.IsActive && Spec.IsEip8037Enabled && txTracer.Any<ITraceOperationStateGas>(static tracer => tracer.IsTracingInstructions);
+        IsTracingActionStateGas = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGas>(static tracer => tracer.IsTracingActions);
+        IsTracingOperationRemainingStateGas = TTracingInst.IsActive && Spec.IsEip8037Enabled && txTracer.Any<ITraceOperationRemainingStateGas>(static tracer => tracer.IsTracingInstructions);
+        IsTracingActionStateGasUsed = Spec.IsEip8037Enabled && txTracer.Any<ITraceActionStateGasUsed>(static tracer => tracer.IsTracingActions);
+        _topLevelPreFrameStateGas = 0;
         _stackPushTracer = txTracer.IsTracingStackPushes ? txTracer : null;
         DispatchFlags.Validate(txTracer);
         _worldState = worldState;
@@ -579,6 +593,7 @@ public partial class VirtualMachine<TGasPolicy>(
                         bool isCreate = previousState.ExecutionType.IsAnyCreate();
                         if (!isCreate)
                         {
+                            TraceActionStateGasUsed(previousState);
                             IncorporateChildStateGasRefunds(previousState);
                         }
 
@@ -1002,6 +1017,7 @@ public partial class VirtualMachine<TGasPolicy>(
             if (IsTracingActions)
             {
                 Address createdAccount = previousState.Env.ExecutingAccount;
+                TraceActionStateGasUsed(previousState);
                 _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), createdAccount, _worldState.GetCode(createdAccount));
             }
             return;
@@ -1085,6 +1101,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 }
                 if (IsTracingActions)
                 {
+                    TraceActionStateGasUsed(previousState, stateDepositCost);
                     _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas) - codeDepositGasCost, callCodeOwner, code);
                 }
             }
@@ -1173,6 +1190,7 @@ public partial class VirtualMachine<TGasPolicy>(
         // If transaction tracing is enabled, report the revert action along with the available gas and output bytes.
         if (IsTracingActions)
         {
+            TraceActionStateGasUsed(previousState);
             _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(previousState.Gas), outputBytes);
         }
     }
@@ -1478,6 +1496,7 @@ public partial class VirtualMachine<TGasPolicy>(
         // Report the precompile action if tracing is enabled.
         if (isTracingActions)
         {
+            TraceActionStateGasReservoir(in currentState.Gas);
             _txTracer.ReportAction(
                 TGasPolicy.GetRemainingGas(currentState.Gas),
                 currentState.Env.Value,
@@ -1619,6 +1638,9 @@ public partial class VirtualMachine<TGasPolicy>(
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void TraceTransactionActionStart(VmState<TGasPolicy> currentState)
     {
+        if (currentState.IsTopLevel && IsTracingActionStateGasUsed)
+            _topLevelPreFrameStateGas = TGasPolicy.GetStateGasUsed(in currentState.Gas) - currentState.InitialStateGasUsed;
+        TraceActionStateGasReservoir(in currentState.Gas);
         _txTracer.ReportAction(TGasPolicy.GetRemainingGas(currentState.Gas),
             currentState.Env.Value,
             currentState.From,
@@ -1656,11 +1678,13 @@ public partial class VirtualMachine<TGasPolicy>(
 
         // Calculate the gas cost required for depositing the contract code based on the length of the output.
         ulong codeDepositGasCost = 0;
+        long codeDepositStateGas = 0;
         bool hasEnoughGasForCodeDeposit = true;
         if (isCreateSuccess)
         {
             if (CodeDepositHandler.CalculateCost(spec, outputBytes.Length, in currentState.Gas, out ulong executionDepositCost, out long stateDepositCost))
             {
+                codeDepositStateGas = stateDepositCost;
                 ulong remainingGas = TGasPolicy.GetRemainingGas(currentState.Gas);
                 ulong stateSpill = TGasPolicy.CalculateStateGasSpill(in currentState.Gas, stateDepositCost);
                 codeDepositGasCost = executionDepositCost + stateSpill;
@@ -1681,6 +1705,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
         else if (callResult.ShouldRevert)
         {
+            TraceActionStateGasUsed(currentState);
             _txTracer.ReportActionRevert(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
         }
         // Process contract creation flows.
@@ -1714,11 +1739,13 @@ public partial class VirtualMachine<TGasPolicy>(
             else
             {
                 ReadOnlyMemory<byte> createdCode = hasAdoptedCode ? _worldState.GetCode(currentState.Env.ExecutingAccount) : outputBytes;
+                TraceActionStateGasUsed(currentState, codeDepositStateGas);
                 _txTracer.ReportActionEnd(gasAvailable - codeDepositGasCost, currentState.To, createdCode);
             }
         }
         else
         {
+            TraceActionStateGasUsed(currentState);
             _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(currentState.Gas), outputBytes);
         }
     }
@@ -2076,6 +2103,7 @@ public partial class VirtualMachine<TGasPolicy>(
 
             if (TTracingInst.IsActive)
             {
+                TraceOperationRemainingStateGas(in vmState.Gas);
                 _txTracer.ReportGasUpdateForVmTrace(0, TGasPolicy.GetRemainingGas(vmState.Gas));
             }
             if (IsTracingActions)
@@ -2163,7 +2191,10 @@ public partial class VirtualMachine<TGasPolicy>(
                     static tracer => tracer.IsTracingInstructions, EvmExceptionType.Revert,
                     static (tracer, error) => tracer.ReportOperationError(error));
             if (TTracingInst.IsActive)
+            {
+                TraceOperationRemainingStateGas(in gas);
                 EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+            }
             if (IsTracingActions)
                 _txTracer.ReportActionRemainingGas(TGasPolicy.GetRemainingGas(in gas));
             int stackHead = (int)stack.Head;
@@ -2240,6 +2271,10 @@ public partial class VirtualMachine<TGasPolicy>(
         VmState<TGasPolicy> vmState = VmState;
         _isInstructionTraceActive = true;
         tracer.StartOperation(programCounter, instruction, gasAvailable, vmState.Env);
+        if (IsTracingOperationStateGas)
+            tracer.ForEach<ITraceOperationStateGas, ulong>(
+                static inner => inner.IsTracingInstructions, (ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in vmState.Gas)),
+                static (inner, reservoir) => inner.ReportOperationStateGasReservoir(reservoir));
         if (gasCost is ulong cost && IsTracingOperationStart)
             tracer.ForEach<ITraceOperationStart, (ulong Cost, int Head, int Inputs, int Growth)>(
                 static inner => inner.IsTracingInstructions, (cost, stackHead, stackInputs, stackGrowth),
@@ -2304,6 +2339,62 @@ public partial class VirtualMachine<TGasPolicy>(
         _txTracer.ForEach<ITraceOperationGasCost, ulong>(
             static tracer => tracer.IsTracingInstructions, gasCost,
             static (tracer, cost) => tracer.ReportOperationGasCost(cost));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void TraceOperationStateGasCost(long stateGasCost)
+    {
+        if (DispatchFlags.ConstTracing && IsTracingOperationStateGas)
+            TraceOperationStateGasCostCore(stateGasCost);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TraceOperationStateGasCostCore(long stateGasCost) =>
+        _txTracer.ForEach<ITraceOperationStateGas, long>(
+            static tracer => tracer.IsTracingInstructions, stateGasCost,
+            static (tracer, cost) => tracer.ReportOperationStateGasCost(cost));
+
+    /// <summary>Reports the EIP-8037 state-gas reservoir that the action reported next is entered with.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal void TraceActionStateGasReservoir(in TGasPolicy gas)
+    {
+        if (DispatchFlags.ConstTracing && IsTracingActionStateGas)
+            _txTracer.ReportActionStateGasReservoir(TGasPolicy.GetStateReservoir(in gas));
+    }
+
+    /// <summary>Reports the EIP-8037 state-gas reservoir that the current opcode leaves.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void TraceOperationRemainingStateGas(in TGasPolicy gas)
+    {
+        if (DispatchFlags.ConstTracing && IsTracingOperationRemainingStateGas)
+            TraceOperationRemainingStateGasCore(TGasPolicy.GetStateReservoir(in gas));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TraceOperationRemainingStateGasCore(long reservoir) =>
+        _txTracer.ForEach<ITraceOperationRemainingStateGas, ulong>(
+            static tracer => tracer.IsTracingInstructions, (ulong)Math.Max(0, reservoir),
+            static (tracer, value) => tracer.ReportOperationRemainingStateGas(value));
+
+    /// <summary>Reports the EIP-8037 state gas of <paramref name="frame"/>, which returns or reverts next.</summary>
+    /// <param name="frame">The ending frame, before its state-gas refunds advanced to its parent are incorporated.</param>
+    /// <param name="depositStateGas">
+    /// The state gas a creation pays for its code deposit once its frame returns, from its reservoir first.
+    /// </param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void TraceActionStateGasUsed(VmState<TGasPolicy> frame, long depositStateGas = 0)
+    {
+        if (DispatchFlags.ConstTracing && IsTracingActionStateGasUsed)
+            TraceActionStateGasUsedCore(
+                TGasPolicy.GetStateGasUsed(in frame.Gas) - frame.InitialStateGasUsed - (frame.IsTopLevel ? _topLevelPreFrameStateGas : 0)
+                - frame.StateGasRefundAdvanced + depositStateGas,
+                TGasPolicy.GetStateReservoir(in frame.Gas) - depositStateGas);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TraceActionStateGasUsedCore(long stateGasUsed, long stateGasReservoir) =>
+        _txTracer.ForEach<ITraceActionStateGasUsed, (long Used, ulong Reservoir)>(
+            static tracer => tracer.IsTracingActions, (stateGasUsed, (ulong)Math.Max(0, stateGasReservoir)),
+            static (tracer, state) => tracer.ReportActionStateGasUsed(state.Used, state.Reservoir));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void TraceMemoryOperationGasCost(in UInt256 position, in UInt256 length, ulong additionalGas = 0)

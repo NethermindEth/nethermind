@@ -29,6 +29,9 @@ public class NativeCallTracerCallFrame : IDisposable
     // EIP-8037 two-dimensional gas; set on the top frame for Amsterdam+, null (omitted) otherwise.
     public TwoDimensionalGas? Eip8037Gas { get; set; }
 
+    // EIP-8037 state-gas reservoir at frame entry; written on every frame when the top frame has Eip8037Gas.
+    public ulong StateGasReservoir { get; set; }
+
     public Address? To { get; set; }
 
     public ReadOnlyMemory<byte> Input { get; set; }

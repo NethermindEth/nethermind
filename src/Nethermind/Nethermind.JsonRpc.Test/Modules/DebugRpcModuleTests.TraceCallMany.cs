@@ -908,6 +908,8 @@ public partial class DebugRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(traces.Select(static trace => trace.Failed), Is.All.False);
+            Assert.That(traces.Select(static trace => trace.Eip8037Gas is not null), Is.EqualTo(new[] { false, true }),
+                "only the bundle that runs on Amsterdam reports the gas dimensions");
             Assert.That(traces[0].ReturnValue.ToUInt256(), Is.GreaterThan((UInt256)Eip8037Constants.TxMaxTotalGasLimit),
                 "pre-fork bundle must be clamped by neither EIP-7825's cap, which the processor never enforces, nor EIP-8037's, which is not active yet");
         }

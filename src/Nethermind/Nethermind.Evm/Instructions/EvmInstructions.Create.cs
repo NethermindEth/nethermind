@@ -305,7 +305,10 @@ public static partial class EvmInstructions
             goto OutOfGas;
 
         if (TTracingInst.IsActive)
+        {
+            if (chargeCreateStateGas) vm.TraceOperationStateGasCost(TGasPolicy.GetCreateStateCost());
             vm.EndInstructionTrace(TGasPolicy.GetRemainingGas(in gas));
+        }
 
         // EIP-150: forward all remaining gas (capped at 63/64) to the creation frame.
         if (!TSpec.TryReserveChildGas<TGasPolicy>(ref gas, spec, out ulong callGas))
@@ -334,7 +337,10 @@ public static partial class EvmInstructions
             }
 
             if (vm.IsTracingActions)
+            {
+                vm.TraceActionStateGasReservoir(in gas);
                 vm.TxTracer.ReportRejectedAction(callGas, 0, value, env.ExecutingAccount, contractAddress, initCode, TOpCreate.ExecutionType, EvmExceptionType.TransactionCollision);
+            }
 
             vm.ReturnDataBuffer = default;
             EvmExceptionType pushResult = stack.PushZero<TTracingInst, OnFlag>();
@@ -552,6 +558,7 @@ public static partial class EvmInstructions
         // Like Geth, report the address the creation would have used; a failed precheck leaves the nonce unchanged.
         ulong nonce = TOpCreate.IsSalted ? 0 : vm.WorldState.GetNonce(creator);
         Address contractAddress = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode);
+        vm.TraceActionStateGasReservoir(in gas);
         vm.TxTracer.ReportRejectedAction(callGas, callGas, value, creator, contractAddress, initCode, TOpCreate.ExecutionType, error);
     }
 
@@ -573,6 +580,7 @@ public static partial class EvmInstructions
         where TSpec : struct, ICreateSpec
     {
         TSpec.TryReserveChildGas<TGasPolicy>(ref gas, vm.Spec, out ulong callGas);
+        vm.TraceActionStateGasReservoir(in gas);
         vm.TxTracer.ReportAction(callGas, value, vm.VmState.Env.ExecutingAccount, contractAddress, initCode, TOpCreate.ExecutionType);
         vm.TxTracer.ReportActionRevert(callGas, revertData);
     }

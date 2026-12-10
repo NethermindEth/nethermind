@@ -2041,6 +2041,28 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
     public enum CreateOutcome { Success, Revert, InvalidOpcode, AddressCollision }
 
+    [Test]
+    public void Test_CallTrace_TopLevelCreate_AddressCollision_ReportsStateGasReservoir()
+    {
+        byte[] initCode = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.RETURN).Done;
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(MainnetSpecProvider.AmsterdamActivation);
+        TestState.CreateAccount(ContractAddress.From(Sender, TestState.GetNonce(Sender)), 0, 1);
+        TestState.Commit(spec);
+        (_, Transaction tx) = PrepareInitTx(MainnetSpecProvider.AmsterdamActivation, Eip7825Constants.DefaultTxGasLimitCap + 100_000, initCode);
+        Block block = BuildBlock(MainnetSpecProvider.AmsterdamActivation, SenderRecipientAndMiner.Default, null, 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        using GethLikeTxTrace trace = tracer.BuildResult();
+        NativeCallTracerCallFrame frame = (NativeCallTracerCallFrame)trace.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.Error, Is.EqualTo("contract address collision"));
+            Assert.That(frame.StateGasReservoir, Is.EqualTo(100_000UL));
+        }
+    }
+
     [TestCase(CreateOutcome.Success, TestName = "TopLevelCreate_Success")]
     [TestCase(CreateOutcome.Revert, TestName = "TopLevelCreate_Revert")]
     [TestCase(CreateOutcome.InvalidOpcode, TestName = "TopLevelCreate_InvalidOpcode")]
@@ -2437,9 +2459,11 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         Transaction tx = Build.A.Transaction.WithGasLimit(100000).TestObject;
         using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
 
+        tracer.ReportActionStateGasReservoir(300);
         tracer.ReportAction(100000, 1, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
         if (withSubFrame)
         {
+            tracer.ReportActionStateGasReservoir(200);
             tracer.ReportAction(50000, 0, TestItem.AddressB, TestItem.AddressC, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
             tracer.ReportActionEnd(30000, ReadOnlyMemory<byte>.Empty);
         }
@@ -2463,7 +2487,55 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
               "regularGasUsed": "0x61a8",
               "stateGasUsed": "0x1388",
               "gasRefund": "0x2328",
+              "stateGasReservoir": "0x12c",
             """.ReplaceLineEndings("\n")));
+        }
+    }
+
+    [Test]
+    public void Test_CallTrace_Amsterdam_EveryFrame_IncludesStateGasReservoir()
+    {
+        using GethLikeTxTrace trace = TraceAmsterdamTopCall(withSubFrame: true);
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(trace.CustomTracerResult!.Value, SerializerOptions));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json.RootElement.GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0x12c"));
+            Assert.That(json.RootElement.GetProperty("calls")[0].GetProperty("stateGasReservoir").GetString(), Is.EqualTo("0xc8"));
+        }
+    }
+
+    /// <remarks>
+    /// The transaction funds the reservoir with 20 gas less than one new slot costs. The first child drains it, so the
+    /// second child enters with an empty reservoir.
+    /// </remarks>
+    [Test]
+    public void Call_trace_reports_the_state_gas_reservoir_at_frame_entry([Values] bool amsterdam)
+    {
+        ForkActivation activation = amsterdam ? MainnetSpecProvider.AmsterdamActivation : MainnetSpecProvider.CancunActivation;
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(activation);
+        TestState.CreateAccount(TestItem.AddressC, 0);
+        TestState.InsertCode(TestItem.AddressC, Prepare.EvmCode.PushData(1).PushData(1).Op(Instruction.SSTORE).Op(Instruction.STOP).Done, spec);
+        TestState.CreateAccount(TestItem.AddressD, 0);
+        TestState.InsertCode(TestItem.AddressD, Prepare.EvmCode.Op(Instruction.STOP).Done, spec);
+        byte[] code = Prepare.EvmCode.Call(TestItem.AddressC, 200_000).Call(TestItem.AddressD, 1000).Op(Instruction.STOP).Done;
+        (Block block, Transaction tx) = PrepareTx(activation, Eip7825Constants.DefaultTxGasLimitCap + (ulong)GasCostOf.SSetState - 20, code,
+            blockGasLimit: 2 * Eip7825Constants.DefaultTxGasLimitCap);
+        using NativeCallTracer tracer = new(tx, spec, GetGethTraceOptions(null));
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, spec), tracer);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(result.CustomTracerResult!.Value, SerializerOptions));
+        JsonElement root = json.RootElement;
+        JsonElement[] frames = [root, root.GetProperty("calls")[0], root.GetProperty("calls")[1]];
+        string?[] reservoirs = [.. frames.Select(static f => f.TryGetProperty("stateGasReservoir", out JsonElement r) ? r.GetString() : null)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(root.TryGetProperty("error", out _), Is.False);
+            Assert.That(reservoirs, Is.EqualTo(amsterdam
+                ? new[] { $"0x{GasCostOf.SSetState - 20:x}", $"0x{GasCostOf.SSetState - 20:x}", "0x0" }
+                : new string?[] { null, null, null }));
         }
     }
 
@@ -2532,7 +2604,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         string json = JsonSerializer.Serialize(root, EthereumJsonSerializer.JsonOptions);
 
-        Assert.That(json, Is.EqualTo("""{"type":"CALL","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gas":"0x186a0","gasUsed":"0xc350","regularGasUsed":"0x61a8","stateGasUsed":"0x1388","gasRefund":"0x2328","input":"0x1234","output":"0xab","error":"execution reverted","revertReason":"reason","logs":[{"address":"0x76e68a8696537e4141926f3e528733af9e237d69","data":"0xcd","topics":["0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"],"index":"0x3","position":"0x1"}],"calls":[{"type":"STATICCALL","from":null,"gas":"0x1","gasUsed":"0x0","input":"0x"}]}"""));
+        Assert.That(json, Is.EqualTo("""{"type":"CALL","from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","value":"0x1","gas":"0x186a0","gasUsed":"0xc350","regularGasUsed":"0x61a8","stateGasUsed":"0x1388","gasRefund":"0x2328","stateGasReservoir":"0x0","input":"0x1234","output":"0xab","error":"execution reverted","revertReason":"reason","logs":[{"address":"0x76e68a8696537e4141926f3e528733af9e237d69","data":"0xcd","topics":["0x03783fac2efed8fbc9ad443e592ee30e61d65f471140c10ca155e937b435b760"],"index":"0x3","position":"0x1"}],"calls":[{"type":"STATICCALL","from":null,"gas":"0x1","gasUsed":"0x0","stateGasReservoir":"0x0","input":"0x"}]}"""));
     }
 
     [Test]

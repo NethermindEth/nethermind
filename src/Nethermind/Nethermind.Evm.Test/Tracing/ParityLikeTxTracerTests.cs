@@ -26,7 +26,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Evm.Test.Tracing;
 
-public class ParityLikeTxTracerTests : VirtualMachineTestsBase
+public partial class ParityLikeTxTracerTests : VirtualMachineTestsBase
 {
     [Test]
     public void Output_only_receipts_do_not_allocate_actions(
