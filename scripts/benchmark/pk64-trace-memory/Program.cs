@@ -2,10 +2,12 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Analysis;
+using Microsoft.Diagnostics.Tracing.Etlx;
+using TraceLog = Microsoft.Diagnostics.Tracing.Etlx.TraceLog;
 
-if (args.Length != 2 || !File.Exists(args[0]) || new FileInfo(args[0]).Length == 0)
+if (args.Length is < 2 or > 3 || (args.Length == 3 && args[2] != "--stacks") || !File.Exists(args[0]) || new FileInfo(args[0]).Length == 0)
 {
-    Console.Error.WriteLine("Usage: TraceMemory <completed.nettrace> <new-output-directory>");
+    Console.Error.WriteLine("Usage: TraceMemory <completed.nettrace> <new-output-directory> [--stacks]");
     return 2;
 }
 
@@ -85,6 +87,7 @@ try
         eventCounts
     };
     File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
+    if (args.Length == 3) WriteAllocationStacks(trace, output);
     return totalEvents > 0 && heapStats > 0 && source.EventsLost == 0 ? 0 : 1;
 }
 catch (Exception exception)
@@ -99,4 +102,49 @@ static void WriteEvent(StreamWriter output, TraceEvent data)
     Dictionary<string, object?> payload = new(StringComparer.Ordinal);
     for (int index = 0; index < data.PayloadNames.Length; index++) payload[data.PayloadNames[index]] = data.PayloadValue(index);
     output.WriteLine(JsonSerializer.Serialize(new { utc = data.TimeStamp.ToUniversalTime(), data.TimeStampRelativeMSec, data.ProcessID, data.ProviderName, data.EventName, data.Version, payload }));
+}
+
+
+static void WriteAllocationStacks(string trace, string output)
+{
+    string index = Path.Combine(output, "allocation-index.etlx");
+    Dictionary<(int Pid, string Type, string Owner), (long Ticks, long Bytes, string[] ExampleStack)> sites = [];
+    try
+    {
+        TraceLog.CreateFromEventPipeDataFile(trace, index, new TraceLogOptions { ContinueOnError = false });
+        using TraceLog log = new(index);
+        using TraceLogEventSource source = log.Events.GetSource();
+        source.Clr.GCAllocationTick += data =>
+        {
+            List<string> frames = [];
+            for (TraceCallStack? stack = data.CallStack(); stack is not null && frames.Count < 64; stack = stack.Caller)
+            {
+                string frame = stack.CodeAddress.FullMethodName;
+                if (!string.IsNullOrEmpty(frame) && frame != "?") frames.Add(frame);
+            }
+            string owner = frames.FirstOrDefault(frame => frame.Contains("Nethermind.JsonRpc.TraceStore.Ots.PackedHistory", StringComparison.Ordinal))
+                ?? frames.FirstOrDefault(frame => frame.Contains("Nethermind.", StringComparison.Ordinal)) ?? "<unresolved>";
+            var key = (data.ProcessID, data.TypeName ?? "<unknown>", owner);
+            var previous = sites.GetValueOrDefault(key);
+            long amount = data.AllocationAmount64 > 0 ? data.AllocationAmount64 : data.AllocationAmount;
+            sites[key] = (previous.Ticks + 1, checked(previous.Bytes + amount), previous.ExampleStack ?? frames.ToArray());
+        };
+        source.Process();
+        object summary = new
+        {
+            log.EventsLost,
+            interpretation = "Sample-weighted allocation sites, preferring the nearest PackedHistory frame, otherwise the nearest Nethermind frame; NOT retained-object roots, exact exclusive allocation totals, or native allocations. Example stacks are capped at 64 resolved frames.",
+            sites = sites.OrderByDescending(pair => pair.Value.Bytes).Select(pair => new
+            {
+                processID = pair.Key.Pid, type = pair.Key.Type, owner = pair.Key.Owner,
+                sampledTicks = pair.Value.Ticks, sampledWeightedBytes = pair.Value.Bytes, exampleStack = pair.Value.ExampleStack
+            }).ToArray()
+        };
+        File.WriteAllText(Path.Combine(output, "allocation-stacks.json"), JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
+        if (log.EventsLost != 0) throw new InvalidDataException("Indexed trace lost events");
+    }
+    finally
+    {
+        File.Delete(index);
+    }
 }

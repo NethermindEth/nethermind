@@ -19,6 +19,11 @@ on:
         description: Space-separated BenchmarkDotNet filter patterns, e.g. "*RlpxRoundTripBenchmarks* *Keccak256Benchmarks*".
         required: true
         type: string
+      pk64_memory_run_id:
+        description: Existing diagnostic run to analyze without rerunning workloads (filter pk64-memory-analyze).
+        required: false
+        default: '48554851295'
+        type: string
       pk64_source_qualification:
         description: Compile and test PK64 and flat-state projects on hosted Linux; skips cloud runner creation and benchmarks.
         required: false
@@ -74,7 +79,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -105,6 +110,48 @@ jobs:
           path: ${{ runner.temp }}/pk64-source-qualification
           retention-days: 14
           if-no-files-found: error
+  memory-analysis:
+    name: Analyze existing memory capture (${{ matrix.arm }})
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-analyze'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [baseline-no-index, baseline-full-index, incremental-full-index]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.pk64_memory_run_id }}
+          name: pk64-hosted-memory-${{ matrix.arm }}-${{ inputs.pk64_memory_run_id }}
+          path: ${{ runner.temp }}/memory-input
+      - name: Analyze immutable capture with allocation stacks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -r scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/memory-parser"
+          dotnet build "${RUNNER_TEMP}/memory-parser/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
+          dotnet "${RUNNER_TEMP}/memory-parser/bin/Release/net11.0/TraceMemory.dll" \
+            "${RUNNER_TEMP}/memory-input/runtime.nettrace" "${RUNNER_TEMP}/memory-analysis" --stacks
+      - name: Upload analysis and failures, without copying raw capture
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-memory-analysis-${{ matrix.arm }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/memory-analysis
+          if-no-files-found: error
+          retention-days: 14
+
   memory-diagnostics:
     name: Hosted memory attribution (${{ matrix.arm }})
     if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-memory-diagnostics'
@@ -199,7 +246,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -r harness/scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/pk64-trace-memory"
-          dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c release -p:UseSharedCompilation=false
+          dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
           dotnet "${RUNNER_TEMP}/pk64-trace-memory/bin/Release/net11.0/TraceMemory.dll" \
             "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/runtime.nettrace" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/analysis"
       - name: Upload all diagnostic evidence including failures
