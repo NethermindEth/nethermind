@@ -46,7 +46,7 @@ Task sampler = Task.Run(async () =>
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
 });
 
-PackedHistoryProcessingBenchmark fixture = new() { Shape = "Mixed", IndexEnabled = indexed, BalEnabled = false, HoldFinality = true };
+PackedHistoryProcessingBenchmark fixture = new() { Shape = "Mixed", IndexEnabled = indexed, BalEnabled = false, HoldFinality = false };
 try
 {
     string plugin = typeof(Nethermind.JsonRpc.TraceStore.TraceStorePlugin).Assembly.Location;
@@ -57,7 +57,7 @@ try
         processID = Environment.ProcessId, indexed, plugin, sha256 = hash,
         runtime = RuntimeInformation.FrameworkDescription, os = RuntimeInformation.OSDescription,
         Environment.ProcessorCount, GCSettings.IsServerGC,
-        scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, 1024 blocks/density4/held finality. NOT the 49152-block mainnet campaign. No RSS-cause or performance extrapolation.",
+        scope = "NEW synthetic validated EVM/RocksDB FlatDb reproduction, 1024 blocks/density4/advancing finality every32 blocks. NOT the 49152-block mainnet campaign. No RSS-cause or performance extrapolation.",
         stateCoordinated = Environment.GetEnvironmentVariable("NETHERMIND_PK64_STATE_COORDINATED"),
         bufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB")
     }, new JsonSerializerOptions { WriteIndented = true }));

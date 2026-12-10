@@ -227,12 +227,13 @@ jobs:
           NETHERMIND_PK64_BLOCKS: '1024'
           NETHERMIND_PK64_TRANSACTION_SCALE: '4'
           NETHERMIND_PK64_SCHEDULING: serial
+          NETHERMIND_PK64_FINALITY_STEP: '32'
           NETHERMIND_PK64_STATE_COORDINATED: 'true'
           NETHERMIND_PK64_FINALIZED_BUFFER_MIB: '250'
         run: |
           set -euo pipefail
           export NETHERMIND_PK64_EVIDENCE="${RUNNER_TEMP}/pk64-hosted-memory-${ARM}"
-          echo 'DIAGNOSTIC ONLY: synthetic 1024-block FlatDb held-finality fixture; not the mainnet dataset or a speed comparison.' | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
+          echo 'DIAGNOSTIC ONLY: synthetic 1024-block FlatDb advancing-finality-step32 fixture; not the mainnet dataset or a speed comparison.' | tee "$NETHERMIND_PK64_EVIDENCE/SCOPE.txt"
           timeout --signal=TERM --kill-after=30s 900s "${RUNNER_TEMP}/pk64-dotnet-tools/dotnet-trace" collect \
             --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1 \
             --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace" \
@@ -248,7 +249,7 @@ jobs:
           cp -r harness/scripts/benchmark/pk64-trace-memory "${RUNNER_TEMP}/pk64-trace-memory"
           dotnet build "${RUNNER_TEMP}/pk64-trace-memory/TraceMemory.csproj" -c Release -p:UseSharedCompilation=false
           dotnet "${RUNNER_TEMP}/pk64-trace-memory/bin/Release/net11.0/TraceMemory.dll" \
-            "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/runtime.nettrace" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/analysis"
+            "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/runtime.nettrace" "${RUNNER_TEMP}/pk64-hosted-memory-${ARM}/analysis" --stacks
       - name: Upload all diagnostic evidence including failures
         if: always()
         uses: actions/upload-artifact@v7
