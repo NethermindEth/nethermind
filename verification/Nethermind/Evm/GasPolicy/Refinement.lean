@@ -33,13 +33,6 @@ theorem startRel : Rel startGas (StateGasMeter.start 1000 900) 0 :=
   ⟨by decide, by decide, by decide, by decide, by decide, by decide⟩
 theorem startSmall : Small startGas := ⟨by decide, by decide, by decide, by decide⟩
 
-theorem Rel.netSpill {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a)
-    (small : Small g) : g.netSpill.toInt = m.spill := by
-  have := rel.spill; have := rel.refundedLe; have := small.spill; have := rel.refundedNonneg
-  unfold Gas.netSpill smax
-  rw [toInt_sub (by omega) (by omega), toInt_ofInt (by simp; omega) (by simp; omega)]
-  simp; omega
-
 /-- Brings the facts about `g`, `m` and `c` into scope for `omega`. -/
 macro "facts" rel:term:max small:term:max : tactic => `(tactic| (
   have := ($rel).value; have := ($rel).reservoir; have := ($rel).refundedNonneg
@@ -122,7 +115,7 @@ end GasPolicyProof
 namespace GasPolicyProof
 open EthLib.Execution.Evm
 
-theorem Rel.netSpill' {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) :
+theorem Rel.netSpill {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) :
     g.netSpill.toInt = m.spill := by
   have := rel.spill; have := rel.refundedLe; have := rel.refundedNonneg
   have := toInt_bounds g.spill
@@ -134,7 +127,7 @@ theorem Rel.netSpill' {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) 
 theorem repay_rel {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) (small : Small g) :
     Rel g.repay m.repay a := by
   facts rel small
-  have ns := rel.netSpill'
+  have ns := rel.netSpill
   unfold Gas.repay StateGasMeter.repay
   have rep : (smin g.reservoir g.netSpill).toInt = min m.reservoir m.spill := by
     rw [smin_toInt, ns]; omega
@@ -204,7 +197,7 @@ theorem absorb_revert_rel {p c : Gas} {mp mc : StateGasMeter} {a : Int} (relP : 
     Rel (Gas.restoreChild { p with value := p.value + c.value } c)
       (StateGasMeter.absorb mp mc.restore false) (a + mc.grant) := by
   rw [absorb_false]
-  have ns := relC.netSpill'
+  have ns := relC.netSpill
   facts relP smallP
   facts relC smallC
   have := toInt_bounds c.reservoir; have := toInt_bounds c.used
@@ -229,7 +222,7 @@ theorem absorb_halt_rel {p c : Gas} {mp mc : StateGasMeter} {a : Int} (relP : Re
     (smallP : Small p) (smallC : Small c) :
     Rel (Gas.restoreChildOnHalt p c) (StateGasMeter.absorb mp mc.halt false) (a + mc.grant) := by
   rw [absorb_false]
-  have ns := relC.netSpill'
+  have ns := relC.netSpill
   facts relP smallP
   facts relC smallC
   have := toInt_bounds c.reservoir; have := toInt_bounds c.used
@@ -258,7 +251,7 @@ theorem refill_rel {g : Gas} {m : StateGasMeter} {a : Int} (rel : Rel g m a) (sm
     {amount floor : BitVec 64} (amountNonneg : 0 ≤ amount.toInt) (amountSmall : amount.toInt < 2 ^ 60)
     (floorNonneg : 0 ≤ floor.toInt) (floorSmall : floor.toInt < 2 ^ 60) :
     Rel (refill g amount floor).1 (m.refill amount.toInt.toNat) (a + (refill g amount floor).2.toInt) := by
-  have ns := rel.netSpill'
+  have ns := rel.netSpill
   facts rel small
   have := toInt_bounds g.spillRefunded
   have at' : (amount.toInt.toNat : Int) = amount.toInt := Int.toNat_of_nonneg amountNonneg
