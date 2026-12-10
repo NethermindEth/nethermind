@@ -302,9 +302,9 @@ public class PackedHistoryTests
 
     [Test]
     public async Task Unfinalized_reorg_and_retained_fork_readoption_never_rewrite_packed_history(
-        [Values(2, 140)] int depth, [Values] bool reopenBeforeSelection)
+        [Values(2, 140)] int depth, [Values] bool reopenBeforeSelection, [Values] bool ramCoordinated)
     {
-        await using Fixture f = await Fixture.Create();
+        await using Fixture f = await Fixture.Create(buffer: ramCoordinated ? 1 : null);
         Block finalized = f.Next(1); f.Finalize(finalized); f.Drain();
         Dictionary<string, string> packed = f.Factory.Finalized.Snapshot();
         Block common = finalized;
@@ -722,6 +722,113 @@ public class PackedHistoryTests
     }
 
     [Test]
+    public async Task Ram_publication_amortizes_more_than_64_blocks_and_drains_the_final_partial_batch([Values(65, 1024, 1025)] int count)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 1);
+        Block finalized = f.Next(1);
+        for (int i = 1; i < count; i++) finalized = f.Next(1);
+        f.Next(1);
+        f.Finalize(finalized);
+        TraceAddressIndex.Candidates before = f.Find(false, int.MaxValue);
+        MemDb packed = (MemDb)f.Factory.Finalized.GetColumnDb(PackedHistoryFinalizedColumns.Packed);
+        long writes = packed.WritesCount;
+        Assert.That(f.History.BuildNext(CancellationToken.None), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.PublishedBatches, Is.EqualTo(1));
+            Assert.That(f.History.PublishedBlocks, Is.EqualTo(Math.Min(count, 1024)));
+            Assert.That(packed.WritesCount - writes, Is.EqualTo(1), "the shared partial chunk is written once per publication, not once per 64 blocks");
+        }
+        f.Drain();
+        TraceAddressIndex.Candidates after = f.Find(false, int.MaxValue);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.PublishedBatches, Is.EqualTo((count + 1023) / 1024));
+            Assert.That(f.History.PublishedBlocks, Is.EqualTo(count));
+            Assert.That(packed.WritesCount - writes, Is.EqualTo(f.History.PublishedBatches));
+            Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(finalized.Hash));
+            Assert.That(f.History.TailStatus.Records, Is.EqualTo(1));
+            Assert.That(after.Blocks, Is.EqualTo(before.Blocks));
+            Assert.That(after.Hashes, Is.EqualTo(before.Hashes));
+            Assert.That(after.Positions, Is.EqualTo(before.Positions));
+        }
+        await f.Reopen();
+        Assert.That(f.Find(false, int.MaxValue).Hashes, Is.EqualTo(before.Hashes));
+    }
+
+    [Test]
+    public async Task Publication_capacity_retries_only_prepared_prefixes_and_preserves_pause_and_cancellation(
+        [Values("shrink", "pause", "cancel")] string outcome)
+    {
+        await using Fixture f = await Fixture.Create(buffer: 1);
+        await f.History.DisposeAsync();
+        IBlockTree view = AncestryFaultTree(f.Chain.BlockTree, _ => false);
+        f.History = new(f.Factory, view, new TraceStoreConfig(), LimboLogs.Instance, true, recovery: f.Recovery);
+        Block first = f.Next(1); f.Finalize(first); f.Drain();
+        Block finalized = first;
+        for (int i = 0; i < 130; i++) finalized = f.Next(1);
+        f.Finalize(finalized);
+        TraceAddressIndex.Candidates before = f.Find(false, int.MaxValue);
+        long writes = f.Factory.Finalized.Packed.WritesCount;
+        int attempts = 0;
+        using CancellationTokenSource cancellation = new();
+        // Inject the precommit capacity signal while reading the existing partial chunk, without a 128-MiB fixture.
+        f.Factory.Finalized.Packed.BeforeRead = () =>
+        {
+            attempts++;
+            if (outcome == "shrink" && attempts > 2) return;
+            if (outcome == "cancel") cancellation.Cancel();
+            throw new PackedHistoryFinalizedIndex.CapacityException();
+        };
+        view.ClearReceivedCalls();
+        if (outcome == "cancel")
+            Assert.Throws<OperationCanceledException>(() => f.History.BuildNext(cancellation.Token));
+        else
+            Assert.That(f.History.BuildNext(cancellation.Token), Is.EqualTo(outcome == "shrink"));
+        f.Factory.Finalized.Packed.BeforeRead = null;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(attempts, Is.EqualTo(outcome == "shrink" ? 3 : outcome == "pause" ? 8 : 1));
+            Assert.That(view.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IBlockTree.FindBlock)), Is.EqualTo(130),
+                "capacity retries must reuse the prepared blocks and memberships");
+            Assert.That(f.History.FinalizedCoverage?.To, Is.EqualTo(outcome == "shrink" ? 33 : 1));
+            Assert.That(f.Factory.Finalized.Packed.WritesCount - writes, Is.EqualTo(outcome == "shrink" ? 1 : 0));
+        }
+        f.Drain();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(f.History.FinalizedCoverage?.Hash, Is.EqualTo(finalized.Hash));
+            Assert.That(f.Find(false, int.MaxValue).Hashes, Is.EqualTo(before.Hashes));
+            Assert.That(f.History.TailStatus.Records, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Capacity_exception_from_native_commit_is_not_retried_or_treated_as_a_pause()
+    {
+        await using Fixture f = await Fixture.Create(buffer: 1);
+        Block finalized = f.Next(1);
+        for (int i = 1; i < 130; i++) finalized = f.Next(1);
+        f.Finalize(finalized);
+        _ = f.Find(false, int.MaxValue);
+        int attempts = 0;
+        f.Factory.Finalized.BeforeSync = () =>
+        {
+            attempts++;
+            throw new PackedHistoryFinalizedIndex.CapacityException();
+        };
+        Assert.Throws<PackedHistoryFinalizedIndex.CapacityException>(() => f.History.BuildNext(CancellationToken.None));
+        Assert.Throws<InvalidDataException>(() => f.History.BuildNext(CancellationToken.None));
+        f.Factory.Finalized.BeforeSync = null;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(attempts, Is.EqualTo(1));
+            Assert.That(f.History.PublishedBlocks, Is.Zero);
+            Assert.That(f.History.TailStatus.Records, Is.EqualTo(130));
+        }
+    }
+
+    [Test]
     public async Task Repeated_below_threshold_attempts_do_not_reload_publication_groups()
     {
         await using Fixture f = await Fixture.Create(buffer: 10_000);
@@ -818,11 +925,11 @@ public class PackedHistoryTests
     }
 
     [Test]
-    public async Task Dispose_drains_only_the_already_proven_finalized_suffix()
+    public async Task Dispose_drains_only_the_already_proven_finalized_suffix([Values(3, 1025)] int count)
     {
         await using Fixture f = await Fixture.Create(buffer: 10_000);
-        f.Next(1); f.Next(1);
         Block finalized = f.Next(1);
+        for (int i = 1; i < count; i++) finalized = f.Next(1);
         f.Next(1);
         Block unfinalized = f.Next(1);
         f.Finalize(finalized);
@@ -832,7 +939,8 @@ public class PackedHistoryTests
         await stopped.DisposeAsync();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stopped.PublishedBlocks, Is.EqualTo(3));
+            Assert.That(stopped.PublishedBlocks, Is.EqualTo(count));
+            Assert.That(stopped.PublishedBatches, Is.EqualTo((count + 1023) / 1024));
             Assert.That(stopped.AncestryHeadersRead, Is.EqualTo(proofReads), "shutdown must not perform new ancestry walks");
             Assert.That(f.Factory.Pending.Get([(byte)'p', .. unfinalized.Hash!.Bytes]), Is.Not.Null);
         }
@@ -1117,15 +1225,26 @@ public class PackedHistoryTests
         public IColumnsDb<T> CreateColumnsDb<T>(DbSettings settings) where T : struct, Enum => settings.DbName == PackedHistory.FinalizedDbName
             ? (IColumnsDb<T>)(object)Finalized : inner.CreateColumnsDb<T>(settings);
     }
+    private sealed class ReadFaultDb : MemDb
+    {
+        internal Action? BeforeRead;
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            BeforeRead?.Invoke();
+            return base.Get(key, flags);
+        }
+    }
+
     private sealed class FinalizedDb : IColumnsDb<PackedHistoryFinalizedColumns>
     {
         private readonly MemColumnsDb<PackedHistoryFinalizedColumns> _inner = new();
+        internal readonly ReadFaultDb Packed = new();
         internal bool FailSync;
         internal Action? BeforeSync;
         public bool WasRepairedOnOpen => false;
-        public IDb GetColumnDb(PackedHistoryFinalizedColumns key) => _inner.GetColumnDb(key);
+        public IDb GetColumnDb(PackedHistoryFinalizedColumns key) => key == PackedHistoryFinalizedColumns.Packed ? Packed : _inner.GetColumnDb(key);
         public IEnumerable<PackedHistoryFinalizedColumns> ColumnKeys => _inner.ColumnKeys;
-        public IColumnsWriteBatch<PackedHistoryFinalizedColumns> StartWriteBatch() => _inner.StartWriteBatch();
+        public IColumnsWriteBatch<PackedHistoryFinalizedColumns> StartWriteBatch() => new InMemoryColumnWriteBatch<PackedHistoryFinalizedColumns>(this);
         public IColumnDbSnapshot<PackedHistoryFinalizedColumns> CreateSnapshot() => _inner.CreateSnapshot();
         public void Flush(bool onlyWal = false) => _inner.Flush(onlyWal);
         public void SyncWal() { BeforeSync?.Invoke(); if (FailSync) throw new IOException("Injected finalized WAL sync failure"); }

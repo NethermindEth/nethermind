@@ -233,7 +233,7 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 if (RamCoordinated)
                 {
                     long inputBytes = Pending.RecordBytes(RequiredHash(staged));
-                    for (int number = next + 1; batch.Count < 64 && (ulong)number <= target.Number; number++)
+                    for (int number = next + 1; batch.Count < 1024 && (ulong)number <= target.Number; number++)
                     {
                         if (!_tail.TryGetValue(number, out BlockHeader? retained)) break;
                         long bytes = Pending.RecordBytes(RequiredHash(retained));
@@ -246,11 +246,25 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                         inputBytes += bytes;
                     }
                 }
-                if (_blocks.Head?.Hash != _chainHead) return false;
-                if (shutdown)
-                    foreach ((Block selected, _) in batch)
-                        if (_blocks.FindBlockHash(selected.Number) != selected.Hash) return false;
-                Finalized.AppendBatch(batch, ct);
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (_blocks.Head?.Hash != _chainHead) return false;
+                    if (shutdown)
+                        foreach ((Block selected, _) in batch)
+                            if (_blocks.FindBlockHash(selected.Number) != selected.Hash) return false;
+                    try
+                    {
+                        Finalized.AppendBatch(batch, ct);
+                        break;
+                    }
+                    catch (PackedHistoryFinalizedIndex.CapacityException) when (!Finalized.IsPoisoned && batch.Count > 1)
+                    {
+                        // Capacity is checked before commit; reuse a smaller prepared consecutive prefix, never retry a failed native write.
+                        int count = batch.Count / 2;
+                        batch.RemoveRange(count, batch.Count - count);
+                    }
+                }
                 PublishedBatches++;
                 PublishedBlocks += batch.Count;
                 _capacityPaused = false;
@@ -266,8 +280,9 @@ internal sealed class PackedHistory : IStoppableService, IAsyncDisposable
                 return true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested && _pending?.IsPoisoned != true && _finalized?.IsPoisoned != true) { throw; }
-            catch (PackedHistoryFinalizedIndex.CapacityException)
+            catch (PackedHistoryFinalizedIndex.CapacityException) when (_finalized?.IsPoisoned == false)
             {
+                ct.ThrowIfCancellationRequested();
                 if (!_capacityPaused && _logger.IsWarn) _logger.Warn("Finalized packed append is at its atomic batch limit; durable recent tail remains available.");
                 _capacityPaused = true;
                 return false;
