@@ -328,6 +328,17 @@ public class BlockHeaderTests
         }
     }
 
+    [Test]
+    public void Eip_1559_TryCalculateBaseFee_uses_any_checked_calculator()
+    {
+        ICheckedBaseFeeCalculator calculator = Substitute.For<ICheckedBaseFeeCalculator>();
+        calculator.TryCalculate(Arg.Any<BlockHeader>(), Arg.Any<IEip1559Spec>(), out Arg.Any<UInt256>()).Returns(false);
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.BaseFeeCalculator.Returns(calculator);
+
+        Assert.That(BaseFeeCalculator.TryCalculate(Build.A.BlockHeader.TestObject, releaseSpec, out _), Is.False);
+    }
+
     [TestCaseSource(nameof(HasBodyTestSource))]
     public void Should_have_empty_body_as_expected((BlockHeader Header, bool HasBody) fixture) =>
         Assert.That(fixture.Header.HasBody, Is.EqualTo(fixture.HasBody));

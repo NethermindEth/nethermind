@@ -12,10 +12,19 @@ public interface IBaseFeeCalculator
     UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559);
 }
 
+public interface ICheckedBaseFeeCalculator : IBaseFeeCalculator
+{
+    /// <summary>
+    /// Outputs the value <see cref="IBaseFeeCalculator.Calculate"/> returns, and returns <see langword="false"/> when the exact base fee
+    /// exceeds <see cref="UInt256.MaxValue"/>, so no header can carry it.
+    /// </summary>
+    bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 expectedBaseFee);
+}
+
 /// <summary>
 /// Calculate <c>BaseFee</c> based on parent <see cref="BlockHeader"/> and <see cref="IEip1559Spec"/>.
 /// </summary>
-public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
+public sealed class DefaultBaseFeeCalculator : ICheckedBaseFeeCalculator
 {
     public UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559)
     {
@@ -23,10 +32,6 @@ public sealed class DefaultBaseFeeCalculator : IBaseFeeCalculator
         return expectedBaseFee;
     }
 
-    /// <summary>
-    /// Outputs the value <see cref="Calculate"/> returns, and returns <see langword="false"/> when the exact base fee
-    /// exceeds <see cref="UInt256.MaxValue"/>, so no header can carry it.
-    /// </summary>
     public bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 expectedBaseFee)
     {
         bool fits = true;
@@ -144,10 +149,10 @@ public static class BaseFeeCalculator
     public static UInt256 Calculate(BlockHeader parent, IEip1559Spec specFor1559) =>
         specFor1559.BaseFeeCalculator.Calculate(parent, specFor1559);
 
-    /// <inheritdoc cref="DefaultBaseFeeCalculator.TryCalculate"/>
+    /// <inheritdoc cref="ICheckedBaseFeeCalculator.TryCalculate"/>
     public static bool TryCalculate(BlockHeader parent, IEip1559Spec specFor1559, out UInt256 baseFee)
     {
-        if (specFor1559.BaseFeeCalculator is DefaultBaseFeeCalculator calculator)
+        if (specFor1559.BaseFeeCalculator is ICheckedBaseFeeCalculator calculator)
             return calculator.TryCalculate(parent, specFor1559, out baseFee);
 
         baseFee = specFor1559.BaseFeeCalculator.Calculate(parent, specFor1559);
