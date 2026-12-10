@@ -163,13 +163,13 @@ jobs:
       matrix:
         include:
           - arm: baseline-no-index
-            source: 8a2b6f19657266d40746bfcd70b41f79ae4f4699
+            source: f1d264cab0c725b8805022c9efac815d5423aa8f
             indexed: 'false'
           - arm: baseline-full-index
-            source: 8a2b6f19657266d40746bfcd70b41f79ae4f4699
+            source: f1d264cab0c725b8805022c9efac815d5423aa8f
             indexed: 'true'
           - arm: incremental-full-index
-            source: f1d264cab0c725b8805022c9efac815d5423aa8f
+            source: 02f8ac2b5505485591d7601506d5271ece38cdd1
             indexed: 'true'
     steps:
       - name: Check out diagnostic harness
@@ -257,15 +257,17 @@ jobs:
             --profile gc-verbose --providers System.Runtime:0:4:EventCounterIntervalSec=1
             --output "$NETHERMIND_PK64_EVIDENCE/runtime.nettrace"
             -- dotnet "${RUNNER_TEMP}/pk64-memory-repro/output/Repro.dll" "$INDEXED")
-          if [[ "${NETHERMIND_PK64_MEMORY_HEAP_CAPTURE}" == 1 ]]; then
-            collector_pid=""
-            pressure_guard_pid=""
-            cleanup() {
-              touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
-              if [[ -n "${collector_pid}" ]]; then kill -TERM "${collector_pid}" 2>/dev/null || true; fi
-              if [[ -n "${pressure_guard_pid}" ]]; then kill -TERM "${pressure_guard_pid}" 2>/dev/null || true; fi
-            }
-            trap cleanup EXIT TERM INT
+          collector_pid=""
+          pressure_guard_pid=""
+          cleanup() {
+            touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
+            if [[ -n "${collector_pid}" ]]; then kill -TERM "${collector_pid}" 2>/dev/null || true; fi
+            if [[ -n "${pressure_guard_pid}" ]]; then kill -TERM "${pressure_guard_pid}" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          trap 'cleanup; exit 143' TERM
+          trap 'cleanup; exit 130' INT
+          start_capture() {
             "${capture[@]}" > "$NETHERMIND_PK64_EVIDENCE/capture.log" 2>&1 &
             collector_pid=$!
             (
@@ -279,6 +281,19 @@ jobs:
               done
             ) &
             pressure_guard_pid=$!
+          }
+          finish_capture() {
+            capture_exit=0
+            wait "${collector_pid}" || capture_exit=$?
+            collector_pid=""
+            kill -TERM "${pressure_guard_pid}" 2>/dev/null || true
+            wait "${pressure_guard_pid}" 2>/dev/null || true
+            pressure_guard_pid=""
+            cat "$NETHERMIND_PK64_EVIDENCE/capture.log"
+            test ! -s "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json" && (( capture_exit == 0 ))
+          }
+          start_capture
+          if [[ "${NETHERMIND_PK64_MEMORY_HEAP_CAPTURE}" == 1 ]]; then
             for _ in $(seq 1 1500); do
               [[ -s "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" ]] && break
               kill -0 "${collector_pid}" 2>/dev/null || break
@@ -293,18 +308,11 @@ jobs:
             timeout --signal=TERM --kill-after=10s 150s dotnet "${RUNNER_TEMP}/pk64-heap-capture/bin/Release/net11.0/HeapCapture.dll" \
               "$NETHERMIND_PK64_EVIDENCE/HEAP-READY.json" "$NETHERMIND_PK64_EVIDENCE/heap-retention" || heap_exit=$?
             touch "$NETHERMIND_PK64_EVIDENCE/HEAP-RELEASE"
-            capture_exit=0
-            wait "${collector_pid}" || capture_exit=$?
-            collector_pid=""
-            kill -TERM "${pressure_guard_pid}" 2>/dev/null || true
-            wait "${pressure_guard_pid}" 2>/dev/null || true
-            pressure_guard_pid=""
-            cat "$NETHERMIND_PK64_EVIDENCE/capture.log"
-            test ! -s "$NETHERMIND_PK64_EVIDENCE/MEMORY-SAFETY-ABORT.json"
-            (( native_exit == 0 && heap_exit == 0 && capture_exit == 0 ))
+            finish_capture
+            (( native_exit == 0 && heap_exit == 0 ))
             test -s "$NETHERMIND_PK64_EVIDENCE/heap-retention/HEAP-CAPTURE-COMPLETE.json"
           else
-            "${capture[@]}" 2>&1 | tee "$NETHERMIND_PK64_EVIDENCE/capture.log"
+            finish_capture
           fi
           test -s "$NETHERMIND_PK64_EVIDENCE/VALIDATED.json"
       - name: Analyze completed EventPipe memory evidence

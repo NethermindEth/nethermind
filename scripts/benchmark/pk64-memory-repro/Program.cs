@@ -150,6 +150,7 @@ static void WriteIndexStatus(object history, string path)
         publishedBlocks = (long)type.GetProperty("PublishedBlocks", flags)!.GetValue(history)!,
         pendingRecords = (int)tail[0]!, pendingEncodedBytes = (long)tail[1]!, canonicalTailBlocks = (int)tail[2]!,
         configuredFinalizedBufferMiB = Environment.GetEnvironmentVariable("NETHERMIND_PK64_FINALIZED_BUFFER_MIB"),
+        bufferStatus = type.GetProperty("BufferStatus", flags)!.GetValue(history),
         scope = "Publication counters are actual append batches/blocks, not threshold-trigger counts or physical device write amplification"
     }));
 }
