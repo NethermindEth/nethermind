@@ -23,7 +23,7 @@ namespace Nethermind.Merge.Plugin
 
         public string? BuilderRelayUrl { get; set; }
 
-        public bool PrioritizeBlockLatency { get; set; } = true;
+        public bool PrioritizeBlockLatency { get; set; } = false;
 
         public GcLevel SweepMemory { get; set; } = GcLevel.Gen1;
 
