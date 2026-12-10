@@ -22,20 +22,21 @@ internal sealed class SignaturePool
     /// <summary>The seed the builder benchmark signs under too, so both benchmarks prove the same claims.</summary>
     private static readonly byte[] Seed = ValueKeccak.Compute("eip8288-bench-v2"u8).ToByteArray();
 
-    private SignaturePool(ValueHash256 key, List<(ValueHash256 Message, byte[] Signature)> records)
+    private SignaturePool(byte[] publicKey, List<(ValueHash256 Message, byte[] Signature)> records)
     {
-        Key = key;
+        PublicKey = publicKey;
         Records = records;
     }
 
-    public ValueHash256 Key { get; }
+    /// <summary>The 36-byte leanSPHINCS public key every record is signed under.</summary>
+    public byte[] PublicKey { get; }
     public List<(ValueHash256 Message, byte[] Signature)> Records { get; }
 
     /// <summary>Loads <paramref name="path"/>, signing the missing tail so it holds at least <paramref name="count"/> claims.</summary>
     public static SignaturePool LoadOrCreate(string path, int count, int parallelism)
     {
-        ValueHash256 key;
-        using (SphincsSecretKey secretKey = SphincsSecretKey.FromSeed(Seed)) key = new(secretKey.GetPublicKey());
+        byte[] key;
+        using (SphincsSecretKey secretKey = SphincsSecretKey.FromSeed(Seed)) key = secretKey.GetPublicKey();
 
         List<(ValueHash256, byte[])> records = [];
         if (File.Exists(path))
@@ -56,7 +57,7 @@ internal sealed class SignaturePool
                 (i, _, secretKey) =>
                 {
                     ValueHash256 message = Message(start + i);
-                    generated[i] = (message, secretKey.Sign(message.Bytes));
+                    generated[i] = (message, secretKey.Sign(Eip8288Dependencies.Map(key, message).SignedMessage));
                     return secretKey;
                 },
                 static secretKey => secretKey.Dispose());
@@ -71,7 +72,7 @@ internal sealed class SignaturePool
         }
         SignaturePool pool = new(key, records);
         // A pool from another seed or package version would fail inside the timed run; check one claim up front.
-        if (!NativeLeanSphincsVerifier.Instance.Verify(key, pool.Records[0].Message, pool.Records[0].Signature))
+        if (!NativeLeanSphincsVerifier.Instance.Verify(key, Eip8288Dependencies.Map(key, pool.Records[0].Message).SignedMessage, pool.Records[0].Signature))
             throw new InvalidDataException($"{path} does not verify under the benchmark's leanSPHINCS key; delete it to regenerate");
         return pool;
     }

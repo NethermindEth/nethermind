@@ -203,8 +203,8 @@ internal static class MempoolLoad
             new byte[Eip8141Constants.Secp256k1ProofLength], Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost);
         for (int i = 0; i < claims.Count; i++)
         {
-            frames[i + 1] = Proof(Eip8141Constants.LeanSphincsVerifierAddress, pool.Key.Bytes, pool.Records[claims[i]].Message.Bytes,
-                pool.Records[claims[i]].Signature, Eip8288Dependencies.StrippedFrameMinGas);
+            frames[i + 1] = Proof(Eip8141Constants.LeanSphincsVerifierAddress, ValueKeccak.Compute(pool.PublicKey).Bytes, pool.Records[claims[i]].Message.Bytes,
+                [.. pool.PublicKey, .. pool.Records[claims[i]].Signature], Eip8288Dependencies.StrippedFrameMinGas);
         }
 
         // Default code approves on the claim of the secp256k1 proof frame at index 0.
