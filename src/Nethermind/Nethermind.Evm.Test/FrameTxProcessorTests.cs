@@ -534,6 +534,23 @@ public partial class FrameTxProcessorTests
         if (!holds) AssertProofClaimDoesNotHold(result);
     }
 
+    /// <summary>Under EIP-8151 ecRecover's output depends on the recovered account's state, so the pure context refuses it.</summary>
+    [Test]
+    public void Execute_ContractVerifier_StaticCallToEcRecover_HaltsUnderEip8151([Values] bool eip8151)
+    {
+        _spec.IsEip8151Enabled = eip8151;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(ECRecoverPrecompile.Address)
+            .PushData(10_000).Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(!eip8151), result.ErrorDescription);
+        if (eip8151) AssertProofClaimDoesNotHold(result);
+    }
+
     private static IEnumerable<TestCaseData> PureContextCases()
     {
         foreach (Instruction banned in (Instruction[])[
@@ -4599,6 +4616,42 @@ public partial class FrameTxProcessorTests
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done);
 
         Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted, Is.False);
+    }
+
+    /// <summary>A transaction or a non-proof frame calling a protocol verifier halts, whatever code its account holds.</summary>
+    [Test]
+    public void Execute_MessageCallToAProtocolVerifier_Halts([Values] bool fromFrame, [Values] bool delegatesToStop)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        if (delegatesToStop) DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+
+        if (fromFrame)
+        {
+            DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+            FrameReceiptTracer frameTracer = new();
+            TransactionResult frameResult = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier)), tracer: frameTracer);
+
+            Assert.That(frameResult.TransactionExecuted, Is.True, frameResult.ErrorDescription);
+            Assert.That(frameTracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            return;
+        }
+
+        DeployContract(TestItem.AddressD, [], 1.Ether);
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithTo(verifier)
+            .WithGasLimit(100_000)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithChainId(TestBlockchainIds.ChainId)
+            .SignedAndResolved(TestItem.PrivateKeyD).TestObject;
+        CallOutputTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
     }
 
     // The opcodes are in the jump table for every transaction once EIP-7906 is on.

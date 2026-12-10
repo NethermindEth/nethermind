@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
@@ -139,8 +140,10 @@ public static partial class EvmInstructions
         ref readonly UInt256 gasLimit = ref Operand(ref deepest, operands, 0);
         Address codeSource = vm.AddressCache.GetOrCreate(in Operand(ref deepest, operands, 1));
 
-        // EIP-8141 pure context: a proof frame's verifier may call nothing but an active precompile.
-        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext && !vm.Spec.IsPrecompile(codeSource))
+        // EIP-8141 pure context: a proof frame's verifier may call nothing but an active precompile, and not ecRecover
+        // under EIP-8151, whose output then depends on the recovered account's state.
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext
+            && (!vm.Spec.IsPrecompile(codeSource) || (vm.Spec.IsEip8151Enabled && codeSource == PrecompiledAddresses.ECRecover)))
         {
             return EvmExceptionType.BadInstruction;
         }
@@ -250,7 +253,9 @@ public static partial class EvmInstructions
                 ? vm.ResolveDelegatedCodeInfo(codeSource, delegated, spec)
                 : vm.CodeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
         }
-        else if (ProtocolVerifiers.IsActive(codeSource, spec))
+
+        // A call to a protocol verifier halts whatever code its account holds, a delegation included.
+        if (ProtocolVerifiers.IsActive(codeSource, spec))
         {
             codeInfo = ProtocolVerifiers.HaltingCode;
         }
