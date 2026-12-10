@@ -6,13 +6,13 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -1091,7 +1091,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         ulong entryExecution, bool isTracingInstructions, bool isTracing)
     {
         // Resolved through the repository, which registers the verifiers' native evaluation.
-        if (_codeInfoRepository.GetPrecompile(verifier, spec) is not { } protocolVerifier)
+        if (_codeInfoRepository.GetPrecompile(verifier, spec) is not IProtocolVerifier protocolVerifier)
         {
             return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
         }
@@ -1102,32 +1102,24 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
+        bool provesSigHash = frame.ProvesSigHash;
+        ValueHash256 sigHash = provesSigHash ? frameContext.SigHash : default;
+        ReadOnlySpan<byte> key = frame.GetProofKey();
+        ReadOnlySpan<byte> msg = provesSigHash ? sigHash.Bytes : frame.GetProofMsg();
+
         // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
         if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
-            && frame.TryGetSecp256k1Recovery(frame.ProvesSigHash ? frameContext.SigHash : new ValueHash256(frame.GetProofMsg()), out Address? signer))
+            && frame.TryGetSecp256k1Recovery(provesSigHash ? sigHash : new ValueHash256(msg), out Address? signer))
         {
-            return frame.GetProofKey()[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
-                   && frame.GetProofKey()[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
+            return key[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
+                   && key[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
                 ? EmptySuccess()
                 : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
         }
 
-        return RunProtocolVerifier(protocolVerifier, frame, frameContext, spec)
+        return protocolVerifier.Verify(key, msg, frame.Proof.Span, in frame.ProofDigest.ValueHash256, spec)
             ? EmptySuccess()
             : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-    }
-
-    /// <summary>Runs <paramref name="protocolVerifier"/> on a proof frame's <c>key || msg || proof</c>, the canonical
-    /// signature hash standing in for a zero <c>msg</c>.</summary>
-    /// <remarks>A native verifier keeps no reference to its input, so a substituted message goes in a rented buffer.</remarks>
-    private static bool RunProtocolVerifier(IPrecompile protocolVerifier, TxFrame frame, FrameTxContext frameContext, IReleaseSpec spec)
-    {
-        if (!frame.ProvesSigHash) return protocolVerifier.Run(frame.Data, spec);
-
-        using ArrayPoolSpan<byte> input = new(frame.Data.Length);
-        frame.Data.Span.CopyTo(input);
-        frameContext.SigHash.Bytes.CopyTo(input.Slice(Hash256.Size, Hash256.Size));
-        return protocolVerifier.Run(input.AsReadOnlyMemory(), spec);
     }
 
     /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>

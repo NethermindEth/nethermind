@@ -26,7 +26,7 @@ internal sealed class FrameTxProofFilter(
     IChainHeadSpecProvider specProvider,
     ILogger logger,
     IChainHeadInfoProvider? headInfo = null,
-    Func<Address, IPrecompile?>? protocolVerifiers = null)
+    Func<Address, IProtocolVerifier?>? protocolVerifiers = null)
     : IIncomingTxFilter
 {
     private const int HeldClaimCacheSize = 4096;

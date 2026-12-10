@@ -42,7 +42,7 @@ public static class FrameTxHash
             : new byte[proofCount * Hash256.Size];
         for (int i = 0; i < proofCount; i++)
         {
-            ValueKeccak.Compute(frames[i].Proof.Span).Bytes.CopyTo(digests[(i * Hash256.Size)..]);
+            frames[i].ProofDigest.Bytes.CopyTo(digests[(i * Hash256.Size)..]);
         }
 
         Span<byte> preimage = stackalloc byte[PreimageLength];
