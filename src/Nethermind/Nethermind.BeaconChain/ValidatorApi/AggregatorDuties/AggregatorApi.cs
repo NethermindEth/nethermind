@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
 using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -19,6 +20,7 @@ namespace Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 /// <see cref="GossipRouter"/> on the calling thread, then the aggregator's and the aggregate's on the worker, which feeds it to fork
 /// choice. The aggregate is published once accepted, whether or not the call still waits for the verdict, which it does for at most a third
 /// of a slot: one accepted later is in fork choice and marked seen, so it would otherwise never reach peers, as a resubmission is ignored.
+/// An accepted aggregate whose publication failed is held while gossip still takes its epoch, and published when it is submitted again.
 /// </remarks>
 public sealed class AggregatorApi(
     BeaconChainSpec spec,
@@ -67,6 +69,9 @@ public sealed class AggregatorApi(
         return default;
     }
 
+    // Accepted aggregates whose publication failed, by target epoch and aggregator, as gossip marks an aggregator seen.
+    private readonly ConcurrentDictionary<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> _unpublished = new();
+
     /// <inheritdoc/>
     /// <remarks>Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote.</remarks>
     public ValueTask<Attestation> GetAggregateAttestation(ulong slot, Hash256 attestationDataRoot, ulong committeeIndex, CancellationToken cancellationToken)
@@ -90,6 +95,11 @@ public sealed class AggregatorApi(
         }
 
         if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
+        // beacon_aggregate_and_proof takes the current and the previous epoch.
+        foreach (KeyValuePair<(ulong TargetEpoch, ulong AggregatorIndex), byte[]> held in _unpublished)
+        {
+            if (held.Key.TargetEpoch + 1 < slotClock.CurrentEpoch) _unpublished.TryRemove(held.Key, out _);
+        }
 
         Task<string?>[] submissions = new Task<string?>[aggregates.Count];
         for (int i = 0; i < submissions.Length; i++) submissions[i] = SubmitAggregate(aggregates[i], cancellationToken);
@@ -111,6 +121,7 @@ public sealed class AggregatorApi(
             return "The aggregate has no attestation.";
 
         byte[] compressed = Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+        (ulong TargetEpoch, ulong AggregatorIndex) held = (attestation.Data.Target.Epoch, message.AggregatorIndex);
         TaskCompletionSource<MessageValidity> verdictGiven = new(TaskCreationOptions.RunContinuationsAsynchronously);
         GossipVerdict verdict = new(verdictGiven.TrySetResult, null);
         MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict);
@@ -128,11 +139,20 @@ public sealed class AggregatorApi(
         // Runs to the verdict even when the call stops waiting for it.
         async Task<string?> PublishOnceChecked() => await verdictGiven.Task switch
         {
-            MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) => null,
-            MessageValidity.Accepted => apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(attestation.Data.Slot)), GossipTopics.BeaconAggregateAndProof), compressed, "aggregate"),
+            MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) =>
+                _unpublished.TryGetValue(held, out byte[]? unpublished) && unpublished.AsSpan().SequenceEqual(compressed) ? Publish() : null,
+            MessageValidity.Accepted => Publish(),
             MessageValidity.Rejected => "The aggregate fails a beacon_aggregate_and_proof gossip rule.",
             MessageValidity.Throttled => "The node is too busy to check the aggregate.",
             _ => "The aggregate cannot be checked now, such as for a block the node does not know or a slot outside the current and previous epoch.",
         };
+
+        string? Publish()
+        {
+            string? refusal = apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(attestation.Data.Slot)), GossipTopics.BeaconAggregateAndProof), compressed, "aggregate");
+            if (refusal is null) _unpublished.TryRemove(held, out _);
+            else _unpublished[held] = compressed;
+            return refusal;
+        }
     }
 }

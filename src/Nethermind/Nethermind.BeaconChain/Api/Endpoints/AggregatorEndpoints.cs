@@ -92,7 +92,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
         [property: JsonPropertyName("committee_index")] string CommitteeIndex,
         [property: JsonPropertyName("committees_at_slot")] string CommitteesAtSlot,
         [property: JsonPropertyName("slot")] string Slot,
-        [property: JsonPropertyName("is_aggregator")] bool IsAggregator);
+        [property: JsonPropertyName("is_aggregator"), JsonRequired] bool IsAggregator);
 
     internal sealed record AttestationDto(
         [property: JsonPropertyName("aggregation_bits")] string AggregationBits,

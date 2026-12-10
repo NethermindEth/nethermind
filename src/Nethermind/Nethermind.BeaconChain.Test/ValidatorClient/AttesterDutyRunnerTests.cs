@@ -192,6 +192,8 @@ public class AttesterDutyRunnerTests
         yield return Failure("Failed", static harness => harness.Node.Configure().ProduceAttestationData(FailingSlot, Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Throws(new InvalidOperationException("a bug")));
         yield return Failure("SignerRefused", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("slashable", refused: true, innerException: null)));
         yield return Failure("SignerUnreachable", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("timed out", refused: false, innerException: null)));
+        // An exception the signer client does not wrap, such as for a response charset it cannot decode.
+        yield return Failure("SignerFailed", static harness => harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new InvalidOperationException("The character set provided in ContentType is invalid.")));
         yield return Failure("RefusedOnSubmit", static harness => harness.Node.Configure().SubmitAttestations(Arg.Is<IReadOnlyList<SingleAttestation>>(batch => batch[0].Data!.Slot == FailingSlot), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>([new SubmissionFailure(0, "The signature is invalid.")])));
 
@@ -251,6 +253,27 @@ public class AttesterDutyRunnerTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(harness.Subscriptions, Is.EqualTo(new[] { subscriptions, subscriptions }));
         Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAggregationSlot)), Is.EqualTo(2), "a selection proof never changes");
+        Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
+    }
+
+    [Test]
+    public async Task A_selection_proof_the_signer_fails_to_give_is_asked_again_next_slot_and_the_other_duties_go_on()
+    {
+        Harness harness = new(Spec, [(1, LastSlot), (2, LastSlot)]);
+        int selectionProofsAsked = 0;
+        harness.Signer.Configure().SignAggregationSlot(Key(1), LastSlot, Arg.Any<CancellationToken>()).Returns(_ => ++selectionProofsAsked == 1
+            ? throw new InvalidOperationException("The character set provided in ContentType is invalid.")
+            : new ValueTask<BlsSignature>(SelectionProof(aggregates: true)));
+
+        await harness.RunFrom(LastSlot - 2, until: LastSlot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Subscriptions, Is.EqualTo(new[]
+        {
+            new[] { new BeaconCommitteeSubscription(2, 2, 64, LastSlot, IsAggregator: false) },
+            new[] { new BeaconCommitteeSubscription(1, 1, 64, LastSlot, IsAggregator: true) },
+        }), "the duty whose selection proof failed is subscribed a slot later");
+        Assert.That(harness.Submitted[^1], Is.EqualTo(new[] { Attestation(LastSlot, 1), Attestation(LastSlot, 2) }));
         Assert.That(harness.SubmittedAggregates, Is.EqualTo(new[] { new[] { Aggregate(LastSlot, 1) } }));
     }
 

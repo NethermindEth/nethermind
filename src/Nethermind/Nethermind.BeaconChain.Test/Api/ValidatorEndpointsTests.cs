@@ -227,6 +227,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     [TestCase("POST", "/eth/v2/beacon/pool/attestations", "[]", "deneb", TestName = "Attestations of a fork before SingleAttestation")]
     [TestCase("POST", "/eth/v2/beacon/pool/attestations", """[{"committee_index":"1"}]""", "fulu", TestName = "An attestation missing its fields")]
     [TestCase("POST", "/eth/v1/validator/beacon_committee_subscriptions", """[{"validator_index":"1","slot":"4"}]""", null, TestName = "A committee subscription missing its fields")]
+    [TestCase("POST", "/eth/v1/validator/beacon_committee_subscriptions", """[{"validator_index":"1","committee_index":"2","committees_at_slot":"3","slot":"4"}]""", null, TestName = "A committee subscription missing is_aggregator")]
     [TestCase("GET", "/eth/v2/validator/aggregate_attestation?slot=1&committee_index=0", null, null, TestName = "An aggregate attestation without a data root")]
     [TestCase("GET", "/eth/v2/validator/aggregate_attestation?attestation_data_root=0xcd&slot=1&committee_index=0", null, null, TestName = "An aggregate attestation with a short data root")]
     [TestCase("POST", "/eth/v2/validator/aggregate_and_proofs", "[]", null, TestName = "Aggregates without a consensus version")]

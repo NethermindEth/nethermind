@@ -43,6 +43,8 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
     public ISyncCommitteeApi SyncCommittee => _container.Resolve<ISyncCommitteeApi>();
     public ManualTimestamper Clock { get; }
     public List<(string Topic, byte[] Message)> Published { get; } = [];
+    /// <summary>Whether a publication fails as one with no peers on its topic does.</summary>
+    public bool PublishFails { get; set; }
     public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
     public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
     public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
@@ -54,7 +56,11 @@ public sealed class ValidatorNode : IDisposable, IGossipPublisher
     public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
     public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
 
-    void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
+    void IGossipPublisher.Publish(string topicId, byte[] data)
+    {
+        if (PublishFails) throw new InvalidOperationException("no peers on the topic");
+        Published.Add((topicId, data));
+    }
 
     public void Dispose() => _container.Dispose();
 }

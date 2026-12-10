@@ -55,7 +55,7 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
             signing[i] = ValidatorDuty.SignAsync(() => signer.SignAggregationSlot(duty.PublicKey, duty.Slot, cancellationToken), (_, _, detail) =>
             {
                 if (_logger.IsWarn) _logger.Warn($"No selection proof for the duty of validator {duty.ValidatorIndex} at slot {duty.Slot}; asking again next slot: {detail}");
-            });
+            }, cancellationToken);
         }
 
         BlsSignature?[] selectionProofs = await Task.WhenAll(signing);
@@ -133,7 +133,7 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
             for (int i = 0; i < signingTasks.Length; i++)
             {
                 (AttesterDuty duty, AggregateAndProof aggregateAndProof) = signing[i];
-                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignAggregateAndProof(duty.PublicKey, aggregateAndProof, cancellationToken), Skip);
+                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignAggregateAndProof(duty.PublicKey, aggregateAndProof, cancellationToken), Skip, cancellationToken);
             }
 
             BlsSignature?[] signatures = await Task.WhenAll(signingTasks);

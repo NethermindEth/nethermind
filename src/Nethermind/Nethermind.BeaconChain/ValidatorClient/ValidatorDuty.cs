@@ -22,16 +22,17 @@ internal static class ValidatorDuty
     }
 
     /// <returns>The signature, or <c>null</c> when the signer did not sign, which is counted and passed to <paramref name="skip"/> with its reason.</returns>
-    internal static async Task<BlsSignature?> SignAsync(Func<ValueTask<BlsSignature>> sign, Action<string, int, string> skip)
+    /// <remarks>Any failure but a cancellation of <paramref name="cancellationToken"/> costs only this duty, so a signer bug cannot stop the others.</remarks>
+    internal static async Task<BlsSignature?> SignAsync(Func<ValueTask<BlsSignature>> sign, Action<string, int, string> skip, CancellationToken cancellationToken)
     {
         try
         {
             return await sign();
         }
-        catch (ValidatorSignerException e)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             Interlocked.Increment(ref Metrics.ValidatorSignerFailuresCount);
-            skip(e.Refused ? "SignerRefused" : "SignerUnreachable", 1, e.Message);
+            skip(e is ValidatorSignerException signerFailure ? signerFailure.Refused ? "SignerRefused" : "SignerUnreachable" : "SignerFailed", 1, e.Message);
             return null;
         }
     }

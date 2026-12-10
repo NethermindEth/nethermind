@@ -15,7 +15,9 @@ namespace Nethermind.BeaconChain.Attestations;
 /// <para>
 /// Attestations with the same data root and committee form one aggregate: each committee position is counted once, so the
 /// aggregate covers every distinct attester held, which is the best aggregate (phase0/validator.md "Construct aggregate").
-/// Only attestations whose signature verified are added, so aggregating never fails.
+/// Only attestations whose signature verified are added, so aggregating never fails. The aggregate last built for a vote is kept with
+/// the number of attestations it covers, which only grows, so a read is served from it until another attestation is added, and then only
+/// the attestations added since are aggregated into it.
 /// </para>
 /// <para>
 /// Aggregates are due two thirds into their slot, so only the current and previous slot are held, and at most
@@ -59,33 +61,46 @@ public sealed class AttestationPool(SlotClock slotClock)
     /// <summary>The aggregate of every attestation held for the vote, or <c>null</c> when none is held.</summary>
     internal Attestation? GetAggregate(ulong slot, Hash256 dataRoot, ulong committeeIndex)
     {
-        AttestationData data;
+        Aggregate? aggregate;
+        BuiltAggregate? built;
         BitArray bits;
-        BlsSignature[] signatures;
+        BlsSignature[] added;
         lock (_lock)
         {
             Prune(slotClock.CurrentSlot);
-            if (!_aggregates.TryGetValue((slot, dataRoot, committeeIndex), out Aggregate? aggregate)) return null;
-            (data, bits, signatures) = (aggregate.Data, new BitArray(aggregate.Bits), [.. aggregate.Signatures]);
+            if (!_aggregates.TryGetValue((slot, dataRoot, committeeIndex), out aggregate)) return null;
+            built = aggregate.Built;
+            if (built?.Count == aggregate.Signatures.Count) return ToAttestation(aggregate.Data, built, committeeIndex);
+            int builtCount = built?.Count ?? 0;
+            (bits, added) = (new BitArray(aggregate.Bits), aggregate.Signatures.GetRange(builtCount, aggregate.Signatures.Count - builtCount).ToArray());
         }
 
         BlsSigner.Signature aggregated = new();
-        aggregated.Decode(signatures[0].Bytes);
-        for (int i = 1; i < signatures.Length; i++)
+        aggregated.Decode((built?.Signature ?? added[0]).Bytes);
+        for (int i = built is null ? 1 : 0; i < added.Length; i++)
         {
             BlsSigner.Signature signature = new();
-            signature.Decode(signatures[i].Bytes);
+            signature.Decode(added[i].Bytes);
             aggregated.Aggregate(signature);
         }
 
-        return new Attestation
+        BuiltAggregate rebuilt = new((built?.Count ?? 0) + added.Length, bits, new BlsSignature(aggregated.Bytes));
+        lock (_lock)
         {
-            AggregationBits = bits,
-            Data = data,
-            Signature = new BlsSignature(aggregated.Bytes),
-            CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [(int)committeeIndex] = true },
-        };
+            if (rebuilt.Count > (aggregate.Built?.Count ?? 0)) aggregate.Built = rebuilt;
+        }
+
+        return ToAttestation(aggregate.Data, rebuilt, committeeIndex);
     }
+
+    // The bits are copied, so a reader cannot change the aggregate kept.
+    private static Attestation ToAttestation(AttestationData data, BuiltAggregate built, ulong committeeIndex) => new()
+    {
+        AggregationBits = new BitArray(built.Bits),
+        Data = data,
+        Signature = built.Signature,
+        CommitteeBits = new BitArray(Presets.MaxCommitteesPerSlot) { [(int)committeeIndex] = true },
+    };
 
     // Callers hold _lock.
     private void Prune(ulong currentSlot)
@@ -104,5 +119,9 @@ public sealed class AttestationPool(SlotClock slotClock)
         public AttestationData Data => data;
         public BitArray Bits { get; } = new(committeeLength);
         public List<BlsSignature> Signatures { get; } = [];
+        public BuiltAggregate? Built { get; set; }
     }
+
+    /// <summary>The aggregate of the first <paramref name="Count"/> attestations of a vote.</summary>
+    private sealed record BuiltAggregate(int Count, BitArray Bits, BlsSignature Signature);
 }

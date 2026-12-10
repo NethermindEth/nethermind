@@ -74,7 +74,7 @@ public sealed class Attester(IBeaconNodeValidatorApi node, IAttesterApi attester
             for (int i = 0; i < signingTasks.Length; i++)
             {
                 AttesterDuty duty = signing[i];
-                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignAttestation(duty.PublicKey, data, cancellationToken), Skip);
+                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignAttestation(duty.PublicKey, data, cancellationToken), Skip, cancellationToken);
             }
 
             BlsSignature?[] signatures = await Task.WhenAll(signingTasks);
