@@ -37,9 +37,9 @@ theorem exceedsItemLimit_eq_zero_iff {itemCount : BitVec 64} (gasLimit : BitVec 
     rw [BitVec.toInt_eq_toNat_cond] at nonNegative ⊢
     split at nonNegative
     · rename_i small
-      rw [if_pos small]
+      rw [ite_cond_eq_true _ _ (eq_true small)]
     · rename_i large
-      rw [if_neg large]
+      rw [ite_cond_eq_false _ _ (eq_false large)]
       simp only [Nat.reducePow] at lt nonNegative
       omega
   rw [toInt]
@@ -67,9 +67,11 @@ theorem check_eq_ok_iff_exceedsItemLimit (bal : BlockAccessList) (gasLimit : Bit
   have toNat : (BitVec.ofNat 64 (itemCount bal)).toNat = itemCount bal := by
     rw [BitVec.toNat_ofNat]
     exact Nat.mod_eq_of_lt (by simp only [Nat.reducePow] at fits ⊢; omega)
+  have small : 2 * itemCount bal < 2 ^ 64 := by
+    simp only [Nat.reducePow] at fits ⊢
+    omega
   have nonNegative : 0 ≤ (BitVec.ofNat 64 (itemCount bal)).toInt := by
-    rw [BitVec.toInt_eq_toNat_cond, toNat,
-      if_pos (by simp only [Nat.reducePow] at fits ⊢; omega)]
+    rw [BitVec.toInt_eq_toNat_cond, toNat, ite_cond_eq_true _ _ (eq_true small)]
     omega
   rw [check_eq_ok_iff, exceedsItemLimit_eq_zero_iff gasLimit nonNegative, toNat]
 
