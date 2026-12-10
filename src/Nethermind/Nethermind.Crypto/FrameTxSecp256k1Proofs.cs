@@ -68,7 +68,8 @@ public static class FrameTxSecp256k1Proofs
     {
         foreach (TxFrame frame in tx.Frames ?? [])
         {
-            if (IsRecoverable(frame, tx.SenderAddress) && !frame.HasSecp256k1Recovery()) return false;
+            // The recorded signer is checked first, sparing a recovered frame the canonical-proof parse.
+            if (!frame.HasSecp256k1Recovery() && IsRecoverable(frame, tx.SenderAddress)) return false;
         }
 
         return true;
