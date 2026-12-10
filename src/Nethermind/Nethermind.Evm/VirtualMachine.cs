@@ -1950,7 +1950,7 @@ public partial class VirtualMachine<TGasPolicy>(
 
     /// <summary>Finds the native load failure, if any, that must end the process instead of failing the call.</summary>
     /// <remarks>A node fault keeps the narrower rule it had before: a missing library, directly or one level down.
-    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A missing native Lean backend is the
+    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>. A leanSPHINCS verifier without a verdict is the
     /// exception: it escapes as a node fault, so the block reaches no verdict and the node keeps running.</remarks>
     protected static Exception? GetFatalLoadFailure(Exception exception) =>
         exception is LeanBackendException ? null
