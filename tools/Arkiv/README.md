@@ -369,8 +369,10 @@ recorded head then names that install, not the store open there, and a copy of a
 even one below its own head. A store that cannot be told from the install's own (closed after a failed swap, or at the
 install's block with no record of being the installed store, as an earlier build leaves it) keeps the protection of
 the install's block while that block is followed; once it leaves the chain the node follows, a copy of any followed
-block replaces the store. A store closed after a failed swap is first reopened, and so checked, as any use of the store
-does. Nor is a copy taken once the recorded head moves after the node decided to fetch it (the node processed a
+block replaces the store. When state sync checks the identity of a store that a failed swap
+left closed, it first tries to reopen it, and so to check it, each time, without the 5 s pause
+that holds back reads for requests and copies made in the background for a peer. Nor is a copy
+taken once the recorded head moves after the node decided to fetch it (the node processed a
 block), when it would replace an install that was the open store, once that install's block is followed again, or,
 when it was asked for while the store could not be told, once the store is checked to be the install's (the install
 reopens it before the swap); that install is then decided again, and finished if it still reads as it did and its

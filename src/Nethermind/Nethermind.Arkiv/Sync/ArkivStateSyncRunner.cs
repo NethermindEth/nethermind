@@ -588,9 +588,10 @@ public sealed class ArkivStateSyncRunner(
         chain.InstalledPeerStore is { } open && open.Number == installed.Number && open.Hash == installed.Hash;
 
     /// <summary>
-    /// What the open native store is against the published install <paramref name="installed"/>. A store closed since a
-    /// failed swap is reopened first, as by any use of it (<see cref="ArkivChain.OpenStoreIsAnotherThan"/>), which checks
-    /// it again; only a store whose own head is of another block counts as another store.
+    /// What the open native store is against the published install <paramref name="installed"/>. The check itself
+    /// first tries to reopen a store closed since a failed swap (<see cref="ArkivChain.OpenStoreIsAnotherThan"/>), each
+    /// time it is asked, without the pause that paced callers keep (<see cref="ArkivChain.RollbackRetryInterval"/>);
+    /// the reopen checks the store again. Only a store whose own head is of another block counts as another store.
     /// </summary>
     private OpenStore Identify((ulong Number, Hash256 Hash, Hash256 TrieRoot) installed)
     {
@@ -687,8 +688,8 @@ public sealed class ArkivStateSyncRunner(
     /// replaced then, and the decision is made again.
     /// </summary>
     /// <remarks>
-    /// The open store is checked first (<see cref="Identify"/>): a store closed since a failed swap is reopened there, as
-    /// by any use of the store, and the reopen can rewind it, hide the install (an acceptance of its block with another
+    /// The open store is checked first (<see cref="Identify"/>): the check itself tries to reopen a store closed since
+    /// a failed swap, each time, and the reopen can rewind it, hide the install (an acceptance of its block with another
     /// root) or let the chain move. The record is then read again, and the header and the followed chain only after
     /// that: a record gone or changed during the check is decided again (as none, when it no longer reads), and only a
     /// record that still reads as the install is finished (the install's own store, its block followed and its header at
