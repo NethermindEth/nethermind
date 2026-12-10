@@ -33,7 +33,7 @@ public static class FrameTxSigHash
     [SkipLocalsInit]
     public static ValueHash256 ComputeValue(Transaction transaction)
     {
-        int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, forSigning: true);
+        int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, FrameElision.Proofs);
         if (length <= MaxStackLength)
         {
             Span<byte> buffer = stackalloc byte[MaxStackLength];
@@ -47,7 +47,7 @@ public static class FrameTxSigHash
     private static ValueHash256 EncodeAndHash(Transaction transaction, Span<byte> buffer)
     {
         RlpWriter writer = RlpWriter.ContentWriter(buffer);
-        FrameTxDecoder.EncodeTransaction(transaction, ref writer, Behaviors, forSigning: true);
+        FrameTxDecoder.EncodeTransaction(transaction, ref writer, Behaviors, FrameElision.Proofs);
         Rlp.CheckLength(in writer, buffer.Length);
         return ValueKeccak.Compute(buffer);
     }

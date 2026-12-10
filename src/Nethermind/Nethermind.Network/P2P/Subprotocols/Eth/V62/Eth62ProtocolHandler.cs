@@ -290,6 +290,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     message = Deserialize<T>(packet);
                 }
                 TransactionsMessage transactions = getTransactions(message);
+                // Before any hash is compared with an announcement or a request, as peers name a transaction by the pool's hash.
+                foreach (MempoolTransaction tx in transactions.Transactions.AsSpan()) _txPool.AssignTransactionHash(tx.Transaction);
                 reservation.Attach(transactions.Transactions);
                 transactions.Transactions = reservation;
                 reservation = null;

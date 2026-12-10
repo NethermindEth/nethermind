@@ -1605,6 +1605,20 @@ public class Eth72ProtocolHandlerTests
         _transactionPool.DidNotReceive().ValidateTxForBlobSampling(Arg.Any<MempoolTransaction>());
     }
 
+    /// <summary>A pooled response is matched by the pool's hash, which a fork may set apart from the encoding's.</summary>
+    [Test]
+    public void pooled_response_is_matched_by_the_pool_hash()
+    {
+        HandleIncomingStatusMessage();
+        Transaction tx = Build.A.Transaction.WithType(TxType.EIP1559).SignedAndResolved().TestObject;
+        Hash256 poolHash = TestItem.KeccakH;
+        _transactionPool.When(static pool => pool.AssignTransactionHash(Arg.Any<Transaction>())).Do(call => call.Arg<Transaction>().Hash = poolHash);
+        AnnounceBlobTransaction(poolHash, tx.GetLength(), TxType.EIP1559);
+        using PooledTransactionsMessage66 response = new(GetLastGetPooledTransactionsRequestId(poolHash), new PooledTransactionsMessage65(new MempoolTransaction[] { tx }.ToPooledList()));
+
+        Assert.That(() => HandleZeroMessage(response, Eth66MessageCode.PooledTransactions), Throws.Nothing);
+    }
+
     [Test, NonParallelizable]
     public void mismatched_pooled_response_should_return_unsubmitted_transactions()
     {

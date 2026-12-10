@@ -31,7 +31,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             // The hash is not that of the encoding (EIP-8141 § Transaction Hash), so it is computed here instead.
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors | RlpBehaviors.ExcludeHashes);
-            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) transaction!.Hash = FrameTxHash.Compute(transaction);
+            if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) transaction!.Hash = FrameTxId.Compute(transaction);
         }
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
         {
@@ -93,30 +93,32 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
         bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning);
+        EncodeTransaction(transaction, ref writer, rlpBehaviors, Elision(forSigning));
 
     public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        GetTransactionLength(transaction, rlpBehaviors, forSigning);
+        GetTransactionLength(transaction, rlpBehaviors, Elision(forSigning));
 
-    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
+    private static FrameElision Elision(bool forSigning) => forSigning ? FrameElision.Proofs : FrameElision.None;
+
+    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, FrameElision elision)
     {
-        int payloadContentLength = GetContentLength(transaction, forSigning);
+        int payloadContentLength = GetContentLength(transaction, elision);
         StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(payloadContentLength), rlpBehaviors);
         RlpSequence sequence = writer.StartSequence(payloadContentLength);
-        EncodePayload(transaction, ref writer, elideProofs: forSigning);
+        EncodePayload(transaction, ref writer, elision);
         writer.EndSequence(sequence);
     }
 
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
-        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, forSigning)), rlpBehaviors);
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, FrameElision elision) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, elision)), rlpBehaviors);
 
     /// <summary>Writes the payload fields, without their sequence prefix.</summary>
-    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer, bool elideProofs)
+    internal static void EncodePayload(Transaction transaction, ref RlpWriter writer, FrameElision elision)
     {
         writer.Encode(transaction.ChainId ?? 0);
         FrameTxNonceCalldata.Encode(transaction, ref writer);
         writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elideProofs);
+        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elision);
         RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
         writer.Encode(transaction.MaxFee);
         writer.Encode(transaction.GasPrice);
@@ -160,11 +162,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private static int GetFeesContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.MaxFee) + Rlp.LengthOf(transaction.GasPrice);
 
-    internal static int GetContentLength(Transaction transaction, bool forSigning) =>
+    internal static int GetContentLength(Transaction transaction, FrameElision elision) =>
         Rlp.LengthOf(transaction.ChainId ?? 0)
         + FrameTxNonceCalldata.Length(transaction)
         + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elideProof: forSigning)
+        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elision)
         + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
         + GetVersionedHashesLength(transaction.BlobVersionedHashes);
 

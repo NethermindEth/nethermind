@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
 using Nethermind.Int256;
@@ -75,5 +76,15 @@ public class BlockForRpcTests
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
         Assert.That(new BlockForRpc(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
+    }
+
+    [Test]
+    public void Block_deps_hash_is_emitted_only_under_eip8288([Values] bool eip8288)
+    {
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        block.Header.BlockDepsHash = Keccak.OfAnEmptyString;
+        TestSpecProvider specProvider = new(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance);
+
+        Assert.That(new BlockForRpc(block, false, specProvider).BlockDepsHash, Is.EqualTo(eip8288 ? Keccak.OfAnEmptyString : null));
     }
 }

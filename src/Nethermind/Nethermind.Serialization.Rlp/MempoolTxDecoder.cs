@@ -37,6 +37,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
             Transaction? transaction = txDecoder.Decode(ref reader, rlpBehaviors);
             // EIP-7594: a blob-carrying transaction's mempool form is the sidecar wrapper.
             if (transaction is { Type: TxType.Blob } or { CarriesBlobs: true }) ThrowMissingSidecar(transaction.Type);
+            if (transaction is not null) ThrowIfProofStripped(transaction);
             return transaction is null ? null : new MempoolTransaction(transaction, null);
         }
 
@@ -48,6 +49,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         Transaction? decoded = null;
         txDecoder.DecodeTransaction(txType, payload, ref wrapperItems, ref decoded, rlpBehaviors | RlpBehaviors.ExcludeHashes, default);
         Transaction decodedTransaction = decoded!;
+        ThrowIfProofStripped(decodedTransaction);
 
         ShardBlobNetworkWrapper wrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapperItems, rlpBehaviors);
         bodyReader.ExitSequence(in wrapperItems, wrapperLength, rlpBehaviors);
@@ -61,7 +63,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         {
             // The type byte and the payload are not contiguous here, so the hash cannot be deferred over one span.
             decodedTransaction.Hash = txType == TxType.FrameTx
-                ? FrameTxHash.Compute(decodedTransaction)
+                ? FrameTxId.Compute(decodedTransaction)
                 : NetworkPayloadFormHash.Calculate(txType, payload);
         }
 
@@ -135,7 +137,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer, FrameElision.None);
         }
 
         writer.EndSequence(payloadSequence);
@@ -164,9 +166,19 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     private static int GetPayloadContentLength(Transaction transaction) => transaction.Type switch
     {
         TxType.Blob => BlobTxDecoder.GetContentLength(transaction, forSigning: false),
-        TxType.FrameTx => FrameTxDecoder.GetContentLength(transaction, forSigning: false),
+        TxType.FrameTx => FrameTxDecoder.GetContentLength(transaction, FrameElision.None),
         _ => ThrowUnexpectedSidecar(transaction.Type)
     };
+
+    /// <remarks>Only a block strips EIP-8141 proofs: the mempool form carries every one, which keeps a stripped copy from
+    /// being rejected under the identity of the complete one.</remarks>
+    private static void ThrowIfProofStripped(Transaction transaction)
+    {
+        if (!ZkEvmFlag.IsActive && transaction.SupportsFrames && FrameTxValidation.HasStrippedProof(transaction))
+        {
+            throw new RlpReaderException($"{nameof(TxType.FrameTx)} in mempool form must not strip a proof");
+        }
+    }
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowMissingSidecar(TxType txType) =>

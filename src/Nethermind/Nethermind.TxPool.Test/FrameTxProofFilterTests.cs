@@ -14,6 +14,7 @@ using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool.Filters;
 using NSubstitute;
@@ -352,6 +353,33 @@ internal class FrameTxProofFilterTests
         }
     }
 
+    [Test]
+    public void Accept_RefutedLeanSphincsProof_IsForgettableOnlyUnderTheEip8288Id([Values] bool idEnabled, [Values] bool stripped)
+    {
+        IReleaseSpec spec = idEnabled ? Eip8288Prototype.Instance : Eip8141Prototype.Instance;
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(spec);
+        LeanSphincsProtocolVerifier refuting = new(new RefutingLeanSphincsVerifier());
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
+            protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? refuting : FrameTxProofVerifier.GetProtocolVerifier(address));
+        Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakB.Bytes, publicKeyFill: 0x0a));
+        if (stripped) tx = Eip8288Dependencies.Strip(tx);
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), spec);
+
+        AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+            Assert.That(state.SidecarRejected, Is.EqualTo(idEnabled), "only an id that omits the proof is shared with a valid copy");
+        }
+    }
+
+    private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier
+    {
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => false;
+    }
+
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
     {
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
@@ -408,7 +436,7 @@ internal class FrameTxProofFilterTests
     private static Transaction Signed(PrivateKey key, params TxFrame[] otherProofs) =>
         SignedWithProof(key, Secp256k1Proof(TestItem.AddressA), otherProofs);
 
-    private static Transaction SignedWithProof(PrivateKey key, TxFrame senderProof, params TxFrame[] otherProofs)
+    internal static Transaction SignedWithProof(PrivateKey key, TxFrame senderProof, params TxFrame[] otherProofs)
     {
         Transaction tx = FrameTx(TestItem.AddressA, [senderProof, .. otherProofs, SelfVerify(PrefixFrameGas)]);
         SignSecp256k1(tx, key);

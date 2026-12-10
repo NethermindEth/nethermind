@@ -768,6 +768,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         copy.RequestsHash = CopyHash(header.RequestsHash);
         copy.BlockAccessListHash = CopyHash(header.BlockAccessListHash);
         copy.DependencyProofHash = CopyHash(header.DependencyProofHash);
+        copy.BlockDepsHash = CopyHash(header.BlockDepsHash);
         if (copy is AuRaBlockHeader { AuRaSignature: { } signature } aura)
             aura.AuRaSignature = signature.AsSpan().ToArray();
         return copy;

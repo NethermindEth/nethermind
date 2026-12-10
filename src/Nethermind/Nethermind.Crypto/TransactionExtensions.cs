@@ -9,7 +9,11 @@ namespace Nethermind.Crypto
 {
     public static class TransactionExtensions
     {
+        private static readonly TxDecoder _txDecoder = TxDecoder.Instance;
+
         public static Hash256 CalculateHash(this Transaction transaction)
-            => FrameTxHash.ComputeAnyType(transaction);
+            => transaction.Type == TxType.FrameTx
+                ? FrameTxId.Compute(transaction)
+                : _txDecoder.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
     }
 }

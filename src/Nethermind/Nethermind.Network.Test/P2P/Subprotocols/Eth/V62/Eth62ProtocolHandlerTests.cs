@@ -642,6 +642,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg, Eth62MessageCode.Transactions);
             _transactionPool.Received(canGossipTransactions ? 3 : 0).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
+            _transactionPool.Received(canGossipTransactions ? 3 : 0).AssignTransactionHash(Arg.Any<Transaction>());
         }
 
         // The flood controller requests the disconnect on the first invalid transaction; a real session is closing from

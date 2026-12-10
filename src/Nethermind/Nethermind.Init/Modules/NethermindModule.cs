@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
@@ -130,6 +131,12 @@ public class NethermindModule(ChainSpec chainSpec, IConfigProvider configProvide
         if (!string.IsNullOrEmpty(eraEConfig.ImportDirectory) || !string.IsNullOrEmpty(eraEConfig.ExportDirectory))
         {
             builder.AddStep(typeof(EraEStep));
+        }
+
+        // Only a chain scheduling EIP-8288 runs leanVM's native backend.
+        if (chainSpec.Parameters.Eip8288TransitionTimestamp is not null)
+        {
+            builder.AddModule(new Eip8288Module()).AddStep(typeof(InitializeLeanBackend));
         }
 
         if (configProvider.GetConfig<IReceiptConfig>().DeriveFromState)

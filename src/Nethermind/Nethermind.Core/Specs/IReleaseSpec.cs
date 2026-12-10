@@ -327,6 +327,9 @@ namespace Nethermind.Core.Specs
         /// </summary>
         bool IsEip8141Enabled { get; }
 
+        /// <summary>EIP-8288: dependency frames and recursive proof aggregation.</summary>
+        bool IsEip8288Enabled { get; }
+
         /// <summary>
         /// EIP-8141: blocks carry a <c>dependency_proof</c>, which the header commits to by <c>dependency_proof_hash</c>.
         /// </summary>

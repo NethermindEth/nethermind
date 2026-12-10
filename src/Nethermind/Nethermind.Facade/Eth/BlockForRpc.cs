@@ -81,6 +81,11 @@ public class BlockForRpc
             DependencyProofHash = block.Header.DependencyProofHash;
         }
 
+        if (spec.IsEip8288Enabled)
+        {
+            BlockDepsHash = block.Header.BlockDepsHash;
+        }
+
         // Intentional divergence from Geth: non-merge chains still emit totalDifficulty when it's loaded. A chain that
         // merges omits it for every block, pre-merge ones included, as the execution-apis test vectors expect. Such a
         // chain may not know its merge block (mainnet's chainspec has only a TTD), so the TTD also counts.
@@ -181,6 +186,9 @@ public class BlockForRpc
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Hash256? DependencyProofHash { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Hash256? BlockDepsHash { get; set; }
 
     private static BlockTransactions GetTransactionHashes(Transaction[] transactions)
     {

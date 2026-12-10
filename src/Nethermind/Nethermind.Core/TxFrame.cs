@@ -134,28 +134,30 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// stands for the canonical signature hash.</summary>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofStripped"/>.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; while <see cref="IsProofStripped"/>, only
+    /// the part of it the frame keeps.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
     private int _strippedProofLength = -1;
 
-    /// <summary>Whether the frame carries only its claim, its proof stripped to travel in the block's <c>dependency_proof</c>.</summary>
-    /// <remarks><see cref="Data"/> then holds the claim alone; whatever reads the length reads <see cref="ProofLength"/> or
-    /// <see cref="DataLength"/>.</remarks>
+    /// <summary>Whether the frame's proof is stripped, proven instead by the block's <c>dependency_proof</c>.</summary>
+    /// <remarks><see cref="Data"/> then holds the claim and the head of the proof the frame keeps; whatever reads the length
+    /// reads <see cref="ProofLength"/> or <see cref="DataLength"/>.</remarks>
     public bool IsProofStripped => _strippedProofLength >= 0;
 
     /// <summary>The length of <see cref="Proof"/>, also once it is stripped.</summary>
     public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
 
     /// <summary>The length of the frame's <c>data</c>, also once its proof is stripped.</summary>
-    public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
+    public int DataLength => IsProofStripped ? Math.Min(Data.Length, ClaimLength) + _strippedProofLength : Data.Length;
 
-    /// <summary>A frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes stripped.</summary>
+    /// <summary>A frame that carries only <paramref name="head"/>, its claim then the start of its proof, its proof of
+    /// <paramref name="proofLength"/> bytes stripped.</summary>
     public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
-        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength)
+        UInt256 value, ReadOnlyMemory<byte> head, int proofLength)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
-        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim)
+        ArgumentOutOfRangeException.ThrowIfLessThan(proofLength, Math.Max(head.Length - ClaimLength, 0));
+        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, head)
         {
             _strippedProofLength = proofLength,
         };
@@ -177,6 +179,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
+
+    /// <summary>Whether the verified dependency proof of the block carrying this stripped proof frame proves its claim.</summary>
+    public bool IsProofAggregated { get; internal set; }
 
     private Secp256k1Recovery? _secp256k1Recovery;
 

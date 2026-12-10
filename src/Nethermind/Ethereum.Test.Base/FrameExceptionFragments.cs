@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Serialization.Rlp;
 
 namespace Ethereum.Test.Base;
 
@@ -87,6 +88,8 @@ public static class FrameExceptionFragments
     [
         "Collection count",
         "An RLP limit exceeded",
+        // EIP-8288: a stripped frame that is not aggregatable.
+        TxFrameDecoder.NotStrippable,
     ];
 
     /// <summary>
@@ -119,5 +122,7 @@ public static class FrameExceptionFragments
         // from it: a static initialiser reading a field declared below it silently reads null.
         "Collection count",
         "An RLP limit exceeded",
+        // EIP-8288: a stripped frame that is not aggregatable.
+        TxFrameDecoder.NotStrippable,
     ];
 }
