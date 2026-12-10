@@ -117,7 +117,7 @@ nothing else and does not fault. The interface module restates leanVM's `keccakF
 An interface may import only LeanCIL and other interface modules, and must lie outside this
 package's source roots. To regenerate the sidecar after the accelerators or LeanCIL change:
 
-1. `dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:EnableZkEvm=true -p:ArtifactsPath=$PWD/src/Nethermind/artifacts-zkevm -p:ContinuousIntegrationBuild=true`
+1. `dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:EnableZkEvm=true -p:ArtifactsPath=$PWD/src/Nethermind/artifacts-zkevm -p:ContinuousIntegrationBuild=true -p:SourceDateEpoch=0`
 2. In `verification/Contracts`:
    `leancil export-contracts accelerators.export.json --output Nethermind.Zkvm.Abstractions.leancil.contracts`
 3. Copy the sidecar's `implementationSha256` and its interface digest into the gate's
