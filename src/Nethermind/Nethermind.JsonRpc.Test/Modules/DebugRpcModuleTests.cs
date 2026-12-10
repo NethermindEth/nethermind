@@ -1311,7 +1311,7 @@ public partial class DebugRpcModuleTests
         }
     }
 
-    /// <remarks>As in the other <c>debug_trace*</c> methods, <c>limit</c> counts opcode steps, also in a child frame.</remarks>
+    /// <remarks>As in <c>debug_traceTransaction</c> and <c>debug_traceBlock*</c>, <c>limit</c> counts opcode steps, also in a child frame.</remarks>
     [Test]
     public async Task Debug_traceCall_opcode_logger_limit_counts_steps(
         [Values("602a60005260206000f3", "602a60005260206000fd", "6000600060006000600073000000000000000000000000000000000000901261c350f15060206000f3")] string code,
@@ -1411,16 +1411,19 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Negative_opcode_logger_limit_is_rejected_by_the_step_limit_methods(
-        [Values("debug_traceTransaction", "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method)
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values(null, "")] string? tracer)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
-        object target = method switch
+        object options = new { tracer, limit = -1 };
+        object[] parameters = method switch
         {
-            "debug_traceBlock" => "0xc0",
-            "debug_traceBlockByNumber" => "latest",
-            _ => TestItem.KeccakA
+            "debug_traceCall" => [new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest", options],
+            "debug_traceBlock" => ["0xc0", options],
+            "debug_traceBlockByNumber" => ["latest", options],
+            _ => [TestItem.KeccakA, options]
         };
-        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, method, target, new { limit = -1 });
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, method, parameters);
         Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
