@@ -4488,6 +4488,43 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(revokedAtFork ? 0 : 1));
         }
 
+        // EIP-7851: the fork's head also disables the sender's ECDSA authority, so its ECDSA-authenticated transaction is
+        // dropped; the frame transaction kept in the same bucket must still be revalidated against the new head.
+        [Test]
+        public async Task Fork_revalidation_reaches_frame_transactions_kept_beside_dropped_ecdsa_ones([Values] bool revokedAtFork)
+        {
+            Block head = _blockTree.Head;
+            _blockTree.BestSuggestedHeader = head.Header;
+            OverridableReleaseSpec preForkSpec = new(Eip8141Prototype.Instance) { IsEip7906Enabled = true, IsEip2780Enabled = false, IsEip7851Enabled = true };
+            OverridableReleaseSpec postForkSpec = new(Eip8141Prototype.Instance) { IsEip7906Enabled = !revokedAtFork, IsEip2780Enabled = false, IsEip7851Enabled = true };
+            TestSpecProvider provider = new(preForkSpec) { NextForkSpec = postForkSpec, ForkOnBlockNumber = head.Number + 1 };
+            _txPool = CreatePool(new TxPoolConfig { GasLimit = long.MaxValue, FrameTxMaxVerifyGas = 0 }, provider);
+            _headInfo.BlockGasLimit = long.MaxValue;
+            Transaction frameTx = ForkGatedFrameTx(FrameForkGate.Assert, preForkSpec, postForkSpec, revokedAtFork);
+            Transaction ecdsaTx = Build.A.Transaction
+                .WithNonce(1)
+                .WithMaxFeePerGas(9.GWei)
+                .WithMaxPriorityFeePerGas(9.GWei)
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressB)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
+            Assert.That(_txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(_txPool.SubmitTx(ecdsaTx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+
+            _stateProvider.InsertCode(TestItem.PrivateKeyA.Address, Eip7851Constants.CreateEcdsaDisabledDelegation(TestItem.AddressB), preForkSpec);
+            await AddEmptyBlock();
+            AssertRevalidatedForHead();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.TryGetPendingTransaction(ecdsaTx.Hash!, out _), Is.False, "ECDSA-authenticated transaction");
+                Assert.That(_txPool.TryGetPendingTransaction(frameTx.Hash!, out _), Is.EqualTo(!revokedAtFork), "frame transaction");
+            }
+        }
+
         private Transaction ForkGatedFrameTx(FrameForkGate gate, IReleaseSpec preForkSpec, IReleaseSpec postForkSpec, bool revokedAtFork)
         {
             switch (gate)
