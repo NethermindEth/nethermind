@@ -253,9 +253,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         // Base fee could have been overridden.
         if (validate)
         {
-            if (!BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 baseFee) && block.BlockOverrides?.BaseFeePerGas is null)
-                throw new ArgumentException(BlockErrorMessages.BaseFeePerGasOverflow);
-            result.BaseFeePerGas = baseFee;
+            if (block.BlockOverrides?.BaseFeePerGas is null)
+                result.BaseFeePerGas = BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 baseFee)
+                    ? baseFee
+                    : throw new ArgumentException(BlockErrorMessages.BaseFeePerGasOverflow);
         }
         else
         {
