@@ -20,7 +20,7 @@ internal sealed class ByteArrayPacket : ZeroPacket, IMemoryOwner<byte>
         PacketType = (byte)packet.PacketType;
     }
 
-    public override Memory<byte> Content => _data;
+    public override ReadOnlySpan<byte> Content => _data;
 
     // The garbage collector keeps the array alive, so the packet can lend itself.
     public override IMemoryOwner<byte> LeaseContent() => this;

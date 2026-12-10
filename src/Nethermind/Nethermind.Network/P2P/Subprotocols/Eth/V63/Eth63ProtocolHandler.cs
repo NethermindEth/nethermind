@@ -58,7 +58,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                     HandleInBackground<GetReceiptsMessage, ReceiptsMessage>(message, Handle);
                     return true;
                 case Eth63MessageCode.Receipts:
-                    ThrowIfReceiptsExceedRequest(message.Content.Span, null, _receiptsRequests.GetPendingRequest());
+                    ThrowIfReceiptsExceedRequest(message.Content, null, _receiptsRequests.GetPendingRequest());
                     ReceiptsMessage receiptsMessage = Deserialize<ReceiptsMessage>(message);
                     ReportIn(receiptsMessage, size);
                     Handle(receiptsMessage, size);
