@@ -155,14 +155,13 @@ public class FrameTxDependencyProofTests
         Assert.That(Convert.ToHexString(produced.Transactions[0].Frames![0].Proof.Span), Is.EqualTo(expected));
     }
 
-    public enum ProofDefect { HashMismatch, TooLarge, ProofMissing, ProofExtra, ProofLength, CommittedDigest, NonEmptyWithoutSegregatedProofs, Malformed }
+    public enum ProofDefect { HashMismatch, TooLarge, ProofMissing, ProofExtra, ProofLength, NonEmptyWithoutSegregatedProofs, Malformed }
 
     [TestCase(ProofDefect.HashMismatch, BlockDependencyProof.HashMismatch)]
     [TestCase(ProofDefect.TooLarge, BlockDependencyProof.TooLarge)]
     [TestCase(ProofDefect.ProofMissing, FrameTxDependencyProof.ProofCountMismatch)]
     [TestCase(ProofDefect.ProofExtra, FrameTxDependencyProof.ProofCountMismatch)]
     [TestCase(ProofDefect.ProofLength, FrameTxDependencyProof.ProofMismatch)]
-    [TestCase(ProofDefect.CommittedDigest, FrameTxDependencyProof.ProofMismatch)]
     [TestCase(ProofDefect.NonEmptyWithoutSegregatedProofs, FrameTxDependencyProof.ProofCountMismatch)]
     [TestCase(ProofDefect.Malformed, FrameTxDependencyProof.Malformed)]
     public void Attach_ProofThatDoesNotFit_InvalidatesTheBlockAndLeavesItUntouched(ProofDefect defect, string expectedError)
@@ -175,8 +174,6 @@ public class FrameTxDependencyProofTests
             ProofDefect.ProofMissing => Encode(proofs[..^1]),
             ProofDefect.ProofExtra => Encode([.. proofs, proofs[0]]),
             ProofDefect.ProofLength => Encode([proofs[0][..^1], .. proofs[1..]]),
-            // The second proof is the committed one.
-            ProofDefect.CommittedDigest => Encode([proofs[0], Flipped(proofs[1]), .. proofs[2..]]),
             ProofDefect.Malformed => [0xc2, 0x80],
             _ => received.DependencyProof!,
         };
@@ -437,18 +434,18 @@ public class FrameTxDependencyProofTests
 
     private static Block ProducedBlock()
     {
-        Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), Committed());
+        Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), ExplicitMsgProof());
         Transaction second = FrameTxWith(TestItem.AddressB, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
         Block produced = Build.A.Block.WithTransactions(first, second, FrameTxWith(TestItem.AddressC)).WithGasLimit(30_000_000).TestObject;
         BuildProof(produced);
         return produced;
     }
 
-    private static TxFrame Committed()
+    private static TxFrame ExplicitMsgProof()
     {
         byte[] msg = new byte[Hash256.Size];
         msg[^1] = 0xab;
-        return FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, msg, [7, 7, 7], gasLimit: 10_000, FrameFlags.ProofCommit);
+        return FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, msg, [7, 7, 7], gasLimit: 10_000);
     }
 
     private static Transaction FrameTxWith(Address sender, params TxFrame[] proofs)

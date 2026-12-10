@@ -22,7 +22,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
 {
     public const string Malformed = "dependency proof is malformed";
     public const string ProofCountMismatch = "dependency proof must carry exactly one proof per segregated proof frame";
-    public const string ProofMismatch = "dependency proof does not match its proof frame's length or digest";
+    public const string ProofMismatch = "dependency proof does not match its proof frame's length";
     public const string MissingProof = "frame transaction does not carry the proof of a segregated proof frame";
     public const string VerifierGasExceedsBlockGasLimit = "segregated proof verification exceeds the block gas limit";
 

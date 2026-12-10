@@ -172,18 +172,15 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         if (IsProofStripped) return this;
 
         ReadOnlyMemory<byte> proof = Proof;
-        return CreateStripped(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, Data[..(Data.Length - proof.Length)], proof.Length,
-            (Flags & FrameFlags.ProofCommit) != 0 ? ValueKeccak.Compute(proof.Span) : (ValueHash256?)null);
+        return CreateStripped(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, Data[..(Data.Length - proof.Length)], proof.Length);
     }
 
     /// <summary>This stripped frame with <paramref name="proof"/> re-joined to its claim.</summary>
-    /// <returns><see langword="null"/> when <paramref name="proof"/> does not have the stripped length or, for a committed
-    /// proof, does not hash to the stripped digest.</returns>
+    /// <returns><see langword="null"/> when <paramref name="proof"/> does not have the stripped length.</returns>
     public TxFrame? WithProof(ReadOnlySpan<byte> proof)
     {
         if (!IsProofStripped) throw new InvalidOperationException("The frame's proof is not stripped.");
         if (proof.Length != _strippedProofLength) return null;
-        if (_strippedProofDigest is { } digest && ValueKeccak.Compute(proof) != digest) return null;
 
         byte[] data = GC.AllocateUninitializedArray<byte>(Data.Length + proof.Length);
         Data.Span.CopyTo(data);
