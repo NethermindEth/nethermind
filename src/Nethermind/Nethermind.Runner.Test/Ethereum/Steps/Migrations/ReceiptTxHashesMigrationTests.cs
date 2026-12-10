@@ -286,6 +286,32 @@ public class ReceiptTxHashesMigrationTests
     }
 
     [Test]
+    public async Task Reads_receipts_as_database_spans_and_releases_each_of_them()
+    {
+        using Chain chain = new(3);
+        for (ulong number = 1; number <= 3; number++)
+        {
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+        }
+
+        IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
+        SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks));
+        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
+        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+
+        await chain.RunMigration(new ReceiptConfig(), LimboLogs.Instance, receiptsDb: observed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.Spans, Is.EqualTo(3));
+            Assert.That(blocks.Leases, Is.Zero);
+            Assert.That(blocks.ArrayReads, Is.Zero);
+            Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
+        }
+    }
+
+    [Test]
     public async Task Does_nothing_when_disabled()
     {
         using Chain chain = new(1);
@@ -348,6 +374,8 @@ public class ReceiptTxHashesMigrationTests
 
         public IBlockTree BlockTree => _container.Resolve<IBlockTree>();
 
+        public IColumnsDb<ReceiptsColumns> ReceiptsDb => _container.Resolve<IColumnsDb<ReceiptsColumns>>();
+
         public void SavePosition(ulong next) =>
             _container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Default).PutSpan(ReceiptTxHashesMigration.NextBlockKey.Bytes, next.ToBigEndianSpanWithoutLeadingZeros(out _));
 
@@ -368,13 +396,17 @@ public class ReceiptTxHashesMigrationTests
         /// Runs a new instance over the same databases, as a node restart does. Unless a clock is given, each clock read
         /// is one progress interval later than the previous one, so every block is a point at which progress is due.
         /// </summary>
-        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper timestamper = null)
+        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper timestamper = null, IColumnsDb<ReceiptsColumns> receiptsDb = null)
         {
-            await using ILifetimeScope scope = _container.BeginLifetimeScope(builder => builder
-                .AddSingleton<IReceiptConfig>(config)
-                .AddSingleton<ILogManager>(logManager)
-                .AddSingleton<ITimestamper>(timestamper ?? new SteppingTimestamper())
-                .AddSingleton<ReceiptTxHashesMigration>());
+            await using ILifetimeScope scope = _container.BeginLifetimeScope(builder =>
+            {
+                builder
+                    .AddSingleton<IReceiptConfig>(config)
+                    .AddSingleton<ILogManager>(logManager)
+                    .AddSingleton<ITimestamper>(timestamper ?? new SteppingTimestamper())
+                    .AddSingleton<ReceiptTxHashesMigration>();
+                if (receiptsDb is not null) builder.AddSingleton(receiptsDb);
+            });
             ReceiptTxHashesMigration migration = scope.Resolve<ReceiptTxHashesMigration>();
 
             await migration.Run(CancellationToken.None);
@@ -402,5 +434,40 @@ public class ReceiptTxHashesMigrationTests
         }
 
         public void Dispose() => _container.Dispose();
+    }
+
+    private sealed class SpanCountingDb(IDb inner) : IDb
+    {
+        public int Spans { get; private set; }
+        public int Leases { get; private set; }
+        public int ArrayReads { get; private set; }
+
+        public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            Spans++;
+            Leases++;
+            return inner.GetSpan(key, flags);
+        }
+
+        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> span)
+        {
+            Leases--;
+            inner.DangerousReleaseMemory(span);
+        }
+
+        public byte[] Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            ArrayReads++;
+            return inner.Get(key, flags);
+        }
+
+        public void Set(scoped ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None) => inner.Set(key, value, flags);
+        public string Name => inner.Name;
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => inner.GetAll(ordered);
+        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => inner.GetAllKeys(ordered);
+        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => inner.GetAllValues(ordered);
+        public IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public void Flush(bool onlyWal = false) => inner.Flush(onlyWal);
+        public void Dispose() { }
     }
 }

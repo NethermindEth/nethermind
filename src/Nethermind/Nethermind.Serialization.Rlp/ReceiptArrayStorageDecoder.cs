@@ -818,23 +818,25 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
     /// Builds the <see cref="CompactEncodingWithTxHashes"/> value from a <see cref="CompactEncoding"/> value without
     /// decoding the receipts: the receipt bytes are copied as they are.
     /// </summary>
-    public static byte[] AddTxHashes(ReadOnlySpan<byte> compactReceiptsData, ReadOnlySpan<byte> txHashes)
+    /// <param name="destination">Exactly <see cref="GetLengthWithTxHashes"/> bytes long.</param>
+    public static void AddTxHashes(ReadOnlySpan<byte> compactReceiptsData, ReadOnlySpan<byte> txHashes, Span<byte> destination)
     {
         if (!IsCompactEncodingWithoutTxHashes(compactReceiptsData))
         {
             throw new ArgumentException("Only a compact value without transaction hashes can take them.", nameof(compactReceiptsData));
         }
 
-        ReadOnlySpan<byte> receipts = compactReceiptsData[1..];
-        byte[] result = new byte[1 + Rlp.LengthOfByteString(txHashes.Length, byte.MaxValue) + receipts.Length];
-        RlpWriter writer = RlpWriter.ContentWriter(result);
+        RlpWriter writer = RlpWriter.ContentWriter(destination);
         writer.WriteByte(CompactEncodingWithTxHashes);
         writer.StartByteArray(txHashes.Length, false);
         writer.WriteEncoded(txHashes);
-        writer.WriteEncoded(receipts);
-        Rlp.CheckLength(in writer, result.Length);
-        return result;
+        writer.WriteEncoded(compactReceiptsData[1..]);
+        Rlp.CheckLength(in writer, destination.Length);
     }
+
+    /// <summary>Gets the length of the value that <see cref="AddTxHashes"/> builds.</summary>
+    public static int GetLengthWithTxHashes(int compactReceiptsLength, int txHashesLength) =>
+        compactReceiptsLength + Rlp.LengthOfByteString(txHashesLength, byte.MaxValue);
 
     private bool WritesTxHashes(TxReceipt[] items)
     {

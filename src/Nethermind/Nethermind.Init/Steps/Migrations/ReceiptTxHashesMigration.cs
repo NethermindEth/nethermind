@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -191,32 +192,49 @@ public sealed class ReceiptTxHashesMigration(
     }
 
     /// <returns>The bytes the value grew by, or -1 when it was not rewritten.</returns>
+    /// <remarks>
+    /// Receipts of a full block are larger than 85 KB, so a copy of them goes to the large object heap. The pass reads
+    /// them as a database span and builds the new value in a pooled buffer: a copy per block causes gen2 collections
+    /// that pause the threads that serve RPC.
+    /// </remarks>
     private int MigrateBlock(ulong number, Hash256 blockHash)
     {
-        byte[] key = new byte[40];
+        Span<byte> key = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, blockHash, key);
-        byte[]? receipts = _receipts.Get(key);
-        if (receipts is null || !ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return -1;
-
-        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(number, blockHash);
-        if (recoveryBlock is null) return -1;
-
-        ReceiptRecoveryBlock block = recoveryBlock.Value;
+        Span<byte> receipts = _receipts.GetSpan(key);
         try
         {
-            byte[] txHashes = new byte[block.TransactionCount * Hash256.Size];
-            for (int i = 0; i < block.TransactionCount; i++)
-            {
-                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes.AsSpan(i * Hash256.Size));
-            }
+            if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return -1;
 
-            byte[] migrated = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashes);
-            _receipts.Set(key, migrated);
-            return migrated.Length - receipts.Length;
+            ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(number, blockHash);
+            if (recoveryBlock is null) return -1;
+
+            ReceiptRecoveryBlock block = recoveryBlock.Value;
+            int txHashesLength = block.TransactionCount * Hash256.Size;
+            int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(txHashesLength + migratedLength);
+            try
+            {
+                Span<byte> txHashes = buffer.AsSpan(0, txHashesLength);
+                for (int i = 0; i < block.TransactionCount; i++)
+                {
+                    block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes[(i * Hash256.Size)..]);
+                }
+
+                Span<byte> migrated = buffer.AsSpan(txHashesLength, migratedLength);
+                ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashes, migrated);
+                _receipts.PutSpan(key, migrated);
+                return migratedLength - receipts.Length;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                block.Dispose();
+            }
         }
         finally
         {
-            block.Dispose();
+            _receipts.DangerousReleaseMemory(receipts);
         }
     }
 
