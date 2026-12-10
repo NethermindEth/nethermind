@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -245,7 +246,10 @@ internal sealed class DeferredGossipValidation(
             }
 
             await verdict.Completion.WaitAsync(timeout, stopping);
-            Metrics.ObserveMicros(Metrics.BeaconChainGossipVerdictMicros, started, GossipMessageValidator.TopicKindLabel(message.Topic));
+            if (Metrics.BeaconChainGossipVerdictMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainGossipVerdictMicros, started, GossipMessageValidator.TopicKindLabel(message.Topic));
+            }
         }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException)
         {

@@ -7,6 +7,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -64,7 +65,10 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
     {
         long started = Stopwatch.GetTimestamp();
         MessageValidity validity = ValidateAndRoute(message, verdict, source);
-        Metrics.ObserveMicros(Metrics.BeaconChainGossipValidationMicros, started, TopicKindLabel(message.Topic));
+        if (Metrics.BeaconChainGossipValidationMicros is not NoopMetricObserver)
+        {
+            Metrics.ObserveMicros(Metrics.BeaconChainGossipValidationMicros, started, TopicKindLabel(message.Topic));
+        }
         return validity;
     }
 
