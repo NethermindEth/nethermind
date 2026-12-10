@@ -277,7 +277,8 @@ public class EezModuleTests
         using IContainer container = SequencerContainer(Result.Success,
             prover: $"{server.Address}={AttesterServer.AttesterKey.Address}={oracle.GetProperty("proof_system").GetString()}");
         IAttester attester = container.Resolve<AttestationQuorum>().Attesters.Single();
-        ProveRequest request = new(1, 79, 84, EezCalldata.DecodePostAndVerifyBatch(server.Window.Calldata.Span), server.Anchor, server.Window.Blocks);
+        ProveRequest request = new(1, 79, 84, EezCalldata.DecodePostAndVerifyBatch(server.Window.Calldata.Span), server.Anchor, server.Window.Blocks,
+            Rollup0PublicInputs.Instance);
         byte[] proof = await attester.Prove(request, token);
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1 with { EarlyWindow = true }));

@@ -46,7 +46,7 @@ public sealed class EezFollower(
     ISyncConfig syncConfig,
     ILogManager logManager,
     IEezL1History? l1History = null,
-    IFollowerStateRecovery? stateRecovery = null)
+    IFollowerStateRecovery? stateRecovery = null) : ISettledAnchorSource
 {
     /// <summary>
     /// How many settling L1 blocks are kept while L1 finalizes none of them, as on a chain without a finalized tag; an
@@ -73,6 +73,8 @@ public sealed class EezFollower(
 
     /// <summary>The latest L1 block the last poll saw, or <see langword="null"/> before the first.</summary>
     public EezL1Block? LatestL1 { get; private set; }
+
+    public SettledRecord? LastSettled { get; private set; }
 
     /// <returns>
     /// Whether the follower booted; a transient failure is logged and left to the next attempt, as is a node still
@@ -243,7 +245,8 @@ public sealed class EezFollower(
         if (endpoint.Number > _heads.Safe.Number)
         {
             await _heads.AdvanceSafe(endpoint);
-            Remember(new SettledRecord(anchor, endpoint));
+            LastSettled = new SettledRecord(anchor, endpoint);
+            Remember(LastSettled);
             if (_logger.IsInfo) _logger.Info($"L2 safe head {endpoint.ToString(BlockHeader.Format.Short)}, settled in L1 block {block.Number}.");
         }
 
@@ -329,6 +332,7 @@ public sealed class EezFollower(
 
         l1History?.Invalidate();
         await _heads.Reset(endpoint, finalized);
+        LastSettled = record;
 
         _settled.Clear();
         if (record is not null) _settled.Enqueue(record);

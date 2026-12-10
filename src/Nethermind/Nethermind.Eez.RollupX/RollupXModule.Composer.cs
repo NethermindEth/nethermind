@@ -7,6 +7,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Eez.Composer;
+using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
@@ -36,7 +37,7 @@ internal sealed partial class RollupXModule
                 config.L1ChainId, rules.Schedule!.SyncIntervalBlocks, ctx.Resolve<ILogManager>()))
             .AddSingleton<IEezSequencer>(ctx => new RollupXComposer(ctx.Resolve<IBlockTree>(), ctx.Resolve<IRollupXWindows>(), ctx.Resolve<AttestationQuorum>(),
                 ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<IPostBatchPoster>(), ctx.Resolve<IEezL1Api>(), new Address(config.RegistryAddress!), timing,
-                new ComposerPolicy(config.ComposerSettleBlocks, config.MaxBlocksPerBatch, rules.Schedule!.SyncIntervalBlocks, TimeSpan.FromMilliseconds(config.L1PollingIntervalMs)),
+                new ComposerPolicy(config.ComposerSettleBlocks, config.BlocksPerBatch(), rules.Schedule!.SyncIntervalBlocks, TimeSpan.FromMilliseconds(config.L1PollingIntervalMs)),
                 ctx.Resolve<ITimestamper>(), ctx.Resolve<ILogManager>()));
     }
 }

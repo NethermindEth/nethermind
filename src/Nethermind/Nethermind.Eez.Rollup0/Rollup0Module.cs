@@ -27,6 +27,18 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
 {
     public override void ValidateRoles() { }
 
+    /// <summary>Rollup0 composes Sync blocks on its own slot timing and posts calldata batches within the post gas.</summary>
+    public override string? FindSequencerViolation()
+    {
+        RollupTiming timing = RollupTiming.From(config);
+        if (timing.FindViolation() is { } rule) return $"needs a timing where {rule}";
+
+        Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
+        return PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K) == 0
+            ? $"needs a {nameof(IEezConfig)}.{nameof(IEezConfig.MaxPostBatchGas)} that leaves room for the transactions of a slot's blocks"
+            : null;
+    }
+
     public override void RegisterTransactionTypes(INethermindApi api) =>
         api.RegisterTxType<EezNativeSystemTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(api.SpecProvider!.ChainId, rules));
 
@@ -63,6 +75,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
                 new LiveBlockProducer(envFactory, headerRules, beneficiary,
                     PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K)))
+            .AddSingleton<SequencedBlockCommitter>()
             .AddSingleton<ISequencedBlocks, SequencedBlocks>()
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<SequencerSettlement>()
@@ -70,7 +83,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             .AddSingleton<ISyncSlotComposer>(ctx => new Rollup0SlotComposer(ctx.Resolve<IBlockTree>(), ctx.Resolve<ISequencedBlocks>(), ctx.Resolve<IWitnessRecorder>(),
                 ctx.Resolve<SequencerSettlement>(), ctx.Resolve<AttestationQuorum>(), ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<IBatchCheck>(),
                 ctx.Resolve<EezSettlementContext>(), timing,
-                new ComposerSettings(Math.Max(config.MaxBlocksPerBatch / timing.K, 1) * timing.K, config.MaxPostBatchGas, beneficiary), ctx.Resolve<ILogManager>()))
+                new ComposerSettings(Math.Max(config.BlocksPerBatch() / timing.K, 1) * timing.K, config.MaxPostBatchGas, beneficiary), ctx.Resolve<ILogManager>()))
             .AddSingleton<IEezSequencer>(ctx => new Rollup0Sequencer(timing, ctx.Resolve<IBlockTree>(), ctx.Resolve<ISequencedBlocks>(),
                 ctx.Resolve<ISyncSlotComposer>(), ctx.Resolve<ITimestamper>(), config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>()));
     }

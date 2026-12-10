@@ -18,15 +18,13 @@ namespace Nethermind.Eez.Proving;
 /// A window to prove over <c>ProveStream</c>: the anchor it executes on, each block's evidence, and the batch that settles
 /// them, without proofs. The spec that composes the window builds the stream; every attester sends it as it is.
 /// </summary>
+/// <param name="PublicInputs">The spec's public inputs, which every attester's signature covers.</param>
 /// <param name="Blobs">The blobs the batch carries and the L1 block it is posted in; <see langword="null"/> for a calldata batch.</param>
 public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock, PostBatch Batch, Begin Anchor, IReadOnlyList<BlockWitness> Evidence,
-    BlobSettlement? Blobs = null)
+    IPublicInputsProfile PublicInputs, BlobSettlement? Blobs = null)
 {
     /// <summary>The hash an attester signs for the proof system registered with <paramref name="verificationKey"/>.</summary>
-    /// <remarks>A blob batch binds its blob hashes and the L1 block it is posted in; a calldata batch binds neither.</remarks>
-    public ValueHash256 PublicInputsHash(in ValueHash256 verificationKey) => Blobs is { } blobs
-        ? RollupXPostBatchProfile.PublicInputsHash(Batch, RollupId, in verificationKey, blobs.BlobHashes, blobs.Target)
-        : PostBatchProfile.PublicInputsHash(Batch, RollupId, in verificationKey);
+    public ValueHash256 PublicInputsHash(in ValueHash256 verificationKey) => PublicInputs.Hash(this, in verificationKey);
 
     /// <summary>The request one attester is sent: the batch names only its own proof system, the shape it signs.</summary>
     public ProveRequest For(Address proofSystem) => this with
@@ -38,6 +36,12 @@ public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock
             Proofs = [],
         },
     };
+}
+
+/// <summary>How a spec hashes the public inputs its attesters sign for a window.</summary>
+public interface IPublicInputsProfile
+{
+    ValueHash256 Hash(ProveRequest request, in ValueHash256 verificationKey);
 }
 
 /// <param name="Sidecar">The blobs the batch carries, with the proofs its L1 block expects.</param>
