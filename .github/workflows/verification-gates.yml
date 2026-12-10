@@ -11,6 +11,8 @@ on:
       - src/Nethermind/Directory.Packages.props
       - src/Nethermind/Nethermind.Core/Nethermind.Core.csproj
       - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
+      - src/Nethermind/Nethermind.Evm.Precompiles/Nethermind.Evm.Precompiles.csproj
+      - src/Nethermind/Nethermind.Evm.Precompiles/ModExpPrecompile.cs
       - verification/**
   push:
     branches: [master]
@@ -56,8 +58,9 @@ jobs:
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
 
-      - name: Build Nethermind.Core
-        run: dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
+      # Builds Nethermind.Core as a dependency.
+      - name: Build Nethermind.Evm.Precompiles
+        run: dotnet build src/Nethermind/Nethermind.Evm.Precompiles/Nethermind.Evm.Precompiles.csproj -c release
 
       - name: Cache Lean toolchain
         uses: actions/cache@v5
@@ -100,6 +103,7 @@ jobs:
         run: |
           tar -czf "$RUNNER_TEMP/gate-inputs.tar.gz" \
             -C "$GITHUB_WORKSPACE" src/Nethermind/artifacts/bin/Nethermind.Core/release \
+            src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release \
             -C "$RUNNER_TEMP" leancil-tool
 
       # Kept for a week so that re-running only a failed gate can still download it.
@@ -153,7 +157,7 @@ jobs:
       - name: Unpack gate inputs
         run: |
           tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" \
-            src/Nethermind/artifacts/bin/Nethermind.Core/release
+            src/Nethermind/artifacts/bin/Nethermind.Core/release src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release
           tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$RUNNER_TEMP" leancil-tool
           echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
 

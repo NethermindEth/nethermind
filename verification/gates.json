@@ -34,6 +34,24 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "MultComplexity-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release/Nethermind.Evm.Precompiles.dll",
+      "initializedTypes": ["Nethermind.Evm.Precompiles.ModExpPrecompile"],
+      "method": "ModExpPrecompile::MultComplexity(uint,uint,bool)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Precompiles/ModExp/Gates/MultComplexity.lean",
+      "theorem": "ModExpProof.MultComplexity.correctness"
+    },
+    {
+      "name": "HighLengthBytes-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release/Nethermind.Evm.Precompiles.dll",
+      "initializedTypes": ["Nethermind.Evm.Precompiles.ModExpPrecompile"],
+      "method": "ModExpPrecompile::HighLengthBytes(System.ReadOnlySpan`1<System.Byte>,int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Precompiles/ModExp/Gates/HighLengthBytes.lean",
+      "theorem": "ModExpProof.HighLengthBytes.correctness"
     }
   ]
 }
