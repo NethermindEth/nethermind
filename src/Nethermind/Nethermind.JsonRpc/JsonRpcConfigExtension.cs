@@ -102,7 +102,8 @@ namespace Nethermind.JsonRpc
         internal static RentedTimeout RentTimeout(this IJsonRpcConfig config) => new(config.BuildTimeoutCancellationToken());
 
         /// <summary>
-        /// Returns a CTS to the pool if it can be reset, otherwise disposes it.
+        /// Returns a source from <see cref="BuildTimeoutCancellationToken"/> to the pool if it was not cancelled, otherwise disposes it.
+        /// Any other source is disposed, except one planted by <see cref="UseForNextTimeoutInFlow"/> in this flow and not cancelled.
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void ReturnTimeoutCancellationToken(CancellationTokenSource cts)

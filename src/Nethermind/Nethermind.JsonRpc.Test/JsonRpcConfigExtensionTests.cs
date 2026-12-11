@@ -44,7 +44,7 @@ public class JsonRpcConfigExtensionTests
     public void Pooled_timeout_is_armed_with_the_configured_timeout()
     {
         Assume.That(Debugger.IsAttached, Is.False, "a debugger gets an unarmed timeout source");
-        JsonRpcConfigExtension.ReturnTimeoutCancellationToken(new CancellationTokenSource());
+        JsonRpcConfigExtension.ReturnTimeoutCancellationToken(new JsonRpcConfig { Timeout = 60_000 }.BuildTimeoutCancellationToken());
         using CancellationTokenSource rented = new JsonRpcConfig { Timeout = 0 }.BuildTimeoutCancellationToken();
         Assert.That(rented.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)), Is.True);
     }
@@ -69,6 +69,57 @@ public class JsonRpcConfigExtensionTests
             // The deadline clock ticks at about 16 ms on Windows, so the timer may fire that much early.
             Assert.That(elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(Timeout - 20)));
             Assert.That(IsDisposed(token), Is.True);
+        }
+    }
+
+    [Test]
+    public void Pooled_timeout_cancelled_by_its_renter_is_not_pooled_again()
+    {
+        Assume.That(Debugger.IsAttached, Is.False, "a debugger gets an unarmed timeout source");
+        CancellationTokenSource rented = new JsonRpcConfig { Timeout = 60_000 }.BuildTimeoutCancellationToken();
+        CancellationToken token = rented.Token;
+        rented.Cancel();
+        JsonRpcConfigExtension.ReturnTimeoutCancellationToken(rented);
+
+        Assert.That(IsDisposed(token), Is.True);
+    }
+
+    [Test]
+    public void Reused_source_cancels_at_the_deadline_of_a_later_lease()
+    {
+        Assume.That(Debugger.IsAttached, Is.False, "a debugger gets an unarmed timeout source");
+        JsonRpcConfig longTimeout = new() { Timeout = 60_000 };
+        // More than the pool holds, so the next rent creates a source and the rent after its return reuses it.
+        CancellationTokenSource[] drained = new CancellationTokenSource[100];
+        for (int i = 0; i < drained.Length; i++)
+        {
+            drained[i] = longTimeout.BuildTimeoutCancellationToken();
+        }
+
+        try
+        {
+            CancellationTokenSource first = new JsonRpcConfig { Timeout = 20 }.BuildTimeoutCancellationToken();
+            JsonRpcConfigExtension.ReturnTimeoutCancellationToken(first);
+
+            // The timer stays armed for the first lease, so only its re-arm can cancel this one.
+            CancellationTokenSource second = new JsonRpcConfig { Timeout = 300 }.BuildTimeoutCancellationToken();
+            bool cancelledEarly = second.Token.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(100));
+            bool cancelled = second.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(3));
+            JsonRpcConfigExtension.ReturnTimeoutCancellationToken(second);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(second, Is.SameAs(first));
+                Assert.That(cancelledEarly, Is.False);
+                Assert.That(cancelled, Is.True);
+            }
+        }
+        finally
+        {
+            foreach (CancellationTokenSource cts in drained)
+            {
+                JsonRpcConfigExtension.ReturnTimeoutCancellationToken(cts);
+            }
         }
     }
 
