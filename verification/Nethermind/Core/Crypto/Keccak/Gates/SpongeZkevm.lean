@@ -175,7 +175,13 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     have stateForm : form memory state = .ok state :=
       valid.output_formed _ (List.mem_singleton_self _)
     have dataForm : form memory data = .ok data := valid.input_formed _ (List.mem_singleton_self _)
-    cil_contract_steps [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
+    cil_unfold_contracts
+    apply CIL.Safety.WP.adequate.mpr
+    refine CIL.Safety.invoke_exists_of_run found ?checked ?setup ?_
+    case checked => cil_checked_side [stateForm, dataForm]
+    case setup => cil_checked_side [stateForm, dataForm]
+    try cil_normalize_frame
+    cil_contract_step [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
       absorbShortFixedContract, valid, apart, endForm]
     done
 #print axioms sponge_fixed_holds
