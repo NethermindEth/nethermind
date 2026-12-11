@@ -407,10 +407,11 @@ public class ChainLevelInfoRepositoryTests
         Assert.That(repository.LoadLevel(1), Is.SameAs(level));
     }
 
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    [TestCase(true, true)]
-    public void LoadLevel_serves_a_level_evicted_and_missed_while_it_is_written(bool inBatch, bool flush)
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(true, false, true)]
+    public void LoadLevel_serves_a_level_evicted_and_missed_while_it_is_written(bool inBatch, bool flush, bool nestedBatch)
     {
         SetHookDb db = new();
         using IContainer container = CreateContainer(db);
@@ -426,6 +427,7 @@ public class ChainLevelInfoRepositoryTests
         using (BatchWrite batch = repository.StartBatch())
         {
             repository.PersistLevel(1, level, inBatch ? batch : null);
+            if (nestedBatch) repository.StartBatch().Dispose();
             if (flush) batch.Flush();
         }
 

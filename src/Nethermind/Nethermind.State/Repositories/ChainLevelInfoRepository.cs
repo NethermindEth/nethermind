@@ -30,7 +30,6 @@ namespace Nethermind.State.Repositories
 
         private readonly object _writeLock = new();
         private long _invalidations;
-        private readonly List<ulong> _batchLevels = [];
         private readonly AssociativeCache<LevelNumber, ChainLevelInfo> _blockInfoCache = new(CacheSize);
         private readonly IRlpDecoder<ChainLevelInfo> _decoder = Rlp.GetDecoder<ChainLevelInfo>()
             ?? throw new InvalidOperationException($"No RLP decoder is registered for {nameof(ChainLevelInfo)}.");
@@ -99,7 +98,7 @@ namespace Nethermind.State.Repositories
             else
             {
                 _blockInfoCache.Set(new LevelNumber(number), level);
-                _batchLevels.Add(number);
+                batch.AddWrittenLevel(number);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 batch.WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
             }
@@ -107,11 +106,10 @@ namespace Nethermind.State.Repositories
 
         public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, OnBatchCommitted);
 
-        private void OnBatchCommitted()
+        private void OnBatchCommitted(IReadOnlyList<ulong> writtenLevels)
         {
             Interlocked.Increment(ref _invalidations);
-            foreach (ulong number in _batchLevels) WithdrawMissingLevel(number);
-            _batchLevels.Clear();
+            foreach (ulong number in writtenLevels) WithdrawMissingLevel(number);
         }
 
         /// <summary>Withdraws the miss cached for a level that has just been written to the database.</summary>
