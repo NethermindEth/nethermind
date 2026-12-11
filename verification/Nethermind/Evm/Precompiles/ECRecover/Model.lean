@@ -173,7 +173,8 @@ theorem address_toList (x y : Fp) :
     (address x y).toList =
       (Hash.Keccak.keccak256 (publicKeyBytes x y)).toList.drop addressOffset := by
   apply List.ext_getElem
-  · simp [Hash.Keccak.DIGEST_LEN_256]
+  · simp only [Vector.length_toList, List.length_drop]
+    rfl
   · intro i _ _
     simp [address]
 
