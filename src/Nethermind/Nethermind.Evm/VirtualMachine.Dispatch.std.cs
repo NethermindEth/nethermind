@@ -490,8 +490,25 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (carriesExecutionGas)
                 {
-                    LoadFixedGas(out TGasPolicy localGas, gas);
-                    if (!TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack))
+                    Unsafe.SkipInit(out TGasPolicy localGas);
+                    bool failed;
+                    bool fixedGas = TOpcode.FixedGasCost != ulong.MaxValue;
+                    if (fixedGas)
+                    {
+                        long stackBounds = 0;
+                        if (TOpcode.StackInputs > 0)
+                            stackBounds = (long)stack.Head - TOpcode.StackInputs;
+                        if (TOpcode.StackGrowth > 0)
+                            stackBounds |= EvmStack.MaxStackSize - (long)TOpcode.StackGrowth - 1L - (long)stack.Head;
+                        failed = (gas < TOpcode.FixedGasCost) | (stackBounds < 0);
+                    }
+                    else
+                    {
+                        LoadFixedGas(out localGas, gas);
+                        failed = !TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack);
+                    }
+
+                    if (failed)
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -518,6 +535,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         throw IL.Unreachable();
                     }
 
+                    if (fixedGas)
+                        LoadFixedGas(out localGas, gas - TOpcode.FixedGasCost);
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
                     gas = GetExecutionGas(ref localGas);
                     exceptionType = EvmExceptionType.None;

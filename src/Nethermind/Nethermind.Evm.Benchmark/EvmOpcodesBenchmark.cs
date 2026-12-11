@@ -52,6 +52,10 @@ public unsafe class EvmOpcodesBenchmark
     private const int DynamicStorageKeyCount = InnerCount * 8;
     private const int DynamicCallTargetCount = InnerCount;
     private const int ExtendedStackDepth = 20;
+    /// <summary>The entries of a table that dispatch; an untraced table may carry plain handlers past them.</summary>
+    private const int DispatchEntries = byte.MaxValue + 1;
+    // VirtualMachine.IsDefined uses this never-assigned slot as the undefined-opcode sentinel.
+    private const byte NeverDefinedOpcode = 0x0c;
     private const byte ExtendedStackImmediate = 0x80;
     private const string OpcodeFilterEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_OPCODES";
     private const string InvocationCountEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_INVOCATION_COUNT";
@@ -77,6 +81,9 @@ public unsafe class EvmOpcodesBenchmark
     private UInt256[] _dynamicKeccakOffsets = null!;
     private UInt256[] _dynamicCallTargets = null!;
     private EthereumCodeInfoRepository _codeInfoRepository = null!;
+    private EvmExceptionType _expectedResult;
+    private EvmExceptionType _alternateExpectedResult;
+    private bool _hasAlternateExpectedResult;
 
     // Full-width 256-bit test values for 2-param ops (a is popped first from slot[1], b from slot[0]).
     private static readonly UInt256 ValueA = UInt256.Parse("0x6F1D2C3B4A59687766554433221100FFEEDDCCBBAA99887766554433221100FF");
@@ -105,9 +112,11 @@ public unsafe class EvmOpcodesBenchmark
     private static readonly UInt256 MemoryWordOffset = new(0x80UL);
     private static readonly Address CallTargetAddress = Address.FromNumber(0x1000);
     private static readonly byte[] CopySource = CreateCopySource();
-    private static readonly Instruction[] AllValidLegacyOpcodes = Enum
+    private static readonly bool[] LatestOpcodeSupport = CreateOpcodeSupport(Fork.GetLatest());
+    private static readonly bool[] ExtendedStackOpcodeSupport = CreateOpcodeSupport(Amsterdam.Instance);
+    private static readonly Instruction[] AllSupportedOpcodes = Enum
         .GetValues<Instruction>()
-        .Where(static opcode => Enum.IsDefined(opcode) && opcode != Instruction.INVALID)
+        .Where(IsSupportedOpcode)
         .ToArray();
     private static readonly Instruction[] PerRunRefreshedOpcodes =
     [
@@ -149,7 +158,7 @@ public unsafe class EvmOpcodesBenchmark
             string filter = Environment.GetEnvironmentVariable(OpcodeFilterEnvironmentVariable);
             if (string.IsNullOrWhiteSpace(filter))
             {
-                foreach (Instruction opcode in AllValidLegacyOpcodes)
+                foreach (Instruction opcode in AllSupportedOpcodes)
                 {
                     yield return opcode;
                 }
@@ -165,6 +174,11 @@ public unsafe class EvmOpcodesBenchmark
                     throw new ArgumentException($"Unknown EVM opcode '{name}'.", OpcodeFilterEnvironmentVariable);
                 }
 
+                if (!IsSupportedOpcode(opcode))
+                {
+                    throw new ArgumentException($"EVM opcode '{name}' is not enabled by the selected benchmark fork.", OpcodeFilterEnvironmentVariable);
+                }
+
                 yield return opcode;
             }
         }
@@ -177,7 +191,8 @@ public unsafe class EvmOpcodesBenchmark
     public void Setup()
     {
         (_stackBuffer, _stackOffset, _stackLength) = CreateStackBuffer();
-        _gas = EthereumGasPolicy.FromULong(ulong.MaxValue);
+        _gas = EthereumGasPolicy.FromULong((ulong)long.MaxValue);
+        ConfigureExpectedOpcodeResults();
 
         // Pre-fill stack slots with unique values for DUP/SWAP tests
         for (int i = 0; i < ExtendedStackDepth; i++)
@@ -186,7 +201,7 @@ public unsafe class EvmOpcodesBenchmark
         }
 
         // Create VM with opcode table - mirrors VirtualMachine.Warmup pattern
-        IReleaseSpec spec = IsExtendedStackOpcode(Opcode) ? Amsterdam.Instance : Fork.GetLatest();
+        IReleaseSpec spec = GetSpecForOpcode(Opcode);
         _vm = new BenchmarkVm(new NoOpBlockhashProvider(), MainnetSpecProvider.Instance, NullLogManager.Instance);
         _stateProvider = TestWorldStateFactory.CreateForTest(logManager: NullLogManager.Instance);
         _stateScope = _stateProvider.BeginScope(IWorldState.PreGenesis);
@@ -258,7 +273,7 @@ public unsafe class EvmOpcodesBenchmark
             inputData: inputData);
 
         _vmState = VmState<EthereumGasPolicy>.RentTopLevel(
-            EthereumGasPolicy.FromULong(ulong.MaxValue),
+            _gas,
             ExecutionType.TRANSACTION,
             _env,
             new StackAccessTracker(),
@@ -521,7 +536,9 @@ public unsafe class EvmOpcodesBenchmark
         >= Instruction.PUSH0 and <= Instruction.PUSH32 => (0, 1, (ushort)(instruction - Instruction.PUSH0)),
         >= Instruction.DUP1 and <= Instruction.DUP16 => ((ushort)(instruction - Instruction.DUP1 + 1), (ushort)(instruction - Instruction.DUP1 + 2), 0),
         >= Instruction.SWAP1 and <= Instruction.SWAP16 => ((ushort)(instruction - Instruction.SWAP1 + 2), (ushort)(instruction - Instruction.SWAP1 + 2), 0),
-        Instruction.SWAPN or Instruction.DUPN or Instruction.EXCHANGE => (0, 0, 1),
+        // EIP-8024: the fixed 0x80 immediate decodes to a DUPN depth of 17.
+        Instruction.DUPN => (17, 18, 1),
+        Instruction.SWAPN or Instruction.EXCHANGE => (0, 0, 1),
         _ => Enum.IsDefined(instruction) ? ((ushort)2, (ushort)1, (ushort)0) : throw new NotImplementedException($"opcode {instruction} not implemented yet"),
     };
 
@@ -772,9 +789,34 @@ public unsafe class EvmOpcodesBenchmark
     private EvmExceptionType ExecuteOpcodeHandler(
         ref EvmStack stack,
         ref EthereumGasPolicy gas,
-        scoped ref DispatchState state) =>
-        ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
+        scoped ref DispatchState state)
+    {
+        EvmExceptionType result = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)_opcodeHandlers[(int)Opcode])(
             ref stack, gas.Value, ref state, 0, 0);
+        if (result == _expectedResult || _hasAlternateExpectedResult && result == _alternateExpectedResult)
+        {
+            return result;
+        }
+
+        DisposeNestedReturnFrame();
+        return ThrowUnexpectedOpcodeResult(Opcode, result);
+    }
+
+    private void ConfigureExpectedOpcodeResults()
+    {
+        _expectedResult = Opcode switch
+        {
+            Instruction.STOP or Instruction.RETURN or Instruction.SELFDESTRUCT => EvmExceptionType.Stop,
+            Instruction.REVERT => EvmExceptionType.Revert,
+            _ => EvmExceptionType.None,
+        };
+        _hasAlternateExpectedResult = IsChildFrameOpcode(Opcode);
+        _alternateExpectedResult = EvmExceptionType.Suspend;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static EvmExceptionType ThrowUnexpectedOpcodeResult(Instruction opcode, EvmExceptionType result) =>
+        throw new InvalidOperationException($"Opcode {opcode} returned unexpected result {result}.");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static EvmExceptionType CompleteOpcode(
@@ -865,10 +907,42 @@ public unsafe class EvmOpcodesBenchmark
 
     private static bool RequiresPerRunLocationSetup(Instruction opcode) => PerRunRefreshedOpcodes.Contains(opcode);
 
+    private static bool[] CreateOpcodeSupport(IReleaseSpec spec)
+    {
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers =
+            VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        bool[] supported = new bool[DispatchEntries];
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> undefinedHandler =
+            handlers[NeverDefinedOpcode];
+        for (int i = 0; i < supported.Length; i++)
+        {
+            supported[i] = (nint)handlers[i] != (nint)undefinedHandler;
+        }
+
+        return supported;
+    }
+
+    private static bool IsSupportedOpcode(Instruction opcode)
+    {
+        if (opcode == Instruction.INVALID || !Enum.IsDefined(opcode))
+        {
+            return false;
+        }
+
+        bool[] support = IsExtendedStackOpcode(opcode) ? ExtendedStackOpcodeSupport : LatestOpcodeSupport;
+        return support[(byte)opcode];
+    }
+
+    private static IReleaseSpec GetSpecForOpcode(Instruction opcode) =>
+        IsExtendedStackOpcode(opcode) ? Amsterdam.Instance : Fork.GetLatest();
+
     private static bool IsCallOpcode(Instruction opcode) => opcode is Instruction.CALL
             or Instruction.CALLCODE
             or Instruction.DELEGATECALL
             or Instruction.STATICCALL;
+
+    private static bool IsChildFrameOpcode(Instruction opcode) => IsCallOpcode(opcode)
+        || opcode is Instruction.CREATE or Instruction.CREATE2;
 
     private static bool IsExtendedStackOpcode(Instruction opcode) =>
         opcode is Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE;

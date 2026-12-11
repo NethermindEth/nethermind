@@ -41,6 +41,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         static virtual ulong? GetSpecTraceGasCost(IReleaseSpec spec) => null;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static virtual bool TryConsumeGas(ref TGasPolicy gas) => false;
+        /// <summary>
+        /// The fixed gas <see cref="TryConsumeGas"/> charges for a checked body, or <see cref="ulong.MaxValue"/> when
+        /// dispatch needs <see cref="TryConsumeGas"/> to determine the charge.
+        /// </summary>
+        /// <remarks>
+        /// For a known cost, dispatch compares it against available gas and deducts it only after the gas and stack
+        /// checks pass.
+        /// </remarks>
+        static virtual ulong FixedGasCost => ulong.MaxValue;
         static virtual int StackInputs => 0;
         /// <summary>The words a tracer's pre-execution check expects on the stack; null to use <see cref="StackInputs"/>.</summary>
         /// <remarks>
@@ -919,6 +928,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpMath>(ref gas);
+        public static ulong FixedGasCost => TOpMath.GasCost;
         public static ulong? TraceGasCost => TOpMath.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -951,6 +961,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpMath>(ref gas);
+        public static ulong FixedGasCost => TOpMath.GasCost;
         public static ulong? TraceGasCost => TOpMath.GasCost;
         public static int StackInputs => 3;
         public static int StackGrowth => -2;
@@ -974,6 +985,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpMath>(ref gas);
+        public static ulong FixedGasCost => TOpMath.GasCost;
         public static ulong? TraceGasCost => TOpMath.GasCost;
         public static int StackInputs => 1;
 
@@ -999,6 +1011,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpBitwise>(ref gas);
+        public static ulong FixedGasCost => TOpBitwise.GasCost;
         public static ulong? TraceGasCost => TOpBitwise.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -1034,6 +1047,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.LowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.LowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.LowGasCost.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -1049,6 +1063,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static bool HasCheckedBody => true;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.LowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.LowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.LowGasCost.GasCost;
         public static int StackInputs => 1;
 
@@ -1066,6 +1081,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -1090,6 +1106,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpShift>(ref gas);
+        public static ulong FixedGasCost => TOpShift.GasCost;
         public static ulong? TraceGasCost => TOpShift.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -1110,6 +1127,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
         public static int StackGrowth => -1;
@@ -1143,6 +1161,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.Push20Bytes<TTracingInst, OffFlag>(ref MemoryMarshal.GetReference(TOpEnv.Operation(vm.VmState).Bytes))
@@ -1163,6 +1182,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.Push32Bytes<TTracingInst, OffFlag>(in TOpEnv.Operation(vm))
@@ -1183,6 +1203,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.PushUInt256<TTracingInst, OffFlag>(TOpEnv.Operation(vm.VmState))
@@ -1203,6 +1224,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>(TOpEnv.Operation(vm.VmState))
@@ -1223,6 +1245,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.PushUInt64<TTracingInst, OffFlag>(TOpEnv.Operation(vm.VmState))
@@ -1243,6 +1266,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.Push20Bytes<TTracingInst, OffFlag>(ref MemoryMarshal.GetReference(TOpEnv.Operation(vm).Bytes))
@@ -1263,6 +1287,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.PushUInt256<TTracingInst, OffFlag>(TOpEnv.Operation(vm))
@@ -1283,6 +1308,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<TOpEnv>(ref gas);
+        public static ulong FixedGasCost => TOpEnv.GasCost;
         public static ulong? TraceGasCost => TOpEnv.GasCost;
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             HasCheckedBody ? stack.PushUInt64<TTracingInst, OffFlag>(TOpEnv.Operation(vm))
@@ -1323,6 +1349,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1392,6 +1419,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
 
@@ -1454,6 +1482,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
@@ -1522,6 +1551,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter)
@@ -1545,6 +1575,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.SelfBalanceGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.SelfBalanceGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.SelfBalanceGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
@@ -1648,6 +1679,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackInputs => 1;
         public static int StackGrowth => -1;
@@ -1909,6 +1941,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
 
@@ -1942,6 +1975,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.JumpDestGasCost.GasCost;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.JumpDestGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.JumpDestGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmExceptionType.None;
@@ -2066,6 +2100,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.BaseGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.BaseGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
         public static int StackGrowth => 1;
 
@@ -2114,6 +2149,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackGrowth => 1;
 
@@ -2141,6 +2177,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => TOpCount.Count;
         public static int StackGrowth => 1;
@@ -2164,6 +2201,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryConsumeGas(ref TGasPolicy gas) => TGasPolicy.UpdateGas<GasPolicy.VeryLowGasCost>(ref gas);
+        public static ulong FixedGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => TOpCount.Count + 1;
 
