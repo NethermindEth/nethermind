@@ -207,10 +207,10 @@ local macro "sponge_pad_call " n:num : tactic => `(tactic| (
   cil_contract_steps []
   have framedPad := confined_state_write framedShort written rfl (by dsimp only; omega) (by simp only [numberBytes_length]; omega)
   have permuted : Contents called_2 state 8 ((LeanVM.Semantics.keccakF1600 (spongeVector ⟨data, $n⟩ memory)).map UInt64.toBitVec).toList := call_2.post
-  rw [keccakF1600_spongeVector _ _ (by decide) (by decide)] at permuted
+  rw [keccakF1600_spongeVector ⟨data, $n⟩ memory (by show 8 ≤ $n; decide) (by show $n < rate; decide)] at permuted
   refine ⟨framedPad.trans call_2.framed, ?_⟩
   dsimp only [MethodContract.Returns, spongeFixedContract]
-  exact ⟨(), rfl, rfl, permuted⟩))
+  exact ⟨[], rfl, rfl, permuted⟩))
 
 /-- **`Sponge` computes Keccak-256 for 20, 32 and 64-byte messages.** For a message of one of
     those lengths at `data`, apart from the 200-byte state and followed by a formable end
