@@ -147,7 +147,7 @@ theorem Policy.words_after_write {memory after : Memory} {view : ArgumentView} {
     {at' : Nat}
     (written : write memory { view.reference with offset := view.reference.offset + at' }
       (numberBytes word.toNat 8) 1 = .ok after)
-    (aligned : at' % 8 = 0 := by omega) (wide : policySize ≤ view.width := by simp) :
+    (aligned : at' % 8 = 0 := by omega) (wide : policySize ≤ view.width := by decide) :
     view.word after 0 = (if 0 = at' then word else view.word memory 0) ∧
     view.word after 8 = (if 8 = at' then word else view.word memory 8) ∧
     view.word after 16 = (if 16 = at' then word else view.word memory 16) ∧
@@ -165,7 +165,7 @@ theorem Policy.of_after_write_apart {memory after : Memory} {view : ArgumentView
     (apart : view.reference.allocation ≠ target.allocation ∨
       view.reference.offset + view.width ≤ target.offset ∨
       target.offset + 8 ≤ view.reference.offset)
-    (wide : policySize ≤ view.width := by simp) :
+    (wide : policySize ≤ view.width := by decide) :
     Policy.of view after = Policy.of view memory := by
   simp only [policySize] at wide
   simp only [Policy.of, word_after_write_apart written apart 0 (by omega),

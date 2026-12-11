@@ -32,9 +32,11 @@ def remainingContract : MethodContract Reference (BitVec 64) where
 theorem remaining_holds : remainingContract.Holds Extracted.program 2 := by
   rintro r memory valid
   dsimp only [remainingContract] at valid
+  simp only [policySize] at valid
   obtain ⟨entered, enter⟩ := remainingEntry.checked memory r valid.wellFormed
   have frame := enter.frame []
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
+  all_goals try simp only [policySize] at *
   refine ⟨Confined.refl _ _, _, rfl, ?_⟩
   first
     | rfl
@@ -59,27 +61,29 @@ set_option maxHeartbeats 0 in
 theorem reserve_holds : reserveContract.Holds Extracted.program 1 := by
   rintro ⟨r, cost⟩ memory valid
   dsimp only [reserveContract] at valid
+  simp only [policySize] at valid
   obtain ⟨entered, enter⟩ := reserveEntry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, policySize)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
-  have atEntry : Policy.of ⟨r, policySize⟩ entered = Policy.of ⟨r, policySize⟩ memory :=
+  have frame := enter.frame [(r, 56)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have atEntry : Policy.of ⟨r, 56⟩ entered = Policy.of ⟨r, 56⟩ memory :=
     Policy.of_below (enterFrame_preserves_caller_memory _ _ _ _ _ enter.setup) _ old
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   iterate 2 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) [])))
+  all_goals try simp only [policySize] at *
   all_goals have wb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) o =>
-    (⟨r, policySize⟩ : ArgumentView).word_below h old o
+    (⟨r, 56⟩ : ArgumentView).word_below h old o
   all_goals first
     -- `Value` is short of the cost: `UnspentGasBeforeHalt` takes `Value`, then `Value` is cleared.
     | (refine ⟨?_, false, rfl, ?_, ?_⟩
        · first
            | exact frameConfined
-           | exact (Confined.write_offset written (by simp [numberBytes, policySize])).trans
-               (Confined.write_offset written_1 (by simp [numberBytes, policySize]))
+           | exact (Confined.write_offset written (by simp [numberBytes, 56])).trans
+               (Confined.write_offset written_1 (by simp [numberBytes, 56]))
        · first | exact storedCall | assumption
-       have w0 := Policy.words_after_write (view := ⟨r, policySize⟩) written
-       have w1 := Policy.words_after_write (view := ⟨r, policySize⟩) written_1
+       have w0 := Policy.words_after_write (view := ⟨r, 56⟩) written
+       have w1 := Policy.words_after_write (view := ⟨r, 56⟩) written_1
        simp only [word_zero, word_drop, offset4, offset5, offset6] at *
        try simp (disch := assumption) only [wb] at *
        try rw [Policy.of_below frameLeaveBelow _ old]
@@ -97,9 +101,9 @@ theorem reserve_holds : reserveContract.Holds Extracted.program 1 := by
     | (refine ⟨?_, true, rfl, ?_, ?_⟩
        · first
            | exact frameConfined
-           | exact Confined.write_offset written (by simp [numberBytes, policySize])
+           | exact Confined.write_offset written (by simp [numberBytes, 56])
        · first | exact storedCall | assumption
-       have w0 := Policy.words_after_write (view := ⟨r, policySize⟩) written
+       have w0 := Policy.words_after_write (view := ⟨r, 56⟩) written
        simp only [word_zero, word_drop, offset4, offset5, offset6] at *
        try simp (disch := assumption) only [wb] at *
        try rw [Policy.of_below frameLeaveBelow _ old]
@@ -142,12 +146,13 @@ set_option maxHeartbeats 0 in
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨r, use, c⟩ memory ⟨valid, apart⟩
   dsimp only at valid apart
+  simp only [policySize] at valid
   obtain ⟨_, entered, enter⟩ := entry.checked memory r use c valid.wellFormed
-  have frame := enter.frame [(r, policySize), (c, 8)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
+  have frame := enter.frame [(r, 56), (c, 8)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
   have oldOut : c.allocation < memory.nextIdentity :=
     valid.output_bound (output := ⟨c, 8⟩) (by simp)
-  have atEntry : Policy.of ⟨r, policySize⟩ entered = Policy.of ⟨r, policySize⟩ memory :=
+  have atEntry : Policy.of ⟨r, 56⟩ entered = Policy.of ⟨r, 56⟩ memory :=
     Policy.of_below (enterFrame_preserves_caller_memory _ _ _ _ _ enter.setup) _ old
   cil_contract_steps (snapshots := frame.snapshots)
     [enter.setup, remaining_holds, remainingContract, reserve_holds, reserveContract]
@@ -163,6 +168,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
         ite_true]
        cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
          [remaining_holds, remainingContract, reserve_holds, reserveContract]))))
+  all_goals try simp only [policySize] at *
   all_goals first
     | subst ‹use = true›
     | (simp only [Bool.not_eq_true] at ‹¬use = true›; subst ‹use = false›)
@@ -170,15 +176,16 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals
     try (obtain ⟨-, -, remainingValue⟩ := ‹CallResult remainingContract _ _ _ _ _ _›; subst remainingValue)
     obtain ⟨-, callFramed, -, callPost⟩ := ‹CallResult reserveContract _ _ _ _ _ _›
+    dsimp only [reserveContract] at callFramed callPost
     have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>
-      Policy.of_below h ⟨r, policySize⟩ old
-    have kept := word_after_confined callFramed (Nat.lt_of_lt_of_le oldOut lastCallGrown) 0
-      (by simp) apart.outside
+      Policy.of_below h ⟨r, 56⟩ old
+    have kept := word_after_confined (view := ⟨c, 8⟩) callFramed
+      (Nat.lt_of_lt_of_le oldOut lastCallGrown) 0 (by simp) apart.outside
     have stored := word_after_store written
-    have unmoved := Policy.of_after_write_apart (view := ⟨r, policySize⟩) written apart.policy
+    have unmoved := Policy.of_after_write_apart (view := ⟨r, 56⟩) written apart.policy
     refine ⟨frameConfined, _, rfl, ?_, ?_⟩
     · rw [(⟨c, 8⟩ : ArgumentView).word_below frameLeaveBelow oldOut 0, kept, stored]
-      simp only [tryReserveChildGasCore, childGas, ite_true, ite_false, Bool.false_eq_true]
+      simp only [tryReserveChildGasCore, childGas, callGasCap_eq, ite_true, ite_false, Bool.false_eq_true]
       try simp (disch := assumption) only [pb] at *
       first
         | rfl
@@ -186,7 +193,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
         | (simp only [callGasCap, Policy.of, word_zero, word_drop] at *; rfl)
         | (simp_all [callGasCap, Policy.of, word_zero, word_drop])
     · rw [Policy.of_below frameLeaveBelow _ old]
-      simp only [tryReserveChildGasCore, childGas, ite_true, ite_false, Bool.false_eq_true]
+      simp only [tryReserveChildGasCore, childGas, callGasCap_eq, ite_true, ite_false, Bool.false_eq_true]
       rw [callPost, unmoved]
       try simp (disch := assumption) only [pb] at *
       first

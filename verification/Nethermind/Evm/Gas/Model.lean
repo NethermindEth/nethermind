@@ -169,6 +169,16 @@ def Policy.charge (g : Policy) (cost : BitVec 64) : Bool × Policy :=
 def callGasCap (available : BitVec 64) : BitVec 64 :=
   available - available / BitVec.ofNat 64 callGasDivisor
 
+/-- `callGasCap` with its quotient as the compiled code computes it. -/
+theorem callGasCap_eq (available : BitVec 64) :
+    callGasCap available = available - BitVec.ofNat 64 (available.toNat / callGasDivisor) := by
+  unfold callGasCap
+  congr 1
+  apply BitVec.eq_of_toNat_eq
+  have := available.isLt
+  simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, callGasDivisor]
+  all_goals omega
+
 /-- The gas that `TryReserveChildGasCore(ref, bool, out ulong)` passes on: `callGasCap` of
     `available` under the 63/64 rule, and all of it otherwise. -/
 def childGas (use63Over64 : Bool) (available : BitVec 64) : BitVec 64 :=

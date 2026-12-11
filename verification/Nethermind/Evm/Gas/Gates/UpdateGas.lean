@@ -32,9 +32,11 @@ def remainingContract : MethodContract Reference (BitVec 64) where
 theorem remaining_holds : remainingContract.Holds Extracted.program 2 := by
   rintro r memory valid
   dsimp only [remainingContract] at valid
+  simp only [policySize] at valid
   obtain ⟨entered, enter⟩ := remainingEntry.checked memory r valid.wellFormed
   have frame := enter.frame []
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
+  all_goals try simp only [policySize] at *
   refine ⟨Confined.refl _ _, _, rfl, ?_⟩
   first
     | rfl
@@ -60,20 +62,22 @@ set_option maxHeartbeats 0 in
 theorem consume_holds : consumeContract.Holds Extracted.program 1 := by
   rintro ⟨r, cost⟩ memory valid
   dsimp only [consumeContract] at valid
+  simp only [policySize] at valid
   obtain ⟨entered, enter⟩ := consumeEntry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, policySize)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
-  have atEntry : Policy.of ⟨r, policySize⟩ entered = Policy.of ⟨r, policySize⟩ memory :=
+  have frame := enter.frame [(r, 56)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have atEntry : Policy.of ⟨r, 56⟩ entered = Policy.of ⟨r, 56⟩ memory :=
     Policy.of_below (enterFrame_preserves_caller_memory _ _ _ _ _ enter.setup) _ old
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
+  all_goals try simp only [policySize] at *
   have wb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) o =>
-    (⟨r, policySize⟩ : ArgumentView).word_below h old o
+    (⟨r, 56⟩ : ArgumentView).word_below h old o
   refine ⟨?_, (), rfl, ?_, ?_⟩
   · first
       | exact frameConfined
-      | exact Confined.write_offset written (by simp [numberBytes, policySize])
+      | exact Confined.write_offset written (by simp [numberBytes, 56])
   · first | exact storedCall | assumption
-  have w0 := Policy.words_after_write (view := ⟨r, policySize⟩) written
+  have w0 := Policy.words_after_write (view := ⟨r, 56⟩) written
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   try simp (disch := assumption) only [wb] at *
   try rw [Policy.of_below frameLeaveBelow _ old]
@@ -106,10 +110,11 @@ set_option maxHeartbeats 0 in
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨r, cost⟩ memory valid
   dsimp only [contract] at valid
+  simp only [policySize] at valid
   obtain ⟨entered, enter⟩ := entry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, policySize)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
-  have atEntry : Policy.of ⟨r, policySize⟩ entered = Policy.of ⟨r, policySize⟩ memory :=
+  have frame := enter.frame [(r, 56)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have atEntry : Policy.of ⟨r, 56⟩ entered = Policy.of ⟨r, 56⟩ memory :=
     Policy.of_below (enterFrame_preserves_caller_memory _ _ _ _ _ enter.setup) _ old
   cil_contract_steps (snapshots := frame.snapshots)
     [enter.setup, remaining_holds, remainingContract, consume_holds, consumeContract]
@@ -122,21 +127,22 @@ theorem correctness : contract.Holds Extracted.program 0 := by
         show decide (64 ≤ 32) = false from rfl, Bool.or_false, Bool.false_eq_true, ite_false,
         ite_true]
        cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remaining_holds, remainingContract, consume_holds, consumeContract]))))
+  all_goals try simp only [policySize] at *
   all_goals
     try (obtain ⟨-, -, remainingValue⟩ := ‹CallResult remainingContract _ _ _ _ _ _›; subst remainingValue)
   all_goals have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>
-    Policy.of_below h ⟨r, policySize⟩ old
+    Policy.of_below h ⟨r, 56⟩ old
   all_goals have wb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) o =>
-    (⟨r, policySize⟩ : ArgumentView).word_below h old o
+    (⟨r, 56⟩ : ArgumentView).word_below h old o
   all_goals first
     -- `Value` is short of the cost: `UnspentGasBeforeHalt` takes `Value`, then `Value` is cleared.
     | (refine ⟨?_, false, rfl, ?_⟩
        · first
            | exact frameConfined
-           | exact (Confined.write_offset written (by simp [numberBytes, policySize])).trans
-               (Confined.write_offset written_1 (by simp [numberBytes, policySize]))
-       have w0 := Policy.words_after_write (view := ⟨r, policySize⟩) written
-       have w1 := Policy.words_after_write (view := ⟨r, policySize⟩) written_1
+           | exact (Confined.write_offset written (by simp [numberBytes, 56])).trans
+               (Confined.write_offset written_1 (by simp [numberBytes, 56]))
+       have w0 := Policy.words_after_write (view := ⟨r, 56⟩) written
+       have w1 := Policy.words_after_write (view := ⟨r, 56⟩) written_1
        simp only [word_zero, word_drop, offset4, offset5, offset6] at *
        try simp (disch := assumption) only [wb] at *
        try rw [Policy.of_below frameLeaveBelow _ old]

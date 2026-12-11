@@ -98,7 +98,7 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
     have order : size >>> 5 ≤ (BitVec.ofNat 64 finish + 31#64) >>> 5 := by
       rw [BitVec.le_def, words, active]
       omega
-    have cost := expansionCost_eq order (by rw [words]; omega)
+    have cost := expansionCost_eq order (by rw [words]; show (finish + 31) / 32 < 2 ^ 32; omega)
     simp only [wordSize] at cost
     rw [words, active, show 32 * (size.toNat / 32) = size.toNat by omega, ← rounded] at cost
     refine ⟨cost, ?_⟩
@@ -109,7 +109,7 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
     exact ⟨rfl, by simp⟩
 
 /-- When `CalculateMemoryCost` runs out of gas, the range is not empty and EthLib prices a memory
-    that covers it at 2^43 gas or more. -/
+    that covers it at `pastMaxMemoryPrice` gas or more. -/
 theorem calculateMemoryCost_outOfGas (size : BitVec 64) (location length : U256)
     (halts : (calculateMemoryCost size location length).2.1 = true) :
     length ≠ 0 ∧ pastMaxMemoryPrice ≤ memoryGasCost (location.toNat + length.toNat) := by

@@ -22,9 +22,9 @@ open EthLib.Base EthLib.Execution.Evm EvmGasProof
 def callChildGas (use63Over64 : Bool) (available : BitVec 64) (requested : U256) :
     Option (BitVec 64) :=
   if use63Over64 then
-    if requested.toNat < 2 ^ 64 ∧ requested.toNat ≤ callGasCap available.toNat then
+    if requested.toNat < 2 ^ 64 ∧ requested.toNat ≤ (callGasCap available).toNat then
       some (BitVec.ofNat 64 requested.toNat)
-    else some callGasCap available
+    else some (callGasCap available)
   else if requested.toNat < 2 ^ 64 then some (BitVec.ofNat 64 requested.toNat)
   else none
 
@@ -78,7 +78,7 @@ theorem tryReserveCallGas_eq (fork : Fork) (value requested : U256) (g : Policy)
     rw [if_pos (decide_eq_true rule)]
     rw [left] at cap capLe
     by_cases within : requested.toNat < 2 ^ 64 ∧
-        requested.toNat ≤ callGasCap g.value.toNat
+        requested.toNat ≤ (callGasCap g.value).toNat
     · rw [if_pos within]
       dsimp only
       have child : (BitVec.ofNat 64 requested.toNat).toNat = requested.toNat := by
@@ -92,9 +92,9 @@ theorem tryReserveCallGas_eq (fork : Fork) (value requested : U256) (g : Policy)
       · rw [charged.2 ok]; omega
     · rw [if_neg within]
       dsimp only
-      have charged := charge_eq g callGasCap g.value
+      have charged := charge_eq g (callGasCap g.value)
       rw [cap] at charged within
-      have ok : (g.charge callGasCap g.value).1 = true := charged.1.mpr (by omega)
+      have ok : (g.charge (callGasCap g.value)).1 = true := charged.1.mpr (by omega)
       have bounded := requested.isLt
       refine ⟨⟨fun _ => by omega, fun _ => ok⟩, fun _ => ⟨?_, ?_⟩⟩
       · rw [cap]; omega
