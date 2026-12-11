@@ -79,7 +79,6 @@ public class XdcSubnetBlockHeader(
             MixHash = src.MixHash,
             Nonce = src.Nonce,
             TxRoot = src.TxRoot,
-            TotalDifficulty = src.TotalDifficulty,
             ReceiptsRoot = src.ReceiptsRoot,
             BaseFeePerGas = src.BaseFeePerGas,
             WithdrawalsRoot = src.WithdrawalsRoot,

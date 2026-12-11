@@ -1255,9 +1255,10 @@ namespace Nethermind.Synchronization.Blocks
         {
             void UpdatePeerInfo(PeerInfo peer, BlockHeader header)
             {
-                if (peer?.SyncPeer is not null && header.Hash is not null && header.TotalDifficulty is not null && _betterPeerStrategy.Compare(header, peer?.SyncPeer) > 0)
+                if (peer?.SyncPeer is not null && header.Hash is not null && _blockTree.GetTotalDifficulty(header) is { } totalDifficulty
+                    && _betterPeerStrategy.Compare((totalDifficulty, header.Number), peer.SyncPeer) > 0)
                 {
-                    peer.SyncPeer.TotalDifficulty = header.TotalDifficulty.Value;
+                    peer.SyncPeer.TotalDifficulty = totalDifficulty;
                     peer.SyncPeer.HeadNumber = header.Number;
                     peer.SyncPeer.HeadHash = header.Hash;
                 }

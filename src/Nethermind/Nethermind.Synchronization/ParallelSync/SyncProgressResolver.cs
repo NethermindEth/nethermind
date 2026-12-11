@@ -37,7 +37,9 @@ namespace Nethermind.Synchronization.ParallelSync
         }
         public bool IsLoadingBlocksFromDb() => !_blockTree.CanAcceptNewBlocks;
         public ulong FindBestProcessedBlock() => _blockTree.Head?.Number ?? ulong.MaxValue;
-        public UInt256 ChainDifficulty => _blockTree.BestSuggestedBody?.TotalDifficulty ?? _blockTree.Head?.TotalDifficulty ?? UInt256.Zero;
+        public UInt256 ChainDifficulty => GetTotalDifficulty(_blockTree.BestSuggestedBody) ?? GetTotalDifficulty(_blockTree.Head) ?? UInt256.Zero;
+
+        private UInt256? GetTotalDifficulty(Block? block) => block is null ? null : _blockTree.GetTotalDifficulty(block.Header);
 
         public UInt256? GetTotalDifficulty(Hash256 blockHash)
         {
@@ -47,17 +49,16 @@ namespace Nethermind.Synchronization.ParallelSync
             {
                 if (best.Hash == blockHash)
                 {
-                    return best.TotalDifficulty;
+                    return _blockTree.GetTotalDifficulty(best);
                 }
 
                 if (best.ParentHash == blockHash)
                 {
-                    return best.TotalDifficulty - best.Difficulty;
+                    return _blockTree.GetTotalDifficulty(best) - best.Difficulty;
                 }
             }
 
-            UInt256? totalDifficulty = _blockTree.FindHeader(blockHash)?.TotalDifficulty;
-            return totalDifficulty?.IsZero == true ? null : totalDifficulty;
+            return _blockTree.FindHeader(blockHash) is { } header ? _blockTree.GetTotalDifficulty(header) : null;
         }
 
         public bool IsFastBlocksHeadersFinished() => !IsFastBlocks() || !_syncConfig.DownloadHeadersInFastSync || headersSyncFeed.IsFinished;

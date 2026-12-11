@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Core.Test.Builders;
 
@@ -166,11 +167,11 @@ public class BlockTreeTestDouble : IBlockTree
         set => _syncPivot = value;
     }
 
-    public virtual AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        Inner?.Insert(header, headerOptions) ?? AddBlockResult.Added;
+    public virtual AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+        Inner?.Insert(header, totalDifficulty, headerOptions) ?? AddBlockResult.Added;
 
-    public virtual void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
-        Inner?.BulkInsertHeader(headers, headerOptions);
+    public virtual void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
+        Inner?.BulkInsertHeader(headers, totalDifficulties, headerOptions);
 
     public virtual AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
         BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None, WriteFlags bodiesWriteFlags = WriteFlags.None) =>
@@ -204,6 +205,7 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.Accept(blockTreeVisitor, cancellationToken) ?? Task.CompletedTask;
     public virtual (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) =>
         Inner?.GetInfo(number, blockHash) ?? (null, null);
+    public virtual UInt256? GetTotalDifficulty(BlockHeader header) => Inner?.GetTotalDifficulty(header);
     public virtual ChainLevelInfo? FindLevel(ulong number) => Inner?.FindLevel(number);
     public virtual BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => Inner?.FindCanonicalBlockInfo(blockNumber);
     public virtual Hash256? FindHash(ulong blockNumber) => Inner?.FindHash(blockNumber);

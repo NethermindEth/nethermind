@@ -46,7 +46,7 @@ namespace Nethermind.Merge.Plugin
             // parent's known TD decides.
             if (header.Difficulty.IsZero && parent is not null
                 && poSSwitcher.TerminalTotalDifficulty is { IsZero: false } terminalTotalDifficulty
-                && GetKnownTotalDifficulty(parent) is { } parentTotalDifficulty
+                && _blockTree.GetTotalDifficulty(parent) is { } parentTotalDifficulty
                 && parentTotalDifficulty < terminalTotalDifficulty)
             {
                 error = "A proof-of-stake block cannot follow a non-terminal proof-of-work parent.";
@@ -62,22 +62,6 @@ namespace Nethermind.Merge.Plugin
                         ? preMergeHeaderValidator.ValidateOrphaned(header, out error)
                         : preMergeHeaderValidator.Validate(header, parent!, isUncle, out error, validateHash)
                 );
-        }
-
-        protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error) =>
-            poSSwitcher.IsPostMerge(header) || base.ValidateTotalDifficulty(header, parent, ref error);
-
-        /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/> from the header itself, or else from its stored chain
-        /// level; <c>null</c> when neither knows it.
-        /// </summary>
-        /// <remarks>Zero counts as unknown: headers can be stored before their total difficulty is computed.</remarks>
-        private UInt256? GetKnownTotalDifficulty(BlockHeader header)
-        {
-            if (header.TotalDifficulty is { IsZero: false } totalDifficulty) return totalDifficulty;
-            if (header.Hash is null) return null;
-            UInt256? stored = _blockTree.GetInfo(header.Number, header.Hash).Info?.TotalDifficulty;
-            return stored is { IsZero: false } ? stored : null;
         }
 
         private bool ValidatePoWTotalDifficulty(BlockHeader header, ref string? error)
@@ -121,7 +105,8 @@ namespace Nethermind.Merge.Plugin
 
         private bool ValidateTerminalTotalDifficultyChecks(BlockHeader header, bool isTerminal)
         {
-            if ((header.TotalDifficulty ?? 0) == 0 || poSSwitcher.TerminalTotalDifficulty is null)
+            UInt256? totalDifficulty = _blockTree.GetTotalDifficulty(header);
+            if ((totalDifficulty ?? 0) == 0 || poSSwitcher.TerminalTotalDifficulty is null)
             {
                 return true;
             }
@@ -130,12 +115,12 @@ namespace Nethermind.Merge.Plugin
             bool isPostMerge = header.IsPostMerge;
             if (!isPostMerge && !isTerminal)
             {
-                if (header.TotalDifficulty >= poSSwitcher.TerminalTotalDifficulty)
+                if (totalDifficulty >= poSSwitcher.TerminalTotalDifficulty)
                 {
                     isValid = false;
                 }
             }
-            else if (header.TotalDifficulty < poSSwitcher.TerminalTotalDifficulty)
+            else if (totalDifficulty < poSSwitcher.TerminalTotalDifficulty)
             {
                 isValid = false;
             }
@@ -152,7 +137,7 @@ namespace Nethermind.Merge.Plugin
         {
             if (!EqualityComparer<T>.Default.Equals(value, expected))
             {
-                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}, IsTerminal: {header.IsTerminalBlock(_specProvider)}");
+                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}, IsTerminal: {header.IsTerminalBlock(_blockTree.GetTotalDifficulty(header), _specProvider)}");
                 return false;
             }
 

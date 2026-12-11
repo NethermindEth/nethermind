@@ -821,17 +821,8 @@ public partial class GethStyleTracer(
         return parent;
     }
 
-    private static Block GetBlockToTrace(byte[] blockRlp)
-    {
-        Block block = Rlp.Decode<Block>(blockRlp)
-            ?? throw new RlpReaderException("Block decoded as null.");
-        if (block.TotalDifficulty is null)
-        {
-            block.Header.TotalDifficulty = 1;
-        }
-
-        return block;
-    }
+    private static Block GetBlockToTrace(byte[] blockRlp) =>
+        Rlp.Decode<Block>(blockRlp) ?? throw new RlpReaderException("Block decoded as null.");
 
     /// <summary>Holds fee overrides while executing a synthetic trace call.</summary>
     public sealed class TraceCallRequestState

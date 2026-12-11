@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 
@@ -11,13 +12,18 @@ namespace Nethermind.State.Repositories
     {
         private readonly object _lockObject;
         private readonly Func<IWriteBatch> _writeBatchFactory;
+        private readonly Action<IReadOnlyList<ulong>> _onCommit;
+        private readonly List<ulong> _writtenLevels = [];
         private bool _lockTaken;
         private int _disposed;
 
-        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory)
+        /// <param name="onCommit">Runs after each write batch is committed, while the write lock is still held, with the
+        /// levels written to it.</param>
+        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action<IReadOnlyList<ulong>> onCommit)
         {
             _lockObject = lockObject;
             _writeBatchFactory = writeBatchFactory;
+            _onCommit = onCommit;
             Monitor.Enter(_lockObject, ref _lockTaken);
 
             try
@@ -43,6 +49,7 @@ namespace Nethermind.State.Repositories
             IWriteBatch old = WriteBatch;
             WriteBatch = _writeBatchFactory();
             old.Dispose();
+            OnCommitted();
         }
 
         public void Dispose()
@@ -55,6 +62,7 @@ namespace Nethermind.State.Repositories
             try
             {
                 WriteBatch.Dispose();
+                OnCommitted();
             }
             finally
             {
@@ -64,6 +72,15 @@ namespace Nethermind.State.Repositories
                     Monitor.Exit(_lockObject);
                 }
             }
+        }
+
+        /// <summary>Records a level written to the current write batch, to pass to the commit callback.</summary>
+        public void AddWrittenLevel(ulong number) => _writtenLevels.Add(number);
+
+        private void OnCommitted()
+        {
+            _onCommit(_writtenLevels);
+            _writtenLevels.Clear();
         }
 
         public IWriteBatch WriteBatch { get; private set; }

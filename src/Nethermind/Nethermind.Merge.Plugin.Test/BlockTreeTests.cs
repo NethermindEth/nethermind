@@ -80,11 +80,11 @@ public partial class BlockTreeTests
         Block? block8 = tree.FindBlock(8, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block8!.IsTerminalBlock(specProvider), Is.False);
+            Assert.That(block8!.Header.IsTerminalBlock(tree.GetTotalDifficulty(block8.Header), specProvider), Is.False);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.IsTerminalBlock(specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
     }
 
@@ -103,17 +103,16 @@ public partial class BlockTreeTests
         Block newTerminalBlock = Build.A.Block
             .WithHeader(Build.A.BlockHeader.WithParent(block7!.Header).TestObject)
             .WithParent(block7!)
-            .WithTotalDifficulty((UInt256)9999950)
             .WithNumber(block7!.Number + 1).WithDifficulty(1999950).TestObject;
         // current Head TD: 10000000, block7 TD: 8000000, TTD 9999900, newTerminalBlock 9999950
         tree.SuggestBlock(newTerminalBlock);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(newTerminalBlock.IsTerminalBlock(specProvider), Is.True);
+            Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.IsTerminalBlock(specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
     }
 
@@ -134,11 +133,11 @@ public partial class BlockTreeTests
         Block? block8 = tree.FindBlock(8, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block8!.Header.IsTerminalBlock(specProvider), Is.False);
+            Assert.That(block8!.Header.IsTerminalBlock(tree.GetTotalDifficulty(block8.Header), specProvider), Is.False);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.IsTerminalBlock(specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
 
         Block firstPoSBlock = Build.A.Block
@@ -157,9 +156,8 @@ public partial class BlockTreeTests
         Block newTerminalBlock = Build.A.Block
             .WithHeader(Build.A.BlockHeader.WithParent(block8!.Header).TestObject)
             .WithParent(block8!)
-            .WithTotalDifficulty((UInt256)10000001)
             .WithNumber(block8!.Number + 1).WithDifficulty(2000001).TestObject;
-        Assert.That(newTerminalBlock.IsTerminalBlock(specProvider), Is.True);
+        Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
         tree.SuggestBlock(newTerminalBlock);
         using (Assert.EnterMultipleScope())
         {
@@ -240,13 +238,12 @@ public partial class BlockTreeTests
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconBlockInsert;
         AddBlockResult insertResult = notSyncedTree.Insert(beaconBlock, BlockTreeInsertBlockOptions.SaveHeader, headerOptions);
         BlockHeader? beaconHeader = syncedTree.FindHeader(13, BlockTreeLookupOptions.None);
-        beaconHeader!.TotalDifficulty = null;
         AddBlockResult insertOutcome = notSyncedTree.Insert(beaconHeader!, headerOptions);
-        BlockHeader? headerToCheck = notSyncedTree.FindHeader(beaconHeader.Hash, BlockTreeLookupOptions.None);
+        notSyncedTree.FindHeader(beaconHeader!.Hash, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(insertResult, Is.EqualTo(insertOutcome));
-            Assert.That(headerToCheck!.TotalDifficulty, Is.Null);
+            Assert.That(notSyncedTree.GetInfo(beaconHeader.Number, beaconHeader.Hash!).Info!.TotalDifficulty, Is.EqualTo(UInt256.Zero));
         }
     }
 
@@ -260,13 +257,12 @@ public partial class BlockTreeTests
         AddBlockResult insertResult = notSyncedTree.Insert(beaconBlock, BlockTreeInsertBlockOptions.SaveHeader, headerOptions);
 
         Block? beaconBlock2 = syncedTree.FindBlock(13, BlockTreeLookupOptions.None);
-        beaconBlock2!.Header.TotalDifficulty = null;
-        AddBlockResult insertOutcome = notSyncedTree.Insert(beaconBlock2, BlockTreeInsertBlockOptions.SaveHeader, headerOptions);
-        Block? blockToCheck = notSyncedTree.FindBlock(beaconBlock2.Hash, BlockTreeLookupOptions.None);
+        AddBlockResult insertOutcome = notSyncedTree.Insert(beaconBlock2!, BlockTreeInsertBlockOptions.SaveHeader, headerOptions);
+        notSyncedTree.FindBlock(beaconBlock2!.Hash!, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(insertResult, Is.EqualTo(insertOutcome));
-            Assert.That(blockToCheck!.TotalDifficulty, Is.Null);
+            Assert.That(notSyncedTree.GetInfo(beaconBlock2.Number, beaconBlock2.Hash!).Info!.TotalDifficulty, Is.EqualTo(UInt256.Zero));
         }
     }
 
@@ -345,7 +341,8 @@ public partial class BlockTreeTests
             public ScenarioBuilder InsertBeaconPivot(ulong num)
             {
                 Block? beaconBlock = SyncedTree.FindBlock(num, BlockTreeLookupOptions.None);
-                AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!, BlockTreeInsertBlockOptions.SaveHeader,
+                NotSyncedTree.Insert(beaconBlock!);
+                AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!.Header, SyncedTree.GetTotalDifficulty(beaconBlock.Header),
                     BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain);
                 Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                 NotSyncedTreeBuilder.MetadataDb.Set(MetadataDbKeys.LowestInsertedBeaconHeaderHash, Rlp.Encode(beaconBlock!.Hash));
@@ -386,9 +383,8 @@ public partial class BlockTreeTests
                     for (int i = 1; i < headers.Length; ++i)
                     {
                         Block? beaconBlock = SyncedTree.FindBlock(headers[i].Hash!, BlockTreeLookupOptions.None);
-                        beaconBlock!.Header.TotalDifficulty = null;
 
-                        AddBlockResult insertResult = NotSyncedTree.SuggestBlock(beaconBlock, BlockTreeSuggestOptions.ShouldProcess | BlockTreeSuggestOptions.FillBeaconBlock | BlockTreeSuggestOptions.ForceSetAsMain);
+                        AddBlockResult insertResult = NotSyncedTree.SuggestBlock(beaconBlock!, BlockTreeSuggestOptions.ShouldProcess | BlockTreeSuggestOptions.FillBeaconBlock | BlockTreeSuggestOptions.ForceSetAsMain);
                         Assert.That(AddBlockResult.Added == insertResult, Is.True, $"BeaconBlock {beaconBlock!.ToString(Block.Format.FullHashAndNumber)} result {insertResult}");
                     }
 
@@ -413,12 +409,7 @@ public partial class BlockTreeTests
                 for (ulong i = high; i >= low; --i)
                 {
                     BlockHeader? beaconHeader = SyncedTree!.FindHeader(i, BlockTreeLookupOptions.None)!;
-
-                    if (tdMode == TotalDifficultyMode.Null)
-                        beaconHeader.TotalDifficulty = null;
-                    else if (tdMode == TotalDifficultyMode.Zero)
-                        beaconHeader.TotalDifficulty = 0;
-                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconHeader!, headerOptions);
+                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconHeader, GetTotalDifficulty(beaconHeader, tdMode), headerOptions);
                     Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                     if (i == low) break;
                 }
@@ -432,18 +423,21 @@ public partial class BlockTreeTests
                 for (ulong i = high; i >= low; --i)
                 {
                     Block? beaconBlock = SyncedTree!.FindBlock(i, BlockTreeLookupOptions.None);
-                    if (tdMode == TotalDifficultyMode.Null)
-                        beaconBlock!.Header.TotalDifficulty = null;
-                    else if (tdMode == TotalDifficultyMode.Zero)
-                        beaconBlock!.Header.TotalDifficulty = 0;
-
-                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconBlock!, BlockTreeInsertBlockOptions.SaveHeader, insertHeaderOptions);
+                    NotSyncedTree!.Insert(beaconBlock!);
+                    AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!.Header, GetTotalDifficulty(beaconBlock.Header, tdMode), insertHeaderOptions);
                     Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                     if (i == low) break;
                 }
 
                 return this;
             }
+
+            private UInt256? GetTotalDifficulty(BlockHeader header, TotalDifficultyMode tdMode) => tdMode switch
+            {
+                TotalDifficultyMode.Null => null,
+                TotalDifficultyMode.Zero => UInt256.Zero,
+                _ => SyncedTree.GetTotalDifficulty(header)
+            };
 
             public ScenarioBuilder InsertFork(ulong low, ulong high, bool moveToBeaconMainChain = false, bool moveSyncedTree = true, ulong nonce = 0)
             {
@@ -481,8 +475,8 @@ public partial class BlockTreeTests
                 {
                     parent ??= blockTree.FindBlock(i - 1, BlockTreeLookupOptions.None)!;
                     Block blockToInsert = Build.A.Block.WithNumber(i).WithParent(parent).WithNonce(0).TestObject;
-                    blockToInsert.Header.TotalDifficulty = parent.TotalDifficulty + blockToInsert.Difficulty;
-                    blockTree.Insert(blockToInsert, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+                    blockTree.Insert(blockToInsert);
+                    blockTree.Insert(blockToInsert.Header, blockTree.GetTotalDifficulty(blockToInsert.Header), BlockTreeInsertHeaderOptions.BeaconBlockInsert);
                     newBlocks.Add(blockToInsert);
 
                     BlockInfo newBlockInfo = new(blockToInsert.GetOrCalculateHash(), UInt256.Zero, BlockMetadata.BeaconBody | BlockMetadata.BeaconHeader);
@@ -521,7 +515,7 @@ public partial class BlockTreeTests
             {
                 Assert.That(NotSyncedTree!.BestSuggestedBody!.Number, Is.EqualTo(expected));
                 if (expectedTotalDifficulty is not null)
-                    Assert.That(NotSyncedTree.BestSuggestedBody.TotalDifficulty, Is.EqualTo(expectedTotalDifficulty));
+                    Assert.That(NotSyncedTree.GetTotalDifficulty(NotSyncedTree.BestSuggestedBody.Header), Is.EqualTo(expectedTotalDifficulty));
                 return this;
             }
 
@@ -649,7 +643,7 @@ public partial class BlockTreeTests
 
         Block? beaconBlock = scenario.SyncedTree.FindBlock(14, BlockTreeLookupOptions.None);
         scenario.InsertToHeaderDb(beaconBlock!.Header);
-        Assert.Throws<InvalidOperationException>(() => scenario.NotSyncedTree.FindHeader(beaconBlock.Header.Hash, BlockTreeLookupOptions.None));
+        Assert.Throws<InvalidOperationException>(() => scenario.NotSyncedTree.FindHeader(beaconBlock.Header.Hash, BlockTreeLookupOptions.RequireCanonical));
     }
 
     [Test]
@@ -661,7 +655,7 @@ public partial class BlockTreeTests
         Block? beaconBlock = scenario.SyncedTree.FindBlock(14, BlockTreeLookupOptions.None)!;
         scenario.InsertToBlockDb(beaconBlock);
         scenario.InsertToHeaderDb(beaconBlock.Header);
-        Assert.Throws<InvalidOperationException>(() => scenario.NotSyncedTree.FindBlock(beaconBlock.Header.Hash, BlockTreeLookupOptions.None));
+        Assert.Throws<InvalidOperationException>(() => scenario.NotSyncedTree.FindBlock(beaconBlock.Header.Hash, BlockTreeLookupOptions.RequireCanonical));
     }
 
     [Test]
@@ -870,7 +864,7 @@ public partial class BlockTreeTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(AddBlockResult.Added));
-            Assert.That(scenario.NotSyncedTree.FindBlock(8, BlockTreeLookupOptions.None)!.TotalDifficulty, Is.Not.EqualTo((UInt256)0));
+            Assert.That(scenario.NotSyncedTree.GetInfo(block.Number, block.Hash!).Info!.TotalDifficulty, Is.Not.EqualTo((UInt256)0));
         }
     }
 }

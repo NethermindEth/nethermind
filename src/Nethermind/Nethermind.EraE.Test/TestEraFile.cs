@@ -44,13 +44,13 @@ internal sealed class TestEraFile : IDisposable
         for (uint i = 0; i < preMergeCount; i++, number++, td += BlockHeaderBuilder.DefaultDifficulty)
         {
             TxReceipt receipt = Build.A.Receipt.WithTxType(TxType.EIP1559).TestObject;
-            Block block = Build.A.Block.WithNumber(number).WithTotalDifficulty(td)
+            Block block = Build.A.Block.WithNumber(number)
                 .WithTransactions(transaction is null ? [] : [transaction]).TestObject;
             block.Header.ReceiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(
                 [receipt], specProvider.GetSpec(block.Header), block.ReceiptsRoot);
             block.Header.Hash = Keccak.Compute(headerDecoder.Encode(block.Header));
             file.Contents.Add((block, [receipt]));
-            await writer.Add(block, [receipt]);
+            await writer.Add(block, td, [receipt]);
         }
 
         for (uint i = 0; i < postMergeCount; i++, number++)
@@ -62,7 +62,7 @@ internal sealed class TestEraFile : IDisposable
                 [receipt], specProvider.GetSpec(block.Header), block.ReceiptsRoot);
             block.Header.Hash = Keccak.Compute(headerDecoder.Encode(block.Header));
             file.Contents.Add((block, [receipt]));
-            await writer.Add(block, [receipt]);
+            await writer.Add(block, null, [receipt]);
         }
 
         await writer.Finalize();

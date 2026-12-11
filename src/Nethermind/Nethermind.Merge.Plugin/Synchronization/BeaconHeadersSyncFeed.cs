@@ -92,7 +92,7 @@ public sealed class BeaconHeadersSyncFeed(
         if (lowestInserted is not null && lowestInserted.Number <= _pivotNumber)
         {
             startNumber = lowestInserted.Number - 1;
-            SetExpectedNextHeaderToParent(lowestInserted);
+            SetExpectedNextHeaderToParent(lowestInserted, _blockTree.GetTotalDifficulty(lowestInserted));
         }
 
         // the base class with starts with _lowestRequestedHeaderNumber - 1, so we offset it here.
@@ -169,7 +169,7 @@ public sealed class BeaconHeadersSyncFeed(
         }
     }
 
-    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd)
+    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd, ReadOnlySpan<UInt256?> totalDifficulties)
     {
         if (_chainMerged)
         {
@@ -208,6 +208,7 @@ public sealed class BeaconHeadersSyncFeed(
         }
 
         headersToAdd = headersToAdd.Slice(lowestIndex);
+        totalDifficulties = totalDifficulties[lowestIndex..];
 
         // Empty when the highest header of the batch is already known: nothing to insert, only the merge to record.
         if (_logger.IsTrace)
@@ -218,7 +219,7 @@ public sealed class BeaconHeadersSyncFeed(
         AddBlockResult insertOutcome = AddBlockResult.Added;
         try
         {
-            _blockTree.BulkInsertHeader(headersToAdd, headerOptions);
+            _blockTree.BulkInsertHeader(headersToAdd, totalDifficulties, headerOptions);
         }
         finally
         {
@@ -226,7 +227,7 @@ public sealed class BeaconHeadersSyncFeed(
             // is already the lowest header which is the case with beacon header because it is set in blocktree.
             if (LowestInsertedBlockHeader is not null)
             {
-                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader);
+                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader, _blockTree.GetTotalDifficulty(LowestInsertedBlockHeader));
             }
         }
 
@@ -237,9 +238,9 @@ public sealed class BeaconHeadersSyncFeed(
         if (mergeWhenInserted) _chainMerged = true;
     }
 
-    protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header) =>
+    protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header, UInt256? totalDifficulty) =>
         // Beacon header don't seem to care about TD.
-        header.TotalDifficulty is not null && header.TotalDifficulty >= header.Difficulty
-            ? header.TotalDifficulty - header.Difficulty
+        totalDifficulty is not null && totalDifficulty >= header.Difficulty
+            ? totalDifficulty - header.Difficulty
             : null;
 }

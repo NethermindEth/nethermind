@@ -72,28 +72,31 @@ namespace Nethermind.Synchronization.Test
         public void Chain_difficulty_uses_head_when_no_block_was_suggested()
         {
             SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { PivotNumber = 1 });
-            Block head = Build.A.Block.WithNumber(5).WithTotalDifficulty((UInt256)10).TestObject;
+            Block head = Build.A.Block.WithNumber(5).TestObject;
             _blockTree.Head.Returns(head);
             _blockTree.BestSuggestedBody.ReturnsNull();
+            SetTotalDifficulty(head.Header, 10);
 
-            Assert.That(syncProgressResolver.ChainDifficulty, Is.EqualTo(head.TotalDifficulty));
+            Assert.That(syncProgressResolver.ChainDifficulty, Is.EqualTo((UInt256)10));
         }
 
         [Test]
         public void Suggested_pointers_behind_head_are_not_hidden()
         {
             SyncProgressResolver syncProgressResolver = CreateProgressResolver(false, new SyncConfig { PivotNumber = 1 });
-            Block head = Build.A.Block.WithNumber(5).WithTotalDifficulty((UInt256)10).TestObject;
-            Block suggested = Build.A.Block.WithNumber(4).WithTotalDifficulty(UInt256.One).TestObject;
+            Block head = Build.A.Block.WithNumber(5).TestObject;
+            Block suggested = Build.A.Block.WithNumber(4).TestObject;
             _blockTree.Head.Returns(head);
             _blockTree.BestSuggestedHeader.Returns(suggested.Header);
             _blockTree.BestSuggestedBody.Returns(suggested);
+            SetTotalDifficulty(head.Header, 10);
+            SetTotalDifficulty(suggested.Header, 1);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(syncProgressResolver.FindBestHeader(), Is.EqualTo(suggested.Number));
                 Assert.That(syncProgressResolver.FindBestFullBlock(), Is.EqualTo(suggested.Number));
-                Assert.That(syncProgressResolver.ChainDifficulty, Is.EqualTo(suggested.TotalDifficulty));
+                Assert.That(syncProgressResolver.ChainDifficulty, Is.EqualTo(UInt256.One));
             }
         }
 
@@ -168,6 +171,9 @@ namespace Nethermind.Synchronization.Test
             Assert.That(syncProgressResolver.IsFastBlocksReceiptsFinished(), Is.True);
         }
 
+
+        private void SetTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) =>
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
 
         private SyncProgressResolver CreateProgressResolver(bool isReceiptFinished, SyncConfig syncConfig)
         {

@@ -205,7 +205,7 @@ public class TransactionChangesetIndexModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader), Is.EqualTo(AddBlockResult.Added));
-                Assert.That(block.TotalDifficulty, Is.Not.Null);
+                Assert.That(tree.GetTotalDifficulty(block.Header), Is.Not.Null);
             }
             session.BeginBlock(block.Header);
             using TransactionChangesetIndex.BlockCapture capture = index.StartBlock(block.Number);

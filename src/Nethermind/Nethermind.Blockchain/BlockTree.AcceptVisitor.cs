@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
 {
@@ -49,7 +50,8 @@ namespace Nethermind.Blockchain
                     for (int blockIndex = 0; blockIndex < numberOfBlocksAtThisLevel; blockIndex++)
                     {
                         // if we delete blocks during the process then the number of blocks at this level will be falling and we need to adjust the index
-                        Hash256 hash = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)].BlockHash;
+                        BlockInfo blockInfo = level!.BlockInfos[blockIndex - (numberOfBlocksAtThisLevel - level.BlockInfos.Length)];
+                        Hash256 hash = blockInfo.BlockHash;
                         Block block = FindBlock(hash, BlockTreeLookupOptions.None);
                         if (block is null)
                         {
@@ -65,11 +67,11 @@ namespace Nethermind.Blockchain
                         }
                         else
                         {
-                            if (visitor.CalculateTotalDifficultyIfMissing && (block.TotalDifficulty is null || block.TotalDifficulty == 0))
+                            if (visitor.CalculateTotalDifficultyIfMissing && blockInfo.TotalDifficulty.IsZero && !block.IsGenesis && !IsTotalDifficultyAlwaysZero())
                             {
-                                if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number}. Old TD: {block.TotalDifficulty}.");
-                                SetTotalDifficulty(block.Header);
-                                if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number}. New TD: {block.TotalDifficulty}.");
+                                UInt256 totalDifficulty = CalculateTotalDifficulty(block.Header);
+                                if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number} to {totalDifficulty}.");
+                                UpdateOrCreateLevel(block.Number, new BlockInfo(block.Hash, totalDifficulty) { WasProcessed = blockInfo.WasProcessed }, keepExistingMetadata: true);
                             }
                             if (await VisitBlock(visitor, block, cancellationToken)) break;
                         }

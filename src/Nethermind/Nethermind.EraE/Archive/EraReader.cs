@@ -37,7 +37,7 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
     {
         for (ulong blockNumber = e2.First; blockNumber <= e2.LastBlock; blockNumber++)
         {
-            (Block block, _, TxReceipt[] receipts) = await ReadBlockAndReceipts(blockNumber, BodyForm.Decoded, cancellation);
+            (Block block, _, TxReceipt[] receipts, _) = await ReadBlockAndReceipts(blockNumber, BodyForm.Decoded, cancellation);
             yield return (block, receipts);
         }
     }
@@ -49,21 +49,21 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
         if (number > e2.LastBlock)
             throw new ArgumentOutOfRangeException(nameof(number), $"Cannot exceed last block {e2.LastBlock}.");
 
-        (Block block, _, TxReceipt[] receipts) = await ReadBlockAndReceipts(number, BodyForm.Decoded, cancellation);
+        (Block block, _, TxReceipt[] receipts, _) = await ReadBlockAndReceipts(number, BodyForm.Decoded, cancellation);
         return (block, receipts);
     }
 
     /// <summary>Reads a block, its body as stored in the archive, and the receipts.</summary>
     /// <remarks>Dispose the body when done.</remarks>
-    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
+    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts, UInt256? TotalDifficulty)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
     {
         if (number < e2.First)
             throw new ArgumentOutOfRangeException(nameof(number), $"Cannot be less than first block {e2.First}.");
         if (number > e2.LastBlock)
             throw new ArgumentOutOfRangeException(nameof(number), $"Cannot exceed last block {e2.LastBlock}.");
 
-        (Block block, ArrayPoolList<byte>? body, TxReceipt[] receipts) = await ReadBlockAndReceipts(number, BodyForm.DecodedAndEncoded, cancellation);
-        return (block, body!, receipts);
+        (Block block, ArrayPoolList<byte>? body, TxReceipt[] receipts, UInt256? totalDifficulty) = await ReadBlockAndReceipts(number, BodyForm.DecodedAndEncoded, cancellation);
+        return (block, body!, receipts, totalDifficulty);
     }
 
     public ValueHash256 ReadAccumulatorRoot()
@@ -114,7 +114,7 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                 while (blockNumbers.TryDequeue(out ulong blockNumber))
                 {
                     // The body is only checked against the header, which the encoded transactions are enough for.
-                    (Block block, ArrayPoolList<byte>? encodedBody, TxReceipt[] receipts) = await ReadBlockAndReceipts(blockNumber, BodyForm.EncodedTransactions, cancellation);
+                    (Block block, ArrayPoolList<byte>? encodedBody, TxReceipt[] receipts, UInt256? totalDifficulty) = await ReadBlockAndReceipts(blockNumber, BodyForm.EncodedTransactions, cancellation);
 
                     try
                     {
@@ -133,7 +133,7 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                         int idx = (int)(block.Header.Number - startBlock);
                         blockMeta[idx] = (
                             block.Header.Hash!,
-                            block.TotalDifficulty ?? UInt256.Zero,
+                            totalDifficulty ?? UInt256.Zero,
                             !block.Header.IsPostMerge);
                     }
                     finally
@@ -176,7 +176,7 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
 
     public void Dispose() => e2.Dispose();
 
-    private async Task<(Block, ArrayPoolList<byte>?, TxReceipt[])> ReadBlockAndReceipts(ulong blockNumber, BodyForm bodyForm, CancellationToken cancellation)
+    private async Task<(Block, ArrayPoolList<byte>?, TxReceipt[], UInt256?)> ReadBlockAndReceipts(ulong blockNumber, BodyForm bodyForm, CancellationToken cancellation)
     {
         long headerPos = e2.HeaderOffset(blockNumber);
         (BlockHeader header, _) = await e2.ReadSnappyCompressedEntryAndDecode(
@@ -196,6 +196,7 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
             (TxReceipt[] receipts, _) = await e2.ReadSnappyCompressedEntryAndDecode(
                 receiptsPos, _slimReceiptDecoder.Decode, EntryTypes.CompressedSlimReceipts, cancellation);
 
+            UInt256? totalDifficulty = null;
             if (e2.HasTotalDifficulty)
             {
                 long tdPos = e2.TotalDifficultyOffset(blockNumber);
@@ -204,11 +205,11 @@ public sealed class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxRec
                     static buf => new UInt256(buf.Span, isBigEndian: false),
                     EntryTypes.TotalDifficulty,
                     out UInt256 td);
-                header.TotalDifficulty = td;
+                totalDifficulty = td;
             }
 
             // Bloom is not stored in slim receipts; TxReceipt.Bloom auto-calculates from Logs on first access.
-            return (new Block(header, body), encodedBody, receipts);
+            return (new Block(header, body), encodedBody, receipts, totalDifficulty);
         }
         catch
         {

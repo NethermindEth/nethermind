@@ -477,13 +477,13 @@ namespace Nethermind.Synchronization.Peers
                         UpgradeAllocations();
                         // cases when we want other nodes to resolve the impasse (check Goerli discussion on 5 out of 9 validators)
                         if (NotifyPeerBlock is { } notifyPeerBlock && syncPeer.TotalDifficulty is { } syncPeerTD &&
-                            _blockTree.BestSuggestedHeader is { } best && syncPeerTD == best.TotalDifficulty && syncPeer.HeadHash != best.Hash)
+                            _blockTree.BestSuggestedHeader is { } best && syncPeerTD == _blockTree.GetTotalDifficulty(best) && syncPeer.HeadHash != best.Hash)
                         {
                             Block block = _blockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None);
                             if (block is not null) // can be null if fast syncing headers only
                             {
                                 if (_logger.IsDebug) _logger.Debug($"Sending my best block {block} to {syncPeer:hide}");
-                                notifyPeerBlock(this, new PeerBlockNotificationEventArgs(syncPeer, block));
+                                notifyPeerBlock(this, new PeerBlockNotificationEventArgs(syncPeer, block, syncPeerTD));
                             }
                         }
                     }
@@ -665,7 +665,7 @@ namespace Nethermind.Synchronization.Peers
                     return;
                 }
 
-                if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node?.ToString("c"):hide} with head block {header.ToString(BlockHeader.Format.Short)}, total difficulty {header.TotalDifficulty}");
+                if (_logger.IsTrace) _logger.Trace($"Received head block info from {syncPeer.Node?.ToString("c"):hide} with head block {header.ToString(BlockHeader.Format.Short)}");
                 if (!syncPeer.IsInitialized) _stats.ReportSyncEvent(syncPeer.Node, NodeStatsEventType.SyncInitCompleted);
 
                 if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
@@ -702,13 +702,13 @@ namespace Nethermind.Synchronization.Peers
         {
             if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number}");
             BlockHeader? parent = _blockTree.FindParentHeader(header, BlockTreeLookupOptions.None);
-            if (parent is not null && (parent.TotalDifficulty ?? 0) != 0)
+            if (parent is not null && _blockTree.GetTotalDifficulty(parent) is { IsZero: false } parentTotalDifficulty)
             {
-                UInt256 newTotalDifficulty = (parent.TotalDifficulty ?? UInt256.Zero) + header.Difficulty;
+                UInt256 newTotalDifficulty = parentTotalDifficulty + header.Difficulty;
                 // For the peer's own head, the total difficulty derived from the locally known parent replaces the claimed one.
                 bool shouldUpdatePeer = header.Hash == syncPeer.HeadHash
                     || _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
-                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, shouldUpdatePeer {shouldUpdatePeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parent.TotalDifficulty}");
+                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, shouldUpdatePeer {shouldUpdatePeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parentTotalDifficulty}");
                 if (shouldUpdatePeer)
                 {
                     syncPeer.TotalDifficulty = newTotalDifficulty;

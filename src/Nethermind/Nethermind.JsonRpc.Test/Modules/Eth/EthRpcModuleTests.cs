@@ -330,7 +330,7 @@ public partial class EthRpcModuleTests
                 12,
                 @this.HeadBlockSignal,
                 Substitute.For<IEthCapabilitiesProvider>(),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(@this.BlockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance))
             .Build(specProvider);
         ulong includedGas = TransactionForRpc.FromTransaction(frameTx, new TransactionForRpcContext(
@@ -3523,7 +3523,7 @@ public partial class EthRpcModuleTests
         Assert.That((new EthereumJsonSerializer().Serialize(new
         {
             jsonrpc = "2.0",
-            result = new BlockForRpc(block, true, Substitute.For<ISpecProvider>()),
+            result = new BlockForRpc(block, null, true, Substitute.For<ISpecProvider>()),
             id = 67
         })), Is.EqualTo(result));
     }

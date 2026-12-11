@@ -3076,7 +3076,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Debug_traceBlockByHash_retained_body_without_total_difficulty_does_not_create_level(
-        [Values] bool streaming, [Values] bool bodyAvailable, [Values] bool headerTotalDifficultyAvailable)
+        [Values] bool streaming, [Values] bool bodyAvailable)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .WithConfig(new JsonRpcConfig { EnableTracingStreamMode = streaming }).Build();
@@ -3086,20 +3086,15 @@ public partial class DebugRpcModuleTests
             .WithTo(TestItem.AddressC).WithValue(1).WithGasLimit(100_000)
             .SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         Block retained = Build.A.Block.WithParent(parent).WithTransactions(transaction).TestObject;
-        retained.Header.TotalDifficulty = null;
         IHeaderStore headerStore = chain.Container.Resolve<IHeaderStore>();
         IBlockStore blockStore = chain.Container.Resolve<IBlockStore>();
         headerStore.Insert(retained.Header);
         if (bodyAvailable) blockStore.Insert(retained);
-        BlockHeader cachedHeader = retained.Header.Clone();
-        cachedHeader.TotalDifficulty = headerTotalDifficultyAvailable ? UInt256.One : null;
-        headerStore.Cache(cachedHeader);
         Block? storedBody = blockStore.Get(retained.Number, retained.Hash!);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.ChainLevelInfoRepository.LoadLevel(retained.Number), Is.Null);
             Assert.That(storedBody, bodyAvailable ? Is.Not.Null : Is.Null);
-            Assert.That(storedBody?.TotalDifficulty, Is.Null);
             Assert.That(chain.BlockTree.Head!.Hash, Is.EqualTo(parent.Hash), "the hash replay must not use the head fast path");
             Assert.That(chain.StateReader.HasStateForBlock(parent), Is.True);
         }

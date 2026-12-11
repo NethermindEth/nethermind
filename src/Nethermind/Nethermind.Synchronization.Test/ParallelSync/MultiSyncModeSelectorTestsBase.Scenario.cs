@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using FastEnumUtility;
@@ -26,23 +27,30 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             public const ulong FastSyncLag = 32;
             public const ulong LargeDistanceBehindHead = 1024;
 
-            public static BlockHeader Pivot { get; } = Build.A.Block
+            private static readonly ConcurrentDictionary<BlockHeader, UInt256> _totalDifficulties = new(ReferenceEqualityComparer.Instance);
+
+            private static BlockHeader WithTotalDifficulty(BlockHeader header, UInt256 totalDifficulty)
+            {
+                _totalDifficulties[header] = totalDifficulty;
+                return header;
+            }
+
+            public static UInt256 TotalDifficultyOf(BlockHeader header) => _totalDifficulties.GetValueOrDefault(header);
+
+            public static BlockHeader Pivot { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty((UInt256)1024)
                 .WithNumber(1024)
-                .TestObject.Header;
+                .TestObject.Header, 1024);
 
-            public static BlockHeader MidWayToPivot { get; } = Build.A.Block
+            public static BlockHeader MidWayToPivot { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty((UInt256)512)
                 .WithNumber(512)
-                .TestObject.Header;
+                .TestObject.Header, 512);
 
-            public static BlockHeader ChainHead { get; } = Build.A.Block
+            public static BlockHeader ChainHead { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(Pivot.TotalDifficulty + 2048)
                 .WithNumber(Pivot.Number + 2048)
-                .TestObject.Header;
+                .TestObject.Header, 3072);
 
             public static BlockHeader ChainHeadWrongDifficulty
             {
@@ -50,11 +58,10 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                 {
                     BlockHeader header = Build.A.Block
                         .WithDifficulty(1)
-                        .WithTotalDifficulty(Pivot.TotalDifficulty + 2048 + 128)
                         .WithNumber(Pivot.Number + 2048)
                         .TestObject.Header;
                     header.Hash = ChainHead.Hash;
-                    return header;
+                    return WithTotalDifficulty(header, 3200);
                 }
             }
 
@@ -62,59 +69,51 @@ namespace Nethermind.Synchronization.Test.ParallelSync
             {
                 get
                 {
-                    BlockHeader header = Build.A.Block.WithDifficulty(1).WithTotalDifficulty(Pivot.TotalDifficulty + 2048 + 128).WithNumber(Pivot.Number + 2048).TestObject.Header;
+                    BlockHeader header = Build.A.Block.WithDifficulty(1).WithNumber(Pivot.Number + 2048).TestObject.Header;
                     header.Hash = ChainHead.ParentHash;
-                    return header;
+                    return WithTotalDifficulty(header, 3200);
                 }
             }
 
-            public static BlockHeader FutureHead { get; } = Build.A.Block
+            public static BlockHeader FutureHead { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(Pivot.TotalDifficulty + 2048 + 128)
                 .WithNumber(Pivot.Number + 2048 + 128)
-                .TestObject.Header;
+                .TestObject.Header, 3200);
 
-            public static BlockHeader SlightlyFutureHead { get; } = Build.A.Block
+            public static BlockHeader SlightlyFutureHead { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(Pivot.TotalDifficulty + 2048 + 4)
                 .WithNumber(Pivot.Number + 2048 + 4)
-                .TestObject.Header;
+                .TestObject.Header, 3076);
 
-            public static BlockHeader SlightlyFutureHeadWithFastSyncLag { get; } = Build.A.Block
+            public static BlockHeader SlightlyFutureHeadWithFastSyncLag { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(Pivot.TotalDifficulty + 2048 + 4)
                 .WithNumber(ChainHead.Number + FastSyncLag + 1)
-                .TestObject.Header;
+                .TestObject.Header, 3076);
 
-            public static BlockHeader MaliciousPrePivot { get; } = Build.A.Block
+            public static BlockHeader MaliciousPrePivot { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty((UInt256)1000000)
                 .WithNumber(512)
-                .TestObject.Header;
+                .TestObject.Header, 1000000);
 
-            public static BlockHeader NewBetterBranchWithLowerNumber { get; } = Build.A.Block
+            public static BlockHeader NewBetterBranchWithLowerNumber { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty((UInt256)1000000)
                 .WithNumber(ChainHead.Number - 16)
-                .TestObject.Header;
+                .TestObject.Header, 1000000);
 
-            public static BlockHeader ValidGenesis { get; } = Build.A.Block
+            public static BlockHeader ValidGenesis { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(UInt256.One)
                 .Genesis
-                .TestObject.Header;
+                .TestObject.Header, 1);
 
-            public static BlockHeader InvalidGenesis { get; } = Build.A.Block
+            public static BlockHeader InvalidGenesis { get; } = WithTotalDifficulty(Build.A.Block
                 .WithDifficulty(1)
-                .WithTotalDifficulty(UInt256.One)
                 .Genesis
-                .TestObject.Header;
+                .TestObject.Header, 1);
 
-            public static BlockHeader InvalidGenesisWithHighTotalDifficulty { get; } = Build.A.Block
+            public static BlockHeader InvalidGenesisWithHighTotalDifficulty { get; } = WithTotalDifficulty(Build.A.Block
                 .Genesis
                 .WithDifficulty((UInt256)1000000)
-                .WithTotalDifficulty((UInt256)1000000)
-                .TestObject.Header;
+                .TestObject.Header, 1000000);
 
             public static IEnumerable<BlockHeader> ScenarioHeaders
             {
@@ -164,7 +163,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                     SyncPeerPool.AllPeers.Returns(_peers.Select(static p => new PeerInfo(p)));
 
                     SyncProgressResolver = Substitute.For<ISyncProgressResolver>();
-                    SyncProgressResolver.ChainDifficulty.Returns(ValidGenesis.TotalDifficulty ?? 0);
+                    SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(ValidGenesis));
                     SyncProgressResolver.FindBestHeader().Returns(0UL);
                     SyncProgressResolver.FindBestFullBlock().Returns(0UL);
                     SyncProgressResolver.FindBestFullState().Returns(0UL);
@@ -198,7 +197,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                     ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
                     syncPeer.HeadHash.Returns(header.Hash);
                     syncPeer.HeadNumber.Returns(header.Number);
-                    syncPeer.TotalDifficulty.Returns(header.TotalDifficulty ?? UInt256.Zero);
+                    syncPeer.TotalDifficulty.Returns(TotalDifficultyOf(header));
                     syncPeer.IsInitialized.Returns(isInitialized);
                     syncPeer.ClientId.Returns(clientType);
                     return syncPeer;
@@ -227,18 +226,18 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                                 {
                                     if (scenarioHeader.Hash == hash)
                                     {
-                                        return scenarioHeader.TotalDifficulty;
+                                        return TotalDifficultyOf(scenarioHeader);
                                     }
                                     else if (scenarioHeader.ParentHash == hash)
                                     {
-                                        return scenarioHeader.TotalDifficulty - scenarioHeader.Difficulty;
+                                        return TotalDifficultyOf(scenarioHeader) - scenarioHeader.Difficulty;
                                     }
                                 }
 
                                 return null;
                             });
                             SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.FinishedBlockAccessLists);
-                            SyncProgressResolver.ChainDifficulty.Returns(ChainHead.TotalDifficulty ?? 0);
+                            SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(ChainHead));
                             return "fully synced node";
                         }
                     );
@@ -276,7 +275,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                             SyncProgressResolver.FindBestFullState().Returns(NewBetterBranchWithLowerNumber.Number);
                             SyncProgressResolver.FindBestProcessedBlock().Returns(NewBetterBranchWithLowerNumber.Number);
                             SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.FinishedBlockAccessLists);
-                            SyncProgressResolver.ChainDifficulty.Returns(NewBetterBranchWithLowerNumber.TotalDifficulty ?? 0);
+                            SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(NewBetterBranchWithLowerNumber));
                             SyncProgressResolver.When(static r => r.RecalculateProgressPointers())
                                 .Do(static _ => throw new AssertionException("Progress pointers recalculated"));
                             return "heavier shorter branch became best during the snapshot";
@@ -295,7 +294,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                             SyncProgressResolver.FindBestFullState().Returns(ChainHead.Number - (ulong)LargeDistanceBehindHead);
                             SyncProgressResolver.FindBestProcessedBlock().Returns(ChainHead.Number - LargeDistanceBehindHead);
                             SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.FinishedBlockAccessLists);
-                            SyncProgressResolver.ChainDifficulty.Returns(ChainHead.TotalDifficulty ?? 0);
+                            SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(ChainHead));
                             return "fully syncing";
                         }
                     );
@@ -312,7 +311,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                             SyncProgressResolver.FindBestFullState().Returns(0UL);
                             SyncProgressResolver.FindBestProcessedBlock().Returns(0UL);
                             SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.FinishedBlockAccessLists);
-                            SyncProgressResolver.ChainDifficulty.Returns(ChainHead.TotalDifficulty ?? 0);
+                            SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(ChainHead));
                             return "fully syncing";
                         }
                     );
@@ -329,7 +328,7 @@ namespace Nethermind.Synchronization.Test.ParallelSync
                             SyncProgressResolver.FindBestFullState().Returns(ChainHead.Number - 2UL);
                             SyncProgressResolver.FindBestProcessedBlock().Returns(0UL);
                             SyncProgressResolver.IsFastBlocksFinished().Returns(FastBlocksState.None);
-                            SyncProgressResolver.ChainDifficulty.Returns((ChainHead.TotalDifficulty ?? 0) + (UInt256)2);
+                            SyncProgressResolver.ChainDifficulty.Returns(TotalDifficultyOf(ChainHead) + (UInt256)2);
                             return "fully syncing";
                         }
                     );

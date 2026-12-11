@@ -349,7 +349,6 @@ public static class TestEqualityComparers
                 actual.MixHash == expected.MixHash &&
                 actual.Nonce == expected.Nonce &&
                 (!compareHash || actual.Hash == expected.Hash) &&
-                actual.TotalDifficulty == expected.TotalDifficulty &&
                 actual.BaseFeePerGas == expected.BaseFeePerGas &&
                 actual.WithdrawalsRoot == expected.WithdrawalsRoot &&
                 actual.ParentBeaconBlockRoot == expected.ParentBeaconBlockRoot &&

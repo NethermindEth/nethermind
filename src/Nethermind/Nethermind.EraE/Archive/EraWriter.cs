@@ -90,15 +90,17 @@ public sealed class EraWriter : IDisposable
         }
     }
 
-    public Task Add(Block block, TxReceipt[] receipts, CancellationToken cancellation = default) =>
-        AddCore(block, null, receipts, cancellation);
+    /// <param name="totalDifficulty">The total difficulty of <paramref name="block"/>, required for a pre-merge block.</param>
+    public Task Add(Block block, UInt256? totalDifficulty, TxReceipt[] receipts, CancellationToken cancellation = default) =>
+        AddCore(block, totalDifficulty, null, receipts, cancellation);
 
     /// <summary>Adds <paramref name="block"/> with its body already encoded, so its transactions are not encoded again.</summary>
+    /// <param name="totalDifficulty">The total difficulty of <paramref name="block"/>, required for a pre-merge block.</param>
     /// <param name="encodedBody">The encoded body of <paramref name="block"/> with its sequence prefix.</param>
-    public Task Add(Block block, Memory<byte> encodedBody, TxReceipt[] receipts, CancellationToken cancellation = default) =>
-        AddCore(block, encodedBody, receipts, cancellation);
+    public Task Add(Block block, UInt256? totalDifficulty, Memory<byte> encodedBody, TxReceipt[] receipts, CancellationToken cancellation = default) =>
+        AddCore(block, totalDifficulty, encodedBody, receipts, cancellation);
 
-    private async Task AddCore(Block block, Memory<byte>? encodedBody, TxReceipt[] receipts, CancellationToken cancellation)
+    private async Task AddCore(Block block, UInt256? totalDifficulty, Memory<byte>? encodedBody, TxReceipt[] receipts, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(block);
         ArgumentNullException.ThrowIfNull(receipts);
@@ -127,12 +129,12 @@ public sealed class EraWriter : IDisposable
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
         bool isPostMerge = block.Header.IsPostMerge;
 
+        UInt256 preMergeTotalDifficulty = UInt256.Zero;
         if (!isPostMerge)
         {
-            if (block.TotalDifficulty is null)
-                throw new ArgumentException("Pre-merge block must have TotalDifficulty set.", nameof(block));
-            if (block.TotalDifficulty < block.Difficulty)
-                throw new ArgumentOutOfRangeException(nameof(block.TotalDifficulty), "Cannot be less than block difficulty.");
+            preMergeTotalDifficulty = totalDifficulty ?? throw new ArgumentException("Pre-merge block must have a total difficulty.", nameof(totalDifficulty));
+            if (preMergeTotalDifficulty < block.Difficulty)
+                throw new ArgumentOutOfRangeException(nameof(totalDifficulty), "Cannot be less than block difficulty.");
         }
 
         RlpBehaviors rlpBehaviors = spec.IsEip658Enabled ? RlpBehaviors.Eip658Receipts : RlpBehaviors.None;
@@ -144,17 +146,17 @@ public sealed class EraWriter : IDisposable
             long slot = (long)_slotTime.GetSlot(block.Header.Timestamp * MillisecondsPerSecond);
             (ValueHash256 BeaconBlockRoot, ValueHash256 StateRoot)? roots =
                 await _beaconRootsProvider.GetBeaconRoots(slot, cancellation);
-            _blocksRootContext!.ProcessBlock(block, roots?.BeaconBlockRoot, roots?.StateRoot);
+            _blocksRootContext!.ProcessBlock(block, preMergeTotalDifficulty, roots?.BeaconBlockRoot, roots?.StateRoot);
         }
         else
         {
-            _blocksRootContext!.ProcessBlock(block);
+            _blocksRootContext!.ProcessBlock(block, preMergeTotalDifficulty);
         }
 
         if (!isPostMerge)
         {
-            _totalDifficulties.Add(block.TotalDifficulty!.Value);
-            _lastPreMergeTD = block.TotalDifficulty.Value;
+            _totalDifficulties.Add(preMergeTotalDifficulty);
+            _lastPreMergeTD = preMergeTotalDifficulty;
             _preMergeBlockCount++;
         }
         else

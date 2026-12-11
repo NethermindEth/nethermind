@@ -12,9 +12,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
 using Nethermind.Db;
-using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Repositories;
@@ -58,12 +56,10 @@ public sealed class HashesOnlyBlock(Block block, ValueHash256[] transactionHashe
 /// left to the block tree, which holds them decoded already.
 /// </para>
 /// <para>
-/// A miss resolves the block as the block tree's lookup does: one level read gives the block's entry, its total
-/// difficulty and whether it is canonical, and the header is the one decoded from the stored block. A block hash fixes
-/// everything the response carries, so a cached block stays right through a reorg, and only canonical blocks are cached.
-/// A hit by number costs the one level read that resolves the number, whose canonical entry also confirms the cached
-/// total difficulty; a hit by hash reads nothing unless the canonical check is asked for. An entry that no longer
-/// matches is read again and replaced.
+/// A miss resolves the block as the block tree's lookup does: one level read gives the block's entry and whether it is
+/// canonical, and the header is the one decoded from the stored block. A block hash fixes everything the cached block
+/// carries, so a cached block stays right through a reorg, and only canonical blocks are cached. A hit by number costs
+/// the one level read that resolves the number; a hit by hash reads nothing unless the canonical check is asked for.
 /// </para>
 /// <para>
 /// What a hit by hash cannot see is a block deleted from the store. Bodies pruned below
@@ -83,7 +79,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
     private readonly IChainLevelInfoRepository _chainLevels;
     private readonly IHeaderStore _headerStore;
     private readonly IBlockTree _blockTree;
-    private readonly ISpecProvider _specProvider;
     private readonly ulong _headWindow;
     private readonly HashesOnlyBlockCache _cache;
     private ulong _headNumber;
@@ -93,9 +88,8 @@ public sealed class HashesOnlyBlockReader : IDisposable
         IHeaderDecoder headerDecoder,
         IChainLevelInfoRepository chainLevels,
         IHeaderStore headerStore,
-        IBlockTree blockTree,
-        ISpecProvider specProvider)
-        : this(blockDb, headerDecoder, chainLevels, headerStore, blockTree, specProvider, BlockStore.CacheSize, HashesOnlyBlockCache.DefaultByteBudget)
+        IBlockTree blockTree)
+        : this(blockDb, headerDecoder, chainLevels, headerStore, blockTree, BlockStore.CacheSize, HashesOnlyBlockCache.DefaultByteBudget)
     {
     }
 
@@ -104,7 +98,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
     /// <param name="chainLevels">The chain levels the block tree reads.</param>
     /// <param name="headerStore">The header store, for the number of a block requested by hash.</param>
     /// <param name="blockTree">The block tree whose head moving down clears the cache.</param>
-    /// <param name="specProvider">The chain's specs, for a total difficulty that is always zero.</param>
     /// <param name="headWindow">How many blocks below the head are left to the block tree.</param>
     /// <param name="cacheByteBudget">The estimated size the cached blocks may take.</param>
     internal HashesOnlyBlockReader(
@@ -113,7 +106,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
         IChainLevelInfoRepository chainLevels,
         IHeaderStore headerStore,
         IBlockTree blockTree,
-        ISpecProvider specProvider,
         ulong headWindow,
         long cacheByteBudget)
     {
@@ -122,7 +114,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
         _chainLevels = chainLevels;
         _headerStore = headerStore;
         _blockTree = blockTree;
-        _specProvider = specProvider;
         _headWindow = headWindow;
         _cache = new HashesOnlyBlockCache(cacheByteBudget);
         _headNumber = blockTree.Head?.Number ?? 0;
@@ -162,7 +153,7 @@ public sealed class HashesOnlyBlockReader : IDisposable
             return null;
         }
 
-        return _cache.TryGet(blockHash.ValueHash256, out HashesOnlyBlock? cached) && IsCurrent(blockFinder, cached!, blockInfo)
+        return _cache.TryGet(blockHash.ValueHash256, out HashesOnlyBlock? cached) && cached!.Block.Number >= blockFinder.LowestServedBlock
             ? cached
             : Load(blockHash, number, level, generation, requireCanonical: true);
     }
@@ -188,22 +179,14 @@ public sealed class HashesOnlyBlockReader : IDisposable
         return Load(blockHash, number, level, generation, requireCanonical);
     }
 
-    /// <summary>Whether a cached block can be served: <paramref name="blockInfo"/>, its canonical entry, still gives the
-    /// cached total difficulty, and its body has not been pruned.</summary>
-    private bool IsCurrent(IBlockFinder blockFinder, HashesOnlyBlock cached, BlockInfo blockInfo) =>
-        cached.Block.Header.TotalDifficulty == ResolveTotalDifficulty(blockInfo)
-        && cached.Block.Number >= blockFinder.LowestServedBlock;
-
     private bool IsCanonical(HashesOnlyBlock cached, Hash256 blockHash) =>
-        _chainLevels.LoadLevel(cached.Block.Number)?.MainChainBlock is { } blockInfo
-        && blockInfo.BlockHash == blockHash
-        && cached.Block.Header.TotalDifficulty == ResolveTotalDifficulty(blockInfo);
+        _chainLevels.LoadLevel(cached.Block.Number)?.MainChainBlock?.BlockHash == blockHash;
 
     /// <remarks>A level without the block's entry is left to the block tree, which may create it.</remarks>
     private HashesOnlyBlock? Load(Hash256 blockHash, ulong number, ChainLevelInfo level, long generation, bool requireCanonical)
     {
         bool isCanonical = level.MainChainBlock?.BlockHash == blockHash;
-        if ((requireCanonical && !isCanonical) || level.FindBlockInfo(blockHash) is not { } blockInfo)
+        if ((requireCanonical && !isCanonical) || level.FindBlockInfo(blockHash) is null)
         {
             return null;
         }
@@ -214,7 +197,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
             return null;
         }
 
-        block.Block.Header.TotalDifficulty = ResolveTotalDifficulty(blockInfo);
         if (isCanonical)
         {
             _cache.Add(blockHash.ValueHash256, block, generation);
@@ -222,16 +204,6 @@ public sealed class HashesOnlyBlockReader : IDisposable
 
         return block;
     }
-
-    /// <summary>The total difficulty the block tree sets from a level entry on a block it has just decoded.</summary>
-    /// <remarks>A level written without a known total difficulty stores zero, which leaves the header's unset unless
-    /// the chain's total difficulty is always zero.</remarks>
-    private UInt256? ResolveTotalDifficulty(BlockInfo blockInfo) =>
-        !blockInfo.TotalDifficulty.IsZero
-            ? blockInfo.TotalDifficulty
-            : _blockTree.Genesis?.Difficulty == 0 && _specProvider.TerminalTotalDifficulty == 0
-                ? UInt256.Zero
-                : null;
 
     public void Dispose() => _blockTree.NewHeadBlock -= OnNewHeadBlock;
 

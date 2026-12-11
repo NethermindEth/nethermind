@@ -5,6 +5,7 @@ using System;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -30,7 +31,7 @@ public class XdcBlockForRpcTests
     private static readonly Address[] Penalised = [TestItem.AddressD];
 
     private readonly EthereumJsonSerializer _serializer = new();
-    private readonly XdcBlockForRpcFactory _factory = new(NullBlockTimestampMsProvider.Instance);
+    private readonly XdcBlockForRpcFactory _factory = new(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance);
 
     [Test]
     public void Mainnet_header_packs_validators_and_penalties_into_byte_strings()
@@ -123,7 +124,7 @@ public class XdcBlockForRpcTests
         Block block = Build.A.Block.WithHeader(header).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
         IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
         provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(timestampMs);
-        XdcBlockForRpcFactory factory = new(provider);
+        XdcBlockForRpcFactory factory = new(Substitute.For<IBlockFinder>(), provider);
 
         BlockForRpc blockForRpc = factory.Create(block, true, SpecProvider());
         BlockHeaderForRpc headerForRpc = factory.CreateHeader(header, SpecProvider());

@@ -12,6 +12,7 @@ using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Proxy.Models.Simulate;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.Proofs;
@@ -20,7 +21,6 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Int256;
 using Transaction = Nethermind.Core.Transaction;
 
 namespace Nethermind.Facade.Simulate;
@@ -127,7 +127,7 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             : SimulateProcessingOptions | ProcessingOptions.NoValidation;
         foreach (BlockStateCall<TransactionWithSourceDetails> blockCall in payload.BlockStateCalls ?? [])
         {
-            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, payload.Validation);
+            (BlockHeader callHeader, IReleaseSpec spec) = GetCallHeader(env.SpecProvider, blockCall, parent, blockTree?.GetTotalDifficulty(parent), payload.Validation);
             request.BlockGasLeft = callHeader.GasLimit;
             request.BlockStateGasLeft = callHeader.GasLimit;
             callHeader.Hash = callHeader.CalculateHash();
@@ -152,7 +152,11 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             }
             blockFinalized?.Invoke(processedBlock);
 
-            output.Add(new SimulateBlockResult<TTrace>(processedBlock, payload.ReturnFullTransactionObjects, specProvider)
+            // Same rule as BlockForRpcFactory: only chains with no merge configured report totalDifficulty.
+            UInt256? totalDifficulty = specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
+                ? blockTree?.GetTotalDifficulty(processedBlock.Header)
+                : null;
+            output.Add(new SimulateBlockResult<TTrace>(processedBlock, totalDifficulty, payload.ReturnFullTransactionObjects, specProvider)
             {
                 Calls = [.. tracer.BuildResult()],
             });
@@ -228,11 +232,12 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         ISpecProvider specProvider,
         BlockStateCall<TransactionWithSourceDetails> block,
         BlockHeader parent,
+        UInt256? parentTotalDifficulty,
         bool validate)
     {
         BlockHeader result = parent.CreateSimulatedChild(parent.Timestamp + blocksConfig.SecondsPerSlot);
 
-        if (IsChildPostMerge(specProvider, parent, result.Number))
+        if (IsChildPostMerge(specProvider, parent, parentTotalDifficulty, result.Number))
         {
             result.IsPostMerge = true;
         }
@@ -283,10 +288,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
     /// keep the two aligned. An unknown (null) total difficulty falls back to the earlier rules, and a stored zero
     /// cannot reach a nonzero terminal total difficulty, so neither case needs a guard here.
     /// </remarks>
-    private static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, ulong childNumber) =>
+    private static bool IsChildPostMerge(ISpecProvider specProvider, BlockHeader parent, UInt256? parentTotalDifficulty, ulong childNumber) =>
         parent.Difficulty.IsZero
         || (ForkActivation)childNumber >= specProvider.MergeBlockNumber
-        || (specProvider.TerminalTotalDifficulty is { } terminalTotalDifficulty && parent.TotalDifficulty >= terminalTotalDifficulty);
+        || (specProvider.TerminalTotalDifficulty is { } terminalTotalDifficulty && parentTotalDifficulty >= terminalTotalDifficulty);
 
     /// <summary>
     /// Returns the EIP-7843 slot number of a simulated block, or <c>null</c> when its spec predates EIP-7843.
