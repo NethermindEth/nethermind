@@ -1,7 +1,7 @@
 # ModExp
 
 Proofs about `Nethermind.Evm.Precompiles.ModExpPrecompile` against EthLib's `Modexp` spec
-(`Specs/EthLib/EthLib/Execution/Evm/Precompiles/Modexp/`).
+(`EthLib/Execution/Evm/Precompiles/Modexp/`, from the pinned EthLib dependency).
 
 ## What is proved
 

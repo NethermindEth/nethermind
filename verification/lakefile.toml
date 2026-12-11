@@ -1,22 +1,23 @@
 name = "verification"
 version = "0.1.0"
-defaultTargets = ["Specs", "EthLib", "Nethermind"]
+defaultTargets = ["Specs", "Nethermind"]
 
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
 rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 
-# External specifications, vendored verbatim (see Specs/ and README.md).
+# ethereum/EthLib c30c67f with one commit that builds it on Lean 4.35 (see README.md). Lake builds only
+# the modules that this package imports.
+[[require]]
+name = "EthLib"
+git = "https://github.com/NethermindEth/EthLib.git"
+rev = "2310d949ab9dd76a0ae4c6500843a1a6d90c4624"
+
+# External specifications: vendored verbatim, or imported from a pinned dependency (see README.md).
 [[lean_lib]]
 name = "Specs"
-globs = ["Specs.LeanVm.Keccak"]
-
-# ethereum/EthLib modules keep their own module names, so they build from their own source root.
-[[lean_lib]]
-name = "EthLib"
-srcDir = "Specs/EthLib"
-globs = ["EthLib.+"]
+globs = ["Specs.LeanVm.Keccak", "Specs.EthLib"]
 
 # Shared definitions and lemmas, mirroring the C# namespaces. Gate proofs under `Gates/` import the
 # extracted program and are checked by `leancil gates`, not built here.
