@@ -531,7 +531,8 @@ theorem exists_trace {chain : BlockChain} {block : Block fork Transaction} {chec
 /-! ## The composition -/
 
 /-- EthLib's step at index `k`, over views: from the view of the block state position `k` began
-from, the view it left and the row it recorded. -/
+from, the view it left and the row it recorded; on any other view it fails. That loses nothing for
+the model: up to the first row a list gets wrong, each prefix state is the view the run reaches. -/
 noncomputable def ethStep (start : BlockState) (bodies : Nat → BodyState) (n : Nat) :
     Nat → View → Except Unit (View × Row) :=
   traceRun (n + 2) (fun k => blockView (entry start bodies k).block)
