@@ -48,6 +48,13 @@ public class SlotClock(BeaconChainSpec spec, ITimestamper timestamper)
         }
     }
 
+    /// <summary>Slots <paramref name="headSlot"/> lags the wall clock by; zero when it is not behind.</summary>
+    internal ulong SyncDistance(ulong headSlot) => CurrentSlot is var wallSlot && wallSlot > headSlot ? wallSlot - headSlot : 0;
+
+    /// <summary>Whether a head <paramref name="distance"/> slots behind the wall clock counts as syncing.</summary>
+    /// <remarks>A head within one epoch counts as caught up, as in Lighthouse, so a few missed proposals do not stop validator duties.</remarks>
+    internal bool IsSyncing(ulong distance) => distance > spec.SlotsPerEpoch;
+
     /// <summary>The unix time in milliseconds at which <paramref name="slot"/> starts.</summary>
     public long SlotStartMilliseconds(ulong slot) => _genesisMilliseconds + (long)slot * _slotMilliseconds;
 

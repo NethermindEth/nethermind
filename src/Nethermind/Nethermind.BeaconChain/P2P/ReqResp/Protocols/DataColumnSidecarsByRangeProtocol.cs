@@ -90,7 +90,7 @@ public sealed class DataColumnSidecarsByRangeProtocol(BeaconChainSpec spec, Data
     private async Task<IReadOnlyList<DataColumnSidecarGloas>> DialGloasAsync(IChannel downChannel, DataColumnSidecarsByRangeRequest request, RequestTiming? timing)
     {
         int requestedColumns = ValidateRequestedColumns(request.Columns, nameof(request));
-        if (request.Count == 0 || request.Count - 1 > ulong.MaxValue - request.StartSlot || Spec.GetEpoch(request.StartSlot) < Spec.GloasForkEpoch)
+        if (request.Count == 0 || request.Count - 1 > ulong.MaxValue - request.StartSlot || !Spec.IsGloasSlot(request.StartSlot))
         {
             throw new ArgumentOutOfRangeException(nameof(request), request.StartSlot, $"The window of {request.Count} slots from slot {request.StartSlot} must be non-empty and lie wholly in Gloas epochs");
         }

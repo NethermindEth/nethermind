@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Net;
+using System.Threading;
 using HealthChecks.UI.Core.HostedService;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Hosting;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
 
@@ -21,11 +28,26 @@ public class HealthCheckJsonRpcConfigurer(
     IMetricsConfig metricsConfig,
     IJsonRpcConfig jsonRpcConfig,
     ILogManager logManager
-) : IJsonRpcServiceConfigurer
+) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
+    private const string VendorCollectorHostedServiceFullName = "HealthChecks.UI.Core.HostedService.HealthCheckCollectorHostedService";
+    private const string UiDatabaseName = "HealthChecksUI";
 
-    public void Configure(IServiceCollection service)
+    private readonly ILogger _logger = logManager.GetClassLogger<HealthCheckJsonRpcConfigurer>();
+    private readonly InMemoryDatabaseRoot _uiDatabaseRoot = new();
+    private int _uiHostConfigured;
+
+    public void Configure(IServiceCollection service) => ConfigureCore(service, uiEndpoint: null);
+
+    public void Configure(IServiceCollection service, IJsonRpcUrlCollection urlCollection)
+    {
+        JsonRpcUrl uiEndpoint = GetHealthEndpoint(urlCollection);
+        if (uiEndpoint is null) return;
+
+        ConfigureCore(service, uiEndpoint);
+    }
+
+    private void ConfigureCore(IServiceCollection service, JsonRpcUrl uiEndpoint)
     {
         service.AddHealthChecks()
             .AddTypeActivatedCheck<NodeHealthCheck>(
@@ -39,8 +61,10 @@ public class HealthCheckJsonRpcConfigurer(
                 return;
             }
 
-            string endpoint = BuildEndpointForUi();
-            service.AddHealthChecksUI(setup =>
+            string endpoint = uiEndpoint is null ? BuildEndpointForUi() : BuildEndpointForUi(uiEndpoint);
+
+            int serviceCount = service.Count;
+            HealthChecksUIBuilder uiBuilder = service.AddHealthChecksUI(setup =>
                 {
                     setup.AddHealthCheckEndpoint(NodeHealthReportCollector.EndpointName, endpoint);
                     setup.SetEvaluationTimeInSeconds(healthChecksConfig.PollingInterval);
@@ -62,8 +86,52 @@ public class HealthCheckJsonRpcConfigurer(
                             }
                         );
                     }
-                })
-                .AddInMemoryStorage();
+                });
+            if (uiEndpoint is null)
+            {
+                uiBuilder.AddInMemoryStorage();
+            }
+            else
+            {
+                uiBuilder.AddInMemoryStorage(options => options.UseInMemoryDatabase(UiDatabaseName, _uiDatabaseRoot));
+            }
+
+            if (uiEndpoint is not null)
+            {
+                // The singleton configurer serves both hosts of one runner; the first host owns shared UI state and worker lifetime.
+                bool ownsUiHost = Interlocked.CompareExchange(ref _uiHostConfigured, 1, 0) == 0;
+                for (int i = service.Count - 1; i >= serviceCount; i--)
+                {
+                    ServiceDescriptor descriptor = service[i];
+                    if (descriptor.ServiceType != typeof(IHostedService) ||
+                        descriptor.ImplementationType?.Assembly != typeof(IHealthCheckReportCollector).Assembly)
+                    {
+                        continue;
+                    }
+
+                    if (ownsUiHost)
+                    {
+                        Type implementationType = descriptor.ImplementationType!;
+                        if (implementationType.FullName == VendorCollectorHostedServiceFullName)
+                        {
+                            // The pinned vendor type is internal, and its stop method cannot await the async ApplicationStarted callback.
+                            service[i] = ServiceDescriptor.DescribeKeyed(
+                                typeof(IHostedService),
+                                JsonRpcHosting.HostedServiceKey,
+                                (provider, _) => ActivatorUtilities.CreateInstance<HealthUiCollectorHostedService>(
+                                    provider, TimeSpan.FromSeconds(healthChecksConfig.PollingInterval)),
+                                descriptor.Lifetime);
+                            continue;
+                        }
+
+                        service[i] = ServiceDescriptor.DescribeKeyed(typeof(IHostedService), JsonRpcHosting.HostedServiceKey, implementationType, descriptor.Lifetime);
+                    }
+                    else
+                    {
+                        service.RemoveAt(i);
+                    }
+                }
+            }
 
             for (int i = 0; i < service.Count; i++)
             {
@@ -80,10 +148,25 @@ public class HealthCheckJsonRpcConfigurer(
         }
     }
 
-    private string BuildEndpointForUi()
+    private JsonRpcUrl GetHealthEndpoint(IJsonRpcUrlCollection urlCollection) =>
+        urlCollection.Values.FirstOrDefault(url => url.Port == jsonRpcConfig.Port && url.IsModuleEnabled(ModuleType.Health))
+        ?? urlCollection.Values.FirstOrDefault(static url => url.IsModuleEnabled(ModuleType.Health));
+
+    private string BuildEndpointForUi() => BuildEndpointForUi(jsonRpcConfig.Host, jsonRpcConfig.Port, Uri.UriSchemeHttp);
+
+    private string BuildEndpointForUi(JsonRpcUrl url) => BuildEndpointForUi(url.Host, url.Port, url.Scheme);
+
+    private string BuildEndpointForUi(string configuredHost, int port, string scheme)
     {
-        string host = jsonRpcConfig.Host.Replace("0.0.0.0", "localhost");
-        host = host.Replace("[::]", "localhost");
-        return new UriBuilder("http", host, jsonRpcConfig.Port, healthChecksConfig.Slug).ToString();
+        string host = configuredHost;
+        if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
+        if (host is "*" or "+" ||
+            IPAddress.TryParse(host, out IPAddress address) &&
+            (IPAddress.Any.Equals(address) || IPAddress.IPv6Any.Equals(address)))
+        {
+            host = "localhost";
+        }
+
+        return new UriBuilder(scheme, host, port, healthChecksConfig.Slug).ToString();
     }
 }

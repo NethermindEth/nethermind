@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -37,9 +38,48 @@ public class StateSyncRunner(
     ITimestamper timestamper,
     [KeyFilter(DbNames.State)] ITunableDb? stateDb,
     [KeyFilter(DbNames.Code)] ITunableDb? codeDb,
-    ILogManager logManager,
-    IVerifyTrieStarter? verifyTrieStarter = null) : IStateSyncRunner
+    ILogManager logManager) : IStateSyncRunner
 {
+    public StateSyncRunner(
+        ISnapSyncRunner snapSyncRunner,
+        ISnapTrieFactory snapTrieFactory,
+        IBalHealing balHealing,
+        StateHealingStrategy healingStrategy,
+        BalFetcher balFetcher,
+        IStateSyncPivot stateSyncPivot,
+        IBlockTree blockTree,
+        TreeSync treeSync,
+        SimpleDispatcher<StateSyncBatch> stateSyncDispatcher,
+        ISyncConfig syncConfig,
+        ISyncModeSelector syncModeSelector,
+        ISyncProgressResolver syncProgressResolver,
+        IBeaconSyncStrategy beaconSyncStrategy,
+        ISyncPeerPool syncPeerPool,
+        ITimestamper timestamper,
+        [KeyFilter(DbNames.State)] ITunableDb? stateDb,
+        [KeyFilter(DbNames.Code)] ITunableDb? codeDb,
+        ILogManager logManager,
+        IVerifyTrieStarter? verifyTrieStarter = null)
+        : this(
+            snapSyncRunner,
+            snapTrieFactory,
+            balHealing,
+            healingStrategy,
+            balFetcher,
+            stateSyncPivot,
+            blockTree,
+            treeSync,
+            stateSyncDispatcher,
+            syncConfig,
+            syncModeSelector,
+            syncProgressResolver,
+            beaconSyncStrategy,
+            syncPeerPool,
+            timestamper,
+            stateDb,
+            codeDb,
+            logManager) => _ = verifyTrieStarter;
+
     /// <summary>The oldest checkpoint anchor a snap sync resumes from; an older checkpoint is discarded and the sync starts over.</summary>
     /// <remarks>
     /// The ranges a resumed sync keeps are as old as its anchor, so the longer a node was offline, the more healing has
@@ -143,14 +183,38 @@ public class StateSyncRunner(
 
     private async Task RunSnapSync(CancellationToken token)
     {
+        await WaitForSnapSyncDispatch(token);
+        token.ThrowIfCancellationRequested();
         if (_logger.IsInfo) _logger.Info("Starting snap sync.");
         await snapSyncRunner.Run(token);
         if (_logger.IsInfo) _logger.Info("Snap sync completed.");
     }
 
+    private async Task WaitForSnapSyncDispatch(CancellationToken token)
+    {
+        // Static pivots intentionally keep the existing dispatch behavior and do not require a live StateNodes mode.
+        if (syncConfig.StaticSnapPivot)
+        {
+            token.ThrowIfCancellationRequested();
+            return;
+        }
+
+        await StateSyncPrecursorWait(token);
+        token.ThrowIfCancellationRequested();
+
+        // The mode can drop after the lag window was satisfied. Wait for the next actual StateNodes mode before
+        // handing control to the snap runner, including on BAL-healing retries that enter here directly.
+        while ((syncModeSelector.Current & SyncMode.StateNodes) == 0)
+        {
+            await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            token.ThrowIfCancellationRequested();
+        }
+    }
+
     /// <remarks>
-    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot, as is the state
-    /// of a resumed sync that healing fails on.
+    /// A deep reorg orphans the synced state, so it is discarded and synced again from a canonical pivot. So is state that
+    /// healing fails on, but only once: a sync started over that fails again throws rather than downloading the state
+    /// for ever.
     /// <para>
     /// Healing writes are not durable until they are flushed, so the checkpoint of the finished state ranges is deleted
     /// before healing starts, and a crash during healing starts the sync over. A graceful shutdown flushes them and saves
@@ -159,7 +223,7 @@ public class StateSyncRunner(
     /// </remarks>
     public async Task RunSnapSyncWithBalHealing(BlockHeader pivot, CancellationToken token)
     {
-        bool resumed = syncConfig.SnapResume && snapTrieFactory.LoadCheckpoint() is not null;
+        bool startedOver = false;
         while (true)
         {
             await RunSnapSync(token);
@@ -179,12 +243,12 @@ public class StateSyncRunner(
             {
                 if (_logger.IsWarn) _logger.Warn($"{e.Message} Discarding the synced state and starting over.");
             }
-            catch (Exception e) when (resumed && !token.IsCancellationRequested)
+            catch (InvalidHealingStateException e) when (!startedOver && !token.IsCancellationRequested)
             {
-                if (_logger.IsWarn) _logger.Warn($"BAL healing of the resumed snap sync failed. Discarding the synced state and starting over: {e}");
+                if (_logger.IsWarn) _logger.Warn($"BAL healing failed. Discarding the synced state and starting over: {e}");
             }
 
-            resumed = false;
+            startedOver = true;
             pivot = await WaitForStateSyncPivot(token);
             while (!blockTree.IsMainChain(pivot))
             {
@@ -231,7 +295,7 @@ public class StateSyncRunner(
         if (_logger.IsInfo) _logger.Info($"Starting BAL healing from block {firstPivot.Number}.");
 
         Hash256 root = balHealing.Reassemble(stateSyncPivot.UpdatedStorages, token)
-            ?? throw new InvalidOperationException("BAL healing failed - trie reassembly produced no base state root.");
+            ?? throw new InvalidHealingStateException("BAL healing failed - trie reassembly produced no base state root.");
 
         BlockHeader currentPivot = firstPivot;
         BlockHeader? finalPivot = null;
@@ -276,7 +340,7 @@ public class StateSyncRunner(
             if (newRoot is null)
             {
                 if (!baseRootIntact)
-                    throw new InvalidOperationException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
+                    throw new InvalidHealingStateException($"BAL healing failed - could not apply BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number}.");
 
                 if (_logger.IsDebug) _logger.Debug($"BAL healing stalled - BALs for blocks {currentPivot.Number + 1}..{roundPivot.Number} went missing, retrying.");
                 await Task.Delay(1000, token);
@@ -300,22 +364,25 @@ public class StateSyncRunner(
 
         if (root != finalPivot.StateRoot)
         {
-            throw new InvalidOperationException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
+            throw new InvalidHealingStateException($"BAL healing failed - produced root {root} does not match pivot state root {finalPivot.StateRoot}.");
         }
 
         if (_logger.IsInfo) _logger.Info($"BAL healing finished at block {finalPivot.Number}");
 
+        await VerifyBeforeFinalizing(finalPivot, token);
+        token.ThrowIfCancellationRequested();
+        // Verification can take long enough for the pivot to be reorged out; the orphaned state would still verify.
+        // Check the beacon branch metadata first: execution canonicality can lag a consensus-layer forkchoice change.
+        if (syncConfig.VerifyTrieOnStateSyncFinished && !IsOnActiveBeaconBranch(finalPivot))
+            throw new PivotReorgedException(finalPivot);
+        if (syncConfig.VerifyTrieOnStateSyncFinished && !blockTree.IsMainChain(finalPivot))
+            throw new PivotReorgedException(finalPivot);
         balHealing.FinalizeSync(finalPivot);
-
-        if (syncConfig.VerifyTrieOnStateSyncFinished)
-            verifyTrieStarter?.TryStartVerifyTrie(finalPivot);
     }
 
     public async Task RunStateSyncRounds(CancellationToken token)
     {
         if (_logger.IsInfo) _logger.Info("Starting state sync.");
-
-        BlockHeader? finalPivot = null;
 
         while (!token.IsCancellationRequested)
         {
@@ -334,26 +401,114 @@ public class StateSyncRunner(
                 continue;
             }
 
+            // The mode may have changed while polling the pivot. Static pivots deliberately keep the historical
+            // behavior and do not require a live StateNodes mode here.
+            if (!syncConfig.StaticSnapPivot && (syncModeSelector.Current & SyncMode.StateNodes) == 0)
+                continue;
+
             await stateSyncDispatcher.Run(token);
 
             // If sync completed in this round, the pivot it committed against is roundPivot.
             // Capturing here avoids re-reading GetPivotHeader() (mutating) for FinalizeSync.
-            if (treeSync.CanFinalize(roundPivot))
+            if (!treeSync.CanFinalize(roundPivot))
             {
-                finalPivot = roundPivot;
-                break;
+                if (!syncConfig.VerifyTrieOnStateSyncFinished || !treeSync.IsRootComplete || !treeSync.HasStagedRoot(roundPivot)) continue;
+
+                treeSync.VerifyPostSyncCleanUp();
+                await VerifyBeforeFinalizing(roundPivot, token);
+                token.ThrowIfCancellationRequested();
+                treeSync.PublishVerifiedRoot(roundPivot);
+                continue;
             }
+
+            if (_logger.IsInfo) _logger.Info($"STATE SYNC FINISHED:{Metrics.StateSyncRequests}, {Metrics.SyncedStateTrieNodes}");
+
+            treeSync.VerifyPostSyncCleanUp();
+            await VerifyBeforeFinalizing(roundPivot, token);
+            token.ThrowIfCancellationRequested();
+
+            // Verification can take long enough for the pivot to be reorged out; the orphaned state would still
+            // verify. The next round heals the synced state towards a new pivot. Check beacon metadata before the
+            // execution canonicality, which can lag a consensus-layer forkchoice change.
+            if (syncConfig.VerifyTrieOnStateSyncFinished && !IsOnActiveBeaconBranch(roundPivot))
+            {
+                if (_logger.IsWarn) _logger.Warn($"State sync pivot {roundPivot.Number} ({roundPivot.Hash}) was reorged out of the active beacon branch during verification. Continuing state sync towards a new pivot.");
+                continue;
+            }
+            if (syncConfig.VerifyTrieOnStateSyncFinished && !blockTree.IsMainChain(roundPivot))
+            {
+                if (_logger.IsWarn) _logger.Warn($"State sync pivot {roundPivot.Number} ({roundPivot.Hash}) was reorged out during verification. Continuing state sync towards a new pivot.");
+                continue;
+            }
+
+            treeSync.FinalizeSync(roundPivot);
+            return;
+        }
+    }
+
+    /// <summary>
+    /// With <see cref="ISyncConfig.VerifyTrieOnStateSyncFinished"/>, verifies the synced state before it is finalized.
+    /// </summary>
+    /// <remarks>
+    /// Finalizing makes the state the node's best full state, so block processing starts on it; a state that fails
+    /// verification is therefore never finalized. Once finalized, a flat state cannot be healed further, and healing
+    /// rounds resume from the root, which a verified-incomplete state already holds, so they cannot repair it either.
+    /// </remarks>
+    private async Task VerifyBeforeFinalizing(BlockHeader pivot, CancellationToken token)
+    {
+        if (!syncConfig.VerifyTrieOnStateSyncFinished) return;
+
+        bool verified;
+        try
+        {
+            verified = await Task.Factory.StartNew(
+                () => treeSync.VerifyState(pivot, token),
+                token,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (Exception e) when (token.IsCancellationRequested && IsCancellation(e))
+        {
+            throw new OperationCanceledException(token);
         }
 
-        if (finalPivot is null) return;
+        if (!verified)
+        {
+            throw new InvalidOperationException(
+                $"State sync failed - the synced state at block {pivot.Number} (state root {pivot.StateRoot}) did not pass verification. " +
+                "It is not finalized, so block processing will not start on it; the state has to be synced again.");
+        }
+    }
 
-        if (_logger.IsInfo) _logger.Info($"STATE SYNC FINISHED:{Metrics.StateSyncRequests}, {Metrics.SyncedStateTrieNodes}");
+    private static bool IsCancellation(Exception exception)
+    {
+        if (exception is OperationCanceledException) return true;
+        if (exception is not AggregateException aggregate) return false;
 
-        treeSync.VerifyPostSyncCleanUp();
-        treeSync.FinalizeSync(finalPivot);
+        bool any = false;
+        foreach (Exception leaf in aggregate.Flatten().InnerExceptions)
+        {
+            any = true;
+            if (leaf is not OperationCanceledException) return false;
+        }
 
-        if (syncConfig.VerifyTrieOnStateSyncFinished)
-            verifyTrieStarter?.TryStartVerifyTrie(finalPivot);
+        return any;
+    }
+
+    private bool IsOnActiveBeaconBranch(BlockHeader pivot)
+    {
+        Hash256? beaconHead = beaconSyncStrategy.GetHeadBlockHash();
+        if (beaconHead is null || beaconHead == Keccak.Zero)
+            return true;
+
+        Hash256 pivotHash = pivot.GetOrCalculateHash();
+        (BlockInfo? blockInfo, ChainLevelInfo? level) = blockTree.GetInfo(pivot.Number, pivotHash);
+        BlockInfo? activeBeaconBlock = level?.BeaconMainChainBlock;
+        if (activeBeaconBlock is { IsBeaconMainChain: true } && activeBeaconBlock.BlockHash != pivotHash)
+            return false;
+
+        return blockInfo is not { IsBeaconInfo: true, IsBeaconMainChain: false };
     }
 
     private void TuneStateDb(ITunableDb.TuneType tuneType)
@@ -361,6 +516,8 @@ public class StateSyncRunner(
         stateDb?.Tune(tuneType);
         codeDb?.Tune(tuneType);
     }
+
+    private sealed class InvalidHealingStateException(string message) : InvalidOperationException(message);
 
     private sealed class PivotReorgedException(BlockHeader pivot)
         : Exception($"State sync pivot {pivot.Number} ({pivot.Hash}) was reorged out.");
@@ -371,7 +528,11 @@ public class StateSyncRunner(
 
         if (syncConfig.StaticSnapPivot) return;
 
-        ulong totalSyncLag = syncConfig.StateMinDistanceFromHead + syncConfig.HeaderStateDistance;
+        // The header download pauses `StateMinDistanceFromHead` behind the target and resumes once the target moves
+        // on, so with fast blocks the header is rarely that close; accept the union of the header-distance and sticky
+        // StateNodes windows.
+        ulong headerStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(syncConfig.HeaderStateDistance);
+        ulong stickyStateWindow = syncConfig.StateMinDistanceFromHead.SaturatingAdd(MultiSyncModeSelector.StickyStateNodesDelta);
 
         while (!token.IsCancellationRequested)
         {
@@ -384,8 +545,12 @@ public class StateSyncRunner(
             }
             ulong targetBlock = beaconSyncStrategy.GetTargetBlockHeight() ?? peerBlock;
 
-            if (targetBlock >= header && (targetBlock - header) <= totalSyncLag)
-                return;
+            if (targetBlock >= header)
+            {
+                ulong lag = targetBlock - header;
+                if (lag <= headerStateWindow || lag < stickyStateWindow)
+                    return;
+            }
 
             await Task.Delay(1000, token);
         }

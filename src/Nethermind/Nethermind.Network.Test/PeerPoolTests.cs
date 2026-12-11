@@ -447,9 +447,15 @@ public class PeerPoolTests
         }
     }
 
+    /// <remarks>
+    /// Reports the cheapest of several identical measurement windows: a per-call cost survives the minimum,
+    /// while a one-off chunk the runtime charges to this thread lands in one window only.
+    /// </remarks>
     [Test]
     public void GetOrAdd_ExistingNetworkNodeDoesNotAllocate([Values] bool enr)
     {
+        const int Iterations = 1000;
+        const int Windows = 5;
         PeerPool pool = CreatePeerPool(
             new TestNodeSource(),
             new TrustedNodesManager("trusted-nodes.json", LimboLogs.Instance),
@@ -459,11 +465,15 @@ public class PeerPoolTests
             ? new NetworkNode(CreateSignedEnr(4, includeIpv6: true).ToString())
             : new NetworkNode(TestItem.PublicKeyA, "8.8.8.8", 30303);
         Peer existing = pool.GetOrAdd(networkNode);
-        for (int i = 0; i < 1000; i++) pool.GetOrAdd(networkNode);
+        for (int i = 0; i < Iterations; i++) pool.GetOrAdd(networkNode);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) pool.GetOrAdd(networkNode);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = long.MaxValue;
+        for (int window = 0; window < Windows; window++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < Iterations; i++) pool.GetOrAdd(networkNode);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
 
         using (Assert.EnterMultipleScope())
         {

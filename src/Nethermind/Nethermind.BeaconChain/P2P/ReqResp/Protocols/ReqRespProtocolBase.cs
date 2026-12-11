@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -10,6 +11,7 @@ using Multiformats.Address.Protocols;
 using Nethermind.BeaconChain.Api;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 
@@ -370,6 +372,7 @@ public abstract class ReqRespProtocolBase
     /// </remarks>
     protected sealed class InboundRequest(ReqRespProtocolBase owner, ISessionContext context, string protocolId, IDisposable slot) : IAsyncDisposable
     {
+        private readonly long _startedAt = Stopwatch.GetTimestamp();
         private readonly CancellationTokenSource _watchEnd = new();
         private Stream? _stream;
         private Task? _watching;
@@ -459,6 +462,10 @@ public abstract class ReqRespProtocolBase
 
         public async ValueTask DisposeAsync()
         {
+            if (Metrics.BeaconChainReqRespInboundMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainReqRespInboundMicros, _startedAt, StableStringLabel.Get(protocolId));
+            }
             try
             {
                 if (_watching is not null)
