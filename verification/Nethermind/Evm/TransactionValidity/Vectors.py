@@ -15,6 +15,7 @@ signature checks before recovery, the intrinsic gas and the least gas limit. The
 EELS disagrees with a fixture on the intrinsic gas of a transaction the fixture accepts.
 """
 
+import dataclasses
 import importlib
 import json
 import random
@@ -82,6 +83,21 @@ def decode(module, data):
         return None
 
 
+def decode_bounded(module, data):
+    """`decode`, rejecting an integer field of 2^256 or more as EthLib's decoder does.
+
+    EELS decodes `gas` and the fee fields as unbounded `Uint`s and rejects such a transaction later,
+    in `check_transaction`; the fixtures reject it too, so both treatments reject the same bytes."""
+    tx = decode(module, data)
+    if tx is None:
+        return None
+    for field in dataclasses.fields(tx):
+        value = getattr(tx, field.name)
+        if isinstance(value, Uint) and int(value) >= 2**256:
+            return None
+    return tx
+
+
 def signature_ok(module, tx):
     """Whether EELS's checks of `r`, `s` and `v` pass, with the curve recovery itself stubbed out."""
     original = module.secp256k1_recover
@@ -121,7 +137,7 @@ def intrinsic(module, name, tx, sender):
 
 def outcome(eels_name, data, sender):
     module = fork_module(eels_name)
-    tx = decode(module, data)
+    tx = decode_bounded(module, data)
     if tx is None:
         return ("undecodable",)
     if not signature_ok(module, tx):

@@ -22,6 +22,10 @@ at `16898000911c1e3caa57be08509536c10ae92d3e`, not from EthLib:
 - every type byte of the envelope, and `s` at the bounds of the low-s rule: `n / 2` passes and
   `n / 2 + 1` fails from Homestead, while `n - 1` passes and `n` fails before it.
 
+EELS decodes `gas` and the fee fields as unbounded integers and rejects one of `2^256` or more later,
+in `check_transaction`; EthLib rejects it when decoding. The generator expects EthLib's rejection for
+those transactions (four tests, which the fixtures also reject).
+
 Six negative controls at the end change one expected value each and check that the outcome no
 longer matches.
 
