@@ -57,7 +57,8 @@ theorem recoveryId_legacy (fork : Fork) (v : BitVec 64) {chain : Option U256} {i
       obtain ⟨-, rfl⟩ := recovered
       rw [if_neg (by bv_omega)]
       simp only [Fin.val_ofNat]
-      simp only [bv_toNat, Nat.reducePow, Nat.reduceMod]
+      simp only [BitVec.toNat_setWidth, BitVec.toNat_sub, BitVec.toNat_umod, BitVec.toNat_ofNat,
+        Nat.reducePow, Nat.reduceMod]
       have parity : v.toNat % 2 < 2 := Nat.mod_lt _ (by decide)
       have := range.1
       omega
