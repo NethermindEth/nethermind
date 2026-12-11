@@ -176,7 +176,7 @@ internal sealed class PackedHistoryPendingBlocks : IDisposable
     {
         CachedRecord? record = ReadRecord(block, ct);
         if (record is null) return null;
-        Dictionary<Address, int[]> groups = new(record.Count);
+        Dictionary<Address, int[]> groups = [with(record.Count)];
         for (int i = 0; i < record.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
