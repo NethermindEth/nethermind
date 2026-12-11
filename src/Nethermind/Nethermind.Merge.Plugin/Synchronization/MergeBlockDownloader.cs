@@ -92,7 +92,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override void OnInvalidBlockBody(BlockHeader header)
         {
             Hash256 parent = header.ParentHash!;
-            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).IsCompleted
+            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).AsTask().IsCompleted
                                   || _blockTree.WasProcessed(header.Number - 1, parent);
             if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
                 && (lastValidHash is not null || !parentExecuted)) return;
