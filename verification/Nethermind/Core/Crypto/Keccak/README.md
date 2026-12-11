@@ -67,18 +67,19 @@ vector paths (`XorVectors`, `AbsorbTail`, `KeccakF`) branch on `Vector512.IsHard
 `Sha3.IsSupported`, which the scalar profile does not classify. `Sponge.lean` proves the padding and
 squeeze at the spec level only.
 
-## zkEVM guest sponge (in progress)
+## zkEVM guest sponge
 
 `KeccakHash.zkevm.cs`'s `Sponge(ref ulong lane, byte* data, nuint length)` absorbs straight into
-the zkVM's Keccak-f[1600] accelerator. Work in progress: the gate `KeccakSponge-zkevm` and its
-theorem `sponge_fixed_holds` are not written yet, so `gates.json` does not list it. Once it passes,
-it reports `verified-assuming`, because the accelerator's contract is assumed (below).
+the zkVM's Keccak-f[1600] accelerator. The gate `KeccakSponge-zkevm` checks
+`KeccakProof.SpongeZkevm.Gate.sponge_fixed_holds` and reports `verified-assuming`, because the
+accelerator's contract is assumed (below).
 
-**Intended statement (first length class).** For `length` 20, 32 or 64: `Sponge` does not fault.
-It writes only the 200-byte state at `lane`. The state it leaves is leanVM's Keccak-256 sponge
-state after absorbing the padded message, so lanes 0 to 3 are the digest. Every other length is
-excluded by an explicit hypothesis until its class is proved. The other classes are: other lengths
-below 136, exactly 136, 136 to 271, 532, and the general multi-block path.
+**Statement (first length class).** For `length` 20, 32 or 64, with the message apart from the
+200-byte state at `lane` and its end reference formable: `Sponge` does not fault, writes only the
+state, and leaves there leanVM's sponge state after absorbing the padded message into the zero
+state. Lanes 0 to 3 are then leanVM's Keccak-256 of the message (`spongeFixed_digest`). Every other
+length is excluded by an explicit hypothesis until its class is proved. The other classes are: other
+lengths below 136, exactly 136, 136 to 271, 532, and the general multi-block path.
 
 **What is proved, with every guest flag off:**
 
@@ -92,6 +93,11 @@ below 136, exactly 136, 136 to 271, 532, and the general multi-block path.
 - `Gates/SpongeZkevm/Short.lean`: `PaddedLastWord`. Its pointer `sub` step uses a hand-written step
   lemma (`step_sub_eight`), because LeanCIL has no stepping lemma for `sub` on a reference.
 - `Gates/SpongeZkevm/ShortFixed.lean`: `ShortMessageLane`.
+- `Gates/SpongeZkevm/AbsorbFixed.lean`: `AbsorbShortFixed`.
+- `Gates/SpongeZkevm.lean`: `Sponge` itself, through the `AbsorbShortFixed` call, the `0x80` XOR
+  into lane 16 and the accelerator call. `sample_pre` shows the precondition satisfiable for each
+  length. `unpadded_refuted` is the negative control: without the `0x80` the permuted state differs
+  from the spec's.
 
 The proof covers the IL with every guest flag off (`ZiskFlag`, `AirbenderFlag`, `OpenVmFlag`,
 `Sp1Flag`, `StrictAlignmentFlag`). The flag-on paths are not covered: DMA copies, `Xorin`,
