@@ -318,13 +318,16 @@ theorem ofEntry_eq (entry : ByteArray) :
   rw [Bloom.ofEntry, bits_eq]
   rfl
 
+theorem or_rotate {w : Nat} (x a b c : BitVec w) : x ||| a ||| b ||| c = a ||| (b ||| c) ||| x := by
+  rw [BitVec.or_comm (a ||| (b ||| c)) x, ← BitVec.or_assoc, ← BitVec.or_assoc]
+
 /-- `ApplyDigestToSingleBloom`, given the digest of an entry, ORs EthLib's filter of the entry into
     the bytes of any filter. -/
 theorem applyDigest_eq (entry : ByteArray) (bloom : BitVec 2048) :
     applyDigest (digestWord (digestOf (keccak256 entry))) (bloomBytesOf bloom) =
       bloomBytesOf (Bloom.ofEntry entry ||| bloom) := by
   rw [applyDigest_bloomBytesOf, ofEntry_eq, or_zero']
-  exact congrArg bloomBytesOf (by ac_rfl)
+  exact congrArg bloomBytesOf (or_rotate _ _ _ _)
 
 /-- The step `Bloom.Add` takes for each address and topic: `ApplyDigestToSingleBloom` with the
     first `digestBytes` bytes of its Keccak-256 hash. -/
