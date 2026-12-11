@@ -108,23 +108,32 @@ static void WriteEvent(StreamWriter output, TraceEvent data)
 }
 
 
+static List<string> GetFrames(TraceEvent data)
+{
+    List<string> frames = [];
+    for (TraceCallStack? stack = data.CallStack(); stack is not null && frames.Count < 64; stack = stack.Caller)
+    {
+        string frame = stack.CodeAddress.FullMethodName;
+        if (!string.IsNullOrEmpty(frame) && frame != "?") frames.Add(frame);
+    }
+    return frames;
+}
+
 static void WriteAllocationStacks(string trace, string output)
 {
     string index = Path.Combine(output, "allocation-index.etlx");
     Dictionary<(int Pid, string Type, string Owner), (long Ticks, long Bytes, string[] ExampleStack, DateTime FirstUtc, DateTime LastUtc)> sites = [];
+    Dictionary<(string Event, int Pid, string Owner), (long Count, string[] ExampleStack)> gcSites = [];
     try
     {
         TraceLog.CreateFromEventPipeDataFile(trace, index, new TraceLogOptions { ContinueOnError = false });
         using TraceLog log = new(index);
         using TraceLogEventSource source = log.Events.GetSource();
+        source.Clr.GCTriggered += RecordGcSite;
+        source.Clr.GCStart += RecordGcSite;
         source.Clr.GCAllocationTick += data =>
         {
-            List<string> frames = [];
-            for (TraceCallStack? stack = data.CallStack(); stack is not null && frames.Count < 64; stack = stack.Caller)
-            {
-                string frame = stack.CodeAddress.FullMethodName;
-                if (!string.IsNullOrEmpty(frame) && frame != "?") frames.Add(frame);
-            }
+            List<string> frames = GetFrames(data);
             string owner = frames.FirstOrDefault(frame => frame.Contains("Nethermind.JsonRpc.TraceStore.Ots.PackedHistory", StringComparison.Ordinal))
                 ?? frames.FirstOrDefault(frame => frame.Contains("Nethermind.", StringComparison.Ordinal)) ?? "<unresolved>";
             var key = (data.ProcessID, data.TypeName ?? "<unknown>", owner);
@@ -148,7 +157,21 @@ static void WriteAllocationStacks(string trace, string output)
             }).ToArray()
         };
         File.WriteAllText(Path.Combine(output, "allocation-stacks.json"), JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(output, "gc-request-stacks.json"), JsonSerializer.Serialize(new
+        {
+            scope = "Captured request/start event stacks ONLY, not memory ownership or GC-time causality. GC/Triggered is not a completed collection. Empty stacks remain unresolved; examples capped at 64 frames.",
+            sites = gcSites.Select(pair => new { eventName = pair.Key.Event, processID = pair.Key.Pid, owner = pair.Key.Owner, count = pair.Value.Count, exampleStack = pair.Value.ExampleStack }).ToArray()
+        }, new JsonSerializerOptions { WriteIndented = true }));
         if (log.EventsLost != 0) throw new InvalidDataException("Indexed trace lost events");
+
+        void RecordGcSite(TraceEvent data)
+        {
+            List<string> frames = GetFrames(data);
+            string owner = frames.FirstOrDefault(frame => frame.Contains("Nethermind.", StringComparison.Ordinal)) ?? "<unresolved>";
+            var key = (data.EventName, data.ProcessID, owner);
+            var previous = gcSites.GetValueOrDefault(key);
+            gcSites[key] = (previous.Count + 1, previous.ExampleStack ?? frames.ToArray());
+        }
     }
     finally
     {
