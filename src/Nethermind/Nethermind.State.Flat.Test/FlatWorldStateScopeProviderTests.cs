@@ -265,7 +265,7 @@ public class FlatWorldStateScopeProviderTests
         public IPersistence.IPersistenceReader PersistenceReader => field ??= Container.Resolve<IPersistence.IPersistenceReader>();
         public Snapshot? LastCommittedSnapshot { get; set; }
 
-        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null)
+        public TestContext(IBlockTree? blockTree = null, FlatDbConfig? config = null, ITrieWarmer? trieWarmer = null, bool historical = false, Hash256? stateRoot = null, bool decorateBuffer = false, IPersistence.IPersistenceReader? persistenceReader = null, int? warmReadConcurrency = null, ResourcePool.Usage usage = ResourcePool.Usage.MainBlockProcessing)
         {
             config ??= new FlatDbConfig();
             // Resolving Auto needs the hardware info and records the layout on disk.
@@ -345,14 +345,14 @@ public class FlatWorldStateScopeProviderTests
                 .WithParameter(TypedParameter.From(PersistedSnapshotStack.Empty()))
                 .ExternallyOwned();
 
-            ConfigureSnapshotBundle();
+            ConfigureSnapshotBundle(usage);
             ConfigureFlatWorldStateScope(stateRoot ?? Keccak.EmptyTreeHash);
         }
 
-        private void ConfigureSnapshotBundle() =>
+        private void ConfigureSnapshotBundle(ResourcePool.Usage usage) =>
             _containerBuilder.RegisterType<SnapshotBundle>()
                 .SingleInstance()
-                .WithParameter(TypedParameter.From(ResourcePool.Usage.MainBlockProcessing))
+                .WithParameter(TypedParameter.From(usage))
                 .ExternallyOwned();
 
         private void ConfigureFlatWorldStateScope(Hash256 stateRoot) => _containerBuilder.RegisterType<FlatWorldStateScope>()
@@ -593,9 +593,10 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshotOnlyOutsideReadOnlyEnv(
+        [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(usage: usage);
         Address address = TestItem.AddressA;
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
@@ -606,7 +607,7 @@ public class FlatWorldStateScopeProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(promoted, Is.EqualTo(account));
-            Assert.That(isInCurrentSnapshot, Is.True);
+            Assert.That(isInCurrentSnapshot, Is.EqualTo(usage != ResourcePool.Usage.ReadOnlyProcessingEnv));
         }
     }
 
