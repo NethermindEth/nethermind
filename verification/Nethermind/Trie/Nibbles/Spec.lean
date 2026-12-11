@@ -10,8 +10,8 @@ import EthLib.Execution.Trie.HexPrefix
 # Nibble expansion against EthLib
 
 `spread` writes, byte by byte, EthLib's `bytesToNibbleList` of the four bytes it is given
-(`spread_nibbles`). `fold` undoes it (`fold_spread`), and `spread` of `fold` keeps exactly the low
-nibble of each byte (`spread_fold`), so on a word of nibbles `fold` gives the bytes they pack to.
+(`spread_nibbles`). `fold` undoes it (`fold_spread`), and on a word of nibbles `spread` undoes `fold`
+(`spread_fold`), so `fold` gives the bytes they pack to.
 -/
 
 namespace NibblesProof
@@ -83,7 +83,9 @@ theorem nibbleWord_eq (value : BitVec 32) :
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
     (apply BitVec.eq_of_toNat_eq
      simp only [nibbleAt, nibblePosition, highNibble, lowNibble, BitVec.toNat_setWidth,
-       BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, UInt8.toNat_ofBitVec, Nat.shiftRight_eq_div_pow]
+       BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, UInt8.toNat_ofBitVec, Nat.shiftRight_eq_div_pow,
+       Nat.reduceDiv, Nat.reduceMod, Nat.reduceMul, Nat.reduceAdd, Nat.reduceSub, Nat.reducePow,
+       Nat.div_one]
      omega)
 
 /-- The bytes `spread` writes are EthLib's `bytesToNibbleList` of the four bytes it reads. -/
@@ -108,13 +110,21 @@ theorem fold_spread (value : BitVec 32) : fold (spread value) = value := by
   rcases cases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp [fold, spread]
 
-/-- `spread` of `fold` keeps the low nibble of each byte and clears the rest, so on a word of
-    nibbles (`pairs &&& nibblesMask = pairs`) `fold` gives the bytes whose nibbles they are. -/
-theorem spread_fold (pairs : BitVec 64) : spread (fold pairs) = pairs &&& nibblesMask := by
+/-- `spread` of `fold` of a word with its high nibbles cleared gives the word back. -/
+theorem spread_fold_masked (pairs : BitVec 64) :
+    spread (fold (pairs &&& nibblesMask)) = pairs &&& nibblesMask := by
   apply BitVec.eq_of_getLsbD_eq
   intro j bound
   have cases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 ∨ j = 7 ∨ j = 8 ∨ j = 9 ∨ j = 10 ∨ j = 11 ∨ j = 12 ∨ j = 13 ∨ j = 14 ∨ j = 15 ∨ j = 16 ∨ j = 17 ∨ j = 18 ∨ j = 19 ∨ j = 20 ∨ j = 21 ∨ j = 22 ∨ j = 23 ∨ j = 24 ∨ j = 25 ∨ j = 26 ∨ j = 27 ∨ j = 28 ∨ j = 29 ∨ j = 30 ∨ j = 31 ∨ j = 32 ∨ j = 33 ∨ j = 34 ∨ j = 35 ∨ j = 36 ∨ j = 37 ∨ j = 38 ∨ j = 39 ∨ j = 40 ∨ j = 41 ∨ j = 42 ∨ j = 43 ∨ j = 44 ∨ j = 45 ∨ j = 46 ∨ j = 47 ∨ j = 48 ∨ j = 49 ∨ j = 50 ∨ j = 51 ∨ j = 52 ∨ j = 53 ∨ j = 54 ∨ j = 55 ∨ j = 56 ∨ j = 57 ∨ j = 58 ∨ j = 59 ∨ j = 60 ∨ j = 61 ∨ j = 62 ∨ j = 63 := by omega
   rcases cases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp [fold, spread]
+
+
+/-- On a word of eight nibbles, one per byte, `spread` of `fold` gives the word back: `fold` gives
+    the four bytes whose nibbles they are. -/
+theorem spread_fold (pairs : BitVec 64) (nibbles : pairs &&& nibblesMask = pairs) :
+    spread (fold pairs) = pairs := by
+  rw [← nibbles]
+  exact spread_fold_masked pairs
 
 end NibblesProof

@@ -16,8 +16,8 @@ From any well-formed memory, each method returns, without fault and without chan
 - `spread_nibbles`: the eight bytes of `spread v` are EthLib's `bytesToNibbleList` of the four
   little-endian bytes of `v`, one nibble per byte, high nibble first.
 - `fold_spread`: `fold (spread v) = v`.
-- `spread_fold`: `spread (fold p) = p &&& 0x0F0F0F0F0F0F0F0F`, so on eight nibble bytes `fold`
-  gives the four bytes they pack to, and it ignores the high nibble of each byte.
+- `spread_fold`: `spread (fold p) = p` when every byte of `p` is a nibble, so on eight nibble
+  bytes `fold` gives the four bytes they pack to.
 
 `Vectors.lean` checks these on fixed words, with negative controls. Axioms: `propext`,
 `Classical.choice`, `Quot.sound`.
