@@ -194,15 +194,7 @@ namespace Nethermind.Network.P2P
             }
 
             zeroPacket.PacketType = (byte)messageId;
-            IProtocolHandler protocolHandler = route!.Handler;
-            if (protocolHandler is IZeroProtocolHandler zeroProtocolHandler)
-            {
-                zeroProtocolHandler.HandleMessage(zeroPacket);
-            }
-            else
-            {
-                protocolHandler.HandleMessage(new Packet(zeroPacket));
-            }
+            route!.Handler.HandleMessage(zeroPacket);
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             void TraceMessageReceived(int dynamicCode, string? proto, int msgId, int readableBytes)

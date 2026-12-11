@@ -619,6 +619,28 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
+    [CancelAfter(30_000)]
+    public async Task Genesis_anchor_points_the_engine_at_the_execution_genesis_hash(CancellationToken testToken)
+    {
+        await using DeferredBlockColumnFetchTests.Fixture genesis = DeferredBlockColumnFetchTests.Fixture.Create();
+        Hash256 genesisHash = genesis.Chain.AnchorState.LatestExecutionPayloadHeader!.BlockHash!;
+        await using BeaconDiscovery discovery = CreateDiscovery();
+        await using PeerBandTests.Node node = PeerBandTests.CreateNode();
+        Harness harness = CreateHarness(discovery: discovery, p2p: node.P2P, peerManager: new PeerManager(node.P2P, node.Config, node.StatusHolder, LimboLogs.Instance));
+        using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        harness.Engine.OnCall = cts.Cancel;
+        await Assert.CatchAsync<OperationCanceledException>(() => harness.Orchestrator.RunAsync(new ForkedBeaconState.OfFulu(genesis.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(genesis.Chain.AnchorBlock), genesis.Chain.AnchorRoot, cts.Token));
+        harness.Importer.Head = genesis.Importer.ComputeHead();
+        await harness.Orchestrator.RunHeadStepAsync(CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(genesis.Chain.AnchorBlock.Message!.Body!.ExecutionPayload!.BlockHash, Is.EqualTo(Hash256.Zero), "fixture: the genesis block carries a default payload");
+        Assert.That(genesisHash, Is.Not.EqualTo(Hash256.Zero), "fixture: the genesis state names the execution genesis block");
+        // fast-confirmation.md get_safe_execution_block_hash reads the confirmed block's own payload hash, which is zero at genesis.
+        Assert.That(harness.Engine.FcuCalls, Is.EqualTo(new[] { (genesisHash, genesisHash, genesisHash), (genesisHash, Hash256.Zero, Hash256.Zero) }), "the engine kick, then the head step");
+    }
+
+    [Test]
     public async Task Cancellation_between_head_selection_and_an_engine_call_prevents_the_call([Values] bool retry)
     {
         Harness harness = CreateHarness();
