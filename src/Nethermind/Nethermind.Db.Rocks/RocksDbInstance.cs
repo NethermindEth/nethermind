@@ -81,7 +81,9 @@ public sealed class RocksDbInstance(
             logger.Warn($"IO error on DB path {fullPath}: {rocksDbException.Message}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.");
         }
 
-        logger.Error($"Fast shutdown due to {name} DB {(corruption ? "corruption" : "IO error")}. Please restart.");
+        logger.Error(corruption
+            ? $"Fast shutdown due to {name} DB corruption. Please restart."
+            : $"Fast shutdown due to {name} DB IO error: {rocksDbException.Message}. Fix the cause (for example, free disk space) and restart Nethermind.");
         fatalShutdown();
     }
 
