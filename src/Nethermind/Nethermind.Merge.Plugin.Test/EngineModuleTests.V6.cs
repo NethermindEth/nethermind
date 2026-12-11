@@ -1307,7 +1307,7 @@ public partial class EngineModuleTests
     private static IReleaseSpec CustodyColumnFcuSpec(int version) => version switch
     {
         EngineApiVersions.Fcu.V4 => Amsterdam.Instance,
-        EngineApiVersions.Fcu.V5 => Bogota.Instance,
+        EngineApiVersions.Fcu.V5 => FocilBogota,
         _ => throw new ArgumentOutOfRangeException(nameof(version), version, "Unhandled forkchoice version")
     };
 

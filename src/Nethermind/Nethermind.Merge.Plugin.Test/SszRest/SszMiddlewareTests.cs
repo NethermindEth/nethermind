@@ -153,7 +153,7 @@ public class SszMiddlewareTests
         new TestCaseData(4_500UL, "osaka"),
         new TestCaseData(5_000UL, "osaka"),
         new TestCaseData(6_000UL, "amsterdam"),
-        new TestCaseData(7_000UL, "bogota"),
+        new TestCaseData(7_000UL, "amsterdam"),
     ];
 
     [TestCaseSource(nameof(ChainSpecReleaseEngineApiForkCases))]
@@ -177,7 +177,7 @@ public class SszMiddlewareTests
         new TestCaseData(BPO5.Instance, "osaka"),
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
-        new TestCaseData(Bogota.Instance, "bogota"),
+        new TestCaseData(Bogota.Instance, "amsterdam"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]
@@ -374,7 +374,7 @@ public class SszMiddlewareTests
     }
 
     [Test]
-    public async Task Forkchoice_v5_passes_custody_columns()
+    public async Task Forkchoice_v5_is_not_a_standard_Bogota_route()
     {
         ForkchoiceUpdatedV2Result fcuResult = new()
         {
@@ -388,8 +388,8 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-        await _engineModule.Received(1).engine_forkchoiceUpdatedV5(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_forkchoiceUpdatedV5(
             Arg.Any<ForkchoiceStateV1>(),
             Arg.Any<PayloadAttributes?>(),
             Arg.Is<BitArray>(actual => BitsEqual(actual, custodyColumns)));
@@ -1145,7 +1145,7 @@ public class SszMiddlewareTests
         Assert.That(respBody, Does.Contain("unsupported-fork"));
     }
 
-    [TestCase(7_000UL, StatusCodes.Status200OK, TestName = "ForkchoiceV5_chain_spec_bogota_payload_accepted")]
+    [TestCase(7_000UL, StatusCodes.Status400BadRequest, TestName = "ForkchoiceV5_chain_spec_bogota_payload_rejected")]
     [TestCase(6_000UL, StatusCodes.Status400BadRequest, TestName = "ForkchoiceV5_chain_spec_amsterdam_payload_rejected")]
     public async Task ForkchoiceV5_validates_payload_fork_against_chain_spec(ulong payloadTs, int expectedStatus)
     {
@@ -1855,9 +1855,8 @@ public class SszMiddlewareTests
         }
     }
 
-    // The three Bogota methods must resolve to a handler once advertised over SSZ.
     [Test]
-    public async Task NewPayloadV6_bogota_routes_to_engine_newPayloadV6()
+    public async Task NewPayloadV6_bogota_is_not_a_standard_fork_route()
     {
         _engineModule.engine_newPayloadV6(
                 Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>())
@@ -1877,17 +1876,13 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-            Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
-        }
-        await _engineModule.Received(1).engine_newPayloadV6(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_newPayloadV6(
             Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>());
     }
 
     [Test]
-    public async Task ForkchoiceUpdatedV5_bogota_routes_to_engine_forkchoiceUpdatedV5()
+    public async Task ForkchoiceUpdatedV5_bogota_is_not_a_standard_fork_route()
     {
         ForkchoiceUpdatedV2Result fcuResult = new()
         {
@@ -1900,13 +1895,13 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-        await _engineModule.Received(1).engine_forkchoiceUpdatedV5(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_forkchoiceUpdatedV5(
             Arg.Any<ForkchoiceStateV1>(), Arg.Any<PayloadAttributes?>(), Arg.Any<BitArray?>());
     }
 
     [Test]
-    public async Task GetInclusionList_bogota_routes_to_engine_getInclusionListV1()
+    public async Task GetInclusionList_bogota_is_not_a_standard_fork_route()
     {
         InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
         _engineModule.engine_getInclusionListV1()
@@ -1916,16 +1911,12 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-            Assert.That(ctx.Response.ContentType, Does.Contain(OctetStream));
-        }
-        await _engineModule.Received(1).engine_getInclusionListV1();
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_getInclusionListV1();
     }
 
     [Test]
-    public async Task GetInclusionList_bogota_forwards_the_parent_block_hash_from_the_path()
+    public async Task GetInclusionList_bogota_does_not_forward_the_parent_block_hash()
     {
         InclusionListBytes inclusionList = new(1) { new ArrayPoolList<byte>((ReadOnlySpan<byte>)[0x01, 0x02]) };
         _engineModule.engine_getInclusionListV1(TestItem.KeccakA)
@@ -1935,8 +1926,8 @@ public class SszMiddlewareTests
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
-        await _engineModule.Received(1).engine_getInclusionListV1(TestItem.KeccakA);
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        await _engineModule.DidNotReceive().engine_getInclusionListV1(TestItem.KeccakA);
     }
 
     [Test]

@@ -10,8 +10,8 @@ namespace Nethermind.Specs.Test;
 
 public class SpecNameParserTests
 {
-    // Consensus fixtures name their fork through this parser, and the Bogota vectors are the inclusion-list
-    // ones. Frame transactions are not part of the name: they carry their own transition timestamp.
+    // Consensus fixtures name their fork through this parser. Bogota preserves Amsterdam's standard API;
+    // FOCIL is enabled independently by its transition timestamp.
     [Test]
     public void Parse_maps_Bogota_to_the_inclusion_lists_fork()
     {
@@ -21,7 +21,7 @@ public class SpecNameParserTests
         {
             Assert.That(spec, Is.SameAs(Bogota.Instance));
             Assert.That(spec.IsEip8037Enabled, Is.True);
-            Assert.That(spec.IsEip7805Enabled, Is.True);
+            Assert.That(spec.IsEip7805Enabled, Is.False);
             Assert.That(spec.IsEip8141Enabled, Is.False);
         }
     }
