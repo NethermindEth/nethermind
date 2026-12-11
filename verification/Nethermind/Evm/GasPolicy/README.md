@@ -111,6 +111,11 @@ It emits `StateGasVectors.lean`. In that file a `#guard` runs the same program o
 negative controls at the end of the file alter one expected value of the first passing vector and
 must not agree.
 
+EthLib's own CI at `c30c67f` has no unit test of `StateGasMeter`: its suites reach it only through
+whole transactions, in the weekly parity run of the EIP-8037 state and blockchain tests and in the
+gas-coverage fixtures. These vectors are the only check of the meter on its own, including
+out-of-gas and spill sequences that those tests may not reach, so they are all kept.
+
 No divergence between EthLib, execution-specs and the EIP was found. One difference does not
 change the result: when both of a block's inclusion checks fail, `Validate` can name a different
 failing dimension from the first check EthLib fails. Both reject the block.
