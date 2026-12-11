@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Numerics;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -109,8 +110,7 @@ public static class BlobGasCalculator
             }
             else if (UInt256.MultiplyOverflow(factor, denominator, out accumulator))
             {
-                feePerBlobGas = UInt256.MaxValue;
-                return true;
+                return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
             }
 
             UInt256 output = default;
@@ -118,20 +118,17 @@ public static class BlobGasCalculator
             {
                 if (UInt256.AddOverflow(output, accumulator, out output))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 if (UInt256.MultiplyOverflow(accumulator, num, out UInt256 updatedAccumulator))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 if (UInt256.MultiplyOverflow(i, denominator, out UInt256 multipliedDenominator))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 accumulator = multipliedDenominator.IsZero ? default : updatedAccumulator / multipliedDenominator;
@@ -143,6 +140,38 @@ public static class BlobGasCalculator
 
         UInt256 denominator = blobGasPriceUpdateFraction;
         return !FakeExponentialOverflow(minBlobGasPrice, excessBlobGas, denominator, out feePerBlobGas);
+    }
+
+    /// <summary>
+    /// Evaluates EIP-4844 <c>fake_exponential</c> with unbounded intermediates.
+    /// </summary>
+    /// <remarks>
+    /// The 256-bit loop can overflow in an intermediate while the final fee still fits, so it falls back here
+    /// and overflow is reported only when the fee itself is at least 2^256. The running sum only grows, so the
+    /// loop stops as soon as it reaches <c>2^256 * denominator</c>, which keeps every intermediate bounded.
+    /// </remarks>
+    /// <returns><see langword="true"/> if the fee does not fit in 256 bits.</returns>
+    private static bool FakeExponentialOverflowExact(in UInt256 factor, in UInt256 num, in UInt256 denominator, out UInt256 feePerBlobGas)
+    {
+        BigInteger d = (BigInteger)denominator;
+        BigInteger n = (BigInteger)num;
+        BigInteger limit = d << 256;
+        BigInteger accumulator = (BigInteger)factor * d;
+        BigInteger output = BigInteger.Zero;
+        for (ulong i = 1; !accumulator.IsZero; i++)
+        {
+            output += accumulator;
+            if (output >= limit)
+            {
+                feePerBlobGas = UInt256.MaxValue;
+                return true;
+            }
+
+            accumulator = accumulator * n / (d * i);
+        }
+
+        feePerBlobGas = (UInt256)(output / d);
+        return false;
     }
 
     public static ulong? CalculateExcessBlobGas(BlockHeader? parentBlockHeader, IReleaseSpec releaseSpec)
