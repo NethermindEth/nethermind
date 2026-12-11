@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -286,7 +287,7 @@ public class ReceiptTxHashesMigrationTests
     }
 
     [Test]
-    public async Task Reads_receipts_as_database_spans_and_releases_each_of_them()
+    public async Task Borrows_each_receipts_value_and_writes_the_new_value_as_a_span()
     {
         using Chain chain = new(3);
         for (ulong number = 1; number <= 3; number++)
@@ -304,9 +305,11 @@ public class ReceiptTxHashesMigrationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blocks.Spans, Is.EqualTo(3));
-            Assert.That(blocks.Leases, Is.Zero);
+            Assert.That(blocks.Borrows, Is.EqualTo(3));
+            Assert.That(blocks.Spans, Is.Zero);
             Assert.That(blocks.ArrayReads, Is.Zero);
+            Assert.That(blocks.SpanWrites, Is.EqualTo(3));
+            Assert.That(blocks.ArrayWrites, Is.Zero);
             Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
         }
     }
@@ -438,22 +441,25 @@ public class ReceiptTxHashesMigrationTests
 
     private sealed class SpanCountingDb(IDb inner) : IDb
     {
+        public int Borrows { get; private set; }
         public int Spans { get; private set; }
-        public int Leases { get; private set; }
         public int ArrayReads { get; private set; }
+        public int SpanWrites { get; private set; }
+        public int ArrayWrites { get; private set; }
+
+        bool IReadOnlyKeyValueStore.TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg)
+        {
+            Borrows++;
+            return inner.TryGet(key, flags, action, arg);
+        }
 
         public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
         {
             Spans++;
-            Leases++;
             return inner.GetSpan(key, flags);
         }
 
-        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> span)
-        {
-            Leases--;
-            inner.DangerousReleaseMemory(span);
-        }
+        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
 
         public byte[] Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
         {
@@ -461,7 +467,17 @@ public class ReceiptTxHashesMigrationTests
             return inner.Get(key, flags);
         }
 
-        public void Set(scoped ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None) => inner.Set(key, value, flags);
+        void IWriteOnlyKeyValueStore.PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags)
+        {
+            SpanWrites++;
+            inner.PutSpan(key, value, flags);
+        }
+
+        public void Set(scoped ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None)
+        {
+            ArrayWrites++;
+            inner.Set(key, value, flags);
+        }
         public string Name => inner.Name;
         public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => inner.GetAll(ordered);
         public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => inner.GetAllKeys(ordered);

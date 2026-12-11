@@ -194,48 +194,57 @@ public sealed class ReceiptTxHashesMigration(
     /// <returns>The bytes the value grew by, or -1 when it was not rewritten.</returns>
     /// <remarks>
     /// Receipts of a full block are larger than 85 KB, so a copy of them goes to the large object heap. The pass reads
-    /// them as a database span and builds the new value in a pooled buffer: a copy per block causes gen2 collections
-    /// that pause the threads that serve RPC.
+    /// them as a borrowed database value and builds the new value in a pooled buffer: a copy per block causes gen2
+    /// collections that pause the threads that serve RPC.
     /// </remarks>
     private int MigrateBlock(ulong number, Hash256 blockHash)
     {
         Span<byte> key = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, blockHash, key);
-        Span<byte> receipts = _receipts.GetSpan(key);
+        int added = -1;
+        _receipts.TryGet(key, ReadFlags.None,
+            static (receipts, block) => block.Migration.Rewrite(receipts, block),
+            new BlockRewrite(this, number, blockHash, key, ref added));
+        return added;
+    }
+
+    private void Rewrite(ReadOnlySpan<byte> receipts, BlockRewrite rewrite)
+    {
+        if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return;
+
+        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(rewrite.Number, rewrite.BlockHash);
+        if (recoveryBlock is null) return;
+
+        ReceiptRecoveryBlock block = recoveryBlock.Value;
+        int txHashesLength = block.TransactionCount * Hash256.Size;
+        int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(migratedLength);
         try
         {
-            if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return -1;
-
-            ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(number, blockHash);
-            if (recoveryBlock is null) return -1;
-
-            ReceiptRecoveryBlock block = recoveryBlock.Value;
-            int txHashesLength = block.TransactionCount * Hash256.Size;
-            int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
-            byte[] buffer = ArrayPool<byte>.Shared.Rent(txHashesLength + migratedLength);
-            try
+            Span<byte> migrated = buffer.AsSpan(0, migratedLength);
+            Span<byte> txHashes = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashesLength, migrated);
+            for (int i = 0; i < block.TransactionCount; i++)
             {
-                Span<byte> txHashes = buffer.AsSpan(0, txHashesLength);
-                for (int i = 0; i < block.TransactionCount; i++)
-                {
-                    block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes[(i * Hash256.Size)..]);
-                }
+                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes[(i * Hash256.Size)..]);
+            }
 
-                Span<byte> migrated = buffer.AsSpan(txHashesLength, migratedLength);
-                ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashes, migrated);
-                _receipts.PutSpan(key, migrated);
-                return migratedLength - receipts.Length;
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-                block.Dispose();
-            }
+            _receipts.PutSpan(rewrite.Key, migrated);
+            rewrite.Added = migratedLength - receipts.Length;
         }
         finally
         {
-            _receipts.DangerousReleaseMemory(receipts);
+            ArrayPool<byte>.Shared.Return(buffer);
+            block.Dispose();
         }
+    }
+
+    private readonly ref struct BlockRewrite(ReceiptTxHashesMigration migration, ulong number, Hash256 blockHash, ReadOnlySpan<byte> key, ref int added)
+    {
+        public readonly ReceiptTxHashesMigration Migration = migration;
+        public readonly ulong Number = number;
+        public readonly Hash256 BlockHash = blockHash;
+        public readonly ReadOnlySpan<byte> Key = key;
+        public readonly ref int Added = ref added;
     }
 
     private async Task WaitWhileProcessing(CancellationToken cancellationToken)

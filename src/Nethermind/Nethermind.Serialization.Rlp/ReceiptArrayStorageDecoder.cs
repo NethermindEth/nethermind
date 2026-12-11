@@ -819,7 +819,8 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
     /// decoding the receipts: the receipt bytes are copied as they are.
     /// </summary>
     /// <param name="destination">Exactly <see cref="GetLengthWithTxHashes"/> bytes long.</param>
-    public static void AddTxHashes(ReadOnlySpan<byte> compactReceiptsData, ReadOnlySpan<byte> txHashes, Span<byte> destination)
+    /// <returns>The <paramref name="txHashesLength"/> bytes of <paramref name="destination"/> that the caller fills with the hashes.</returns>
+    public static Span<byte> AddTxHashes(ReadOnlySpan<byte> compactReceiptsData, int txHashesLength, Span<byte> destination)
     {
         if (!IsCompactEncodingWithoutTxHashes(compactReceiptsData))
         {
@@ -828,10 +829,11 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
 
         RlpWriter writer = RlpWriter.ContentWriter(destination);
         writer.WriteByte(CompactEncodingWithTxHashes);
-        writer.StartByteArray(txHashes.Length, false);
-        writer.WriteEncoded(txHashes);
+        writer.StartByteArray(txHashesLength, false);
+        Span<byte> txHashes = writer.ReserveEncoded(txHashesLength);
         writer.WriteEncoded(compactReceiptsData[1..]);
         Rlp.CheckLength(in writer, destination.Length);
+        return txHashes;
     }
 
     /// <summary>Gets the length of the value that <see cref="AddTxHashes"/> builds.</summary>

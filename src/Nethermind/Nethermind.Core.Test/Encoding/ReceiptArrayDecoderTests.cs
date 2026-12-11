@@ -196,7 +196,7 @@ namespace Nethermind.Core.Test.Encoding
             byte[] txHashes = receipts.SelectMany(static r => r.TxHash!.BytesToArray()).ToArray();
 
             byte[] migrated = new byte[ReceiptArrayStorageDecoder.GetLengthWithTxHashes(withoutHashes.Length, txHashes.Length)];
-            ReceiptArrayStorageDecoder.AddTxHashes(withoutHashes, txHashes, migrated);
+            txHashes.CopyTo(ReceiptArrayStorageDecoder.AddTxHashes(withoutHashes, txHashes.Length, migrated));
 
             Assert.That(migrated, Is.EqualTo(decoder.Encode(receipts, RlpBehaviors.Storage)));
         }
