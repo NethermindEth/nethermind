@@ -2295,10 +2295,13 @@ namespace Nethermind.JsonRpc.Test.Modules
             Task subscribe = Task.Run(() => manager.AddSubscription(client, "test"));
             client.FirstHookReached.Wait();
 
+            int idReads = client.IdReads;
             Thread remover = new(() => manager.RemoveClientSubscriptions(client));
             remover.Start();
-            // The removal takes the entry and then waits for the entry's lock, or finishes if nothing holds it back.
-            Assert.That(SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TimeSpan.FromSeconds(10)), Is.True);
+            SpinWait.SpinUntil(() => client.IdReads > idReads);
+            // After its only Id read the removal takes the entry without waiting, so its first wait is on the entry's
+            // lock; without that lock it runs to the end. The time limit only stops a hang.
+            Assert.That(SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TimeSpan.FromMinutes(1)), Is.True);
 
             if (resubscribeDuringHook) manager.AddSubscription(client, "test");
             releaseFirstHook.Set();
@@ -2481,7 +2484,18 @@ namespace Nethermind.JsonRpc.Test.Modules
                 get { lock (_lock) return _closed?.GetInvocationList().Length ?? 0; }
             }
 
-            public string Id => "counting-client";
+            private int _idReads;
+
+            public int IdReads => Volatile.Read(ref _idReads);
+
+            public string Id
+            {
+                get
+                {
+                    Interlocked.Increment(ref _idReads);
+                    return "counting-client";
+                }
+            }
 
             public event EventHandler Closed
             {
