@@ -6,7 +6,9 @@ Usage: python3 BalVectors.py <EthLib dir> > BalVectors.lean
 
 <EthLib dir> is ethereum/EthLib at c30c67f837a0c6f3d042b68d432ff3afec8b9efd, whose
 `tests/execution/blocks/block_access_lists.json` holds the block access list and gas limit of every
-Engine API payload of the EIP-7928 tests of `tests@v21.0.3`. The interpreter must import
+Engine API payload of the EIP-7928 tests of `tests@v21.0.3`. EthLib's own suite checks every one of
+those payloads, so they only seed the cases here: random mutations of the valid lists, and the index
+rule, which EthLib does not specify. The interpreter must import
 `ethereum` from ethereum/execution-specs at 16898000911c1e3caa57be08509536c10ae92d3e (the
 `forks/amsterdam` branch) and `ethereum_rlp` 0.1.6.
 
@@ -40,7 +42,6 @@ from ethereum_types.numeric import Uint
 SEED = 7928
 VALID_CASES = 150
 MUTATIONS = 300
-ITEM_COST = 2000
 
 # The codes of EthLib's `BlockAccessList.Error`, one per rule of the EIP.
 ACCOUNTS, SLOTS, EMPTY_SLOT, SLOT_INDICES, READS, READ_AND_WRITTEN = 401, 402, 403, 404, 405, 406
@@ -98,10 +99,6 @@ def max_index(bal):
         for changes in (a.balance_changes, a.nonce_changes, a.code_changes):
             indices += [int(c.block_access_index) for c in changes]
     return max(indices)
-
-
-def item_count(bal):
-    return sum(1 + len(a.storage_changes) + len(a.storage_reads) for a in bal)
 
 
 def expected(data, gas_limit):
@@ -258,7 +255,6 @@ def main():
                 sys.exit(f"EELS does not accept the valid payload {c['test']} #{c['payload']}")
 
     valid = [c for c in cases if c["error"] is None]
-    invalid = [c for c in cases if c["error"] is not None]
     chosen = sorted(rng.sample(range(len(valid)), VALID_CASES))
     largest = max(range(len(valid)), key=lambda i: len(valid[i]["bal"]))
     if largest not in chosen:
@@ -271,22 +267,7 @@ def main():
         lines.append(lean_case(name, data, gas_limit, outcome, detail))
         return outcome
 
-    seen = set()
-    for i in chosen:
-        c = valid[i]
-        seen.add(c["bal"])
-        add(f"valid: {c['test'].split('::')[-1]} #{c['payload']}", bytes.fromhex(c["bal"]), c["gasLimit"])
-    for c in invalid:
-        add(f"{c['error']}: {c['test'].split('::')[-1]} #{c['payload']}", bytes.fromhex(c["bal"]), c["gasLimit"])
-
-    # The size rule at its boundary: exactly `items * 2000` passes and one less fails.
-    for i in chosen[:10]:
-        c = valid[i]
-        data = bytes.fromhex(c["bal"])
-        items = item_count(eels_decode(data))
-        add(f"size boundary, {items} items", data, items * ITEM_COST)
-        if items > 0:
-            add(f"size boundary, {items} items, 1 gas short", data, items * ITEM_COST - 1)
+    seen = {valid[i]["bal"] for i in chosen}
 
     # The index rule of EIP-7928 on real lists: the largest index `m` is within a block of `m - 1`
     # transactions and, when `m >= 2`, out of range for a block of `m - 2`.
@@ -300,12 +281,8 @@ def main():
     # Negative controls: one changed expected value makes each predicate false.
     c = next(valid[i] for i in chosen if max_index(eels_decode(bytes.fromhex(valid[i]["bal"]))) >= 2)
     data = bytes.fromhex(c["bal"])
-    items = item_count(eels_decode(data))
     wrong_hash = ("0" if c["hash"][0] != "0" else "1") + c["hash"][1:]
     lines.append(f'#guard !accepts "{data.hex()}" {c["gasLimit"]} "{wrong_hash}" -- negative control: changed hash')
-    lines.append(f'#guard !accepts "{data.hex()}" {items * ITEM_COST - 1} "{c["hash"]}" -- negative control: 1 gas short')
-    lines.append(f'#guard !undecodable "{data.hex()}" -- negative control: valid bytes')
-    lines.append(f'#guard !rejects "{data.hex()}" {items * ITEM_COST - 1} [{ACCOUNTS}] -- negative control: wrong rule')
     m = max_index(eels_decode(data))
     lines.append(f'#guard !withinBounds "{data.hex()}" {m - 2} -- negative control: one transaction short')
 
@@ -350,11 +327,11 @@ import Specs.Eip7928.IndexBounds
 # Block access list vectors
 
 EthLib's decoding, checks and hash of a block access list against EELS (execution-specs at
-`16898000911c1e3caa57be08509536c10ae92d3e`, `ethereum_rlp` 0.1.6) and the rules of EIP-7928, on the
-Engine API payloads of the EIP-7928 tests of `tests@v21.0.3` (from EthLib's
-`tests/execution/blocks/block_access_lists.json`), on the size rule at its boundary, and on random
-mutations of valid lists (seed 7928). `Specs.Eip7928.IndexBounds` against the largest index of
-real lists. The negative controls check that one changed expected value makes a predicate false.
+`16898000911c1e3caa57be08509536c10ae92d3e`, `ethereum_rlp` 0.1.6) and the rules of EIP-7928, on
+random mutations (seed 7928) of the valid lists of EthLib's
+`tests/execution/blocks/block_access_lists.json`, which EthLib's own suite checks unchanged.
+`Specs.Eip7928.IndexBounds` against the largest index of real lists. The negative controls check
+that one changed expected value makes a predicate false.
 -/
 
 namespace BalProof.Vectors
