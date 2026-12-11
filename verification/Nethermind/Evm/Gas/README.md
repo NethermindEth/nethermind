@@ -81,15 +81,15 @@ LeanCIL, and the gates do not select on these files. A change to one of them nee
 
 At the LeanCIL pin, the following methods are blocked (`leancil blockers`, scalar profile):
 
-| Method | Blockers | LeanCIL capability |
+| Method | Blockers | What LeanCIL needs |
 | --- | --- | --- |
-| `EvmPooledMemory.CalculateMemoryCost(in UInt256, ulong, out bool)` | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256`; field type `EvmFrameMemory` | `UInt256` (task 20); referenced assemblies (task 30 d); class-typed fields of a struct are new |
+| `EvmPooledMemory.CalculateMemoryCost(in UInt256, ulong, out bool)` | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256`; field type `EvmFrameMemory` | LeanCIL cannot yet extract calls into a referenced assembly such as `Nethermind.Int256` ([LeanCIL#818](https://github.com/NethermindEth/LeanCIL/issues/818), [LeanCIL#816](https://github.com/NethermindEth/LeanCIL/pull/816)), nor model `UInt256` passed by reference; LeanCIL cannot yet extract a struct with a class-typed field |
 | `EvmPooledMemory.CalculateMemoryCost(in UInt256, in UInt256, out bool)` | as above, and `UInt256.get_IsZero` | as above |
-| `EvmPooledMemory.CheckMemoryAccessViolation` (both overloads) | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256` | `UInt256` (task 20); referenced assemblies (task 30 d) |
-| `EvmPooledMemory.ComputeMemoryExpansionCost`, `get_Size`, `set_Size` | field type `EvmFrameMemory`; the static constructor, without the initialization assumption | class-typed fields of a struct are new |
-| `EthereumGasPolicy.UpdateMemoryCost` (both overloads) | as `CalculateMemoryCost` | as above |
-| `EthereumGasPolicy.TryReserveChildGasCore(ref, in UInt256, bool, out ulong)` | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256` | `UInt256` (task 20); referenced assemblies (task 30 d) |
-| `EthereumGasPolicy.TryReserveChildGas(ref, IReleaseSpec, out ulong)` and `(ref, in UInt256, IReleaseSpec, out ulong)` | not checked: the selectors also match the generic `<Eip150>` overloads; both read `IReleaseSpec.Use63Over64Rule` | interface dispatch (task 30 a); generic overload selection is new |
+| `EvmPooledMemory.CheckMemoryAccessViolation` (both overloads) | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256` | LeanCIL cannot yet extract calls into a referenced assembly such as `Nethermind.Int256` ([LeanCIL#818](https://github.com/NethermindEth/LeanCIL/issues/818), [LeanCIL#816](https://github.com/NethermindEth/LeanCIL/pull/816)), nor model `UInt256` passed by reference |
+| `EvmPooledMemory.ComputeMemoryExpansionCost`, `get_Size`, `set_Size` | field type `EvmFrameMemory`; the static constructor, without the initialization assumption | LeanCIL cannot yet extract a struct with a class-typed field |
+| `EthereumGasPolicy.UpdateMemoryCost` (both overloads) | as `CalculateMemoryCost` | as for `CalculateMemoryCost` |
+| `EthereumGasPolicy.TryReserveChildGasCore(ref, in UInt256, bool, out ulong)` | imported by-reference layout of `UInt256&`; `UInt256.get_IsUint64`; unpinned reference `Nethermind.Int256` | LeanCIL cannot yet extract calls into a referenced assembly such as `Nethermind.Int256` ([LeanCIL#818](https://github.com/NethermindEth/LeanCIL/issues/818), [LeanCIL#816](https://github.com/NethermindEth/LeanCIL/pull/816)), nor model `UInt256` passed by reference |
+| `EthereumGasPolicy.TryReserveChildGas(ref, IReleaseSpec, out ulong)` and `(ref, in UInt256, IReleaseSpec, out ulong)` | not checked: the selectors also match the generic `<Eip150>` overloads; both read `IReleaseSpec.Use63Over64Rule` | LeanCIL cannot yet dispatch an interface call such as `IReleaseSpec.Use63Over64Rule`, and its method selector cannot tell these overloads from their generic twins |
 
 So memory growth and the CALL reservation are proved of the spec through the transcriptions, and
 tested against EELS and the compiled C#. Nethermind's code is bound to them by LeanCIL through
