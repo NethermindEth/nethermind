@@ -124,8 +124,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
         ite_true]
        cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remaining_holds, remainingContract, consume_holds, consumeContract]))))
   -- Without locals, stepping past the first call needs the called memory's `WellFormed`.
+  all_goals (try have calledFormed := lastCall.wellFormed (by first | assumption | exact valid.wellFormed))
   all_goals (try (
-    have calledFormed := lastCall.wellFormed (by first | assumption | exact valid.wellFormed)
     first
       | cil_contract_steps (snapshots := frame.snapshots)
           [calledFormed, remaining_holds, remainingContract, consume_holds, consumeContract]
@@ -169,6 +169,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
          first
            | assumption
            | (simp_all only [Policy.of, BitVec.lt_def, BitVec.le_def]; omega))])
+    | (trace_state; fail "stuck")
 #print axioms correctness
 
 end EvmGasProof.UpdateGas
