@@ -26,6 +26,13 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Evm.GasPolicy.Model",
+  "Nethermind.Evm.GasPolicy.Arith",
+  "Nethermind.Evm.GasPolicy.Refinement",
+  "Nethermind.Evm.GasPolicy.Words",
+  "Nethermind.Evm.GasPolicy.Fields",
+  "Nethermind.Evm.GasPolicy.StateGasVectorRunner",
+  "Nethermind.Evm.GasPolicy.StateGasVectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together

@@ -37,6 +37,87 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "RepayStateGasSpill-scalar",
+      "method": "EthereumGasPolicy::RepayStateGasSpill(Nethermind.Evm.GasPolicy.EthereumGasPolicy&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/RepayStateGasSpill.lean",
+      "theorem": "GasPolicyProof.RepayStateGasSpill.correctness"
+    },
+    {
+      "name": "CombineBlockGas-scalar",
+      "method": "EthereumGasPolicy::CombineBlockGas(System.UInt64,System.UInt64)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/CombineBlockGas.lean",
+      "theorem": "GasPolicyProof.CombineBlockGas.correctness"
+    },
+    {
+      "name": "Eip8037BlockGasInclusionCheckValidate-scalar",
+      "method": "Eip8037BlockGasInclusionCheck::Validate(System.UInt64,System.UInt64,System.UInt64,System.UInt64,System.UInt64)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/Eip8037BlockGasInclusionCheckValidate.lean",
+      "theorem": "GasPolicyProof.Eip8037BlockGasInclusionCheckValidate.correctness"
+    },
+    {
+      "name": "Refund-scalar",
+      "method": "EthereumGasPolicy::Refund(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,Nethermind.Evm.GasPolicy.EthereumGasPolicy&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/Refund.lean",
+      "theorem": "GasPolicyProof.Refund.correctness"
+    },
+    {
+      "name": "RestoreChildStateGas-scalar",
+      "method": "EthereumGasPolicy::RestoreChildStateGas(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,Nethermind.Evm.GasPolicy.EthereumGasPolicy&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/RestoreChildStateGas.lean",
+      "theorem": "GasPolicyProof.RestoreChildStateGas.correctness"
+    },
+    {
+      "name": "RestoreChildStateGasOnHalt-scalar",
+      "method": "EthereumGasPolicy::RestoreChildStateGasOnHalt(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,Nethermind.Evm.GasPolicy.EthereumGasPolicy&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/RestoreChildStateGasOnHalt.lean",
+      "theorem": "GasPolicyProof.RestoreChildStateGasOnHalt.correctness"
+    },
+    {
+      "name": "RefundStateGas-scalar",
+      "method": "EthereumGasPolicy::RefundStateGas(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,long,long,bool)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/RefundStateGas.lean",
+      "theorem": "GasPolicyProof.RefundStateGas.correctness"
+    },
+    {
+      "name": "AddStateGasRefundToReservoir-scalar",
+      "method": "EthereumGasPolicy::AddStateGasRefundToReservoir(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,long,bool)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/AddStateGasRefundToReservoir.lean",
+      "theorem": "GasPolicyProof.AddStateGasRefundToReservoir.correctness"
+    },
+    {
+      "name": "TryConsumeStateGas-scalar",
+      "method": "EthereumGasPolicy::TryConsumeStateGas(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,long)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/GasPolicy/Gates/TryConsumeStateGas.lean",
+      "theorem": "GasPolicyProof.TryConsumeStateGas.correctness"
     }
   ]
 }
