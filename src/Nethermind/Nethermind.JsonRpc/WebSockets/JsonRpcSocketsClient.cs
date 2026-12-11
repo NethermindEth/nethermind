@@ -59,13 +59,14 @@ public class JsonRpcSocketsClient<TStream> : SocketClient<TStream>, IJsonRpcDupl
         IPAddress? remoteAddress = null,
         StringValues forwardedFor = default,
         long maxUnsentResponseSize = 0,
-        int sendTimeout = 0)
+        int sendTimeout = 0,
+        ClientAddressResolver? clientResolver = null)
         : base(clientName, stream, jsonSerializer, RequestSizeLimit(maxRequestBodySize))
     {
         _jsonRpcProcessor = jsonRpcProcessor;
         _jsonRpcLocalStats = jsonRpcLocalStats;
         _maxBatchResponseBodySize = maxBatchResponseBodySize;
-        _jsonRpcContext = new JsonRpcContext(endpointType, this, url) { RemoteAddress = remoteAddress, ForwardedFor = forwardedFor };
+        _jsonRpcContext = new JsonRpcContext(endpointType, this, url) { RemoteAddress = remoteAddress, ForwardedFor = forwardedFor, ClientResolver = clientResolver };
         _sendLock = _jsonRpcContext.IsAuthenticated ? new SocketSendLock() : new SocketSendLock(maxUnsentResponseSize, sendTimeout);
         _processChannel = Channel.CreateBounded<ProcessRequest>(new BoundedChannelOptions(concurrency)
         {

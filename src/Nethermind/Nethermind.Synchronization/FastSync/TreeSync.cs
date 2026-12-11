@@ -55,6 +55,8 @@ namespace Nethermind.Synchronization.FastSync
         private DateTime _lastResetRoot = DateTime.UtcNow - TimeSpan.FromHours(1);
         private readonly TimeSpan _minTimeBetweenReset = TimeSpan.FromMinutes(2);
 
+        // Serialize state/storage writes with cleanup. Plain existence checks stay outside the lock, while a
+        // recheck and the mismatched-node removal take the read side so they cannot overlap a write.
         private readonly ReaderWriterLockSlim _stateDbLock = new();
         private readonly ReaderWriterLockSlim _codeDbLock = new();
 
@@ -356,7 +358,6 @@ namespace Nethermind.Synchronization.FastSync
             }
 
             bool rootNodeKeyExists;
-            _stateDbLock.EnterReadLock();
             try
             {
                 // it finished downloading
@@ -365,10 +366,6 @@ namespace Nethermind.Synchronization.FastSync
             catch (ObjectDisposedException)
             {
                 return true;
-            }
-            finally
-            {
-                _stateDbLock.ExitReadLock();
             }
 
             if (rootNodeKeyExists)
@@ -380,6 +377,13 @@ namespace Nethermind.Synchronization.FastSync
         }
 
         public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
+
+        public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
+
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => _store.PublishVerifiedRoot(pivotHeader);
+
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            _store.VerifyState(pivotHeader, cancellationToken);
 
         public void ResetStateRoot() => ResetStateRoot(_blockNumber, _rootNode);
 
@@ -497,54 +501,57 @@ namespace Nethermind.Synchronization.FastSync
                     return AddNodeResult.AlreadySaved;
                 }
 
-                ReaderWriterLockSlim lockToTake = syncItem.NodeDataType == NodeDataType.Code ? _codeDbLock : _stateDbLock;
-                lockToTake.EnterReadLock();
-                try
+                // Keep the common existence check outside the lock: queueing every lookup behind each node write made
+                // healing run about one request at a time. Stores that report a possible mismatch recheck below under
+                // the read lock, where cleanup is serialized with writes.
+                bool keyExists;
+                bool mayHaveMismatchedNode = false;
+                Interlocked.Increment(ref _data.DbChecks);
+                if (syncItem.NodeDataType == NodeDataType.Code)
                 {
-                    bool keyExists;
-                    Interlocked.Increment(ref _data.DbChecks);
+                    keyExists = _codeDb.KeyExists(syncItem.Hash);
+                }
+                else
+                {
+                    keyExists = _store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash, out mayHaveMismatchedNode);
+                }
+
+                if (!keyExists && syncItem.NodeDataType != NodeDataType.Code && mayHaveMismatchedNode)
+                {
+                    // A node is saved only once its children are, so a round that moves on to a new root in between
+                    // leaves the node of an earlier root over children it changed, which a store keyed by path keeps
+                    // at the same path. Removing it makes a later root that has it again go down through it. Keep the
+                    // protected recheck and cleanup together so a node saved after the fast-path check is retained.
+                    _stateDbLock.EnterReadLock();
+                    try
+                    {
+                        keyExists = _store.NodeExistsOrRemoveMismatchedNode(syncItem.Address, syncItem.Path, syncItem.Hash);
+                    }
+                    finally
+                    {
+                        _stateDbLock.ExitReadLock();
+                    }
+                }
+
+                if (keyExists)
+                {
+                    if (_logger.IsTrace) _logger.Trace($"Node already in the DB - skipping {syncItem.Hash}");
+
                     if (syncItem.NodeDataType == NodeDataType.Code)
                     {
-                        keyExists = _codeDb.KeyExists(syncItem.Hash);
+                        _alreadySavedCode.Set(syncItem.Hash);
                     }
                     else
                     {
-                        keyExists = _store.NodeExists(syncItem.Address, syncItem.Path, syncItem.Hash);
+                        _alreadySavedNode.Set(syncItem.Key);
                     }
 
-                    if (keyExists)
-                    {
-                        if (_logger.IsTrace) _logger.Trace($"Node already in the DB - skipping {syncItem.Hash}");
-
-                        if (syncItem.NodeDataType == NodeDataType.Code)
-                        {
-                            _alreadySavedCode.Set(syncItem.Hash);
-                        }
-                        else
-                        {
-                            _alreadySavedNode.Set(syncItem.Key);
-                        }
-
-                        Interlocked.Increment(ref _data.StateWasThere);
-                        _branchProgress.ReportSynced(syncItem, NodeProgressState.AlreadySaved);
-                        return AddNodeResult.AlreadySaved;
-                    }
-
-                    if (syncItem.NodeDataType != NodeDataType.Code)
-                    {
-                        // A node is saved only once its children are, so a round that moves on to a new root in between
-                        // leaves the node of an earlier root over children it changed, which a store keyed by path keeps
-                        // at the same path. Removing it makes a later root that has it again go down through it. The read
-                        // lock keeps SaveNode out, so the node of this root cannot be saved at the path meanwhile.
-                        _store.RemoveMismatchedNode(syncItem.Address, syncItem.Path, syncItem.Hash);
-                    }
-
-                    Interlocked.Increment(ref _data.StateWasNotThere);
+                    Interlocked.Increment(ref _data.StateWasThere);
+                    _branchProgress.ReportSynced(syncItem, NodeProgressState.AlreadySaved);
+                    return AddNodeResult.AlreadySaved;
                 }
-                finally
-                {
-                    lockToTake.ExitReadLock();
-                }
+
+                Interlocked.Increment(ref _data.StateWasNotThere);
 
                 bool isAlreadyRequested;
                 lock (_dependencies)

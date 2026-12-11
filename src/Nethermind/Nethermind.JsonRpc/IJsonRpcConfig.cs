@@ -162,7 +162,7 @@ public interface IJsonRpcConfig : IConfig
     public long? MaxLogsResponseBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. `0` or negative to lift the limit.",
+        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. For `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*`, `limit` counts opcode steps, and this byte cap applies independently of it. `0` or negative to lift the limit.",
         DefaultValue = "268435456")]
     public long MaxBufferedTraceLogSize { get; set; }
 
@@ -291,6 +291,17 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The eth_filters timeout, in milliseconds.", DefaultValue = "900000")]
     int FiltersTimeout { get; set; }
 
+    [ConfigItem(
+        Description = """
+            The max number of filters a single client can have installed at once with `eth_newFilter`,
+            `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is the remote IP address (an IPv6 /64)
+            of HTTP and WebSocket calls. For a connection from a loopback address or from `TrustedProxyNetworks`,
+            the address is taken from the `X-Forwarded-For` header when it has one. IPC is not limited.
+            Calls beyond the limit return error `-32005`. `0` to lift the limit.
+            """,
+        DefaultValue = "1000")]
+    int MaxFiltersPerClient { get; set; }
+
     [ConfigItem(Description = "Preload rpc modules. Useful in rpc provider to reduce latency on first request.", DefaultValue = "false")]
     bool PreloadRpcModules { get; set; }
 
@@ -328,11 +339,27 @@ public interface IJsonRpcConfig : IConfig
 
     [ConfigItem(
         Description = """
-            IPv4 CIDR networks of reverse proxies whose `X-Forwarded-For` header the HTTP JSON-RPC unsent response limits per address use. Loopback addresses are always trusted.
+            IPv4 CIDR networks of reverse proxies whose `X-Forwarded-For` header the HTTP JSON-RPC unsent response limits per address and `MaxFiltersPerClient` use. Loopback addresses are always trusted.
             The header is used only from trusted proxies. The limits per address apply to the right-most address in it that is not itself a trusted proxy, so the proxy must append the address of its caller to the header. This applies to loopback proxies too. A proxy that passes its caller's header through without appending to it, or a TCP tunnel, gives no reliable client address.
             Without the header, or if it has no such address, the proxy address is used.
             Invalid entries are logged and ignored.
             """,
         DefaultValue = "[]")]
     string[] TrustedProxyNetworks { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to accept HTTP JSON-RPC request bodies compressed with `gzip`, `deflate`, or `br`, as declared by the `Content-Encoding` header.
+            A per-port size limit or `MaxRequestBodySize` is required and applies to the decompressed body. If neither limit is set, requests with a non-identity `Content-Encoding` get HTTP 415. When disabled, `Content-Encoding` is ignored and request bodies are parsed as received.
+            """,
+        DefaultValue = "false")]
+    bool RequestDecompressionEnabled { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to compress HTTP JSON-RPC responses to clients on loopback, RFC1918, and `AdditionalTrustedNetworks` addresses that accept a compressed response.
+            Enable when a reverse proxy or sidecar on such an address forwards requests from remote clients. Responses on authenticated URLs, such as the Engine API, are never compressed.
+            """,
+        DefaultValue = "false")]
+    bool CompressTrustedResponses { get; set; }
 }

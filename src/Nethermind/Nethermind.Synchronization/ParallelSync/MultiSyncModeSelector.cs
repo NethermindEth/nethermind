@@ -42,7 +42,7 @@ namespace Nethermind.Synchronization.ParallelSync
         /// <summary>
         /// How many blocks can fast sync stay behind while state nodes is still syncing
         /// </summary>
-        private const ulong StickyStateNodesDelta = 32;
+        internal const ulong StickyStateNodesDelta = 32;
 
         private readonly ISyncProgressResolver _syncProgressResolver = syncProgressResolver;
         private readonly ISyncPeerPool _syncPeerPool = syncPeerPool;

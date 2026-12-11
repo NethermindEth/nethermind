@@ -437,8 +437,6 @@ public static class ReqRespFraming
                         {
                             throw new Eth2ReqRespException("Snappy frame exceeds the 65536-byte uncompressed limit");
                         }
-                        if (frameType == CompressedFrame && frameLength > 22L * (dataLength - 4))
-                            throw new Eth2ReqRespException("Snappy frame exceeds the maximum compression ratio");
                         uncompressedTotal += frameLength;
                     }
                     catch (Exception e) when (e is not Eth2ReqRespException)

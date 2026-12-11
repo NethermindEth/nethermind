@@ -63,7 +63,9 @@ namespace Nethermind.Facade
         IRpcLogFinder logFinder,
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
-        IBlocksConfig blocksConfig)
+        IBlocksConfig blocksConfig,
+        IBlockTimestampMsProvider blockTimestampMsProvider,
+        ICallTransactionProcessorDecorator callProcessorDecorator)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -175,17 +177,17 @@ namespace Nethermind.Facade
             }
         }
 
-        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) GetTxReceiptInfo(Hash256 txHash)
+        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash)
         {
             if (TryGetCanonicalTransaction(txHash, out Transaction? tx, out TxReceipt? txReceipt, out BlockHeader? header, out int blockLogIndexStart))
             {
                 IReleaseSpec spec = specProvider.GetSpec(header);
                 // EIP-8116: logIndex counts within the receipt.
                 int logIndexStart = spec.IsEip8116Enabled ? 0 : blockLogIndexStart;
-                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart);
+                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart, blockTimestampMsProvider.GetTimestampMs(header));
             }
 
-            return (null, 0, null, 0);
+            return (null, 0, null, 0, null);
         }
 
         public bool TryGetTransaction(Hash256 txHash, [NotNullWhen(true)] out TransactionLookupResult? result, bool checkTxnPool = true)
@@ -201,7 +203,8 @@ namespace Nethermind.Facade
                     baseFee: header.BaseFeePerGas,
                     receipt: txReceipt,
                     spec: specProvider.GetSpec(header),
-                    excessBlobGas: header.ExcessBlobGas);
+                    excessBlobGas: header.ExcessBlobGas,
+                    blockTimestampMs: blockTimestampMsProvider.GetTimestampMs(header));
 
 
                 result = new TransactionLookupResult(tx, extraData, null);
@@ -292,6 +295,7 @@ namespace Nethermind.Facade
 
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
+            txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
             CallOutputTracer tracer = new();
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
@@ -303,7 +307,7 @@ namespace Nethermind.Facade
             {
                 // The call keeps its changes, so the rerun that names the failure must start from the state the call started from.
                 nonceSource.Reset(resetBlockChanges: false);
-                if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, result.EvmExceptionType, error, cancellationToken, out string failureText))
+                if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, result.EvmExceptionType, error, cancellationToken, out string failureText, ExecutionOptions.SkipTxGasCaps))
                 {
                     error = failureText;
                 }
@@ -464,7 +468,7 @@ namespace Nethermind.Facade
             // Before PrepareCall, which sets the header's blob gas used to the call's.
             FundedRunContext fundedRunContext = CreateFundedRunContext(header, blobFeeCapFill);
             BlockExecutionContext blockContext = PrepareCall(worldState, header, tx, blobBaseFeeOverride);
-            GasEstimation estimation = new GasEstimator(txProcessor, worldState).Estimate(
+            GasEstimation estimation = new GasEstimator(callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.EstimateGas), worldState).Estimate(
                 tx, in blockContext, (ulong)errorMargin, gasCap, fundedRunContext, cancellationToken);
 
             return new CallOutput
@@ -521,6 +525,7 @@ namespace Nethermind.Facade
         private CallOutput ConvergeAccessList(IWorldState nonceSource, ITransactionProcessor txProcessor, UInt256? blobBaseFeeOverride,
             BlockHeader header, Transaction tx, bool optimize, CancellationToken cancellationToken)
         {
+            txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.CreateAccessList);
             (CallOutput output, EvmExceptionType failure) = AccessListExecutor.Create(nonceSource, header, tx, specProvider.GetSpec(header), ecdsa, specProvider.ChainId, optimize,
                 tracer => TryCallAndRestore(nonceSource, txProcessor, header, tx, blobBaseFeeOverride, tracer), cancellationToken);
             if (!output.InputError && output.Error is not null && !output.ExecutionReverted)
@@ -545,7 +550,7 @@ namespace Nethermind.Facade
             {
                 txProcessor.SetBlockExecutionContext(in blockContext);
                 return txProcessor.Process(transaction, tracer,
-                    ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees);
+                    ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps);
             }
             catch (InsufficientBalanceException)
             {
