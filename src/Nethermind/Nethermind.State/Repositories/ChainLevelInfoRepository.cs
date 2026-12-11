@@ -57,11 +57,18 @@ namespace Nethermind.State.Repositories
             }
         }
 
-        private void EvictCommittedDeletion(ulong number)
+        /// <summary>Withdraws a level cached for <paramref name="number"/> other than the <paramref name="committed"/> one.</summary>
+        /// <remarks>A load that read the db before the commit may have cached the level it replaced since, while the
+        /// committed level was out of the cache. The counter is bumped first so such a load withdraws its own entry
+        /// when this one misses it.</remarks>
+        private void ReconcileCommittedLevel(ulong number, ChainLevelInfo? committed)
         {
             Interlocked.Increment(ref _deletions);
-            // A load that read the level before the batch committed may have cached it since.
-            _blockInfoCache.Delete(new LevelNumber(number));
+            LevelNumber key = new(number);
+            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached) && cached is not null && !ReferenceEquals(cached, committed))
+            {
+                _blockInfoCache.TryRemove(in key, cached);
+            }
         }
 
         public void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null)
@@ -71,6 +78,7 @@ namespace Nethermind.State.Repositories
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 _blockInfoDb.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                ReconcileCommittedLevel(number, level);
             }
 
             if (batch is null || batch.Disposed)
@@ -84,11 +92,11 @@ namespace Nethermind.State.Repositories
             {
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
-                batch.WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                batch.Put(number, level, rlp);
             }
         }
 
-        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, EvictCommittedDeletion);
+        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, ReconcileCommittedLevel);
 
         public ChainLevelInfo? LoadLevel(ulong number)
         {

@@ -350,27 +350,55 @@ public class ChainLevelInfoRepositoryTests
         Assert.That(repository.LoadLevel(1), Is.Null);
     }
 
-    [Test]
-    public void Delete_in_a_batch_clears_a_level_loaded_before_the_batch_commits([Values] bool flush)
+    [TestCase(false, Commit.Direct)]
+    [TestCase(false, Commit.Flush)]
+    [TestCase(false, Commit.Dispose)]
+    [TestCase(true, Commit.Flush)]
+    [TestCase(true, Commit.Dispose)]
+    public void LoadLevel_does_not_keep_a_level_read_before_its_replacement_was_written(bool delete, Commit commit)
     {
         TestMemDb db = new();
         using IContainer container = CreateContainer(db);
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
         PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
-
-        using (BatchWrite batch = repository.StartBatch())
+        ChainLevelInfo replacement = delete ? null : new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 2));
+        ChainLevelInfo loadedBeforeWrite = null;
+        db.WriteFunc = (_, _) =>
         {
-            repository.Delete(1, batch);
-            Assert.That(repository.LoadLevel(1), Is.Not.Null, "the level stays stored until the batch commits");
-            if (flush)
+            db.WriteFunc = null;
+            // The replacement can leave the cache before its write lands.
+            ((IClearableCache)repository).ClearCache();
+            loadedBeforeWrite = repository.LoadLevel(1);
+            return true;
+        };
+
+        if (commit == Commit.Direct)
+        {
+            repository.PersistLevel(1, replacement);
+        }
+        else
+        {
+            using BatchWrite batch = repository.StartBatch();
+            if (delete) repository.Delete(1, batch);
+            else repository.PersistLevel(1, replacement, batch);
+            if (commit == Commit.Flush)
             {
                 batch.Flush();
-                Assert.That(repository.LoadLevel(1), Is.Null);
+                AssertReplaced();
             }
         }
 
-        Assert.That(repository.LoadLevel(1), Is.Null);
+        AssertReplaced();
+
+        void AssertReplaced()
+        {
+            Assert.That(loadedBeforeWrite, Is.Not.Null, "the level must be loaded before its replacement is written");
+            if (delete) Assert.That(repository.LoadLevel(1), Is.Null);
+            else AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        }
     }
+
+    public enum Commit { Direct, Flush, Dispose }
 
     [Test]
     public void Delete_clears_a_level_loaded_before_the_db_delete()
