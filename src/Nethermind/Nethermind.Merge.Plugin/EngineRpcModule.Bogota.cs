@@ -439,12 +439,15 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <summary>The inclusion verdict for a <c>VALID</c> forkchoice head, from the verdict its
     /// <c>engine_newPayloadV6</c> returned or by checking the inclusion lists and omission claims retained when it
     /// answered <c>ACCEPTED</c> or <c>SYNCING</c> (bogota.md engine_forkchoiceUpdatedV5 point 2).</summary>
+    /// <remarks>A head submitted with the flat inclusion list, as the last one before EIP-8369 activates, reports
+    /// what was recorded for that list.</remarks>
     /// <returns>A <c>null</c> verdict when the head was not seen by <c>engine_newPayloadV6</c>, and
     /// <c>Undecidable</c> when the check of its retained inputs cannot be decided yet.</returns>
     private async Task<(bool? Verdict, bool Undecidable)> HeadInclusionVerdict(Hash256 headBlockHash)
     {
         (bool? cached, InclusionInputRetention.Inputs? retained) = RetainedInclusionInputs.Lookup(headBlockHash);
-        if (cached.HasValue || retained is null) return (cached, false);
+        if (cached.HasValue) return (cached, false);
+        if (retained is null) return (GetInclusionListSatisfied(headBlockHash), false);
 
         bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
         if (verdict is { } satisfied) RetainedInclusionInputs.Decide(retained, satisfied);
