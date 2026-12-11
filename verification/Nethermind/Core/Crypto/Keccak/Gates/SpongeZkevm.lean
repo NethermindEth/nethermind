@@ -150,6 +150,20 @@ theorem valid_state_input {m : Memory} {state : Reference} {xs : List W64}
     subst member
     exact covered
 
+/-- Storing lane 16 XORed with `0x80` over `AbsorbShortFixed`'s lanes leaves the accelerator's input. -/
+theorem pad_contents {m stored initial : Memory} {state : Reference} {view : ArgumentView}
+    (contents : Contents m state 8 (shortState view initial))
+    (written : write m ⟨state.allocation, state.offset + 128⟩
+      (numberBytes ((shortState view initial)[16]'(by simp [shortState]) ^^^
+        0x8000000000000000#64).toNat 8) 1 = .ok stored) :
+    Contents stored state 8 ((spongeVector view initial).map UInt64.toBitVec).toList := by
+  rw [spongeVector_toList]
+  have padded := contents.write_element (index := 16) written
+  unfold spongeLanes
+  rw [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by simp [shortState]),
+    Option.getD_some]
+  exact padded
+
 bind_method sponge spongeBody :=
   "System.Void Nethermind.Core.Crypto.KeccakHash::Sponge(System.UInt64&,System.Byte*,System.UIntPtr)"
 
@@ -182,6 +196,15 @@ bind_entry spongeEntry (memory : Memory) (state data : Reference) (length : Nat)
   simplifying [makeParameterHomes_cons_reference (activation := memory.nextIdentity)
     (paramIndex := 1) (args := [.reference (.address state), .reference (.address data),
       .scalar (.i64 (BitVec.ofNat 64 length))]) rfl (formValue_of_form dataForm)]
+
+set_option hygiene false in
+/-- From the lane-16 store to the return: the accelerator call on the padded state. -/
+local macro "sponge_pad_call " n:num : tactic => `(tactic| (
+  have lanes := pad_contents shortContents written
+  have validLanes := valid_state_input storedCall lanes (by simp)
+  cil_contract_call keccakHolds (state, spongeVector ⟨data, $n⟩ memory) [validLanes, lanes] with called_2 output_2 call_2
+  try exact ⟨validLanes, lanes⟩
+  cil_contract_steps []))
 
 /-- **`Sponge` computes Keccak-256 for 20, 32 and 64-byte messages.** For a message of one of
     those lengths at `data`, apart from the 200-byte state and followed by a formable end
@@ -223,8 +246,12 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
       (List.getElem?_eq_getElem (by simp [shortState]))
     have padLoad : loadValue called_1 (.address ⟨state.allocation, state.offset + 128⟩) 8 =
         .ok (.i64 _) := lane16
-    cil_contract_steps [validShort, shortContents, padLoad, keccakHolds,
-      Nethermind.Zkvm.Abstractions.Accelerators.keccakF]
+    cil_contract_steps [validShort, shortContents, padLoad]
+  · sponge_pad_call 20
+    done
+  · sponge_pad_call 32
+    done
+  · sponge_pad_call 64
     done
 #print axioms sponge_fixed_holds
 
