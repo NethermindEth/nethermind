@@ -753,7 +753,7 @@ public class RewardTests
         Assert.That(ok, Is.True);
         Address foundationWalletAddr = Address.FromNumber(0x68);
         masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), signer!).Returns(signer!);
-        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer!, expectedReward, foundationWalletAddr);
+        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer!, expectedReward, foundationWalletAddr, isTieredReward: false);
 
         using (Assert.EnterMultipleScope())
         {
@@ -762,8 +762,11 @@ public class RewardTests
         }
     }
 
-    [Test]
-    public void DistributeRewards_OwnerIsFoundation_MatchesReferenceOverwriteBehavior()
+    // The reference client overwrites the owner's 90% with the foundation's 10% before the tiered reward fork, and
+    // credits the sum of both from it.
+    [TestCase(false, "66666666666666663")]
+    [TestCase(true, "666666666666666632")]
+    public void DistributeRewards_OwnerIsFoundation_MatchesReferenceBehavior(bool isTieredReward, string expectedOwnerReward)
     {
         IMasternodeVotingContract masternodeVotingContract = Substitute.For<IMasternodeVotingContract>();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -782,15 +785,14 @@ public class RewardTests
         Address signer = new("0x80b329b66ddfe2180904d6ae737283a3f1860b83");
         Address foundationWalletAddr = new("0x5cb041be27deb4a506ad63d082c6043b4a5c6898");
         UInt256 reward = UInt256.Parse("666666666666666633");
-        UInt256 expectedFoundationReward = UInt256.Parse("66666666666666663");
         masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), signer).Returns(foundationWalletAddr);
 
-        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer, reward, foundationWalletAddr);
+        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer, reward, foundationWalletAddr, isTieredReward);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(holderReward.Address, Is.EqualTo(foundationWalletAddr));
-            Assert.That(holderReward.Value, Is.EqualTo(expectedFoundationReward));
+            Assert.That(holderReward.Value, Is.EqualTo(UInt256.Parse(expectedOwnerReward)));
             Assert.That(foundationWalletReward, Is.EqualTo(UInt256.Zero));
         }
     }
