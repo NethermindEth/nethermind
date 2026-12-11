@@ -99,6 +99,7 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
 
             // Eth and its dependencies
             .AddSingleton<IBlockForRpcFactory, BlockForRpcFactory>()
+            .AddSingleton<ICallTransactionProcessorDecorator>(NullCallTransactionProcessorDecorator.Instance)
             .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader>()
             .AddSingleton<IBatchConcurrencyStrategy, EthCallBatchConcurrency>()

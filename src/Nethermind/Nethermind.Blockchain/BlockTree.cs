@@ -757,9 +757,7 @@ namespace Nethermind.Blockchain
             }
 
             long deletions = Volatile.Read(ref _deletions);
-            BlockHeader? header = _headerStore.GetCached(blockHash);
-            bool isCached = header is not null;
-            header ??= _headerStore.Get(blockHash, shouldCache: false, blockNumber: blockNumber);
+            BlockHeader? header = _headerStore.Get(blockHash, shouldCache: false, blockNumber: blockNumber);
             if (header is null)
             {
                 bool allowInvalid = (options & BlockTreeLookupOptions.AllowInvalid) == BlockTreeLookupOptions.AllowInvalid;
@@ -772,11 +770,10 @@ namespace Nethermind.Blockchain
             }
 
             header.Hash ??= blockHash;
-            bool totalDifficultyNeeded = (options & BlockTreeLookupOptions.TotalDifficultyNotNeeded) == BlockTreeLookupOptions.None;
             bool createLevelIfMissing = (options & BlockTreeLookupOptions.DoNotCreateLevelIfMissing) == BlockTreeLookupOptions.None;
             bool requiresCanonical = (options & BlockTreeLookupOptions.RequireCanonical) == BlockTreeLookupOptions.RequireCanonical;
 
-            if ((totalDifficultyNeeded && !isCached) || requiresCanonical)
+            if (requiresCanonical)
             {
                 (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(header.Number, header.Hash, true);
                 if (level is null || blockInfo is null)
@@ -798,11 +795,8 @@ namespace Nethermind.Blockchain
                     }
                 }
 
-                if (requiresCanonical)
-                {
-                    bool isMain = level?.MainChainBlock?.BlockHash?.Equals(blockHash) == true;
-                    header = isMain ? header : null;
-                }
+                bool isMain = level?.MainChainBlock?.BlockHash?.Equals(blockHash) == true;
+                header = isMain ? header : null;
             }
 
             if (header is not null && ShouldCache(header.Number))
@@ -1824,12 +1818,12 @@ namespace Nethermind.Blockchain
             }
 
             long deletions = Volatile.Read(ref _deletions);
-            Block? block = _blockStore.GetCached(blockHash);
-            bool isCached = block is not null;
-            if (!isCached && (blockNumber ?? _headerStore.GetBlockNumber(blockHash)) is { } number)
+            Block? block = null;
+            blockNumber ??= _headerStore.GetBlockNumber(blockHash);
+            if (blockNumber is not null)
             {
                 block = _blockStore.Get(
-                    number,
+                    blockNumber.Value,
                     blockHash,
                     (options & BlockTreeLookupOptions.ExcludeTxHashes) != 0 ? RlpBehaviors.ExcludeHashes : RlpBehaviors.None,
                     shouldCache: false);
@@ -1840,14 +1834,12 @@ namespace Nethermind.Blockchain
                 return null;
             }
 
-            bool totalDifficultyNeeded = (options & BlockTreeLookupOptions.TotalDifficultyNotNeeded) ==
-                                         BlockTreeLookupOptions.None;
             bool createLevelIfMissing = (options & BlockTreeLookupOptions.DoNotCreateLevelIfMissing) ==
                                         BlockTreeLookupOptions.None;
             bool requiresCanonical = (options & BlockTreeLookupOptions.RequireCanonical) ==
                                      BlockTreeLookupOptions.RequireCanonical;
 
-            if ((totalDifficultyNeeded && !isCached) || requiresCanonical)
+            if (requiresCanonical)
             {
                 (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(block.Number, block.Hash, true);
                 if (level is null || blockInfo is null)
@@ -1869,11 +1861,8 @@ namespace Nethermind.Blockchain
                     }
                 }
 
-                if (requiresCanonical)
-                {
-                    bool isMain = level?.MainChainBlock?.BlockHash.Equals(blockHash) == true;
-                    block = isMain ? block : null;
-                }
+                bool isMain = level?.MainChainBlock?.BlockHash.Equals(blockHash) == true;
+                block = isMain ? block : null;
             }
 
             if (block is not null && ShouldCache(block.Number))

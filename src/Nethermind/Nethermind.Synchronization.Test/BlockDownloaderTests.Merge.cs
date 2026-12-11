@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -16,6 +17,7 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -26,12 +28,16 @@ using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Merge.Plugin.Test;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.State.Proofs;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization.Blocks;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using NSubstitute;
 using NUnit.Framework;
@@ -538,6 +544,172 @@ public partial class BlockDownloaderTests
 
         SyncPeerMock syncPeer = new(blockTrees.SyncedTree, true, Response.AllCorrect | Response.WithTransactions, 0);
         ctx.FullSyncUntilNoRequest(new PeerInfo(syncPeer));
+    }
+
+    public enum WideVReply { Committed, ParentPending, ParentStored, EntryGone, NotCommitted, NonCanonicalR, MalformedSibling, NotMerge }
+
+    // The v items hold chain ids 2^64 - 1 and 2^64, and a 32-byte v. A non-canonical r has a leading zero, which the
+    // wide v diagnostic reads past. Insert-only sync does not execute the parent, so its hash is not the last valid one.
+    [TestCase("0x020000000000000021", WideVReply.Committed, TestName = "Committed body with chain id 2^64 - 1 in v marks its block invalid and keeps its sibling")]
+    [TestCase("0x020000000000000023", WideVReply.Committed, TestName = "Committed body with chain id 2^64 in v marks its block invalid and keeps its sibling")]
+    [TestCase("0x0100000000000000000000000000000000000000000000000000000000000000", WideVReply.Committed, TestName = "Committed body with a 32-byte v marks its block invalid and keeps its sibling")]
+    [TestCase("0x020000000000000023", WideVReply.ParentPending, TestName = "Committed body with chain id 2^64 in v is not requested again and marks its block invalid once its pending parent is suggested")]
+    [TestCase("0x020000000000000023", WideVReply.ParentStored, TestName = "Committed body with chain id 2^64 in v marks its block invalid when its parent is stored")]
+    [TestCase("0x020000000000000023", WideVReply.EntryGone, TestName = "Committed body with chain id 2^64 in v that arrives after the buffer is cleared is not a breach")]
+    [TestCase("0x020000000000000023", WideVReply.NotCommitted, TestName = "Body with chain id 2^64 in v that the header does not commit to is a breach")]
+    [TestCase("0x020000000000000023", WideVReply.NonCanonicalR, TestName = "Body with chain id 2^64 in v and a non-canonical r is a breach")]
+    [TestCase("0x020000000000000023", WideVReply.MalformedSibling, TestName = "Committed body with chain id 2^64 in v beside a malformed body is a breach")]
+    [TestCase("0x020000000000000023", WideVReply.NotMerge, TestName = "Committed body with chain id 2^64 in v is a breach for a downloader that records no invalid block")]
+    public async Task Rejects_committed_body_with_legacy_v_wider_than_uint64(string v, WideVReply reply)
+    {
+        byte[] s = [0xa0, .. Enumerable.Repeat((byte)0x06, 32)];
+        byte[] r = reply == WideVReply.NonCanonicalR ? [0x82, 0x00, 0x06] : s;
+        byte[] vBytes = Bytes.FromHexString(v);
+        byte[] tx = Sequence([0x80, 0x01, 0x82, 0x52, 0x08, 0x94, .. new byte[20], 0x80, 0x80, (byte)(0x80 + vBytes.Length), .. vBytes, .. r, .. s]);
+        byte[] invalidBody = Sequence([.. Sequence(tx), Rlp.EmptyListByte]);
+        // Uncles that are a string, not a sequence.
+        byte[] siblingBody = reply == WideVReply.MalformedSibling ? [0xc2, Rlp.EmptyListByte, 0x80] : [0xc2, Rlp.EmptyListByte, Rlp.EmptyListByte];
+
+        BlockBody encoded = BlockBodyDecoder.Instance.DecodeWithEncodedTransactions(invalidBody)!;
+        Hash256 txRoot = TxTrie.CalculateRoot(encoded.Transactions);
+        BlockBodyDecoder.ReturnTransactions(encoded);
+
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(static call =>
+            BlockValidator.ValidateTxRootMatchesTxs(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
+            && BlockValidator.ValidateUnclesHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _)
+            && BlockValidator.ValidateWithdrawalsHashMatches(call.ArgAt<BlockHeader>(0), call.ArgAt<BlockBody>(1), out _));
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
+        bool merge = reply != WideVReply.NotMerge;
+        TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = merge ? 0 : null };
+        void Configure(ContainerBuilder builder) => builder
+            .AddSingleton<IForwardHeaderProvider>(headerProvider)
+            .AddSingleton<ISpecProvider>(specProvider)
+            .AddSingleton(blockValidator);
+        await using IContainer container = merge ? CreateMergeNode(Configure, new MergeConfig { TerminalTotalDifficulty = "0" }) : CreateNode(Configure);
+        Context ctx = container.Resolve<Context>();
+        IInvalidChainTracker? tracker = merge ? container.Resolve<IInvalidChainTracker>() : null;
+
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader validChild = Build.A.BlockHeader.WithParent(genesis).TestObject;
+        BlockHeader parent = reply == WideVReply.ParentStored ? genesis : validChild;
+        BlockHeader invalidChild = Build.A.BlockHeader.WithParent(parent)
+            .WithTransactionsRoot(reply == WideVReply.NotCommitted ? Keccak.Compute("another body") : txRoot).TestObject;
+        BlockHeader?[] chain = reply == WideVReply.ParentStored ? [genesis, invalidChild] : [genesis, validChild, invalidChild];
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
+
+        BlockDownloader downloader = ctx.FullSyncFeedComponent.BlockDownloader;
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        Assert.That(request.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(chain[1..].Select(static header => header!.Hash)));
+        request.OwnedBodies = reply is WideVReply.ParentPending or WideVReply.ParentStored ? Encoded(invalidBody) : Encoded(siblingBody, invalidBody);
+        if (reply == WideVReply.EntryGone) downloader.PruneDownloadBuffer();
+
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        // Suggests the blocks whose bodies the reply gave.
+        BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        if (reply == WideVReply.ParentPending)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(retry?.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { validChild.Hash }), "the rejected body must not be requested again");
+                Assert.That(tracker!.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.False, "the block must not be marked before its parent is suggested");
+            }
+
+            retry!.OwnedBodies = Encoded(siblingBody);
+            Assert.That(downloader.HandleResponse(retry, peerInfo), Is.EqualTo(SyncResponseHandlingResult.OK));
+            retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+        }
+
+        retry?.Dispose();
+
+        bool tracked = reply is WideVReply.Committed or WideVReply.ParentPending or WideVReply.ParentStored;
+        string? breach = reply switch
+        {
+            WideVReply.Committed or WideVReply.ParentPending or WideVReply.ParentStored or WideVReply.EntryGone => null,
+            WideVReply.NotCommitted => "invalid block received: body matches none of the requested headers",
+            _ => "invalid block bodies received"
+        };
+        bool siblingStored = reply is not (WideVReply.ParentStored or WideVReply.EntryGone or WideVReply.NonCanonicalR or WideVReply.MalformedSibling or WideVReply.NotMerge);
+        // The tracker answers the zero hash for a block whose parent precedes the merge, as genesis does here. Otherwise the
+        // parent is the last valid hash only once it is executed, which insert-only sync does not do.
+        Hash256? insertedParentLastValid = reply == WideVReply.ParentStored ? Keccak.Zero : null;
+        Hash256 executedParentLastValid = reply == WideVReply.ParentStored ? Keccak.Zero : parent.Hash!;
+        using (Assert.EnterMultipleScope())
+        {
+            // A reply none of whose bodies is used makes the peer sleep.
+            Assert.That(result, Is.EqualTo(breach is null && reply != WideVReply.EntryGone ? SyncResponseHandlingResult.OK : SyncResponseHandlingResult.LesserQuality));
+            if (breach is null)
+            {
+                ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            }
+            else
+            {
+                ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, breach);
+            }
+
+            if (tracker is not null)
+            {
+                Assert.That(tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash), Is.EqualTo(tracked));
+                Assert.That(lastValidHash, Is.EqualTo(insertedParentLastValid));
+                Assert.That(tracker.IsOnKnownInvalidChain(validChild.Hash!, out _), Is.False, "the valid sibling must not be marked");
+            }
+
+            Assert.That(ctx.BlockTree.FindBlock(validChild.Hash!, BlockTreeLookupOptions.None), siblingStored ? Is.Not.Null : Is.Null);
+            Assert.That(ctx.BlockTree.FindBlock(invalidChild.Hash!, BlockTreeLookupOptions.None), Is.Null);
+        }
+
+        if (tracked)
+        {
+            // A reply that omits the body ends the wait for it. Once the parent is executed, a later pass that reaches the
+            // block makes the parent its last valid hash.
+            downloader.HandleResponse(new BlocksRequest { BodiesRequests = new ArrayPoolList<BlockHeader>(1, [invalidChild]) }, peerInfo);
+            ctx.BlockTree.MarkChainAsProcessed([ctx.BlockTree.FindBlock(parent.Hash!, BlockTreeLookupOptions.None)!]);
+            chain = [parent, invalidChild, Build.A.BlockHeader.WithParent(invalidChild).TestObject];
+            await AssertRecordedOnNextPass("a record must take the parent once it is executed");
+
+            // Newer nodes evict the record from the tracker.
+            for (int i = 0; i < 1024; i++) tracker!.SetChildParent(Keccak.Compute($"child {i}"), Keccak.Compute($"parent {i}"));
+            Assert.That(tracker!.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.False, "the record must be evicted");
+            await AssertRecordedOnNextPass("an evicted record must be made again");
+
+            tracker.OnInvalidBlock(parent.Hash!, parent.ParentHash);
+            tracker.IsOnKnownInvalidChain(parent.Hash!, out Hash256? parentLastValidHash);
+            tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? movedLastValidHash);
+            Assert.That(movedLastValidHash, Is.EqualTo(parentLastValidHash), "a parent found invalid later must move the last valid hash back");
+        }
+
+        async Task AssertRecordedOnNextPass(string message)
+        {
+            using BlocksRequest? again = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(again, Is.Null, "neither the rejected body nor its descendant may be requested");
+                Assert.That(tracker!.IsOnKnownInvalidChain(invalidChild.Hash!, out Hash256? lastValidHash), Is.True, message);
+                Assert.That(lastValidHash, Is.EqualTo(executedParentLastValid), message);
+            }
+        }
+
+        static OwnedBlockBodies Encoded(params byte[][] bodies)
+        {
+            IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(bodies.Sum(static body => body.Length));
+            Range[] ranges = new Range[bodies.Length];
+            int start = 0;
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                bodies[i].CopyTo(memory.Memory[start..]);
+                ranges[i] = new Range(start, start + bodies[i].Length);
+                start += bodies[i].Length;
+            }
+
+            return new OwnedBlockBodies(memory, ranges, BlockBodyDecoder.Instance);
+        }
+
+        static byte[] Sequence(byte[] content) => content.Length <= 55
+            ? [(byte)(Rlp.EmptyListByte + content.Length), .. content]
+            : [0xf8, (byte)content.Length, .. content];
     }
 
     private IContainer CreateMergeNode(Action<ContainerBuilder>? configurer = null, params IConfig[] configs)

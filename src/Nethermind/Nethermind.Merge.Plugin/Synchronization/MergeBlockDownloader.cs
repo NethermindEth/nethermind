@@ -11,10 +11,12 @@ using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.Blocks;
 using Nethermind.Synchronization.ParallelSync;
@@ -42,6 +44,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         IBlocksConfig blocksConfig,
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
+        IInvalidChainTracker invalidChainTracker,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -63,6 +66,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
             logManager)
     {
         private readonly IBlockTree _blockTree = blockTree;
+        private readonly IBlockProcessingQueue _blockProcessingQueue = blockProcessingQueue;
         private readonly ILogger _logger = logManager.GetClassLogger<MergeBlockDownloader>();
         private readonly bool _executionUsesAccessLists = BlockAccessListRecoveryStep.ExecutionUsesAccessLists(blocksConfig);
         private readonly BlockAccessListServingWindow _balServingWindow = balServingWindow;
@@ -79,6 +83,29 @@ namespace Nethermind.Merge.Plugin.Synchronization
             && _blockTree.GetInfo(header.Number, hash).Info is { IsBeaconBody: true }
                 ? _blockTree.FindBlock(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, header.Number)
                 : null;
+
+        /// <inheritdoc/>
+        protected override bool RecordsInvalidBlockBodies => true;
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Recorded as <c>engine_newPayload</c> records an invalid block, so forkchoice updates to it or its descendants are
+        /// answered invalid, and linked to its parent as a suggested block is, so that a parent that fails later moves the
+        /// last valid hash back. The parent is the last valid hash only once it is executed or queued for execution; a
+        /// parent that sync only inserts leaves the last valid hash unknown until a later pass finds it executed. A block
+        /// the tracker already knows as invalid is otherwise left as it is.
+        /// </remarks>
+        protected override void OnInvalidBlockBody(BlockHeader header)
+        {
+            Hash256 parent = header.ParentHash!;
+            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).IsCompleted
+                                  || _blockTree.WasProcessed(header.Number - 1, parent);
+            if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
+                && (lastValidHash is not null || !parentExecuted)) return;
+
+            invalidChainTracker.OnInvalidBlock(header.Hash!, parent, parentExecuted);
+            invalidChainTracker.SetChildParent(header.Hash!, parent);
+        }
 
         /// <inheritdoc/>
         /// <remarks>

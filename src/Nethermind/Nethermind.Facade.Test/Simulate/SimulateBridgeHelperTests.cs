@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -162,6 +163,20 @@ public class SimulateBridgeHelperTests
         BlockHeader second = GetCallHeader(specProvider, MainnetSlotLength, first, MainnetHeadTime + 1 + 3 * MainnetSlotLength);
 
         Assert.That(new[] { first.SlotNumber, second.SlotNumber }, Is.EqualTo(new ulong?[] { MainnetHeadSlot + 1, MainnetHeadSlot + 3 }));
+    }
+
+    [Test]
+    public void Validated_simulation_rejects_a_base_fee_above_max_value_unless_overridden([Values] bool overridden)
+    {
+        TestSpecProvider specProvider = new(London.Instance);
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(10).WithBaseFee(UInt256.MaxValue).WithGasLimit(30_000_000).WithGasUsed(30_000_000).TestObject;
+        BlockOverride? overrides = overridden ? new BlockOverride { BaseFeePerGas = UInt256.One } : null;
+
+        if (overridden)
+            Assert.That(GetCallHeader(specProvider, MainnetSlotLength, parent, overrides, null).BaseFeePerGas, Is.EqualTo(UInt256.One));
+        else
+            Assert.That(() => GetCallHeader(specProvider, MainnetSlotLength, parent, overrides, null),
+                Throws.ArgumentException.With.Message.EqualTo(BlockErrorMessages.BaseFeePerGasOverflow));
     }
 
     private static ulong? GetCallHeaderSlot(ISpecProvider specProvider, ulong secondsPerSlot, BlockHeader parent, ulong? overrideTime) =>

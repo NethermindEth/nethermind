@@ -375,7 +375,5 @@ public class BlockStore : IBlockStore, IClearableCache
         _blockCache.Set(in cacheKey, cachedBlock);
     }
 
-    public Block? GetCached(Hash256 blockHash) => _blockCache.TryGet(blockHash.ValueHash256, out Block? cachedBlock) ? cachedBlock : null;
-
     void IClearableCache.ClearCache() => _blockCache.Clear();
 }

@@ -625,4 +625,41 @@ public class HeaderValidatorTests
         Assert.That(result, Is.True,
             "Block with correct baseFee should be accepted with NoProof seal engine");
     }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void BaseFee_at_max_value_is_valid_only_when_the_calculated_fee_fits(int parentBelowMaxValue, bool expectedResult)
+    {
+        OverridableReleaseSpec spec = new(London.Instance)
+        {
+            Eip1559TransitionBlock = 0,
+            BaseFeeMaxChangeDenominator = UInt256.MaxValue
+        };
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSpecProvider(spec), new OneLoggerLogManager(new(_testLogger)));
+
+        _parentBlock = Build.A.Block
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue - (UInt256)parentBelowMaxValue)
+            .WithGasUsed(150_000_001)
+            .WithGasLimit(300_000_000)
+            .WithNumber(5)
+            .TestObject;
+        _block = Build.A.Block
+            .WithParent(_parentBlock)
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue)
+            .WithGasUsed(0)
+            .WithGasLimit(300_000_000)
+            .WithNumber(_parentBlock.Number + 1)
+            .TestObject;
+        _block.Header.Hash = _block.CalculateHash();
+
+        bool result = _validator.Validate(_block.Header, _parentBlock.Header, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedResult));
+            Assert.That(error, Is.EqualTo(expectedResult ? null : BlockErrorMessages.BaseFeePerGasOverflow));
+        }
+    }
 }

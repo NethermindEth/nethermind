@@ -7,6 +7,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -259,7 +260,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         // Base fee could have been overridden.
         if (validate)
         {
-            result.BaseFeePerGas = spec.BaseFeeCalculator.Calculate(parent, spec);
+            if (block.BlockOverrides?.BaseFeePerGas is null)
+                result.BaseFeePerGas = BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 baseFee)
+                    ? baseFee
+                    : throw new ArgumentException(BlockErrorMessages.BaseFeePerGasOverflow);
         }
         else
         {
