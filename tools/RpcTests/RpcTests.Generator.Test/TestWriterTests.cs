@@ -19,8 +19,7 @@ public class TestWriterTests
     public void TearDown() => _directory.Delete(recursive: true);
 
     [Test]
-    public async Task Rejects_nonconsecutive_output_path_and_keeps_both_files(
-        [Values("A.json", "./A.json")] string repeatedPath)
+    public async Task Repeated_output_path_continues_its_file()
     {
         string firstPath = Path.Join(_directory.FullName, "A.json");
         string secondPath = Path.Join(_directory.FullName, "B.json");
@@ -30,16 +29,16 @@ public class TestWriterTests
         {
             await writer.WriteAsync(CreateTest("A.json", 1));
             await writer.WriteAsync(CreateTest("B.json", 2));
-
-            await Assert.ThatAsync(() => writer.WriteAsync(CreateTest(repeatedPath, 3)),
-                Throws.TypeOf<IOException>().With.Message.Contains(firstPath));
+            await writer.WriteAsync(CreateTest("./A.json", 3));
+            await writer.WriteAsync(CreateTest("a.json", 4));
+            await writer.WriteAsync(CreateTest("B.json", 5));
             Assert.That(writer.OutputCount, Is.EqualTo(2));
         }
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ReadResults(firstPath), Is.EqualTo(new[] { 1 }));
-            Assert.That(ReadResults(secondPath), Is.EqualTo(new[] { 2 }));
+            Assert.That(ReadResults(firstPath), Is.EqualTo(new[] { 1, 3, 4 }));
+            Assert.That(ReadResults(secondPath), Is.EqualTo(new[] { 2, 5 }));
         }
     }
 
@@ -60,39 +59,9 @@ public class TestWriterTests
         Assert.That(ReadResults(path), Is.EqualTo(new[] { 1, 2 }));
     }
 
-    [Test]
-    [CancelAfter(15_000)]
-    public async Task Generation_stops_reading_when_a_repeated_path_faults_the_writer(CancellationToken ct)
+    private ExecutionArgs CreateArgs() => new()
     {
-        string input = Path.Join(_directory.FullName, "requests.jsonl");
-        using (StreamWriter report = File.CreateText(input))
-        {
-            report.WriteLine("""
-                {"method":"eth_blockNumber","id":"A.json"}
-                {"response":{"id":"A.json","result":1}}
-                {"method":"eth_blockNumber","id":"B.json"}
-                {"response":{"id":"B.json","result":2}}
-                {"method":"eth_blockNumber","id":"A.json"}
-                {"response":{"id":"A.json","result":3}}
-                """);
-
-            // More accepted tests than the input queue can hold once the writer stops draining it.
-            for (int i = 0; i < 100_001; i++)
-            {
-                report.WriteLine("""{"method":"eth_blockNumber","id":"C.json"}""");
-                report.WriteLine("""{"response":{"id":"C.json","result":"0x1"}}""");
-            }
-        }
-
-        string firstPath = Path.Join(_directory.FullName, "A.json");
-        await Assert.ThatAsync(() => TestGenerator.GenerateAsync(CreateArgs(new FilePos(input, 0)), ct),
-            Throws.TypeOf<IOException>().With.Message.Contains(firstPath));
-        Assert.That(ReadResults(firstPath), Is.EqualTo(new[] { 1 }));
-    }
-
-    private ExecutionArgs CreateArgs(params FilePos[] sources) => new()
-    {
-        Sources = sources,
+        Sources = [],
         Client = null,
         Parallelism = 1,
         Methods = [],
