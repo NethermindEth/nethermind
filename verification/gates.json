@@ -12,7 +12,11 @@
   "selection": {
     "all": [
       "../global.json",
+      "../Directory.Build.props",
+      "../Directory.Build.targets",
+      "../Directory.Packages.props",
       "../src/Nethermind/Directory.Build.props",
+      "../src/Nethermind/Directory.Build.targets",
       "lakefile.toml",
       "lake-manifest.json",
       "lean-toolchain",
