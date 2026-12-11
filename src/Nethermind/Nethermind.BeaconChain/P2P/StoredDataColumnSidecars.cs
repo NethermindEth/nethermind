@@ -58,8 +58,6 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
 
     public int MemoryCapacity => Math.Min(config.DataColumnSidecarPoolCapacity, MaxMemoryCapacity);
 
-    public bool KeepsRecentInMemory => false;
-
     public ulong MemoryFloor => Volatile.Read(ref _memoryFloor);
 
     public long WriteFailureVersion

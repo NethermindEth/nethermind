@@ -22,8 +22,8 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
     private readonly Lock _servedLock = new();
     // Membership is an upper bound after eviction or pruning; collection checks actual readability.
     private readonly LruCache<Hash256, UInt128> _reconstructionColumns = new(128, "reconstruction columns");
-    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(persistence.MemoryCapacity, persistence.KeepsRecentInMemory);
-    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(persistence.MemoryCapacity, persistence.KeepsRecentInMemory);
+    private readonly SlotOrderedSidecars<DataColumnSidecar> _byRootAndColumn = new(persistence.MemoryCapacity);
+    private readonly SlotOrderedSidecars<DataColumnSidecarGloas> _gloasByRootAndColumn = new(persistence.MemoryCapacity);
     private ulong? _firstGivenSlot;
     private ulong? _backfilledFrom;
     private ulong _memoryPrunedBelow;
@@ -479,18 +479,13 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
 
     /// <summary>
     /// Sidecars by (block root, column): at most <paramref name="capacity"/> retained lowest slot first, oldest first within a
-    /// slot, plus the <paramref name="capacity"/> most recently given; not thread-safe.
+    /// slot; not thread-safe.
     /// </summary>
-    /// <remarks>
-    /// The retained set is what <see cref="IncompleteBelow"/> describes. The recent set holds a sidecar the retained set
-    /// refuses, so a verified range-synced column below every held slot is still found when its block is imported.
-    /// </remarks>
-    private sealed class SlotOrderedSidecars<TSidecar>(int capacity, bool keepRecent) where TSidecar : class
+    private sealed class SlotOrderedSidecars<TSidecar>(int capacity) where TSidecar : class
     {
         private readonly int _capacity = capacity >= 1 ? capacity : throw new ArgumentOutOfRangeException(nameof(capacity), capacity, "The pool must hold at least one sidecar");
         private readonly Dictionary<(Hash256 BlockRoot, ulong Column), (TSidecar Sidecar, ulong Slot, LinkedListNode<(Hash256 BlockRoot, ulong Column)> Node)> _entries = [];
         private readonly SortedDictionary<ulong, LinkedList<(Hash256 BlockRoot, ulong Column)>> _keysBySlot = [];
-        private readonly LruCache<(Hash256 BlockRoot, ulong Column), TSidecar>? _recent = keepRecent ? new(capacity, "recent data column sidecars") : null;
 
         /// <summary>One past the highest slot that lost or was refused a retained sidecar; every slot from here up is retained completely.</summary>
         public ulong IncompleteBelow { get; private set; }
@@ -498,7 +493,6 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
 
         public void Set((Hash256 BlockRoot, ulong Column) key, ulong slot, TSidecar sidecar)
         {
-            _recent?.Set(key, sidecar);
             if (_entries.TryGetValue(key, out (TSidecar Sidecar, ulong Slot, LinkedListNode<(Hash256 BlockRoot, ulong Column)> Node) held))
             {
                 if (held.Slot == slot)
@@ -534,7 +528,7 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
             }
 
             sidecar = null;
-            return _recent?.TryGet(key, out sidecar!) == true && sidecar is not null;
+            return false;
         }
 
         public void PruneBefore(ulong slot)

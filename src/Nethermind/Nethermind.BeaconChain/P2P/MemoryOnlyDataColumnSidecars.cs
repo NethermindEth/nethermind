@@ -3,20 +3,25 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.BeaconChain.DataAvailability;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.BeaconChain.P2P;
 
-/// <summary>Keeps nothing beyond the pool's memory, so the pool serves only what its memory holds.</summary>
-/// <param name="config">The most sidecars each of the pool's memory maps retains.</param>
+/// <summary>Keeps no store, so the pool serves only what its memory holds.</summary>
+/// <param name="config">The most sidecars each of the pool's memory maps retains, and each of the recent maps here.</param>
+/// <remarks>
+/// The recent maps hold the most recently given sidecars, including one the pool's memory refuses for being below every slot
+/// it holds, so a verified range-synced column is still found when its block is imported.
+/// </remarks>
 public sealed class MemoryOnlyDataColumnSidecars(IBeaconChainConfig config) : IDataColumnSidecarPersistence
 {
     private readonly Lock _lock = new();
+    private readonly LruCache<(Hash256 BlockRoot, ulong Column), DataColumnSidecar> _recent = new(config.DataColumnSidecarPoolCapacity, "recent data column sidecars");
+    private readonly LruCache<(Hash256 BlockRoot, ulong Column), DataColumnSidecarGloas> _recentGloas = new(config.DataColumnSidecarPoolCapacity, "recent data column sidecars");
     private ulong _seededFloor;
 
     public int MemoryCapacity => config.DataColumnSidecarPoolCapacity;
-
-    public bool KeepsRecentInMemory => true;
 
     public ulong MemoryFloor => 0;
 
@@ -42,25 +47,18 @@ public sealed class MemoryOnlyDataColumnSidecars(IBeaconChainConfig config) : ID
         return Task.CompletedTask;
     }
 
-    public void Add(Hash256 blockRoot, ulong slot, DataColumnSidecar sidecar) { }
+    public void Add(Hash256 blockRoot, ulong slot, DataColumnSidecar sidecar) => _recent.Set((blockRoot, sidecar.Index), sidecar);
 
-    public void AddGloas(Hash256 blockRoot, DataColumnSidecarGloas sidecar) { }
+    public void AddGloas(Hash256 blockRoot, DataColumnSidecarGloas sidecar) => _recentGloas.Set((blockRoot, sidecar.Index), sidecar);
 
     public Task WaitDrain(CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public bool Holds(Hash256 blockRoot, ulong column) => false;
+    public bool Holds(Hash256 blockRoot, ulong column) => _recent.Contains((blockRoot, column)) || _recentGloas.Contains((blockRoot, column));
 
-    public bool TryGet(Hash256 blockRoot, ulong column, out DataColumnSidecar? sidecar)
-    {
-        sidecar = null;
-        return false;
-    }
+    public bool TryGet(Hash256 blockRoot, ulong column, out DataColumnSidecar? sidecar) => _recent.TryGet((blockRoot, column), out sidecar);
 
-    public bool TryGetGloas(Hash256 blockRoot, ulong column, [NotNullWhen(true)] out DataColumnSidecarGloas? sidecar)
-    {
-        sidecar = null;
-        return false;
-    }
+    public bool TryGetGloas(Hash256 blockRoot, ulong column, [NotNullWhen(true)] out DataColumnSidecarGloas? sidecar) =>
+        _recentGloas.TryGet((blockRoot, column), out sidecar!) && sidecar is not null;
 
     public bool TryGetColumns(ulong slot, Hash256 blockRoot, out UInt128 columns)
     {

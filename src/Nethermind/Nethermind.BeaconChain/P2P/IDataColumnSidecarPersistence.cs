@@ -17,9 +17,6 @@ public interface IDataColumnSidecarPersistence
     /// <summary>The most sidecars each of the pool's memory maps retains.</summary>
     int MemoryCapacity { get; }
 
-    /// <summary>Whether the pool's memory also keeps the most recently given sidecars it would not retain, as nothing else keeps them.</summary>
-    bool KeepsRecentInMemory { get; }
-
     /// <summary>The slot below which the pool's memory need not keep sidecars.</summary>
     ulong MemoryFloor { get; }
 
