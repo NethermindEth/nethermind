@@ -15,6 +15,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Facade.Proxy.Models.Simulate;
 
 namespace Nethermind.Facade.Simulate;
 
@@ -35,24 +36,30 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         // The non-BAL / validation:false paths never run the block executor's pre-check, so resolve the gas
         // here; on the BAL path this repeats it with the same budget, leaving the accepted limit unchanged.
         PrepareForInclusionCheck(transaction, simulateRequestState.BlockStateGasLeft);
+        TransactionWithSourceDetails call = simulateRequestState.Calls[_currentTxIndex];
         // Like geth's sanitizeCall, an omitted nonce is read when the call runs, after the earlier calls of the block.
-        if (!simulateRequestState.Calls[_currentTxIndex].HadNonceInRequest)
+        if (!call.HadNonceInRequest)
         {
             transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
         }
 
         // As in geth, a priority fee above the fee cap fails the call when it runs, after its block gas and nonce checks.
         // The nonce is checked here only because the call fails either way; other calls keep the processor's nonce rules.
-        if (simulateRequestState.Calls[_currentTxIndex].TipAboveFeeCap is { } fees)
+        if (call.TipAboveFeeCap is { } fees)
         {
-            TransactionResult rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(
-                RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(fees.FeeCap, fees.PriorityFee));
+            TransactionResult rejection = TransactionResult.Ok;
             // A keyed nonce (EIP-8250) is not the account nonce.
             if (!KeyedNonceManager.UsesKeyedNonce(transaction))
             {
-                ulong stateNonce = worldState.GetNonce(transaction.SenderAddress!);
+                ulong stateNonce = call.HadNonceInRequest ? worldState.GetNonce(transaction.SenderAddress!) : transaction.Nonce;
                 if (simulateRequestState.Validate && transaction.Nonce != stateNonce) rejection = TransactionResult.NonceMismatch(transaction, stateNonce);
                 else if (stateNonce == ulong.MaxValue) rejection = TransactionResult.NonceOverflow;
+            }
+
+            if (rejection)
+            {
+                rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(
+                    RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(fees.FeeCap, fees.PriorityFee));
             }
 
             throw new InvalidTransactionException(_header!, rejection.ErrorDescription, rejection);
