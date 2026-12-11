@@ -75,6 +75,75 @@ public class FlatStorageTreeDeleteWarmupTests
         }
     }
 
+    public enum CommitStart { BeforeWalk, DuringWalk, AfterWalk }
+
+    // The block-end commit can reach a path a warm-up is still walking. Once the commit has started, each node the walk reads
+    // must be found warmed before its next read, rather than read again from persistence. Before the commit a walk keeps
+    // publishing its path only once read whole, so that path stays linked.
+    [Test]
+    public void A_walk_the_commit_can_overtake_exposes_each_node_it_has_read([Values] CommitStart commitStart)
+    {
+        using Fixture fixture = new();
+        UInt256 slot = fixture.PickSlots()[0];
+        (FlatWorldStateScope scope, CountingReader reader, SnapshotBundle bundle) = fixture.OpenScope(passDeleteFlag: true);
+        try
+        {
+            Hash256 addressHash = Contract.ToAccountPath.ToHash256();
+            IWorldStateScopeProvider.IStorageTree storageTree = scope.CreateStorageTree(Contract);
+            IWorldStateScopeProvider.IWorldStateWriteBatch? batch = commitStart == CommitStart.BeforeWalk ? scope.StartWriteBatch(1) : null;
+            List<TreePath> read = [];
+            List<bool> exposed = [];
+            bool probing = false;
+            reader.OnStorageLoad = path =>
+            {
+                if (probing) return;
+                if (read.Count > 0)
+                {
+                    // The commit starts while the walk reads its second node.
+                    if (commitStart == CommitStart.DuringWalk && read.Count == 1) batch = scope.StartWriteBatch(1);
+                    probing = true;
+                    long before = reader.Loads;
+                    foreach (TreePath earlier in read) FlatTestHelpers.LoadRlp((action, nodes) => bundle.TryLoadTrieNodeRecord(addressHash, earlier, default, action, nodes));
+                    exposed.Add(reader.Loads == before);
+                    probing = false;
+                }
+
+                read.Add(path);
+            };
+
+            // The inline warmer walks the slot's path, and the sibling its delete collapses into, within the hint.
+            storageTree.HintSet(slot, UInt256.Zero);
+            int commitStorageLoads = 0;
+            reader.OnStorageLoad = _ => commitStorageLoads++;
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch commit = batch ?? scope.StartWriteBatch(1))
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch storageBatch = commit.CreateStorageWriteBatch(Contract, 1);
+                storageBatch.Set(slot, UInt256.Zero);
+            }
+
+            scope.Commit(1);
+
+            bool[] expected = [.. Enumerable.Range(1, Math.Max(read.Count - 1, 0)).Select(i => commitStart switch
+            {
+                CommitStart.BeforeWalk => true,
+                // The second read was in progress when the commit started, so the first node is out only once it returns.
+                CommitStart.DuringWalk => i > 1,
+                _ => false,
+            })];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(read.Count, Is.GreaterThanOrEqualTo(3), "a path deep enough to be overtaken");
+                Assert.That(exposed, Is.EqualTo(expected), "whether the nodes read before each read were found warmed");
+                Assert.That(commitStorageLoads, Is.Zero, "the commit finds every node the walk read");
+                Assert.That(scope.Get(Contract)!.StorageRoot, Is.EqualTo(fixture.ExpectedRootWithout([slot])));
+            }
+        }
+        finally
+        {
+            scope.Dispose();
+        }
+    }
+
     private static UInt256 Slot(int index) => new(Keccak.Compute(BitConverter.GetBytes(index)).Bytes, isBigEndian: true);
 
     private static UInt256 ValueOf(int index) => (UInt256)(ulong)(index + 1);
@@ -112,7 +181,7 @@ public class FlatStorageTreeDeleteWarmupTests
         /// <summary>Hints <paramref name="slots"/> as a block writing them would, then counts the persistence reads of the block-end commit.</summary>
         public long CommitLoads(UInt256[] slots, bool delete, bool passDeleteFlag, out Hash256 storageRoot, bool hintWithoutValueFirst = false)
         {
-            (FlatWorldStateScope scope, CountingReader reader) = OpenScope(passDeleteFlag);
+            (FlatWorldStateScope scope, CountingReader reader, _) = OpenScope(passDeleteFlag);
             try
             {
                 UInt256 value = delete ? UInt256.Zero : (UInt256)123_456_789;
@@ -141,14 +210,14 @@ public class FlatStorageTreeDeleteWarmupTests
             }
         }
 
-        public (FlatWorldStateScope Scope, CountingReader Reader) OpenScope(bool passDeleteFlag)
+        public (FlatWorldStateScope Scope, CountingReader Reader, SnapshotBundle Bundle) OpenScope(bool passDeleteFlag)
         {
             CountingReader reader = new(_persistence.CreateReader());
             SnapshotBundle bundle = new(
                 new ReadOnlySnapshotBundle(new SnapshotPooledList(0), reader, recordDetailedMetrics: false, PersistedSnapshotStack.Empty(), bufferPin: null),
                 NewBuffer(), _resourcePool, ResourcePool.Usage.MainBlockProcessing);
             FlatWorldStateScope scope = new(_baseState, bundle, new NullCodeDb(), new CapturingCommitTarget(_snapshots), _config, new InlineTrieWarmer(passDeleteFlag), LimboLogs.Instance);
-            return (scope, reader);
+            return (scope, reader, bundle);
         }
 
         public UInt256[] PickSlots()
@@ -224,6 +293,9 @@ public class FlatStorageTreeDeleteWarmupTests
 
         public long Loads => Interlocked.Read(ref _loads);
 
+        /// <summary>Called with the path of each storage trie node read, before it is read.</summary>
+        public Action<TreePath>? OnStorageLoad { get; set; }
+
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
             Interlocked.Increment(ref _loads);
@@ -233,6 +305,7 @@ public class FlatStorageTreeDeleteWarmupTests
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
             Interlocked.Increment(ref _loads);
+            OnStorageLoad?.Invoke(path);
             return inner.TryLoadStorageRlp(address, path, flags, action, arg);
         }
 
@@ -245,6 +318,7 @@ public class FlatStorageTreeDeleteWarmupTests
         public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
         {
             Interlocked.Increment(ref _loads);
+            OnStorageLoad?.Invoke(path);
             return inner.TryLoadStorageRlp(address, path, hash, flags, action, arg);
         }
 

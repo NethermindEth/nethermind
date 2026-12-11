@@ -493,6 +493,54 @@ internal class NodeRecordBulkSetTests
         }
     }
 
+    // Once the block-end commit walks the tries, a warm-up publishes each node it reads before reading the next, so a commit
+    // overtaking it finds the levels read so far. Indexed records are then read concurrently, so none may be written again.
+    [Test]
+    public void Warm_up_publishing_nodes_as_read_exposes_each_before_the_next_read_and_never_rewrites_one([Values] bool forDelete)
+    {
+        List<(Hash256 key, byte[] value)> items = [(CollapseKeyA, ExistingValue), (CollapseKeyB, ExistingValue), (CollapseKeyC, ExistingValue)];
+        (DictionaryNodeSource source, WarmedNodeBuffer warmed, Dictionary<TreePath, byte[]> persisted, (ValueHash256 Hash, ulong Pointer) persistedRoot) = PersistedTrie(items);
+        using NodeRecordBuffer buffer = new(0, SmallGenerationBytes);
+        using NodeRecordBufferPin retain = buffer.PinHead();
+        List<TreePath> fetched = [];
+        int exposedFetches = 0;
+        Dictionary<ulong, byte[]> published = [];
+        source.OnFetch = path =>
+        {
+            bool exposed = true;
+            foreach (TreePath earlier in fetched)
+            {
+                if (warmed.TryGet(null, earlier, out NodeRecord record, out ulong pointer)) published.TryAdd(pointer, record.Span.ToArray());
+                else exposed = false;
+            }
+
+            if (fetched.Count > 0 && exposed) exposedFetches++;
+            fetched.Add(path);
+        };
+        source.PublishNodesAsRead();
+
+        source.WarmUp(buffer, persistedRoot, CollapseKeyA.ValueHash256, forDelete);
+        source.OnFetch = null;
+        int warmUpFetches = source.FetchCount;
+        (ValueHash256 Hash, ulong Pointer) updated = BulkSet(buffer, source, null, persistedRoot, [(CollapseKeyA, forDelete ? null : NewValue)], false);
+        PatriciaTree expected = new(new RawScopedTrieStore(new MemDb()), LimboLogs.Instance);
+        foreach ((Hash256 key, byte[] value) in items.Where(item => item.key != CollapseKeyA)) expected.Set(key.Bytes, value);
+        if (!forDelete) expected.Set(CollapseKeyA.Bytes, NewValue);
+        expected.UpdateRootHash();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmUpFetches, Is.EqualTo(forDelete ? 5 : 4), "the path, and the sibling a delete collapses into");
+            Assert.That(exposedFetches, Is.EqualTo(warmUpFetches - 1), "every node read is found by position before the next read");
+            Assert.That(fetched.All(path => warmed.TryGet(null, path, out NodeRecord record, out _) && record.Rlp.SequenceEqual(persisted[path])), Is.True,
+                "every node read is published");
+            Assert.That(published.All(entry => warmed.TryLocate(entry.Key, out NodeRecord record) && record.Span.SequenceEqual(entry.Value)), Is.True,
+                "a published record is never written again");
+            Assert.That(source.FetchCount, Is.EqualTo(warmUpFetches), "the bulk set reads every node it needs from the warmed nodes");
+            Assert.That(updated.Hash, Is.EqualTo(expected.RootHash.ValueHash256));
+        }
+    }
+
     [Test]
     public void Delete_warming_of_a_missing_key_loads_no_sibling([Values] bool divergingLeaf)
     {

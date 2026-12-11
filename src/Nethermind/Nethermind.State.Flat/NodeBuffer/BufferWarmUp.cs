@@ -28,6 +28,8 @@ internal static class BufferWarmUp
     /// Descends while reading and publishes only once the path is read, so every published record links the records below it,
     /// and indexes their positions only once all are written. Stops silently where the path ends or <paramref name="reader"/>
     /// misses, retaining its verified prefix.
+    /// Once <paramref name="warmed"/> <see cref="WarmedNodeBuffer.PublishesNodesAsRead"/>, it instead publishes the records read so
+    /// far at each node, each unlinked to the records published after it, so the commit finds the levels a walk has read.
     /// </remarks>
     /// <param name="buffer">The buffer holding the pre-block trie. Transient pointers resolve in <paramref name="warmed"/> instead.</param>
     /// <param name="reader">Reads the nodes neither <paramref name="buffer"/> nor <paramref name="warmed"/> holds.</param>
@@ -56,6 +58,8 @@ internal static class BufferWarmUp
         using ArrayPoolListRef<Frame> frames = new(MaxKeyNibbles + 1);
         using ArrayPoolList<byte> scratch = new(1024);
         int recordsLength = 0;
+        // The scratch records before this offset are published already.
+        int published = 0;
 
         TreePath path = TreePath.Empty;
         ChildRef child = ChildRef.ForHash(root.Hash, root.Pointer);
@@ -97,6 +101,14 @@ internal static class BufferWarmUp
             }
 
             frames.Add(frame);
+            // The commit may be walking this path too, so it gets the levels read so far before the next read.
+            if (recordsLength > published && warmed.PublishesNodesAsRead)
+            {
+                Span<byte> reserved = warmed.Reserve(recordsLength - published, out ulong basePointer);
+                Publish(warmed, address, frames.AsSpan(), records!, published, recordsLength, reserved, basePointer);
+                published = recordsLength;
+            }
+
             if (frame.ChildSlot < 0) break;
             child = frame.Record.View.Child(frame.ChildSlot);
             path = childPath;
@@ -105,33 +117,50 @@ internal static class BufferWarmUp
         // The parent of the matching leaf: the last frame for an embedded leaf, otherwise the one before it.
         int branchIndex = frames.Count > 0 && frames[^1].Record.Kind == NodeRecordKind.Leaf ? frames.Count - 2 : frames.Count - 1;
         if (forDelete && reachedKey && branchIndex >= 0) PrefetchSibling(buffer, warmed, reader, address, ref frames.GetRef(branchIndex), scratch, ref records, ref recordsLength);
-        if (recordsLength == 0) return;
+        if (recordsLength == published) return;
 
-        using (INodeRecordWriteBatch batch = warmed.StartWriteBatch(recordsLength))
+        if (warmed.PublishesNodesAsRead)
         {
-            Span<byte> written = batch.Bytes;
-            records!.AsSpan(0, recordsLength).CopyTo(written);
-            ulong childPointer = 0;
-            for (int i = frames.Count - 1; i >= 0; i--)
-            {
-                ref Frame frame = ref frames.GetRef(i);
-                if (frame.SiblingRecordOffset >= 0) frame.SiblingPointer = batch.BasePointer + (ulong)frame.SiblingRecordOffset;
-                if (frame.RecordOffset >= 0)
-                {
-                    frame.Pointer = batch.BasePointer + (ulong)frame.RecordOffset;
-                    Span<byte> record = written[frame.RecordOffset..];
-                    if (frame.ChildSlot >= 0 && childPointer != 0) WritePointer(record, frame.ChildSlot, childPointer);
-                    if (frame.SiblingSlot >= 0) WritePointer(record, frame.SiblingSlot, frame.SiblingPointer);
-                }
-
-                childPointer = frame.Pointer;
-            }
+            Span<byte> reserved = warmed.Reserve(recordsLength - published, out ulong basePointer);
+            Publish(warmed, address, frames.AsSpan(), records!, published, recordsLength, reserved, basePointer);
+            return;
         }
 
-        foreach (Frame frame in frames)
+        using INodeRecordWriteBatch batch = warmed.StartWriteBatch(recordsLength - published);
+        Publish(warmed, address, frames.AsSpan(), records!, published, recordsLength, batch.Bytes, batch.BasePointer);
+    }
+
+    /// <summary>
+    /// Writes the scratch records from <paramref name="start"/> to <paramref name="end"/> to <paramref name="written"/>, linking each
+    /// to the record below it on the path when that one is written here or was read in place, then indexes them.
+    /// </summary>
+    /// <remarks>Records published before stay as they are: a record is never written once indexed, as readers may hold it.</remarks>
+    /// <param name="written">The reserved bytes, as long as the records.</param>
+    /// <param name="basePointer">The transient pointer of <paramref name="written"/>.</param>
+    private static void Publish(WarmedNodeBuffer warmed, Hash256? address, Span<Frame> frames, byte[] records, int start, int end,
+        Span<byte> written, ulong basePointer)
+    {
+        records.AsSpan(start, end - start).CopyTo(written);
+        ulong childPointer = 0;
+        for (int i = frames.Length - 1; i >= 0; i--)
         {
-            if (frame.RecordOffset >= 0) warmed.Index(address, frame.Path, frame.Pointer);
-            if (frame.SiblingRecordOffset >= 0) warmed.Index(address, frame.Path.Append(frame.SiblingSlot), frame.SiblingPointer);
+            ref Frame frame = ref frames[i];
+            if (frame.SiblingRecordOffset >= start) frame.SiblingPointer = basePointer + (ulong)(frame.SiblingRecordOffset - start);
+            if (frame.RecordOffset >= start)
+            {
+                frame.Pointer = basePointer + (ulong)(frame.RecordOffset - start);
+                Span<byte> record = written[(frame.RecordOffset - start)..];
+                if (frame.ChildSlot >= 0 && childPointer != 0) WritePointer(record, frame.ChildSlot, childPointer);
+                if (frame.SiblingSlot >= 0) WritePointer(record, frame.SiblingSlot, frame.SiblingPointer);
+            }
+
+            childPointer = frame.Pointer;
+        }
+
+        foreach (ref readonly Frame frame in frames)
+        {
+            if (frame.RecordOffset >= start) warmed.Index(address, frame.Path, frame.Pointer);
+            if (frame.SiblingRecordOffset >= start) warmed.Index(address, frame.Path.Append(frame.SiblingSlot), frame.SiblingPointer);
         }
     }
 

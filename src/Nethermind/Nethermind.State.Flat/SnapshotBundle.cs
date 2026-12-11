@@ -333,6 +333,17 @@ public sealed class SnapshotBundle : IDisposable
         }
     }
 
+    /// <summary>Makes the warm-ups of the current block publish each node as soon as they read it, for the commit walking the tries now.</summary>
+    /// <remarks>
+    /// Called on the owner thread, which alone swaps the transient resource; its reset for the next block ends this. Does nothing
+    /// once the bundle is disposed, as its transient resource may already serve another bundle.
+    /// </remarks>
+    internal void PublishWarmedNodesAsRead()
+    {
+        if (Volatile.Read(ref _isDisposed)) return;
+        _transientResource.WarmedNodeBuffer.PublishNodesAsRead();
+    }
+
     /// <summary>Captures a source for private trie updates that may outlive this bundle.</summary>
     internal BackgroundTrieSource CreateBackgroundTrieSource(Hash256 address)
     {

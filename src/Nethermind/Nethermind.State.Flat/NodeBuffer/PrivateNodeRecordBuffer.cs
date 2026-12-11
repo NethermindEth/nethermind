@@ -89,6 +89,36 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
         }
     }
 
+    /// <summary>Reserves bytes for records as <see cref="StartWriteBatch"/> does, but without a batch object, for a caller writing one record at a time.</summary>
+    /// <param name="basePointer">The pointer of the first reserved byte, as <see cref="INodeRecordWriteBatch.BasePointer"/>.</param>
+    /// <returns>The reserved bytes, zero-filled like <see cref="INodeRecordWriteBatch.Bytes"/>.</returns>
+    internal Span<byte> Reserve(int alignedTotalLength, out ulong basePointer)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        while (true)
+        {
+            Generation? generation = Volatile.Read(ref _active);
+            if (generation is not null)
+            {
+                long end = Interlocked.Add(ref generation.Used, alignedTotalLength);
+                if (end <= generation.Data.Length)
+                {
+                    int offset = (int)(end - alignedTotalLength);
+                    basePointer = generation.Id << NodeRecordBuffer.OffsetBits | (uint)offset;
+                    return generation.Data.AsSpan(offset, alignedTotalLength);
+                }
+            }
+
+            lock (_lock)
+            {
+                // As in StartWriteBatch: the first generation keeps the base size, so Clear can always reuse it.
+                if (_active != generation) continue;
+                if (generation is null) StartGeneration(_firstGeneration, NativeNodeBuffer.Allocate(generationBytes));
+                else StartGeneration(NodeRecordBuffer.NextGeneration(generation.Id), NativeNodeBuffer.Allocate(Math.Max(generationBytes, alignedTotalLength)));
+            }
+        }
+    }
+
     /// <inheritdoc/>
     /// <remarks>Only the newest pointer of a root is kept, so one indexed at or past <paramref name="boundary"/> hides any older one.</remarks>
     public ulong FindRoot(Hash256? address, in ValueHash256 root, ulong boundary)

@@ -116,6 +116,35 @@ internal class WarmedNodeBufferTests
         }
     }
 
+    [Test]
+    public void Publishing_nodes_as_read_lasts_until_reset_and_reserved_records_resolve_by_transient_pointer()
+    {
+        using WarmedNodeBuffer warmed = new(1);
+        using PrivateNodeRecordBuffer encoder = new(GenerationBytes);
+        byte[] rlp = NodeRecordBufferTests.Leaf(0, 40);
+        TreePath path = Path(0);
+        encoder.TryLocate(encoder.AppendRecordFromRlp(null, path, ValueKeccak.Compute(rlp), rlp, []), out NodeRecord record);
+        bool before = warmed.PublishesNodesAsRead;
+
+        warmed.PublishNodesAsRead();
+        Span<byte> reserved = warmed.Reserve((record.Span.Length + 7) & ~7, out ulong pointer);
+        bool zeroFilled = !reserved.ContainsAnyExcept((byte)0);
+        record.Span.CopyTo(reserved);
+        warmed.Index(null, path, pointer);
+        bool during = warmed.PublishesNodesAsRead;
+        bool located = warmed.TryLocate(pointer, out NodeRecord reservedRecord) && reservedRecord.Rlp.SequenceEqual(rlp);
+        byte[]? indexed = Get(warmed, null, path);
+        warmed.Reset();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((before, during, warmed.PublishesNodesAsRead), Is.EqualTo((false, true, false)), "off, on until the reset for the next block, off");
+            Assert.That(zeroFilled, Is.True, "reserved bytes are zero-filled, as a write batch's");
+            Assert.That(located, Is.True, "the record resolves by its pointer, which only a transient one does here");
+            Assert.That(indexed, Is.EqualTo(rlp), "and by its position");
+        }
+    }
+
     private static TreePath Path(int seed) => new(ValueKeccak.Compute(BitConverter.GetBytes(seed)), 64);
 
     private static byte[]? Get(WarmedNodeBuffer warmed, Hash256? address, in TreePath path) =>

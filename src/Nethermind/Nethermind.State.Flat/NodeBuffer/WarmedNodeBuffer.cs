@@ -25,6 +25,21 @@ public sealed class WarmedNodeBuffer(int capacity) : IDisposable
     // The path to pointer index is only for the warmer. The main buffer is not connected to the warmed one: its records never point
     // into it, as committed records drop transient pointers, so a warmed node below a main-buffer record is found by its position.
     private readonly ConcurrentDictionary<(Hash256? Address, TreePath Path), ulong> _pointers = new(Environment.ProcessorCount, Math.Max(capacity, 1));
+    private volatile bool _publishesNodesAsRead;
+
+    /// <summary>Whether a warm-up publishes each node as soon as it reads it, rather than its whole path once read.</summary>
+    /// <remarks>
+    /// A path published whole links every record to the next one down, so a reader follows pointers; a node published alone
+    /// links nothing below it, so a reader finds its child by position, which costs an index lookup per level.
+    /// </remarks>
+    internal bool PublishesNodesAsRead => _publishesNodesAsRead;
+
+    /// <summary>Makes warm-ups publish each node as soon as they read it until the next <see cref="Reset"/>.</summary>
+    /// <remarks>
+    /// For once the block-end commit walks the tries: a walk it overtakes then exposes the levels already read, which the commit
+    /// would otherwise read again from persistence. Walks in progress switch at their next node.
+    /// </remarks>
+    internal void PublishNodesAsRead() => _publishesNodesAsRead = true;
 
     /// <summary>Number of indexed node positions.</summary>
     /// <remarks>Takes every lock of the position index.</remarks>
@@ -58,6 +73,15 @@ public sealed class WarmedNodeBuffer(int capacity) : IDisposable
     /// </remarks>
     public INodeRecordWriteBatch StartWriteBatch(int alignedTotalLength) => new TransientWriteBatch(_buffer.StartWriteBatch(alignedTotalLength));
 
+    /// <summary>Reserves bytes for records as <see cref="StartWriteBatch"/> does, but without a batch object, for a warm-up publishing one node at a time.</summary>
+    /// <param name="basePointer">The transient pointer of the first reserved byte.</param>
+    internal Span<byte> Reserve(int alignedTotalLength, out ulong basePointer)
+    {
+        Span<byte> reserved = _buffer.Reserve(alignedTotalLength, out basePointer);
+        basePointer |= NodeRecordCodec.TransientPointerMask;
+        return reserved;
+    }
+
     /// <summary>Indexes the record at <paramref name="pointer"/> at its position, in place of any earlier one.</summary>
     /// <remarks>Called only once the record is written, so a reader of the position never sees a partial record.</remarks>
     public void Index(Hash256? address, in TreePath path, ulong pointer) => _pointers[(address, path)] = pointer;
@@ -68,6 +92,7 @@ public sealed class WarmedNodeBuffer(int capacity) : IDisposable
     {
         _pointers.NoLockClear();
         _buffer.Clear();
+        _publishesNodesAsRead = false;
     }
 
     public void Dispose() => _buffer.Dispose();

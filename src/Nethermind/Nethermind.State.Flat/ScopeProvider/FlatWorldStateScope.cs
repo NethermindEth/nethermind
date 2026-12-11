@@ -770,6 +770,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
         if (_snapshotBundle.IsMainBlockProcessing && TrieCommitMetrics.IsEnabled) TrieCommitMetrics.ReportWriteBatchStart(OutstandingWarmups);
+        // Warm-ups queued or in flight keep running during the commit; from now on the commit may overtake them on a path.
+        if (_warmsTries && !_trieless) _snapshotBundle.PublishWarmedNodesAsRead();
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
     }
 

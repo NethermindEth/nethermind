@@ -27,6 +27,12 @@ public sealed class DictionaryNodeSource(IReadOnlyDictionary<TreePath, byte[]> n
     /// <summary>Number of lookups that missed the warmed nodes and went to the dictionary.</summary>
     public int FetchCount => Volatile.Read(ref _fetchCount);
 
+    /// <summary>Called with the path of each lookup that goes to the dictionary, before it is served.</summary>
+    public Action<TreePath>? OnFetch { get; set; }
+
+    /// <summary>Makes warm-ups publish each node as soon as they read it, as once the block-end commit walks the tries.</summary>
+    public void PublishNodesAsRead() => warmed.PublishNodesAsRead();
+
     /// <summary>A store that reads and writes <paramref name="buffer"/>, combined with the warmed nodes, and loads the nodes neither holds from this source.</summary>
     public INodeRecordStore Over(INodeRecordBuffer buffer) => new Store(this, new WarmedNodeRecordBuffer(buffer, warmed));
 
@@ -52,6 +58,7 @@ public sealed class DictionaryNodeSource(IReadOnlyDictionary<TreePath, byte[]> n
     private byte[]? LoadRlp(in TreePath path)
     {
         Interlocked.Increment(ref _fetchCount);
+        OnFetch?.Invoke(path);
         return nodes.GetValueOrDefault(path);
     }
 
