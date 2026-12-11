@@ -593,7 +593,7 @@ public partial class BeaconSyncOrchestratorTests
             new ScriptedFactory(importer),
             engine,
             pool,
-            new RangeSync(pool, LimboLogs.Instance, new DataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
+            new RangeSync(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), spec, RangeSyncTests.ClockAtGenesis(spec)),
             slotClock,
             router ?? new GossipRouter(spec, slotClock, LimboLogs.Instance),
             new BeaconChainStatusHolder(spec, timestamper),

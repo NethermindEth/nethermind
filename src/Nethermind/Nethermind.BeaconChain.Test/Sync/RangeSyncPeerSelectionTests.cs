@@ -32,7 +32,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer pruned = new("pruned", TargetSlot, (_, _) => chainBlocks, earliestAvailableSlot: earliestAvailableSlot);
         StubPeer full = new("full", TargetSlot, (_, _) => chainBlocks);
-        RangeSync sync = new(new StubPool(pruned, full), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(pruned, full), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 
@@ -76,7 +76,7 @@ public class RangeSyncPeerSelectionTests
         List<ulong> starts = [];
         StubPeer later = new("later", firstSlot + 10, static (_, _) => [], earliestAvailableSlot: firstSlot + 1);
         StubPeer peer = new("earliest", firstSlot + 1, (start, count) => { starts.Add(start); return [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)]; }, earliestAvailableSlot: firstSlot);
-        RangeSync sync = new(new StubPool(later, peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(later, peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => firstSlot + 1, token));
 
@@ -109,7 +109,7 @@ public class RangeSyncPeerSelectionTests
             starts.Add(start);
             return [.. blocks.Where(b => b.Slot >= start && b.Slot < start + count)];
         });
-        RangeSync sync = new(new StubPool(limited, honest), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(limited, honest), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => 43, token));
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -139,7 +139,7 @@ public class RangeSyncPeerSelectionTests
             return [.. blocks.Where(b => b.Slot >= start && b.Slot < start + count)];
         });
         StubPeer other = new("other", 14, (start, count) => [.. blocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
-        RangeSync sync = new(new StubPool(both, other), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(both, other), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         Assert.That(async () =>
         {
@@ -162,7 +162,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] canonical = [.. chain.Skip(1).Select(static block => new ForkedSignedBeaconBlock.OfFulu(block))];
         StubPeer first = new("first", 14, (start, _) => start == 11 ? [common, orphan] : canonical);
         StubPeer second = new("second", 14, (_, _) => canonical);
-        RangeSync sync = new(new StubPool(first, second), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
+        RangeSync sync = new(new StubPool(first, second), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
         {
             VerifyBlockSignature = _ => Task.FromResult(signatureValid),
         };
@@ -191,7 +191,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] alternate = [new ForkedSignedBeaconBlock.OfFulu(alternateFirst), new ForkedSignedBeaconBlock.OfFulu(alternateSecond)];
         StubPeer fork = new("another-fork", 12, (_, _) => alternate);
         StubPeer linked = new("linked", 12, (_, _) => blocks);
-        RangeSync sync = new(new StubPool(fork, linked), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(fork, linked), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => 12, token));
 
@@ -212,7 +212,7 @@ public class RangeSyncPeerSelectionTests
         int calls = 0;
         StubPeer peer = new("slow", 13, (start, count) => ++calls <= 1 ? throw new TimeoutException("slow") : chainBlocks, earliestAvailableSlot: 0);
         TestLogRecorder log = new();
-        RangeSync sync = new(new StubPool(peer), new OneLoggerLogManager(new ILogger(log)), new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(peer), new OneLoggerLogManager(new ILogger(log)), BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         await RangeSyncTests.DrainAsync(sync.Run(anchorRoot, AnchorSlot, () => 13, token));
 
@@ -254,7 +254,7 @@ public class RangeSyncPeerSelectionTests
         Func<ulong, ulong, ForkedSignedBeaconBlock[]> serve = RefusingBelow(20, chainBlocks);
         int calls = 0;
         StubPeer peer = new("from20", 22, (start, count) => ++calls <= 3 ? throw new TimeoutException("slow") : serve(start, count), earliestAvailableSlot: 20);
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => 22, token));
 
@@ -273,7 +273,7 @@ public class RangeSyncPeerSelectionTests
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, 11, 12);
         StubPeer peer = new("late", TargetSlot, (_, _) => [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))], earliestAvailableSlot: TargetSlot + 1);
         CountingPool pool = new(peer);
-        RangeSync sync = new(pool, LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         stop.CancelAfter(TimeSpan.FromMilliseconds(500));
@@ -332,7 +332,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer behind = new("behind", AnchorSlot, static (_, _) => []);
         StubPeer ahead = new("ahead", slots[^1], (start, count) => [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
-        RangeSync sync = new(new OfferingPool(behind, ahead), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(behind, ahead), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => slots[^1], token));
 
@@ -351,7 +351,7 @@ public class RangeSyncPeerSelectionTests
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, firstBlockSlot, firstBlockSlot + 1, firstBlockSlot + 2);
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer behind = new("behind", AnchorSlot, (start, count) => [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
-        RangeSync sync = new(new OfferingPool(behind), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(behind), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = await RangeSyncTests.CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => chain[^1].Message!.Slot, token));
 
@@ -369,7 +369,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         int answers = 0;
         StubPeer catchingUp = new("catching up", AnchorSlot, (start, count) => ++answers == 1 ? [] : [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
-        RangeSync sync = new(new OfferingPool(catchingUp), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(catchingUp), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         (bool firstEnded, int firstYielded) = await RunBoundedAsync(sync, anchorRoot, slots[^1], token);
         (bool secondEnded, int secondYielded) = await RunBoundedAsync(sync, anchorRoot, slots[^1], token);
@@ -391,7 +391,7 @@ public class RangeSyncPeerSelectionTests
         (SignedBeaconBlock _, Hash256 anchorRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, slots);
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer behind = new("behind", AnchorSlot, (start, count) => [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
-        RangeSync sync = new(new OfferingPool(behind), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(behind), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
         bool rejected = false;
         sync.VerifyBlockSignature = _ => Task.FromResult<bool?>(true);
         RangeSync.AnchorFallback fallback = new(anchorRoot, AnchorSlot, () => rejected = true);
@@ -425,7 +425,7 @@ public class RangeSyncPeerSelectionTests
                 return offTip;
             });
         })];
-        RangeSync sync = new(new OfferingPool(peers), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(peers), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
         bool rejected = false;
         sync.VerifyBlockSignature = _ => Task.FromResult(signatureValid);
         RangeSync.AnchorFallback fallback = new(finalizedRoot, AnchorSlot, () => rejected = true, RequiredMismatches: 2);
@@ -449,7 +449,7 @@ public class RangeSyncPeerSelectionTests
         StubPeer[] liars = [.. Enumerable.Range(0, 2).Select(i => new StubPeer($"liar {i}", targetSlot,
             (start, _) => start == tipSlot + 1 ? [blocks[^1]] : []))];
         StubPeer honest = new("honest", targetSlot, (start, count) => [.. blocks.Where(block => block.Slot >= start && block.Slot < start + count)]);
-        RangeSync sync = new(new OfferingPool([.. liars, honest]), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
+        RangeSync sync = new(new OfferingPool([.. liars, honest]), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
         {
             VerifyBlockSignature = _ => Task.FromResult<bool?>(true),
         };
@@ -476,7 +476,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] blocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer honest = new("honest", targetSlot, (start, count) => [.. blocks.Where(b => b.Slot >= start && b.Slot < start + count)]);
         StubPeer liar = new("liar", targetSlot, (_, _) => []);
-        RangeSync sync = new(new OfferingPool(honest, liar), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
+        RangeSync sync = new(new OfferingPool(honest, liar), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet))
         {
             VerifyBlockSignature = _ => Task.FromResult<bool?>(true),
         };
@@ -503,7 +503,7 @@ public class RangeSyncPeerSelectionTests
         ForkedSignedBeaconBlock[] Serve(ulong start, ulong count) => [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)];
         StubPeer liar = new("liar", targetSlot, (start, count) => start == tipSlot + 1 ? [] : Serve(start, count));
         StubPeer honest = new("honest", targetSlot, Serve);
-        RangeSync sync = new(new OfferingPool(liar, honest), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(liar, honest), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
         bool rejected = false;
         sync.VerifyBlockSignature = _ => Task.FromResult<bool?>(true);
         RangeSync.AnchorFallback fallback = new(finalizedRoot, AnchorSlot, () => rejected = true, requiredMismatches);
@@ -527,7 +527,7 @@ public class RangeSyncPeerSelectionTests
         (SignedBeaconBlock _, Hash256 finalizedRoot, SignedBeaconBlock[] chain) = TestChain.BuildLinkedChain(AnchorSlot, slots);
         ForkedSignedBeaconBlock[] chainBlocks = [.. chain.Select(static b => new ForkedSignedBeaconBlock.OfFulu(b))];
         StubPeer pruned = new("pruned", targetSlot, (start, count) => [.. chainBlocks.Where(b => b.Slot >= start && b.Slot < start + count)], earliestAvailableSlot: tipSlot + 2);
-        RangeSync sync = new(new OfferingPool(pruned), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new OfferingPool(pruned), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
         bool rejected = false;
         sync.VerifyBlockSignature = _ => Task.FromResult<bool?>(true);
         RangeSync.AnchorFallback fallback = new(finalizedRoot, AnchorSlot, () => rejected = true);
@@ -558,7 +558,7 @@ public class RangeSyncPeerSelectionTests
         using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         // Each lookup after the first follows a whole wait, so by the third range sync has waited twice; the run is ended there, not by the clock.
         StaleStatusPool pool = new(peer, AnchorSlot, lookups => { if (lookups == 3) stop.Cancel(); });
-        RangeSync sync = new(pool, LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(pool, LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> yielded = [];
         try
@@ -649,7 +649,7 @@ public class RangeSyncPeerSelectionTests
         private BeaconDiscovery _discovery = null!;
 
         public ImportableBlobBlock Chain { get; } = ImportableBlobBlock.Create();
-        public DataColumnSidecarPool SidecarPool { get; } = new();
+        public DataColumnSidecarPool SidecarPool { get; } = BeaconTestServices.CreateDataColumnSidecarPool();
         public ulong[] Sampled { get; private set; } = [];
         public ForkedSignedBeaconBlock[] Blocks { get; private set; } = [];
 

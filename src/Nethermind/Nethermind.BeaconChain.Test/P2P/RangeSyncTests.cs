@@ -43,7 +43,7 @@ public partial class RangeSyncTests
             _ => [new ForkedSignedBeaconBlock.OfFulu(TestChain.CreateBlock(startSlot, parentRoot: Hash256.Zero)), .. ServeRange(chain, startSlot + 1, count - 1)],
         });
         StubPeer goodPeer = new("good", headSlot: TargetSlot, (startSlot, count) => ServeRange(chain, startSlot, count));
-        RangeSync sync = new(new StubPool(badPeer, goodPeer), LimboLogs.Instance, new DataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
+        RangeSync sync = new(new StubPool(badPeer, goodPeer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconChainSpec.Mainnet, ClockAtGenesis(BeaconChainSpec.Mainnet));
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(anchorRoot, AnchorSlot, () => TargetSlot, token));
 
@@ -68,7 +68,7 @@ public partial class RangeSyncTests
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        DataColumnSidecarPool sidecarPool = new();
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool();
         RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, sidecarPool, chain.Spec, chain.ClockAtEpoch(0), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
@@ -102,7 +102,7 @@ public partial class RangeSyncTests
             headSlot: chain.Block.Message!.Slot,
             (startSlot, count) => [new ForkedSignedBeaconBlock.OfFulu(chain.Block)],
             (startSlot, count, columns) => [.. columns.Select(c => chain.Columns[(int)c])]);
-        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, new DataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
+        RangeSync sync = new(new StubPool(peer), LimboLogs.Instance, BeaconTestServices.CreateDataColumnSidecarPool(), chain.Spec, chain.ClockAtEpoch(currentEpoch), discovery);
 
         List<ForkedSignedBeaconBlock> imported = await CollectAsync(sync.Run(chain.AnchorRoot, chain.AnchorBlock.Message!.Slot, () => chain.Block.Message!.Slot, token));
 
@@ -119,7 +119,7 @@ public partial class RangeSyncTests
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         int sampled = new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns.Count;
-        DataColumnSidecarPool sidecarPool = new(sampled);
+        DataColumnSidecarPool sidecarPool = BeaconTestServices.CreateDataColumnSidecarPool(sampled);
         const ulong headSlot = 100;
         Hash256 headRoot = Keccak.Compute("head");
         for (int column = 0; column < sampled; column++)

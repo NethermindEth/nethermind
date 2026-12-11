@@ -58,7 +58,7 @@ internal sealed class BeaconApiTestHost : IAsyncDisposable
         LocalMetadataSource metadataSource = new();
         if (withPeerManager)
         {
-            BeaconP2P p2p = new(chainConfig, spec, Store, StatusHolder, metadataSource, new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
+            BeaconP2P p2p = new(chainConfig, spec, Store, StatusHolder, metadataSource, BeaconTestServices.CreateDataColumnSidecarPool(), BeaconTestServices.CreateMemoryExecutionPayloadEnvelopePool(), LimboLogs.Instance);
             PeerManager = new PeerManager(p2p, chainConfig, StatusHolder, LimboLogs.Instance);
         }
 
