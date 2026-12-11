@@ -59,13 +59,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have readField : read entered base uint64Bytes 1 = .ok bytes := by
     have h := readEntered
     rwa [sized] at h
-  have loadSpan := entry.load0 entered _ validEntered rfl rfl
-  have slot : (entry.frame memory ⟨.address base, bytes.length, 1, false⟩).locals[0]? =
-      some (.span 1 false (some ⟨.address base, bytes.length, 1, false⟩)) := rfl
   have bound := byteNumber_lt bytes
   rw [sized] at bound
-  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered, readEntered,
-    readField, sized, small, loadSpan, slot]
+  first
+    | cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered,
+        readEntered, readField, sized, small]
+    | cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, sized, small]
   all_goals refine ⟨.ofMemoryBelow kept (Nat.le_refl _) enter.entryMemory.grown, _, rfl, ?_⟩
   all_goals first
     | rfl
