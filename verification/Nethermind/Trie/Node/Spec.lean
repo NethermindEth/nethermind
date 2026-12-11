@@ -138,7 +138,7 @@ theorem held_reference (hash : ByteArray → Hash32) (node : Option InternalNode
     rw [hEnc] at h
     by_cases small : encoded.size < 32
     · simp [Bind.bind, Except.bind, Pure.pure, Except.pure, small] at h
-      subst h
+      cases h
       cases node with
       | none =>
         refine ⟨⟨#[emptyString]⟩, emptyString, [], rfl, rfl, by decide, ?_, fun _ => Or.inl rfl⟩
@@ -156,7 +156,7 @@ theorem held_reference (hash : ByteArray → Hash32) (node : Option InternalNode
         refine ⟨encoded, _, _, hEnc, bytes, by rw [length, size], ?_, fun _ => Or.inr embedded⟩
         exact ⟨fun kept => by simp at kept, fun named => absurd named notHash⟩
     · simp [Bind.bind, Except.bind, Pure.pure, Except.pure, small] at h
-      subst h
+      cases h
       have size : (ByteArray.mk (hash encoded).toArray).size = hashSize := (hash encoded).size_toArray
       refine ⟨_, hashString, (hash encoded).toArray.toList, encode_hash (hash encoded), ?_, ?_,
         ⟨fun _ => rfl, fun _ => rfl⟩, fun hashed => by simp at hashed⟩
@@ -174,10 +174,10 @@ theorem batchable_iff_hashed (hash : ByteArray → Hash32) (node : Option Intern
   rw [encodeChild_eq, hEnc] at h
   by_cases small : e.size < 32
   · simp [Bind.bind, Except.bind, Pure.pure, Except.pure, small] at h
-    subst h
+    cases h
     exact ⟨fun big => absurd big (by omega), fun kept => by simp at kept⟩
   · simp [Bind.bind, Except.bind, Pure.pure, Except.pure, small] at h
-    subst h
+    cases h
     exact ⟨fun _ => rfl, fun _ => by omega⟩
 
 /-! ## Prefix tables -/
@@ -187,6 +187,32 @@ theorem shortPayloadLimit_eq (kind : PayloadKind) (length : Nat) (short : length
     lengthPrefix kind length = .ok ⟨#[UInt8.ofNat (kind.offset + length)]⟩ := by
   unfold lengthPrefix
   rw [if_pos short]
+
+/-- The table entries of the first byte of a short prefix, of a byte string or a list. -/
+theorem prefixLength_short_string : ∀ n, n < shortPayloadLimit → prefixLength (emptyString + n) = 1 := by
+  decide
+theorem prefixLength_short_list : ∀ n, n < shortPayloadLimit → prefixLength (listOffset + n) = 1 := by
+  decide
+theorem totalRlpLength_short_string :
+    ∀ n, n < shortPayloadLimit → totalRlpLength (emptyString + n) = n + 1 := by
+  decide
+theorem totalRlpLength_short_list :
+    ∀ n, n < shortPayloadLimit → totalRlpLength (listOffset + n) = n + 1 := by
+  decide
+
+/-- The table entries of the first byte of a long prefix whose length takes `k` bytes. -/
+theorem prefixLength_long_string :
+    ∀ k, k < 9 → 1 ≤ k → prefixLength (emptyString + 55 + k) = 1 + k := by
+  decide
+theorem prefixLength_long_list :
+    ∀ k, k < 9 → 1 ≤ k → prefixLength (listOffset + 55 + k) = 1 + k := by
+  decide
+theorem totalRlpLength_long_string :
+    ∀ k, k < 9 → 1 ≤ k → totalRlpLength (emptyString + 55 + k) = 0 := by
+  decide
+theorem totalRlpLength_long_list :
+    ∀ k, k < 9 → 1 ≤ k → totalRlpLength (listOffset + 55 + k) = 0 := by
+  decide
 
 /-- The first byte of every prefix `lengthPrefix` writes indexes both tables: `prefixLength` gives
     the size of the prefix, and `totalRlpLength` the size of prefix and payload for a short form,
@@ -202,8 +228,11 @@ theorem prefix_tables (kind : PayloadKind) (length : Nat) (pre : ByteArray)
     have lead : (UInt8.ofNat (kind.offset + length)).toNat = kind.offset + length := by
       cases kind <;> simp only [PayloadKind.offset, UInt8.toNat_ofNat', Nat.reducePow] <;> omega
     refine ⟨UInt8.ofNat (kind.offset + length), [], rfl, ?_, ?_⟩ <;>
-      rw [lead] <;> cases kind <;> simp only [prefixLength, totalRlpLength, PayloadKind.offset] <;>
-      (repeat' split) <;> first | rfl | omega
+      rw [lead] <;> (try rw [if_pos short]) <;> cases kind
+    · exact prefixLength_short_string length short
+    · exact prefixLength_short_list length short
+    · exact totalRlpLength_short_string length short
+    · exact totalRlpLength_short_list length short
   · rw [if_neg short] at h
     by_cases fits : length < 2 ^ 64
     · rw [if_pos fits] at h
@@ -219,8 +248,15 @@ theorem prefix_tables (kind : PayloadKind) (length : Nat) (pre : ByteArray)
         rfl
       refine ⟨UInt8.ofNat (kind.offset + 55 + (bigEndian length).size), (bigEndian length).data.toList,
         by simp [ByteArray.data_append], ?_, ?_⟩ <;>
-        rw [lead] <;> (try rw [size]) <;> (try rw [if_neg short]) <;> cases kind <;>
-        simp only [prefixLength, totalRlpLength, PayloadKind.offset] <;> (repeat' split) <;> omega
+        rw [lead] <;> (try rw [size]) <;> (try rw [if_neg short]) <;> cases kind
+      · first
+          | exact prefixLength_long_string _ (by omega) one
+          | (rw [ByteArray.size_append]; exact prefixLength_long_string _ (by omega) one)
+      · first
+          | exact prefixLength_long_list _ (by omega) one
+          | (rw [ByteArray.size_append]; exact prefixLength_long_list _ (by omega) one)
+      · exact totalRlpLength_long_string _ (by omega) one
+      · exact totalRlpLength_long_list _ (by omega) one
     · rw [if_neg fits] at h
       cases h
 

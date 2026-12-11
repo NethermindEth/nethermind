@@ -43,11 +43,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   by_cases small : length.toInt < 32 <;>
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, small, low, low', high, high']
   all_goals refine ⟨?_, _, rfl, ?_⟩
+  all_goals try dsimp only [contract]
   all_goals first
     | exact Confined.refl _ _
     | exact frameConfined
     | rfl
     | (simp only [batchable, small, ↓reduceIte]; done)
+    | (unfold batchable; rw [if_pos small])
     | (simp only [batchable, small, ↓reduceIte, low, low', high, high', zero]; done)
     | (simp [batchable, small, low, low', high, high', zero]; done)
     | (rw [batchable_eq]

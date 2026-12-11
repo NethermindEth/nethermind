@@ -8,6 +8,8 @@ import Nethermind.Trie.Node.StaticTable
 open CIL.Safety
 open TrieNodeProof TrieNodeProof.StaticTable
 
+set_option maxRecDepth 100000
+
 namespace TrieNodeProof.PrefixLength
 
 bind_entry entry (initial : Memory) (byte : BitVec 32) (formed : initial.WellFormed) :=
@@ -71,8 +73,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have added := element_add tableFormed tableRead byte bound
   have loaded := entry_load tableFormed tableRead byte.toNat bound _
     (prefixLength_entries byte.toNat bound)
-  cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [spanned, moved, added, loaded]
+  cil_contract_steps (snapshots := LocalSnapshots.empty _ _) [spanned, moved, added, loaded]
   all_goals refine ⟨?_, _, rfl, ?_⟩
+  all_goals try dsimp only [contract]
   all_goals first
     | rfl
     | exact frameConfined
