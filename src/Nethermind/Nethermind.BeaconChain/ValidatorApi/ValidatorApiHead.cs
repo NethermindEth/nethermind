@@ -28,9 +28,8 @@ public sealed class ValidatorApiHead(BeaconChainSpec spec, SlotClock slotClock, 
     internal SyncingStatus Status(HeadSnapshot? head)
     {
         ulong headSlot = head?.Status.HeadSlot ?? 0;
-        ulong wallSlot = slotClock.CurrentSlot;
-        ulong distance = wallSlot > headSlot ? wallSlot - headSlot : 0;
-        return new SyncingStatus(headSlot, distance, head is null || distance > spec.SlotsPerEpoch, head is not { ExecutionInSync: true }, !engine.IsAvailable);
+        ulong distance = slotClock.SyncDistance(headSlot);
+        return new SyncingStatus(headSlot, distance, head is null || slotClock.IsSyncing(distance), head is not { ExecutionInSync: true }, !engine.IsAvailable);
     }
 
     /// <summary>The published head and its Fulu post-state, frozen for one call.</summary>
