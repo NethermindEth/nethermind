@@ -98,7 +98,9 @@ theorem accepts_iff (apply : σ → ρ → σ) :
         have := rest j (by simpa using hk)
         simpa [prefixState] using this
     · intro h
-      refine ⟨by simpa [prefixState] using h 0 (by simp), fun j hj => ?_⟩
+      have h0 := h 0 (by simp)
+      simp only [prefixState, List.take_zero, List.foldl_nil, List.getElem_cons_zero] at h0
+      refine ⟨h0, fun j hj => ?_⟩
       have := h (j + 1) (by simp [hj])
       simpa [prefixState] using this
 
@@ -121,7 +123,7 @@ theorem length_of_sequential :
         obtain ⟨final', rows'⟩ := out'
         simp only [hrun, hrest] at h
         cases h
-        simp [length_of_sequential count _ s' final' rows' hrest]
+        rw [List.length_cons, length_of_sequential count _ _ _ _ hrest]
 
 theorem sequential_of_accepts (apply : σ → ρ → σ) :
     ∀ (bal : List ρ) (work run : Nat → σ → Except ε (σ × ρ)) (s : σ),
