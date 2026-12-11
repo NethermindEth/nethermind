@@ -423,6 +423,8 @@ public sealed class BeaconSyncOrchestrator(
         token.ThrowIfCancellationRequested();
 
         Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorBlock, anchorRoot);
+        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
+        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
 
         // Engine kick: point the execution layer at the anchor payload so it starts beacon/snap
         // syncing toward it; SYNCING is the expected (successful) answer here.
@@ -2946,7 +2948,9 @@ public sealed class BeaconSyncOrchestrator(
     {
         token.ThrowIfCancellationRequested();
         Hash256 finalized = head.FinalizedExecutionHash ?? _anchorExecutionHash;
-        ForkchoiceHashes sent = new(headExec, head.SafeExecutionHash ?? finalized, finalized);
+        // A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.
+        Hash256 sentHead = headExec == Hash256.Zero && head.HeadRoot == _anchorRoot ? _anchorExecutionHash : headExec;
+        ForkchoiceHashes sent = new(sentHead, head.SafeExecutionHash ?? finalized, finalized);
         long now = slotClock.UnixMilliseconds;
         if (_lastForkchoice is { } last && last.Hashes == sent && last.Status.Status != PayloadStatus.Invalid
             && now - last.SentAtMs < (long)ForkchoiceResendInterval.TotalMilliseconds)
