@@ -266,7 +266,7 @@ public sealed partial class KeccakHash
             // A full branch node, the most common input of both the witness load and the trie commit:
             // spelled out, it skips the block loop, and its constant tail folds the lane dispatch away.
             ZeroCapacity(ref lane);
-            CopyFirstBlock(ref lane, data);
+            AbsorbBlock(ref lane, data, intoZeroState: true);
             Accelerators.KeccakF(ref lane);
             AbsorbBlock(ref lane, data + HASH_DATA_AREA, intoZeroState: false);
             Accelerators.KeccakF(ref lane);
@@ -280,7 +280,7 @@ public sealed partial class KeccakHash
             // permutation, or the end, which costs a subtraction and the rate's constant per block.
             byte* lastBlock = data + (length - HASH_DATA_AREA);
             ZeroCapacity(ref lane);
-            CopyFirstBlock(ref lane, data);
+            AbsorbBlock(ref lane, data, intoZeroState: true);
             Accelerators.KeccakF(ref lane);
             data += HASH_DATA_AREA;
 
@@ -929,11 +929,12 @@ public sealed partial class KeccakHash
 
     /// <remarks>Where <see cref="ZiskFlag"/> is on this is one DMA <c>memmove</c> rather than eight loads and stores.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void CopyCapacity(ref ulong lane, ref ulong source)
+    private static void CopyCapacity(ref ulong lane, ref ulong source)
     {
         if (ZiskFlag.IsActive)
         {
-            Bytes.Memmove(Unsafe.AsPointer(ref Unsafe.Add(ref lane, RateLanes)), Unsafe.AsPointer(ref Unsafe.Add(ref source, RateLanes)), CapacityBytes);
+            Unsafe.CopyBlockUnaligned(ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref lane, RateLanes)),
+                ref Unsafe.As<ulong, byte>(ref Unsafe.Add(ref source, RateLanes)), CapacityBytes);
             return;
         }
 
@@ -1030,21 +1031,6 @@ public sealed partial class KeccakHash
         last = last ^ PaddedLastWord(tail + length, length & 7);
     }
 
-    /// <summary>Absorbs the first rate block of <paramref name="data"/> into a state whose rate lanes are uninitialized.</summary>
-    /// <remarks>Into an all-zero state an XOR is a copy, so where <see cref="ZiskFlag"/> is on the block goes
-    /// through the zkVM's DMA <c>memmove</c>: one call instead of seventeen load/store pairs.</remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void CopyFirstBlock(ref ulong lane, byte* data)
-    {
-        if (ZiskFlag.IsActive)
-        {
-            Bytes.Memmove(Unsafe.AsPointer(ref lane), data, HASH_DATA_AREA);
-            return;
-        }
-
-        AbsorbBlock(ref lane, data, intoZeroState: true);
-    }
-
     /// <summary>Absorbs a whole rate block of <paramref name="data"/>.</summary>
     /// <param name="intoZeroState">Whether the state's rate lanes are uninitialized, so the block is written rather than XORed.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1106,17 +1092,13 @@ public sealed partial class KeccakHash
             Accelerators.KeccakXorin((ulong*)Unsafe.AsPointer(ref lane), data, length);
     }
 
-    /// <remarks>On ZisK a direct DMA call: the struct copy the JIT emits reaches the same precompile through a wrapper
-    /// and corelib's copy routine, which spill registers around it. The refs are not pinned: the guest is single-threaded
-    /// and collects only when it allocates, so no GC can run between taking their addresses and the call returning.
-    /// Without DMA, as on OpenVM, that copy is a call into corelib's <c>Memmove</c> and then the guest's <c>memmove</c>
-    /// and <c>memcpy</c>, dearer than the twenty-five loads and stores written out.</remarks>
+    /// <remarks>The ZisK compiler lowers the fixed-size copy to DMA. Guests without DMA copy the lanes directly.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe void CopyState(ref ulong lane, ref ulong source)
     {
         if (ZiskFlag.IsActive)
         {
-            Bytes.Memmove(Unsafe.AsPointer(ref lane), Unsafe.AsPointer(ref source), (nuint)sizeof(KeccakState));
+            Unsafe.CopyBlockUnaligned(ref Unsafe.As<ulong, byte>(ref lane), ref Unsafe.As<ulong, byte>(ref source), (uint)sizeof(KeccakState));
             return;
         }
 
