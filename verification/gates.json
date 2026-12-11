@@ -33,6 +33,33 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "SaturatingSub-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Core/release/Nethermind.Core.dll",
+      "initializedTypes": [],
+      "method": "UInt64Extensions::SaturatingSub(ulong,ulong)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Fees/Gates/SaturatingSub.lean",
+      "theorem": "FeesProof.SaturatingSub.correctness"
+    },
+    {
+      "name": "CalculateBlobGas-ulong-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "method": "BlobGasCalculator::CalculateBlobGas(ulong)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Fees/Gates/CalculateBlobGas.lean",
+      "theorem": "FeesProof.CalculateBlobGas.correctness"
+    },
+    {
+      "name": "CalculateBlobGas-int-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "method": "BlobGasCalculator::CalculateBlobGas(int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Fees/Gates/CalculateBlobGasInt.lean",
+      "theorem": "FeesProof.CalculateBlobGasInt.correctness"
     }
   ]
 }
