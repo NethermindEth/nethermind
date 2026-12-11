@@ -1566,7 +1566,16 @@ public class GuestDispatchDifferentialTests
         }
     }
 
-    public enum CallTarget { NoCode, Code, Delegation, Precompile, FailingPrecompile, ExpensivePrecompile, Ripemd, EmptyRipemd }
+    public enum CallTarget { NoCode, Code, Delegation, DelegatingVerifier, Precompile, FailingPrecompile, ExpensivePrecompile, Ripemd, EmptyRipemd }
+
+    /// <summary>Every target on the storage-load forks, and a protocol verifier holding a delegation on a fork with
+    /// EIP-8141, where a call to it halts.</summary>
+    private static readonly (CallTarget Target, IReleaseSpec Spec)[] CallTargets =
+    [
+        .. Enum.GetValues<CallTarget>().Where(static target => target != CallTarget.DelegatingVerifier)
+            .SelectMany(static target => StorageLoadForks.Select(spec => (target, spec))),
+        (CallTarget.DelegatingVerifier, Eip8141Prototype.Instance)
+    ];
 
     /// <summary>The call opcodes, each in a frame that is static or not, with no caller balance (-1), and the CALL and
     /// CALLCODE outside a static frame with a caller balance of zero or one wei, and a CALLCODE in a static frame that moves one wei.</summary>
@@ -1580,7 +1589,8 @@ public class GuestDispatchDifferentialTests
 
     /// <remarks>
     /// Two calls reach an account with no code, first cold and then warm, and a third reaches the target: an account
-    /// with no code, one with code, one that delegates to code under EIP-7702, the identity precompile, a precompile
+    /// with no code, one with code, one that delegates to code under EIP-7702, a protocol verifier holding the same
+    /// delegation, which under EIP-8141 halts without following it, the identity precompile, a precompile
     /// that fails once it runs, at a dead account that a value transfer charges as new, or a precompile that returns its
     /// input but charges more than the call's gas and stipend, or RIPEMD-160 with no account or an existing empty one,
     /// whose touch outlives a failed call (EIP-161). At code its frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. The third call copies a window of the output
@@ -1596,11 +1606,11 @@ public class GuestDispatchDifferentialTests
     [Test]
     public void Calls_match_the_shared_handlers(
         [ValueSource(nameof(CallKinds))] (Instruction Op, bool IsStatic, int Balance) kind,
-        [Values] CallTarget target,
-        [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
+        [ValueSource(nameof(CallTargets))] (CallTarget Target, IReleaseSpec Spec) targetOnFork,
         [Values] bool copiesOutput)
     {
         (Instruction op, bool isStatic, int balance) = kind;
+        (CallTarget target, IReleaseSpec spec) = targetOnFork;
         UInt256? callerBalance = balance < 0 ? null : (UInt256)balance;
         byte value = (isStatic && op == Instruction.CALL) || callerBalance is not null ? (byte)1 : (byte)0;
         bool toPrecompile = target is CallTarget.Precompile or CallTarget.FailingPrecompile or CallTarget.ExpensivePrecompile or CallTarget.Ripemd or CallTarget.EmptyRipemd;
@@ -1608,6 +1618,7 @@ public class GuestDispatchDifferentialTests
         Address noCode = new("0x00000000000000000000000000000000000000ab");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
         Address identity = new("0x0000000000000000000000000000000000000004");
         Address failing = DeadAccount;
         Address expensive = new("0x00000000000000000000000000000000000000ef");
@@ -1618,7 +1629,7 @@ public class GuestDispatchDifferentialTests
             .Returns(call =>
             {
                 Address account = (Address)call[0];
-                call[3] = account == delegating ? withCode : null;
+                call[3] = account == delegating || account == verifier ? withCode : null;
                 return account == withCode ? code
                     : account == identity ? new CodeInfo(IdentityPrecompile.Instance)
                     : account == failing ? new CodeInfo(FailingPrecompile.Instance)
@@ -1636,6 +1647,7 @@ public class GuestDispatchDifferentialTests
             CallTarget.FailingPrecompile => failing,
             CallTarget.ExpensivePrecompile => expensive,
             CallTarget.Ripemd or CallTarget.EmptyRipemd => ripemd,
+            CallTarget.DelegatingVerifier => verifier,
             _ => delegating
         };
         Address? emptyAccount = target == CallTarget.EmptyRipemd ? ripemd : null;

@@ -472,7 +472,7 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>EIP-8141 § Protocol Verifiers: a transaction sent to a protocol verifier fails execution regardless of
-    /// the code at its address, so a delegation stored there is not followed.</summary>
+    /// the code at its address, so a delegation stored there is not followed and the delegate is never read.</summary>
     [Test]
     public void Execute_TransactionToAProtocolVerifierHoldingADelegation_FailsWithoutRunningTheDelegate(
         [ValueSource(nameof(ProtocolVerifiers))] Address verifier, [Values] bool overridableCode)
@@ -480,10 +480,12 @@ public partial class FrameTxProcessorTests
         DeployContract(Recipient, Prepare.EvmCode.PushData(1).PushData(0).Op(Instruction.SSTORE).Done);
         DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
         DeployContract(TestItem.AddressD, [], 1.Ether);
+        TracedAccessWorldState tracedState = new(_stateProvider, false);
+        tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+        ICodeInfoRepository repository = new EthereumCodeInfoRepository(tracedState);
         // Overridable code turns off the simple-transfer preload, so the recipient's code is resolved on the other path.
-        ITransactionProcessor processor = overridableCode
-            ? BuildProcessor(_stateProvider, new OverridableCodeInfoRepository(new EthereumCodeInfoRepository(_stateProvider), _stateProvider))
-            : _transactionProcessor;
+        EthereumTransactionProcessor processor = BuildProcessor(tracedState,
+            overridableCode ? new OverridableCodeInfoRepository(repository, tracedState) : repository);
         Transaction tx = Build.A.Transaction
             .WithType(TxType.EIP1559)
             .WithTo(verifier)
@@ -501,6 +503,7 @@ public partial class FrameTxProcessorTests
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
             AssertStorage(verifier, 0, UInt256.Zero);
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(Recipient), Is.Null);
         }
     }
 
