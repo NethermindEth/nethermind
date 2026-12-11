@@ -6,10 +6,13 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Serialization.Json;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
@@ -107,6 +110,25 @@ public class StateOverridesTests
             Assert.That(_state.TryGetAccount(TestItem.AddressA, out _), Is.True);
             _state.Get(new StorageCell(TestItem.AddressA, slot), out UInt256 storageValue1);
             Assert.That(storageValue1.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 0x2a }));
+        }
+    }
+
+    [Test]
+    public void code_replaced_after_reading_is_applied_by_its_own_bytes()
+    {
+        AccountOverride accountOverride = new EthereumJsonSerializer().Deserialize<AccountOverride>("{\"code\":\"0x6001600201\"}");
+        byte[] replacement = [0x60, 0x2a, 0x5b];
+        accountOverride.Code = replacement;
+        CodeInfo? applied = null;
+        _codeRepo.When(static r => r.SetCodeOverride(Arg.Any<IReleaseSpec>(), TestItem.AddressA, Arg.Any<CodeInfo>()))
+            .Do(call => applied = call.ArgAt<CodeInfo>(2));
+
+        _state.ApplyStateOverridesNoCommit(_codeRepo, new Dictionary<Address, AccountOverride> { { TestItem.AddressA, accountOverride } }, Shanghai.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_state.GetCodeHash(TestItem.AddressA), Is.EqualTo(ValueKeccak.Compute(replacement)));
+            Assert.That(applied!.CodeSpan.SequenceEqual(replacement), Is.True);
         }
     }
 }

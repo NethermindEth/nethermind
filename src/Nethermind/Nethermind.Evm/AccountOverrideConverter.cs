@@ -56,7 +56,7 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
                     result.Balance = TypeInfoJsonSerializer.Deserialize<UInt256?>(ref reader, options);
                     break;
                 case Code:
-                    result.Code = TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
+                    ReadCode(ref reader, options, result);
                     break;
                 case MovePrecompileToAddress:
                     result.MovePrecompileToAddress = TypeInfoJsonSerializer.Deserialize<Address>(ref reader, options);
@@ -74,6 +74,31 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
             throw new JsonException("Storage override values must not be null.");
 
         return result;
+    }
+
+    private static void ReadCode(ref Utf8JsonReader reader, JsonSerializerOptions options, AccountOverride result)
+    {
+        // The default converter reads equal text to equal bytes under any options, so the text can key the cache.
+        bool hexKeyed = reader.TokenType == JsonTokenType.String && !reader.HasValueSequence &&
+            options.GetTypeInfo(typeof(byte[])).Converter.GetType() == typeof(ByteArrayConverter);
+        ReadOnlySpan<byte> hex = hexKeyed ? reader.ValueSpan : default;
+        if (hexKeyed && OverrideCodeCache.TryGetByHex(hex, out OverrideCodeCache.Entry? cached))
+        {
+            result.Code = cached.Code;
+            result.ResolvedCode = cached;
+            return;
+        }
+
+        byte[]? code = TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
+        if (hexKeyed && code is not null)
+        {
+            OverrideCodeCache.Entry entry = OverrideCodeCache.ResolveHex(hex, code);
+            result.Code = entry.Code;
+            result.ResolvedCode = entry;
+            return;
+        }
+
+        result.Code = code;
     }
 
     public override void Write(Utf8JsonWriter writer, AccountOverride value, JsonSerializerOptions options)

@@ -134,13 +134,15 @@ public static class StateOverridesExtensions
 
         if (accountOverride.Code is not null)
         {
-            OverrideCodeCache.Resolve(accountOverride.Code, out ValueHash256 codeHash, out CodeInfo codeInfo);
-            stateProvider.InsertCode(address, codeHash, accountOverride.Code, currentSpec);
+            OverrideCodeCache.Entry code = accountOverride.ResolvedCode is { } resolved && ReferenceEquals(resolved.Code, accountOverride.Code)
+                ? resolved
+                : OverrideCodeCache.Resolve(accountOverride.Code);
+            stateProvider.InsertCode(address, code.Hash, accountOverride.Code, currentSpec);
 
             overridableCodeInfoRepository.SetCodeOverride(
                 currentSpec,
                 address,
-                codeInfo);
+                code.Info);
         }
         else if (accountOverride.MovePrecompileToAddress is null && overridableCodeInfoRepository.DisablePrecompileOnAccountOverride && overridableCodeInfoRepository.GetPrecompile(address, currentSpec) is not null)
         {

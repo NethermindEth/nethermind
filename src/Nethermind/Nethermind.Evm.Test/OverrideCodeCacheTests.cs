@@ -3,15 +3,19 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
-using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Core.Extensions;
+using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
 
 public class OverrideCodeCacheTests
 {
+    private static readonly EthereumJsonSerializer Serializer = new();
+
     [Test]
     public void Same_bytes_in_another_array_reuse_the_hash_and_the_code_info()
     {
@@ -23,14 +27,14 @@ public class OverrideCodeCacheTests
         bool reused = false;
         for (int attempt = 0; attempt < 5 && !reused; attempt++)
         {
-            OverrideCodeCache.Resolve(first, out ValueHash256 firstHash, out CodeInfo firstInfo);
-            OverrideCodeCache.Resolve(second, out ValueHash256 secondHash, out CodeInfo secondInfo);
+            OverrideCodeCache.Entry firstEntry = OverrideCodeCache.Resolve(first);
+            OverrideCodeCache.Entry secondEntry = OverrideCodeCache.Resolve(second);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(firstHash, Is.EqualTo(ValueKeccak.Compute(first)));
-                Assert.That(secondHash, Is.EqualTo(firstHash));
+                Assert.That(firstEntry.Hash, Is.EqualTo(ValueKeccak.Compute(first)));
+                Assert.That(secondEntry.Hash, Is.EqualTo(firstEntry.Hash));
             }
-            reused = ReferenceEquals(secondInfo, firstInfo);
+            reused = ReferenceEquals(secondEntry.Info, firstEntry.Info);
         }
 
         Assert.That(reused, Is.True);
@@ -42,11 +46,11 @@ public class OverrideCodeCacheTests
         for (int i = 0; i < 2000; i++)
         {
             byte[] code = [0x60, (byte)i, 0x60, (byte)(i >> 8), 0x01];
-            OverrideCodeCache.Resolve(code, out ValueHash256 hash, out CodeInfo info);
+            OverrideCodeCache.Entry entry = OverrideCodeCache.Resolve(code);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(hash, Is.EqualTo(ValueKeccak.Compute(code)), $"code {i}");
-                Assert.That(info.CodeSpan.SequenceEqual(code), Is.True, $"code {i}");
+                Assert.That(entry.Hash, Is.EqualTo(ValueKeccak.Compute(code)), $"code {i}");
+                Assert.That(entry.Info.CodeSpan.SequenceEqual(code), Is.True, $"code {i}");
             }
         }
     }
@@ -55,11 +59,12 @@ public class OverrideCodeCacheTests
     public void A_miss_keeps_the_callers_array_rather_than_a_copy()
     {
         byte[] code = [0x60, 0x2a, 0x60, 0x00, 0x52, 0x5b, .. Guid.NewGuid().ToByteArray()];
-        OverrideCodeCache.Resolve(code, out _, out CodeInfo info);
+        OverrideCodeCache.Entry entry = OverrideCodeCache.Resolve(code);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(MemoryMarshal.TryGetArray(info.Code, out ArraySegment<byte> segment), Is.True);
+            Assert.That(entry.Code, Is.SameAs(code));
+            Assert.That(MemoryMarshal.TryGetArray(entry.Info.Code, out ArraySegment<byte> segment), Is.True);
             Assert.That(segment.Array, Is.SameAs(code));
         }
     }
@@ -73,8 +78,8 @@ public class OverrideCodeCacheTests
         Parallel.For(0, 20_000, i =>
         {
             byte[] code = codes[i % codes.Length];
-            OverrideCodeCache.Resolve(code, out ValueHash256 hash, out CodeInfo info);
-            if (hash != ValueKeccak.Compute(code) || !info.CodeSpan.SequenceEqual(code))
+            OverrideCodeCache.Entry entry = OverrideCodeCache.Resolve(code);
+            if (entry.Hash != ValueKeccak.Compute(code) || !entry.Info.CodeSpan.SequenceEqual(code))
                 throw new InvalidOperationException($"wrong entry for code {i % codes.Length}");
         });
     }
@@ -82,11 +87,90 @@ public class OverrideCodeCacheTests
     [Test]
     public void Empty_code_has_the_empty_hash()
     {
-        OverrideCodeCache.Resolve([], out ValueHash256 hash, out CodeInfo info);
+        OverrideCodeCache.Entry entry = OverrideCodeCache.Resolve([]);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(hash, Is.EqualTo(ValueKeccak.OfAnEmptyString));
-            Assert.That(info.IsEmpty, Is.True);
+            Assert.That(entry.Hash, Is.EqualTo(ValueKeccak.OfAnEmptyString));
+            Assert.That(entry.Info.IsEmpty, Is.True);
         }
     }
+
+    [Test]
+    public void Repeated_hex_text_reuses_the_code_array_and_the_entry()
+    {
+        byte[] code = [0x60, 0x01, 0x60, 0x02, 0x01, 0x5b, .. Guid.NewGuid().ToByteArray()];
+        string json = CodeJson(code.ToHexString(true));
+
+        bool reused = false;
+        for (int attempt = 0; attempt < 5 && !reused; attempt++)
+        {
+            AccountOverride first = Serializer.Deserialize<AccountOverride>(json);
+            AccountOverride second = Serializer.Deserialize<AccountOverride>(json);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(second.Code, Is.EqualTo(code));
+                Assert.That(second.ResolvedCode!.Hash, Is.EqualTo(ValueKeccak.Compute(code)));
+                Assert.That(second.ResolvedCode.Code, Is.SameAs(second.Code));
+            }
+            reused = ReferenceEquals(second.Code, first.Code) && ReferenceEquals(second.ResolvedCode, first.ResolvedCode);
+        }
+
+        Assert.That(reused, Is.True);
+    }
+
+    [Test]
+    public void Different_hex_texts_never_share_an_entry([Values] bool upperCase)
+    {
+        for (int i = 0; i < 2000; i++)
+        {
+            byte[] code = [0x60, (byte)i, 0x60, (byte)(i >> 8), 0x01, 0xab];
+            string hex = code.ToHexString(true);
+            AccountOverride result = Serializer.Deserialize<AccountOverride>(CodeJson(upperCase ? "0x" + hex[2..].ToUpperInvariant() : hex));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Code, Is.EqualTo(code), $"code {i}");
+                Assert.That(result.ResolvedCode!.Hash, Is.EqualTo(ValueKeccak.Compute(code)), $"code {i}");
+                Assert.That(result.ResolvedCode.Info.CodeSpan.SequenceEqual(code), Is.True, $"code {i}");
+            }
+        }
+    }
+
+    /// <remarks>Each value is read twice so that a second read can hit any entry the first one recorded.</remarks>
+    [TestCase("0x6001")]
+    [TestCase("0x601")]
+    [TestCase("6001")]
+    [TestCase("0x")]
+    [TestCase("")]
+    [TestCase("0xzz")]
+    [TestCase("0x60 01")]
+    [TestCase("0x60\\u00301")]
+    [TestCase("\\u0030x6001")]
+    public void Code_reads_the_same_as_a_byte_array(string value)
+    {
+        string json = $"\"{value}\"";
+        byte[]? expected = null;
+        Type? expectedError = null;
+        try
+        {
+            expected = Serializer.Deserialize<byte[]>(json);
+        }
+        catch (Exception e)
+        {
+            expectedError = e.GetType();
+        }
+
+        for (int read = 0; read < 2; read++)
+        {
+            if (expectedError is not null)
+            {
+                Assert.That(() => Serializer.Deserialize<AccountOverride>(CodeJson(value)), Throws.TypeOf(expectedError));
+            }
+            else
+            {
+                Assert.That(Serializer.Deserialize<AccountOverride>(CodeJson(value)).Code, Is.EqualTo(expected));
+            }
+        }
+    }
+
+    private static string CodeJson(string code) => $"{{\"code\":\"{code}\"}}";
 }

@@ -15,6 +15,10 @@ public class AccountOverride
     public ulong? Nonce { get; set; }
     public UInt256? Balance { get; set; }
     public byte[]? Code { get; set; }
+
+    /// <summary>The cache entry the JSON reader found for <see cref="Code"/>; valid only while it holds that same array.</summary>
+    internal OverrideCodeCache.Entry? ResolvedCode { get; set; }
+
     public Address? MovePrecompileToAddress { get; set; }
 
     /// <summary>
