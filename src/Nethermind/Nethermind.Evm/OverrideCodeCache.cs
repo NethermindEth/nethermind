@@ -17,10 +17,11 @@ namespace Nethermind.Evm;
 /// <remarks>
 /// RPC clients replaying calls send the same override code again and again, and every call hashed it and
 /// built (and later jump-analysed) a fresh <see cref="CodeInfo"/>. A small set-associative table keyed by a fast
-/// content hash answers repeats, so a few codes used in turn do not evict each other; every hit is verified byte for byte, so the hash and the CodeInfo always
-/// belong to exactly the bytes the caller passed. A second table keyed by the hex text of the JSON value lets
-/// a repeat skip the code array as well; a hit is verified by decoding the whole text against the entry's bytes,
-/// so the table keeps no copy of the text.
+/// content hash answers repeats, so a few codes used in turn do not evict each other; every hit is verified
+/// byte for byte, so the hash and the CodeInfo always belong to exactly the bytes the caller passed. A second
+/// table keyed by the hex text of the JSON value lets a repeat skip the code array as well; a hit is verified
+/// by decoding the whole text against the entry's bytes, so the table keeps no copy of the text. It can keep
+/// an entry that the first table has evicted, so at most 2 × 256 entries of up to 64 KB of code stay alive.
 /// Entries are immutable and replaced whole, so concurrent requests at worst compute an entry twice. A shared
 /// CodeInfo has no per-call state other than its lazily built jump-destination bitmap, which uses the same
 /// protocol that lets the code cache share CodeInfo between block processing and RPC. A miss fills an empty way

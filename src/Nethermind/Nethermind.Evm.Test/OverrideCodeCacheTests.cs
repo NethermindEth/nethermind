@@ -110,8 +110,8 @@ public class OverrideCodeCacheTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(second.Code, Is.EqualTo(code));
-                Assert.That(second.ResolvedCode!.Hash, Is.EqualTo(ValueKeccak.Compute(code)));
-                Assert.That(second.ResolvedCode.Code, Is.SameAs(second.Code));
+                Assert.That(second.ResolvedCode?.Hash, Is.EqualTo(ValueKeccak.Compute(code)));
+                Assert.That(second.ResolvedCode?.Code, Is.SameAs(second.Code));
             }
             reused = ReferenceEquals(second.Code, first.Code) && ReferenceEquals(second.ResolvedCode, first.ResolvedCode);
         }
@@ -130,8 +130,8 @@ public class OverrideCodeCacheTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result.Code, Is.EqualTo(code), $"code {i}");
-                Assert.That(result.ResolvedCode!.Hash, Is.EqualTo(ValueKeccak.Compute(code)), $"code {i}");
-                Assert.That(result.ResolvedCode.Info.CodeSpan.SequenceEqual(code), Is.True, $"code {i}");
+                Assert.That(result.ResolvedCode?.Hash, Is.EqualTo(ValueKeccak.Compute(code)), $"code {i}");
+                Assert.That(result.ResolvedCode?.Info.CodeSpan.SequenceEqual(code), Is.True, $"code {i}");
             }
         }
     }
@@ -176,7 +176,7 @@ public class OverrideCodeCacheTests
     [Test]
     public void Codes_of_one_set_used_in_turn_keep_their_entries([Values] bool byHexText)
     {
-        // Codes whose keys share the low 8 bits of their fast hash shared the one slot of the direct-mapped table.
+        // Codes whose keys share the low 8 bits of their fast hash fall into the same set of the table.
         byte[][] codes = new byte[3][];
         int found = 0;
         int targetSlot = -1;
@@ -205,7 +205,7 @@ public class OverrideCodeCacheTests
     }
 
     private static OverrideCodeCache.Entry Resolve(byte[] code, bool byHexText) => byHexText
-        ? Serializer.Deserialize<AccountOverride>(CodeJson(code.ToHexString(true))).ResolvedCode!
+        ? Serializer.Deserialize<AccountOverride>(CodeJson(code.ToHexString(true))).ResolvedCode ?? throw new AssertionException("The override code was not resolved.")
         : OverrideCodeCache.Resolve(code);
 
     private static string CodeJson(string code) => $"{{\"code\":\"{code}\"}}";
