@@ -16,7 +16,7 @@ public partial class ParallelUnbalancedWork
 
     public sealed partial class WorkerScope
     {
-        internal WorkerScope(int concurrency, bool limitConcurrency = false) { }
+        internal WorkerScope(int concurrency, System.Action<System.Threading.IThreadPoolWorkItem>? schedule = null, bool limitConcurrency = false) { }
 
         public partial void Dispose() { }
     }

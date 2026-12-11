@@ -69,6 +69,8 @@ namespace Nethermind.Config
 
         public int PreWarmStateConcurrency { get; set; } = 0;
 
+        public int PreWarmThreadNice { get; set; }
+
         public int MempoolPreWarmConcurrency { get; set; } = 0;
 
         // Off: with parallel execution, reading code ahead has not beaten reading it on demand.

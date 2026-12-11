@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -49,6 +50,7 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
         bool isDelete);
 
     private readonly Processor[] _processors;
+    private readonly Action<IThreadPoolWorkItem> _schedule;
     private TaskCompletionSource<bool>? _processorsStopped;
 
     public TrieWarmer(ILogManager logManager, IFlatDbConfig flatDbConfig)
@@ -60,6 +62,10 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
             ? DefaultWorkerCount(Environment.ProcessorCount)
             : configuredWorkerCount;
         workerCount = Math.Max(workerCount, 2); // Min worker count is 2
+
+        _schedule = flatDbConfig.TrieWarmerThreadNice > 0
+            ? new LowPriorityThreadPool("Trie warmer", workerCount, flatDbConfig.TrieWarmerThreadNice, _logger).Queue
+            : static work => ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: false);
 
         _processors = new Processor[workerCount];
         for (int i = 0; i < _processors.Length; i++)
@@ -83,7 +89,7 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
             if (Interlocked.CompareExchange(ref _scheduled, 1, 0) != 0) return false;
 
             _owner.OnProcessorScheduled();
-            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            _owner._schedule(this);
             return true;
         }
 
