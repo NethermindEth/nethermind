@@ -2,7 +2,7 @@
   "profiles": {
     "DocGen": {
       "commandName": "Project",
-      "commandLineArgs": "/path/to/docs --config --jsonrpc --metrics"
+      "commandLineArgs": "/path/to/docs --config --jsonrpc --metrics --networks --openrpc"
     }
   }
 }
