@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Nethermind.Specs.Forks;
 using Nethermind.Core;
 using Nethermind.Evm.Tracing;
@@ -93,6 +94,40 @@ public class GethLikeNativeTracerFactoryTests
                 if (i == 1) Assert.That(previous[0].GetProperty("blockNumber").GetUInt64(), Is.EqualTo(1));
             }
             previous = rows;
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_root_only_materialization_observes_cancellation([Values] bool cancelled, [Values] bool useDeadline)
+    {
+        using CancellationTokenSource cancellation = new();
+        using GethTraceDeadline deadline = new(useDeadline ? cancellation.Token : default);
+        GethTraceOptions options = new()
+        {
+            ExecutionCancellationToken = useDeadline ? default : cancellation.Token,
+            DeadlineScope = new() { Current = deadline }
+        };
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, options);
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(50, ReadOnlyMemory<byte>.Empty);
+
+        if (cancelled) cancellation.Cancel();
+
+        if (cancelled)
+        {
+            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult());
+            Assert.That(exception.CancellationToken, Is.EqualTo(useDeadline ? deadline.Token : cancellation.Token));
+        }
+        else
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+                Assert.That(rows[0].GetProperty("subtraces").GetInt32(), Is.Zero);
+                Assert.That(rows[0].GetProperty("traceAddress").GetArrayLength(), Is.Zero);
+            }
         }
     }
 

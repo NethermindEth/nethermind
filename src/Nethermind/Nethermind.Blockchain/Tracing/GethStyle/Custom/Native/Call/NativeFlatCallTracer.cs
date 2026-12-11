@@ -164,8 +164,6 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
                 ReadOnlySpan<NativeCallTracerCallFrame> calls = parent.CallsSpan;
                 if (next < calls.Length)
                 {
-                    _options.ExecutionCancellationToken.ThrowIfCancellationRequested();
-                    _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
                     NativeCallTracerCallFrame child = calls[next];
                     path.Add(next);
                     WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
@@ -193,6 +191,8 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
 
     private void WriteFrame(Utf8JsonWriter writer, NativeCallTracerCallFrame frame, ReadOnlySpan<int> path, int children)
     {
+        _options.ExecutionCancellationToken.ThrowIfCancellationRequested();
+        _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
         bool create = frame.Type is Instruction.CREATE or Instruction.CREATE2;
         bool suicide = frame.Type == Instruction.SELFDESTRUCT;
         if (!create && !suicide && frame.Type is not (Instruction.CALL or Instruction.STATICCALL or Instruction.CALLCODE or Instruction.DELEGATECALL))
