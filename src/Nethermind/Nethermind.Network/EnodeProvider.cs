@@ -4,6 +4,7 @@
 using System.Net;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Config;
+using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
@@ -24,7 +25,7 @@ public class EnodeProvider(
     {
         // Resolved on first access (during init). The shared IIPResolver.Resolve result is cached, so the
         // blocking GetResult only does real work once.
-        IPAddress ipAddress = ipResolver.Resolve().GetAwaiter().GetResult().ExternalIp;
+        IPAddress ipAddress = ipResolver.Resolve().SafeGetResult().ExternalIp;
         Enode enode = new(nodeKey.PublicKey, ipAddress, networkConfig.P2PPort);
         logManager.SetGlobalVariable("enode", enode.ToString());
         return enode;
