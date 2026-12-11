@@ -125,23 +125,17 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             // A connection processes its requests concurrently, so its first two subscriptions can race to create the
             // client's entry: only the caller whose entry was stored hooks Closed, and the other joins the stored entry.
             ClientSubscriptions created = new();
-            ClientSubscriptions clientSubscriptions = _subscriptionsByJsonRpcClient.GetOrAdd(client.Id, created);
-            if (ReferenceEquals(clientSubscriptions, created))
+            // The entry is locked before it is stored, so a removal that takes it waits until Closed is hooked.
+            lock (created)
             {
-                // A removal can take the entry before Closed is hooked, so hook and unhook pair up under the entry's lock.
-                lock (created)
-                {
-                    if (IsRegistered(client, created))
-                    {
-                        client.Closed += OnJsonRpcDuplexClientClosed;
-                        created.IsClosedHooked = true;
-                    }
-                }
+                ClientSubscriptions clientSubscriptions = _subscriptionsByJsonRpcClient.GetOrAdd(client.Id, created);
+                if (!ReferenceEquals(clientSubscriptions, created)) return clientSubscriptions;
 
-                if (_logger.IsTrace) _logger.Trace($"Created subscriptions of client {client.Id}.");
+                client.Closed += OnJsonRpcDuplexClientClosed;
             }
 
-            return clientSubscriptions;
+            if (_logger.IsTrace) _logger.Trace($"Created subscriptions of client {client.Id}.");
+            return created;
         }
 
         private bool TryRemoveFromDictionary(string subscriptionId, out Subscription? subscription)
@@ -206,7 +200,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             {
                 lock (clientSubscriptions)
                 {
-                    if (clientSubscriptions.IsClosedHooked) jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
+                    jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
                 }
 
                 DisposeAndRemoveFromDictionary(clientSubscriptions);
@@ -233,8 +227,6 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         private sealed class ClientSubscriptions
         {
             private int _count;
-
-            public bool IsClosedHooked { get; set; }
 
             public ConcurrentDictionary<string, Subscription> Subscriptions { get; } = new(concurrencyLevel: 1, capacity: 4);
 

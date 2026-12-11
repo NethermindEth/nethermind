@@ -2286,29 +2286,27 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
-        public void RemoveClientSubscriptions_racing_the_first_subscription_leaves_no_stale_closed_handler()
+        public void RemoveClientSubscriptions_during_the_first_closed_hook_leaves_no_stale_handler([Values] bool resubscribeDuringHook)
         {
-            for (int i = 0; i < 2000; i++)
-            {
-                SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
-                ClosedHandlerCountingClient client = new();
-                using Barrier barrier = new(2);
+            SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+            using ManualResetEventSlim releaseFirstHook = new();
+            using ClosedHandlerCountingClient client = new() { FirstHookGate = releaseFirstHook };
 
-                Task.WaitAll(
-                    Task.Run(() =>
-                    {
-                        barrier.SignalAndWait();
-                        manager.AddSubscription(client, "test");
-                    }),
-                    Task.Run(() =>
-                    {
-                        barrier.SignalAndWait();
-                        manager.RemoveClientSubscriptions(client);
-                    }));
+            Task subscribe = Task.Run(() => manager.AddSubscription(client, "test"));
+            client.FirstHookReached.Wait();
 
-                manager.AddSubscription(client, "test");
-                Assert.That(client.ClosedHandlers, Is.EqualTo(1), $"iteration {i}");
-            }
+            Thread remover = new(() => manager.RemoveClientSubscriptions(client));
+            remover.Start();
+            // The removal takes the entry and then waits for the entry's lock, or finishes if nothing holds it back.
+            Assert.That(SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TimeSpan.FromSeconds(10)), Is.True);
+
+            if (resubscribeDuringHook) manager.AddSubscription(client, "test");
+            releaseFirstHook.Set();
+            subscribe.Wait();
+            remover.Join();
+            if (!resubscribeDuringHook) manager.AddSubscription(client, "test");
+
+            Assert.That(client.ClosedHandlers, Is.EqualTo(1));
         }
 
         [Test]
@@ -2469,21 +2467,40 @@ namespace Nethermind.JsonRpc.Test.Modules
 
         private sealed class ClosedHandlerCountingClient : IJsonRpcDuplexClient
         {
+            private readonly Lock _lock = new();
             private EventHandler? _closed;
+            private int _hooks;
 
-            public int ClosedHandlers => _closed?.GetInvocationList().Length ?? 0;
+            /// <summary>When set, the first <see cref="Closed"/> add waits for it before it adds the handler.</summary>
+            public ManualResetEventSlim? FirstHookGate { get; init; }
+
+            public ManualResetEventSlim FirstHookReached { get; } = new();
+
+            public int ClosedHandlers
+            {
+                get { lock (_lock) return _closed?.GetInvocationList().Length ?? 0; }
+            }
 
             public string Id => "counting-client";
 
             public event EventHandler Closed
             {
-                add => _closed += value;
-                remove => _closed -= value;
+                add
+                {
+                    if (Interlocked.Increment(ref _hooks) == 1 && FirstHookGate is not null)
+                    {
+                        FirstHookReached.Set();
+                        FirstHookGate.Wait();
+                    }
+
+                    lock (_lock) _closed += value;
+                }
+                remove { lock (_lock) _closed -= value; }
             }
 
             public Task<int> SendJsonRpcResult(JsonRpcResult result, CancellationToken cancellationToken = default) => Task.FromResult(0);
 
-            public void Dispose() { }
+            public void Dispose() => FirstHookReached.Dispose();
         }
     }
 }
