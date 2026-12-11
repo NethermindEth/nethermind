@@ -50,9 +50,11 @@ public static class Extensions
             systemContracts[Eip8282Constants.BuilderDepositContractAddressKey] = Eip8282Constants.BuilderDepositRequestPredeployAddress;
             systemContracts[Eip8282Constants.BuilderExitContractAddressKey] = Eip8282Constants.BuilderExitRequestPredeployAddress;
         }
+        if (spec.PqRegistrationRequestsEnabled) systemContracts[Eip8483Constants.PqBuilderRegistrationContractAddressKey] = spec.Eip8483BuilderContractAddress!;
         if (spec.ConsolidationRequestsEnabled) systemContracts[Eip7251Constants.ContractAddressKey] = spec.Eip7251ContractAddress!;
         if (spec.DepositsEnabled) systemContracts[Eip6110Constants.ContractAddressKey] = spec.DepositContractAddress!;
         if (spec.IsEip2935Enabled) systemContracts[Eip2935Constants.ContractAddressKey] = spec.Eip2935ContractAddress ?? Eip2935Constants.BlockHashHistoryAddress;
+        if (spec.PqRegistrationRequestsEnabled) systemContracts[Eip8483Constants.PqValidatorRegistrationContractAddressKey] = spec.Eip8483ValidatorContractAddress!;
         if (spec.WithdrawalRequestsEnabled) systemContracts[Eip7002Constants.ContractAddressKey] = spec.Eip7002ContractAddress!;
 
         return systemContracts;

@@ -1116,6 +1116,26 @@ public class ChainSpecBasedSpecProviderTests
     }
 
     [Test]
+    public void Eip8483_activates_only_at_its_transition_timestamp()
+    {
+        const ulong eip8483Timestamp = 70;
+        ChainSpec chainSpec = new()
+        {
+            Parameters = new ChainParameters { Eip8483TransitionTimestamp = eip8483Timestamp },
+            EngineChainSpecParametersProvider = TestChainSpecParametersProvider.NethDev
+        };
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp - 1)).IsEip8483Enabled, Is.False);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).IsEip8483Enabled, Is.True);
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(eip8483Timestamp)).RequestsEnabled, Is.True);
+        }
+    }
+
+    [Test]
     public void Eip8360_activates_only_at_its_transition_timestamp()
     {
         const ulong eip8360Timestamp = 70;
