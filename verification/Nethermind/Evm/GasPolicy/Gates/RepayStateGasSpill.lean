@@ -25,9 +25,9 @@ bind_entry spillEntry (initial : Memory) (r : Reference) (formed : initial.WellF
 def spillContract : MethodContract Reference (BitVec 64) where
   args r := [.reference (.address r)]
   results v := [.scalar (.i64 v)]
-  pre r memory := ValidCall memory [⟨r, 56⟩] []
+  pre r memory := ValidCall memory [⟨r, policySize⟩] []
   footprint _ := []
-  post r initial _ v := v = (Gas.of ⟨r, 56⟩ initial).netSpill
+  post r initial _ v := v = (Gas.of ⟨r, policySize⟩ initial).netSpill
 
 theorem spill_holds : spillContract.Holds Extracted.program 1 := by
   rintro r memory valid
@@ -41,19 +41,19 @@ theorem spill_holds : spillContract.Holds Extracted.program 1 := by
 def contract : MethodContract Reference Unit where
   args r := [.reference (.address r)]
   results _ := []
-  pre r memory := ValidCall memory [⟨r, 56⟩] [⟨r, 56⟩]
-  footprint r := [(r, 56)]
-  post r initial final _ := Gas.of ⟨r, 56⟩ final = (Gas.of ⟨r, 56⟩ initial).repay
+  pre r memory := ValidCall memory [⟨r, policySize⟩] [⟨r, policySize⟩]
+  footprint r := [(r, policySize)]
+  post r initial final _ := Gas.of ⟨r, policySize⟩ final = (Gas.of ⟨r, policySize⟩ initial).repay
 
 set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro r memory valid
   dsimp only [contract] at valid
   obtain ⟨home, entered, enter⟩ := entry.checked memory r valid.wellFormed
-  have frame := enter.frame [(r, 56)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
-  have atEntry : Gas.of ⟨r, 56⟩ entered = Gas.of ⟨r, 56⟩ memory := by
-    simp only [Gas.of, valid.input_word_after_enterFrame enter.setup ⟨r, 56⟩ (by simp)]
+  have frame := enter.frame [(r, policySize)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
+  have atEntry : Gas.of ⟨r, policySize⟩ entered = Gas.of ⟨r, policySize⟩ memory := by
+    simp only [Gas.of, valid.input_word_after_enterFrame enter.setup ⟨r, policySize⟩ (by simp)]
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, spill_holds, spillContract]
   split
   · cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
@@ -61,10 +61,10 @@ theorem holds : contract.Holds Extracted.program 0 := by
     dsimp only [contract]
     rw [Gas.of_below frameLeaveBelow _ old]
     rw [atEntry] at *
-    have w2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
-    have w1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
-    have w0 := Gas.words_after_write (view := ⟨r, 56⟩) written
-    have wl := (⟨r, 56⟩ : ArgumentView).word_below walkBelow old
+    have w2 := Gas.words_after_write (view := ⟨r, policySize⟩) written_2
+    have w1 := Gas.words_after_write (view := ⟨r, policySize⟩) written_1
+    have w0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
+    have wl := (⟨r, policySize⟩ : ArgumentView).word_below walkBelow old
     simp only [word_zero, word_drop] at w0 w1 w2
     unfold Gas.repay
     dsimp only

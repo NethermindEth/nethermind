@@ -22,10 +22,10 @@ bind_entry entry (initial : Memory) (p c : Reference) (formed : initial.WellForm
 def contract : MethodContract (Reference × Reference) Unit where
   args x := [.reference (.address x.1), .reference (.address x.2)]
   results _ := []
-  pre x memory := ValidCall memory [⟨x.1, 56⟩, ⟨x.2, 56⟩] [⟨x.1, 56⟩] ∧ Disjoint56 x.1 x.2
-  footprint x := [(x.1, 56)]
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩, ⟨x.2, policySize⟩] [⟨x.1, policySize⟩] ∧ Disjoint56 x.1 x.2
+  footprint x := [(x.1, policySize)]
   post x initial final _ :=
-    Gas.of ⟨x.1, 56⟩ final = Gas.refund (Gas.of ⟨x.1, 56⟩ initial) (Gas.of ⟨x.2, 56⟩ initial)
+    Gas.of ⟨x.1, policySize⟩ final = Gas.refund (Gas.of ⟨x.1, policySize⟩ initial) (Gas.of ⟨x.2, policySize⟩ initial)
 
 /-- The precondition is satisfiable, with disjoint policies. -/
 example : contract.pre (fixtureRef 0, fixtureRef 1) policies := disjoint_satisfiable
@@ -34,7 +34,7 @@ set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨p, c⟩ memory ⟨valid, apart⟩
   obtain ⟨entered, enter⟩ := entry.checked memory p c valid.wellFormed
-  have frame := enter.frame [(p, 56)]
+  have frame := enter.frame [(p, policySize)]
   have apartAt := apart.apartAt
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   refine ⟨?_, (), rfl, ?_⟩
@@ -44,16 +44,16 @@ theorem holds : contract.Holds Extracted.program 0 := by
       (Confined.write_offset written_3 (by simp [numberBytes]))).trans
       (Confined.write_offset written_4 (by simp [numberBytes]))
   dsimp only [contract]
-  have wp0 := Gas.words_after_write (view := ⟨p, 56⟩) written
-  have wc0 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega))
-  have wp1 := Gas.words_after_write (view := ⟨p, 56⟩) written_1
-  have wc1 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written_1 (apartAt _ (by omega))
-  have wp2 := Gas.words_after_write (view := ⟨p, 56⟩) written_2
-  have wc2 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written_2 (apartAt _ (by omega))
-  have wp3 := Gas.words_after_write (view := ⟨p, 56⟩) written_3
-  have wc3 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written_3 (apartAt _ (by omega))
-  have wp4 := Gas.words_after_write (view := ⟨p, 56⟩) written_4
-  have wc4 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written_4 (apartAt _ (by omega))
+  have wp0 := Gas.words_after_write (view := ⟨p, policySize⟩) written
+  have wc0 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written (apartAt _ (by omega))
+  have wp1 := Gas.words_after_write (view := ⟨p, policySize⟩) written_1
+  have wc1 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written_1 (apartAt _ (by omega))
+  have wp2 := Gas.words_after_write (view := ⟨p, policySize⟩) written_2
+  have wc2 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written_2 (apartAt _ (by omega))
+  have wp3 := Gas.words_after_write (view := ⟨p, policySize⟩) written_3
+  have wc3 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written_3 (apartAt _ (by omega))
+  have wp4 := Gas.words_after_write (view := ⟨p, policySize⟩) written_4
+  have wc4 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written_4 (apartAt _ (by omega))
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.refund, Gas.mk.injEq]
   simp only [wp0, wc0, wp1, wc1, wp2, wc2, wp3, wc3, wp4, wc4, ite_true, ite_false, Nat.reduceEqDiff]

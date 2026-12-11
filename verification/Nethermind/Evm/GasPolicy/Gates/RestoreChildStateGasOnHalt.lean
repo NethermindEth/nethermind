@@ -25,9 +25,9 @@ bind_entry spillEntry (initial : Memory) (r : Reference) (formed : initial.WellF
 def spillContract : MethodContract Reference (BitVec 64) where
   args r := [.reference (.address r)]
   results v := [.scalar (.i64 v)]
-  pre r memory := ValidCall memory [⟨r, 56⟩] []
+  pre r memory := ValidCall memory [⟨r, policySize⟩] []
   footprint _ := []
-  post r initial _ v := v = (Gas.of ⟨r, 56⟩ initial).netSpill
+  post r initial _ v := v = (Gas.of ⟨r, policySize⟩ initial).netSpill
 
 theorem spill_holds : spillContract.Holds Extracted.program 1 := by
   rintro r memory valid
@@ -41,10 +41,10 @@ theorem spill_holds : spillContract.Holds Extracted.program 1 := by
 def contract : MethodContract (Reference × Reference) Unit where
   args x := [.reference (.address x.1), .reference (.address x.2)]
   results _ := []
-  pre x memory := ValidCall memory [⟨x.1, 56⟩, ⟨x.2, 56⟩] [⟨x.1, 56⟩] ∧ Disjoint56 x.1 x.2
-  footprint x := [(x.1, 56)]
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩, ⟨x.2, policySize⟩] [⟨x.1, policySize⟩] ∧ Disjoint56 x.1 x.2
+  footprint x := [(x.1, policySize)]
   post x initial final _ :=
-    Gas.of ⟨x.1, 56⟩ final = Gas.restoreChildOnHalt (Gas.of ⟨x.1, 56⟩ initial) (Gas.of ⟨x.2, 56⟩ initial)
+    Gas.of ⟨x.1, policySize⟩ final = Gas.restoreChildOnHalt (Gas.of ⟨x.1, policySize⟩ initial) (Gas.of ⟨x.2, policySize⟩ initial)
 
 /-- The precondition is satisfiable, with disjoint policies. -/
 example : contract.pre (fixtureRef 0, fixtureRef 1) policies := disjoint_satisfiable
@@ -53,19 +53,19 @@ set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨p, c⟩ memory ⟨valid, apart⟩
   obtain ⟨home, entered, enter⟩ := entry.checked memory p c valid.wellFormed
-  have frame := enter.frame [(p, 56)]
+  have frame := enter.frame [(p, policySize)]
   have apartAt := apart.apartAt
-  have oldP : p.allocation < memory.nextIdentity := valid.input_bound (input := ⟨p, 56⟩) (by simp)
-  have oldC : c.allocation < memory.nextIdentity := valid.input_bound (input := ⟨c, 56⟩) (by simp)
+  have oldP : p.allocation < memory.nextIdentity := valid.input_bound (input := ⟨p, policySize⟩) (by simp)
+  have oldC : c.allocation < memory.nextIdentity := valid.input_bound (input := ⟨c, policySize⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, spill_holds, spillContract]
   refine ⟨frameConfined, (), rfl, ?_⟩
   dsimp only [contract]
-  rw [Gas.of_below frameLeaveBelow ⟨p, 56⟩ oldP]
-  rw [Gas.of_below lastCallBelow ⟨c, 56⟩ oldC] at *
-  have wlP := (⟨p, 56⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldP
-  have wlC := (⟨c, 56⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldC
-  have wp0 := Gas.words_after_write (view := ⟨p, 56⟩) written
-  have wc0 := Gas.words_after_write_apart (view := ⟨c, 56⟩) written (apartAt _ (by omega))
+  rw [Gas.of_below frameLeaveBelow ⟨p, policySize⟩ oldP]
+  rw [Gas.of_below lastCallBelow ⟨c, policySize⟩ oldC] at *
+  have wlP := (⟨p, policySize⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldP
+  have wlC := (⟨c, policySize⟩ : ArgumentView).word_below ‹MemoryBelow memory.nextIdentity memory storedLocal› oldC
+  have wp0 := Gas.words_after_write (view := ⟨p, policySize⟩) written
+  have wc0 := Gas.words_after_write_apart (view := ⟨c, policySize⟩) written (apartAt _ (by omega))
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.restoreChildOnHalt, Gas.mk.injEq]
   simp only [wp0, wc0, wlP, wlC, ite_true, ite_false, Nat.reduceEqDiff]

@@ -25,9 +25,9 @@ bind_entry spillEntry (initial : Memory) (r : Reference) (cost : BitVec 64) (for
 def spillContract : MethodContract (Reference × BitVec 64) (BitVec 64) where
   args x := [.reference (.address x.1), .scalar (.i64 x.2)]
   results v := [.scalar (.i64 v)]
-  pre x memory := ValidCall memory [⟨x.1, 56⟩] []
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩] []
   footprint _ := []
-  post x initial _ v := v = (Gas.of ⟨x.1, 56⟩ initial).stateGasSpill x.2
+  post x initial _ v := v = (Gas.of ⟨x.1, policySize⟩ initial).stateGasSpill x.2
 
 set_option maxHeartbeats 0 in
 theorem spill_holds : spillContract.Holds Extracted.program 3 := by
@@ -43,8 +43,8 @@ theorem spill_holds : spillContract.Holds Extracted.program 3 := by
   all_goals simp only [spillContract, Gas.stateGasSpill, Gas.of]
   all_goals first | trivial | (simp (disch := omega) only [if_pos, if_neg])
   all_goals (try trivial)
-  all_goals (by_cases c2 : BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) ≤ 0 <;>
-    by_cases c3 : BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) < cost.toInt <;>
+  all_goals (by_cases c2 : BitVec.toInt (({ reference := r, width := policySize } : ArgumentView).word memory 8) ≤ 0 <;>
+    by_cases c3 : BitVec.toInt (({ reference := r, width := policySize } : ArgumentView).word memory 8) < cost.toInt <;>
     simp only [c2, c3, ite_true, ite_false] <;> first | rfl | omega)
 
 bind_entry rawEntry (initial : Memory) (r : Reference) (cost : BitVec 64) (formed : initial.WellFormed) :=
@@ -57,22 +57,22 @@ bind_entry tryEntry (initial : Memory) (r : Reference) (cost : BitVec 64) (forme
 def rawContract : MethodContract (Reference × BitVec 64) Unit where
   args x := [.reference (.address x.1), .scalar (.i64 x.2)]
   results _ := []
-  pre x memory := ValidCall memory [⟨x.1, 56⟩] [⟨x.1, 56⟩]
-  footprint x := [(x.1, 56)]
-  post x initial final _ := ValidCall final [⟨x.1, 56⟩] [⟨x.1, 56⟩] ∧
-    Gas.of ⟨x.1, 56⟩ final = { Gas.of ⟨x.1, 56⟩ initial with
-      value := (Gas.of ⟨x.1, 56⟩ initial).value - x.2 }
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩] [⟨x.1, policySize⟩]
+  footprint x := [(x.1, policySize)]
+  post x initial final _ := ValidCall final [⟨x.1, policySize⟩] [⟨x.1, policySize⟩] ∧
+    Gas.of ⟨x.1, policySize⟩ final = { Gas.of ⟨x.1, policySize⟩ initial with
+      value := (Gas.of ⟨x.1, policySize⟩ initial).value - x.2 }
 
 set_option maxHeartbeats 0 in
 theorem raw_holds : rawContract.Holds Extracted.program 2 := by
   rintro ⟨r, cost⟩ memory valid
   dsimp only [rawContract] at valid
   obtain ⟨entered, enter⟩ := rawEntry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, 56)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have frame := enter.frame [(r, policySize)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   refine ⟨Confined.write_offset written (by simp [numberBytes]), (), rfl, storedCall, ?_⟩
-  have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
+  have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.mk.injEq]
   simp only [wp0, ite_true, ite_false, Nat.reduceEqDiff]
@@ -82,20 +82,20 @@ theorem raw_holds : rawContract.Holds Extracted.program 2 := by
 def tryContract : MethodContract (Reference × BitVec 64) Bool where
   args x := [.reference (.address x.1), .scalar (.i64 x.2)]
   results b := [.scalar (.i32 (if b then 1 else 0))]
-  pre x memory := ValidCall memory [⟨x.1, 56⟩] [⟨x.1, 56⟩]
-  footprint x := [(x.1, 56)]
-  post x initial final b := ValidCall final [⟨x.1, 56⟩] [⟨x.1, 56⟩] ∧
-    b = !decide ((Gas.of ⟨x.1, 56⟩ initial).value < x.2) ∧
-    Gas.of ⟨x.1, 56⟩ final = if (Gas.of ⟨x.1, 56⟩ initial).value < x.2 then Gas.of ⟨x.1, 56⟩ initial
-      else { Gas.of ⟨x.1, 56⟩ initial with value := (Gas.of ⟨x.1, 56⟩ initial).value - x.2 }
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩] [⟨x.1, policySize⟩]
+  footprint x := [(x.1, policySize)]
+  post x initial final b := ValidCall final [⟨x.1, policySize⟩] [⟨x.1, policySize⟩] ∧
+    b = !decide ((Gas.of ⟨x.1, policySize⟩ initial).value < x.2) ∧
+    Gas.of ⟨x.1, policySize⟩ final = if (Gas.of ⟨x.1, policySize⟩ initial).value < x.2 then Gas.of ⟨x.1, policySize⟩ initial
+      else { Gas.of ⟨x.1, policySize⟩ initial with value := (Gas.of ⟨x.1, policySize⟩ initial).value - x.2 }
 
 set_option maxHeartbeats 0 in
 theorem try_holds : tryContract.Holds Extracted.program 1 := by
   rintro ⟨r, cost⟩ memory valid
   dsimp only [tryContract] at valid
   obtain ⟨entered, enter⟩ := tryEntry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, 56)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have frame := enter.frame [(r, policySize)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   iterate 2 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [raw_holds, rawContract]
@@ -121,10 +121,10 @@ theorem try_holds : tryContract.Holds Extracted.program 1 := by
 def contract : MethodContract (Reference × BitVec 64) Bool where
   args x := [.reference (.address x.1), .scalar (.i64 x.2)]
   results b := [.scalar (.i32 (if b then 1 else 0))]
-  pre x memory := ValidCall memory [⟨x.1, 56⟩] [⟨x.1, 56⟩] ∧
-    List.take 1 (List.drop 49 ((⟨x.1, 56⟩ : ArgumentView).bytes memory)) = [0]
-  footprint x := [(x.1, 56)]
-  post x initial final b := (b, Gas.of ⟨x.1, 56⟩ final) = (Gas.of ⟨x.1, 56⟩ initial).consumeStateGas x.2
+  pre x memory := ValidCall memory [⟨x.1, policySize⟩] [⟨x.1, policySize⟩] ∧
+    List.take 1 (List.drop independentStatePoolOffset ((⟨x.1, policySize⟩ : ArgumentView).bytes memory)) = [0]
+  footprint x := [(x.1, policySize)]
+  post x initial final b := (b, Gas.of ⟨x.1, policySize⟩ final) = (Gas.of ⟨x.1, policySize⟩ initial).consumeStateGas x.2
 
 /-- The precondition is satisfiable, with the shared pool. -/
 example : contract.pre (fixtureRef 0, 100) policies := sharedPool_satisfiable
@@ -134,8 +134,8 @@ theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨r, cost⟩ memory ⟨valid, independent⟩
   dsimp only at valid independent
   obtain ⟨h0, h1, entered, enter⟩ := entry.checked memory r cost valid.wellFormed
-  have frame := enter.frame [(r, 56)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 56⟩) (by simp)
+  have frame := enter.frame [(r, policySize)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   iterate 6 (all_goals (try (first
     | (simp only [show (CIL.IntegerMath.max == CIL.IntegerMath.sign) = false from rfl,
@@ -162,16 +162,16 @@ theorem holds : contract.Holds Extracted.program 0 := by
     dsimp only [contract]
     rw [Gas.of_below frameLeaveBelow _ old]
     have wb := fun {X : Memory} (h : MemoryBelow memory.nextIdentity memory X) o =>
-      (⟨r, 56⟩ : ArgumentView).word_below h old o
+      (⟨r, policySize⟩ : ArgumentView).word_below h old o
     have notLt := ‹(!decide _) = true›
-    have below := ‹BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) < cost.toInt›
+    have below := ‹BitVec.toInt (({ reference := r, width := policySize } : ArgumentView).word memory 8) < cost.toInt›
     dsimp only at callGas written written_1 written_2
     rw [if_neg (by simpa using notLt)] at callGas
     simp only [Gas.of, Gas.mk.injEq] at callGas
     obtain ⟨c0, c8, c16, c24, c32, c40⟩ := callGas
-    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
-    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
-    have wp2 := Gas.words_after_write (view := ⟨r, 56⟩) written_2
+    have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, policySize⟩) written_1
+    have wp2 := Gas.words_after_write (view := ⟨r, policySize⟩) written_2
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp only [Gas.consumeStateGas, Gas.of, Prod.mk.injEq, Gas.mk.injEq]
     simp only [wp0, wp1, wp2, ite_true, ite_false, Nat.reduceEqDiff]
@@ -183,10 +183,10 @@ theorem holds : contract.Holds Extracted.program 0 := by
   all_goals dsimp only [contract]
   all_goals rw [Gas.of_below frameLeaveBelow _ old]
   all_goals have wb := fun {X : Memory} (h : MemoryBelow memory.nextIdentity memory X) o =>
-    (⟨r, 56⟩ : ArgumentView).word_below h old o
+    (⟨r, policySize⟩ : ArgumentView).word_below h old o
   · obtain ⟨-, -, -, -, callGas⟩ := lastCall
     have fails := ‹¬(!decide _) = true›
-    have below := ‹BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) < cost.toInt›
+    have below := ‹BitVec.toInt (({ reference := r, width := policySize } : ArgumentView).word memory 8) < cost.toInt›
     dsimp only at callGas
     rw [if_pos (by simpa using fails)] at callGas
     rw [callGas]
@@ -194,9 +194,9 @@ theorem holds : contract.Holds Extracted.program 0 := by
     simp (disch := assumption) only [wb] at fails ⊢
     simp only [Gas.consumeStateGas, Gas.of]
     rw [if_neg (by omega), if_pos (by simpa using fails)]
-  · have enough := ‹¬BitVec.toInt (({ reference := r, width := 56 } : ArgumentView).word memory 8) < cost.toInt›
-    have wp0 := Gas.words_after_write (view := ⟨r, 56⟩) written
-    have wp1 := Gas.words_after_write (view := ⟨r, 56⟩) written_1
+  · have enough := ‹¬BitVec.toInt (({ reference := r, width := policySize } : ArgumentView).word memory 8) < cost.toInt›
+    have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, policySize⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     simp only [Gas.consumeStateGas, Gas.of]
     rw [if_pos (by omega)]

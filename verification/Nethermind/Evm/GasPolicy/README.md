@@ -26,7 +26,7 @@ The proof has three layers:
 | `Eip8037BlockGasInclusionCheckValidate-scalar` | `Eip8037BlockGasInclusionCheck::Validate(ulong ×5)` | `inclusionOutcome` |
 
 Each gate's theorem is `GasPolicyProof.<Gate>.correctness`. Given a valid call with the policy in a
-56-byte buffer, the method:
+`policySize` (56-byte) buffer, the method:
 
 - returns without fault;
 - writes nothing outside the policy it takes by `ref`;
@@ -69,8 +69,8 @@ Under `Rel`, and `Small` where an addition could otherwise wrap, it proves the f
 
 ## Assumptions
 
-- **Shared state pool.** `TryConsumeStateGas` is proved with `IndependentStatePool` clear (byte 49
-  of the policy is 0). The independent-pool branch sets `OutOfGas` and is not modelled.
+- **Shared state pool.** `TryConsumeStateGas` is proved with `IndependentStatePool` clear (byte
+  `independentStatePoolOffset`, 49, of the policy is 0). The independent-pool branch sets `OutOfGas` and is not modelled.
 - **Disjoint policies.** `Refund`, `RestoreChildStateGas` and `RestoreChildStateGasOnHalt` take two
   policies. They assume the two do not overlap (`Disjoint56`). The interpreter's parent and child
   frames are distinct.
