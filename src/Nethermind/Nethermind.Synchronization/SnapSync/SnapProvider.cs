@@ -50,7 +50,9 @@ namespace Nethermind.Synchronization.SnapSync
         {
             AddRangeResult result;
 
-            if (response.PathAndAccounts.Count == 0)
+            // A peer without the state replies with no account and no proof. No account with a proof proves that
+            // no account exists from the starting hash on, and completes the range.
+            if (response.PathAndAccounts.Count == 0 && response.Proofs.Count == 0)
             {
                 _logger.Trace($"SNAP - GetAccountRange - requested expired RootHash:{request.RootHash}");
 
@@ -84,11 +86,11 @@ namespace Nethermind.Synchronization.SnapSync
             IByteArrayList proofs = null,
             in ValueHash256? hashLimit = null!)
         {
-            if (accounts.Count == 0)
-                throw new ArgumentException("Cannot be empty.", nameof(accounts));
+            if (accounts.Count == 0 && proofs is not { Count: > 0 })
+                throw new ArgumentException("Cannot be empty without a proof.", nameof(accounts));
             ValueHash256 effectiveHashLimit = hashLimit ?? ValueKeccak.MaxValue;
 
-            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount> accountsWithStorage, List<ValueHash256> codeHashes, Hash256 actualRootHash) =
+            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? accountsWithStorage, List<ValueHash256>? codeHashes, Hash256 actualRootHash) =
                 SnapProviderHelper.AddAccountRange(_trieFactory, blockNumber, expectedRootHash, startingHash, effectiveHashLimit, accounts, proofs);
 
             if (result == AddRangeResult.OK)
@@ -111,7 +113,7 @@ namespace Nethermind.Synchronization.SnapSync
                     _progressTracker.EnqueueCodeHash(code);
                 }
 
-                ValueHash256 nextPath = accounts[^1].Path.IncrementPath();
+                ValueHash256 nextPath = accounts.Count == 0 ? effectiveHashLimit : accounts[^1].Path.IncrementPath();
                 _progressTracker.UpdateAccountRangePartitionProgress(effectiveHashLimit, nextPath, moreChildrenToRight);
             }
             if (_logger.IsTrace)
