@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
-using Nethermind.Evm.TransactionProcessing;
 
 namespace Ethereum.Test.Base;
 
@@ -11,11 +10,10 @@ namespace Ethereum.Test.Base;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="Format"/>, <see cref="Signature"/> and <see cref="Execution"/> must stay pairwise disjoint
-/// under substring matching: a fixture naming one label has to fail when the client rejects for one of the
-/// other two, so no set may use a fragment broad enough to catch another's messages — in particular not a
-/// bare "frame", which would catch the execution failure "validation prefix frame reverted". Constants are
-/// referenced rather than copied wherever one exists.
+/// <see cref="Format"/> and <see cref="Execution"/> must stay disjoint under substring matching: a fixture
+/// naming one label has to fail when the client rejects for the other, so neither set may use a fragment broad
+/// enough to catch the other's messages — in particular not a bare "frame", which would catch the execution
+/// failure "validation prefix frame reverted". Constants are referenced rather than copied wherever one exists.
 /// </para>
 /// <para>
 /// <see cref="Decode"/> is deliberately outside that invariant. Most of its fragments are generic RLP-decoder
@@ -26,10 +24,9 @@ namespace Ethereum.Test.Base;
 /// themselves.
 /// </para>
 /// <para>
-/// <c>BlockchainTestBase</c> maps all three labels. <c>TransactionTestBase</c> maps the first two: it runs
-/// <c>TxValidator.IsWellFormed</c> and then <c>FrameTxSignatureValidator</c>, the pair a transaction must
-/// clear to be accepted off the wire, but never the transaction processor, so no <see cref="Execution"/>
-/// message can reach it.
+/// <c>TransactionTestBase</c> maps only <see cref="Format"/>: like EELS's <c>transaction_test</c>, it decodes and
+/// runs <c>TxValidator.IsWellFormed</c>, never a verifier or the transaction processor, so no
+/// <see cref="Execution"/> message can reach it.
 /// </para>
 /// </remarks>
 public static class FrameExceptionFragments
@@ -54,38 +51,22 @@ public static class FrameExceptionFragments
         FrameTxValidation.FrameGasOverflow,
         FrameTxValidation.InvalidExpiryFrame,
         FrameTxValidation.MultipleExpiryFrames,
-        FrameTxValidation.InvalidSignatureScheme,
-        FrameTxValidation.ArbitrarySignatureWithSigner,
-        // A suffix of the decoder's and the signature validator's wordings of the same rule, so this
-        // one fragment covers all three places a bad msg length is caught.
-        FrameTxValidation.InvalidMsgLength,
-        FrameTxValidation.ZeroDigestMsg,
+        FrameTxValidation.ProofFrameNotLeading,
+        FrameTxValidation.ProofFrameWithStateGas,
+        FrameTxValidation.ProofFrameWithoutClaim,
+        FrameTxValidation.ProofFrameZeroKey,
         FrameTxValidation.KeyedNoncesNotEnabled,
-        FrameTxValidation.LegacyNonceNotAllowed,
         FrameTxValidation.MalformedNonceKeySet,
-        // The fixtures file a signer that does not match as a format failure, and a signature that
-        // does not verify as a signature failure.
-        FrameTxSignatureValidator.InvalidSecp256k1Signer,
-        FrameTxSignatureValidator.InvalidP256Signer,
         "frame transaction must not carry a trailing element",
     ];
 
-    /// <summary>Signature verification — the spec <c>validate_signature</c> step.</summary>
-    public static readonly string[] Signature =
-    [
-        FrameTxSignatureValidator.InvalidSignature,
-        FrameTxSignatureValidator.InvalidSignatureLength,
-        FrameTxSignatureValidator.NonCanonicalSignature,
-        FrameTxSignatureValidator.NonCanonicalP256Signature,
-        FrameTxSignatureValidator.P256NotSupported,
-    ];
-
     /// <summary>
-    /// A well-formed, correctly signed transaction that a frame then halts. No constants to reference:
-    /// these are inline details in the frame transaction processor.
+    /// A well-formed transaction that a frame then invalidates, including a proof frame whose claim does not
+    /// hold, which EIP-8141 verifies as the transaction executes.
     /// </summary>
     public static readonly string[] Execution =
     [
+        FrameTxValidation.ProofClaimDoesNotHold,
         // Covers both the VERIFY and the validation-prefix wording of a reverting frame.
         "frame reverted",
         "SENDER frame before execution approval",

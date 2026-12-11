@@ -73,8 +73,8 @@ namespace Nethermind.Evm.TransactionProcessing
 
         /// <summary>
         /// When set, skips the sender checks eth_simulateV1 exempts: the EIP-3607 sender-has-code check, letting a
-        /// state-overridden contract be the <c>from</c>, and EIP-8141 frame signature verification, keeping only
-        /// the structural signature checks. Must be set before execution: parallel EIP-7928 workers read it
+        /// state-overridden contract be the <c>from</c>, and the EIP-8141 requirement that proof claims hold, keeping
+        /// only the structural proof checks. Must be set before execution: parallel EIP-7928 workers read it
         /// without synchronisation, relying on the processor being fully configured before it is published.
         /// </summary>
         /// <remarks>
@@ -416,8 +416,16 @@ namespace Nethermind.Evm.TransactionProcessing
             Address? recipient = tx.To;
             if (recipient is null || !IsSimpleTransferFastPathCandidate(tx)) return null;
 
-            preloadedCodeInfo = ResolveTopLevelCodeInfo(_codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out preloadedDelegationAddress);
+            preloadedCodeInfo = GetRecipientCodeInfo(_codeInfoRepository, recipient, spec, out preloadedDelegationAddress);
             return HasNoExecutableCode(preloadedCodeInfo, preloadedDelegationAddress) ? recipient : null;
+        }
+
+        /// <summary>The code a transaction's message call to <paramref name="recipient"/> runs, before any delegation is followed.</summary>
+        /// <remarks>An EIP-8141 protocol verifier is claim-only, so a transaction calling it halts, whatever code its account holds.</remarks>
+        private CodeInfo GetRecipientCodeInfo(ICodeInfoRepository codeInfoRepository, Address recipient, IReleaseSpec spec, out Address? delegationAddress)
+        {
+            CodeInfo codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+            return ProtocolVerifiers.IsActive(recipient, spec) ? ProtocolVerifiers.HaltingCode : codeInfo;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1490,7 +1498,7 @@ namespace Nethermind.Evm.TransactionProcessing
                 }
                 else
                 {
-                    codeInfo = ResolveTopLevelCodeInfo(codeInfoRepository, recipient, followDelegation: !spec.IsEip8037Enabled, spec, out delegationAddress);
+                    codeInfo = GetRecipientCodeInfo(codeInfoRepository, recipient, spec, out delegationAddress);
                 }
 
                 if (delegationAddress is not null)
@@ -1514,7 +1522,10 @@ namespace Nethermind.Evm.TransactionProcessing
                             // EIP-7928: decorator fast-path skips world-state reads; record explicitly.
                             WorldState.AddAccountRead(delegationAddress);
 
-                            codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
+                            if (!ProtocolVerifiers.IsActive(recipient, spec))
+                            {
+                                codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegationAddress, spec);
+                            }
                         }
                     }
                     else

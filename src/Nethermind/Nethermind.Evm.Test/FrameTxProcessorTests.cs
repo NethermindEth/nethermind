@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -37,6 +38,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -65,9 +67,10 @@ public partial class FrameTxProcessorTests
     private static readonly Address Recipient = TestItem.AddressC;
     private static readonly Address Beneficiary = TestItem.AddressE;
 
-    // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free.
+    // The gas leg of max_cost for a SelfVerify + one DEFAULT frame at a tip of 1 per gas, blob-free, including the
+    // EIP-8250 nonce calldata (0xc0 0x80) the fixture prices.
     private const ulong DefaultFrameStateGasLimit = 200_000;
-    private const ulong BlobFreeMaxCost = 612_950;
+    private const ulong BlobFreeMaxCost = 612_982;
 
     [SetUp]
     public void Setup()
@@ -217,10 +220,9 @@ public partial class FrameTxProcessorTests
         _stateProvider.CreateAccount(Sender, 1.Ether);
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
-        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.SelfVerify(50_000), Frame(FrameMode.Sender, target: Recipient, value: 5));
-        tx.FrameSignatures = placeholder
-            ? [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default)]
-            : [];
+        Transaction tx = placeholder
+            ? FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(Sender), FrameTxTestFrames.SelfVerify(50_000), Frame(FrameMode.Sender, target: Recipient, value: 5))
+            : FrameTx(nonce: 0, FrameTxTestFrames.SelfVerify(50_000), Frame(FrameMode.Sender, target: Recipient, value: 5));
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
@@ -234,7 +236,7 @@ public partial class FrameTxProcessorTests
             {
                 Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
                 Assert.That(result.ErrorDescription, Does.Contain(placeholder
-                    ? FrameTxSignatureValidator.InvalidSignatureLength
+                    ? FrameTxValidation.ProofClaimDoesNotHold
                     : options == ExecutionOptions.FrameValidationPrefixOnly ? "validation prefix frame reverted" : "VERIFY frame reverted"));
             }
             if (!succeeds || options.HasFlag(ExecutionOptions.Restore))
@@ -247,14 +249,15 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Simulate_SkipSignatureValidation_StillRunsCustomVerifier(
-        [Values(TxFrameSignature.SchemeSecp256k1, TxFrameSignature.SchemeP256)] byte scheme,
-        [Values] bool placeholder, [Values] bool reverts, [Values] bool simulation)
+    public void Simulate_UnprovenClaim_StillRunsCustomVerifier(
+        [ValueSource(nameof(ProtocolVerifiers))] Address verifier,
+        [Values] bool emptyProof, [Values] bool reverts, [Values] bool simulation)
     {
         DeploySmartSender(reverts ? RevertWithWord(1) : ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        int length = scheme == TxFrameSignature.SchemeSecp256k1 ? TxFrameSignature.Secp256k1SignatureLength : TxFrameSignature.P256SignatureLength;
-        tx.FrameSignatures = [new TxFrameSignature(scheme, null, default, placeholder ? default : new byte[length])];
+        int length = verifier == Eip8141Constants.Secp256k1VerifierAddress ? Eip8141Constants.Secp256k1ProofLength : Eip8141Constants.P256ProofLength;
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, emptyProof ? [] : new byte[length], VerifierProofGas),
+            SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
         processor.SkipSenderChecks = simulation;
@@ -263,8 +266,14 @@ public partial class FrameTxProcessorTests
         TransactionResult result = processor.Process(tx, NullTxTracer.Instance, ExecutionOptions.Commit);
 
         Assert.That(result.TransactionExecuted, Is.EqualTo(simulation && !reverts));
-        if (simulation && reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
+        if (!simulation) Assert.That(result.ErrorDescription, Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+        else if (reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
     }
+
+    private static readonly Address[] ProtocolVerifiers = [Eip8141Constants.Secp256k1VerifierAddress, Eip8141Constants.P256VerifierAddress];
+
+    /// <summary>Enough execution gas for any of the secp256k1 and P-256 protocol verifiers.</summary>
+    private const ulong VerifierProofGas = 10_000;
 
     [Test]
     public void FrameGasEstimation_DefersEscrowOnlyForRestoredProbes([Values] bool restore)
@@ -292,111 +301,364 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void CallAndRestore_UnsignedCustomVerifier_StillExecutes([Values] bool reverts,
-        [Values(TxFrameSignature.SchemeP256, TxFrameSignature.SchemeArbitrary)] byte scheme)
-    {
-        DeploySmartSender(reverts
-            ? Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done
-            : ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [new TxFrameSignature(scheme, null, default, scheme == TxFrameSignature.SchemeArbitrary ? new byte[] { 1, 2, 3 } : default)];
-
-        TransactionResult result = CallAndRestore(tx);
-
-        Assert.That(result.TransactionExecuted, Is.EqualTo(!reverts));
-        if (reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
-    }
-
-    [Test]
-    public void CallAndRestore_DefaultVerifier_RejectsInvalidPlaceholders(
-        [Values(TxFrameSignature.SchemeP256, TxFrameSignature.SchemeArbitrary, TxFrameSignature.SchemeSecp256k1)] byte scheme)
-    {
-        _stateProvider.CreateAccount(Sender, 1.Ether);
-        _stateProvider.Commit(Spec);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [new TxFrameSignature(scheme, null,
-            scheme == TxFrameSignature.SchemeSecp256k1 ? TestItem.KeccakA.Bytes.ToArray() : default, default)];
-
-        TransactionResult result = CallAndRestore(tx);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
-        }
-    }
-
-    [Test]
-    public void CallAndRestore_MixedSignatures_ValidatesSuppliedSignature([Values] bool valid)
-    {
-        _stateProvider.CreateAccount(Sender, 1.Ether);
-        _stateProvider.Commit(Spec);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures =
-        [
-            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default),
-            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default),
-        ];
-        SignCanonicalHash(tx, 1, valid ? TestItem.PrivateKeyA : TestItem.PrivateKeyB, signer: null);
-
-        TransactionResult result = CallAndRestore(tx);
-
-        Assert.That(result.TransactionExecuted, Is.EqualTo(valid));
-        if (!valid) Assert.That(result.ErrorDescription, Does.Contain(FrameTxSignatureValidator.InvalidSecp256k1Signer));
-    }
-
-    [Test]
-    public void CallAndRestore_ArbitraryDummyData_IsCheckedByCustomVerifier([Values] bool matches)
-    {
-        byte[] condition = Prepare.EvmCode
-            .PushData(0).PushData(1).PushData(0).PushData(0).Op(Instruction.SIGDATACOPY)
-            .PushData(0).Op(Instruction.MLOAD).PushData(0).Op(Instruction.BYTE)
-            .PushData(42).Op(Instruction.EQ).Done;
-        DeploySmartSender(BranchOnStackTop(condition,
-            ApproveCode(FrameFlags.ApproveExecutionAndPayment),
-            Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done));
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, new byte[] { matches ? (byte)42 : (byte)43 })];
-
-        TransactionResult result = CallAndRestore(tx);
-
-        Assert.That(result.TransactionExecuted, Is.EqualTo(matches));
-        if (!matches) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
-    }
-
-    [Test]
-    public void CallAndRestore_DefaultVerifier_RejectsDifferentSigner([Values] bool placeholder)
-    {
-        _stateProvider.CreateAccount(Sender, 1.Ether);
-        _stateProvider.Commit(Spec);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressB, default, default)];
-        if (!placeholder) SignCanonicalHash(tx, 0, TestItem.PrivateKeyB, TestItem.AddressB);
-
-        TransactionResult result = CallAndRestore(tx);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.False);
-            Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
-        }
-    }
-
-    [Test]
-    public void InvalidProtocolSignature_ReturnsMalformedTransaction([Values] bool simulate,
-        [Values(TxFrameSignature.SchemeSecp256k1, TxFrameSignature.SchemeP256)] byte scheme)
+    public void InvalidProof_ReturnsMalformedTransactionUnlessSimulated([Values] bool simulate,
+        [ValueSource(nameof(ProtocolVerifiers))] Address verifier)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [new TxFrameSignature(scheme, TestItem.AddressD, default, new byte[65])];
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, TestItem.AddressD.Bytes, default, new byte[65], VerifierProofGas), SelfVerifyFrame());
 
         TransactionResult result = simulate ? CallAndRestore(tx) : Process(tx);
 
+        Assert.That(result.TransactionExecuted, Is.EqualTo(simulate));
+        if (!simulate)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+                Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
+            }
+        }
+    }
+
+    /// <summary>The default code approves only with empty data and a secp256k1 claim keyed to the target over the canonical
+    /// signature hash.</summary>
+    /// <remarks>Run as the pool's prefix simulation with the protocol verifier claims pre-evaluated, so only the default code's
+    /// checks decide.</remarks>
+    [TestCaseSource(nameof(DefaultCodeProofReferences))]
+    public void DefaultCodeVerify_ApprovesOnlyAMatchingSecp256k1Proof(TxFrame proof, byte[] verifyData, bool approves)
+    {
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        Transaction tx = FrameTx(nonce: 0, proof,
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, verifyData));
+        Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
+        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
+
+        TransactionResult result = _transactionProcessor.Process(tx, NullTxTracer.Instance,
+            ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FrameProofsPreVerified);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(approves), result.ErrorDescription);
+        if (!approves) Assert.That(result.ErrorDescription, Is.EqualTo("validation prefix frame reverted"));
+    }
+
+    private static IEnumerable<TestCaseData> DefaultCodeProofReferences()
+    {
+        byte[] secp256k1Proof = new byte[Eip8141Constants.Secp256k1ProofLength];
+        TxFrame matching = FrameTxTestFrames.Secp256k1Proof(Sender);
+        byte[] paddedKey = new byte[32];
+        Sender.Bytes.CopyTo(paddedKey.AsSpan(12));
+        paddedKey[0] = 1;
+
+        yield return new TestCaseData(matching, Array.Empty<byte>(), true).SetName("DefaultCodeVerify_MatchingProof_Approves");
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.P256ProofLength], VerifierProofGas),
+            Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongVerifier_Reverts");
+        yield return new TestCaseData(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongKey_Reverts");
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, paddedKey, default, secp256k1Proof, FrameTxTestFrames.Secp256k1ProofGas),
+            Array.Empty<byte>(), false).SetName("DefaultCodeVerify_KeyWithNonZeroPadding_Reverts");
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, TestItem.KeccakA.Bytes, secp256k1Proof, FrameTxTestFrames.Secp256k1ProofGas),
+            Array.Empty<byte>(), false).SetName("DefaultCodeVerify_ExplicitMsg_Reverts");
+        // The former one-byte proof index: data must now be empty.
+        yield return new TestCaseData(matching, new byte[] { 0 }, false).SetName("DefaultCodeVerify_ProofIndexData_Reverts");
+        yield return new TestCaseData(matching, new byte[] { 0, 0 }, false).SetName("DefaultCodeVerify_TwoByteData_Reverts");
+    }
+
+    [Test]
+    public void Execute_ProofFrameClaim_InvalidatesTheTransactionUnlessItHolds([Values] bool explicitMsg, [Values] bool holds)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx;
+        if (explicitMsg)
+        {
+            TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7);
+            byte[] data = proof.Data.ToArray();
+            if (!holds) data[63] ^= 1;
+            tx = FrameTx(nonce: 0, new TxFrame(FrameMode.Proof, proof.Flags, proof.Target, proof.ExecutionGasLimit, UInt256.Zero, data), SelfVerifyFrame());
+        }
+        else
+        {
+            tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame());
+            FrameTxTestFrames.SignSecp256k1(tx, holds ? TestItem.PrivateKeyB : TestItem.PrivateKeyC);
+        }
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) AssertProofClaimDoesNotHold(result);
+    }
+
+    /// <summary>A signer recovered ahead of execution settles a secp256k1 proof frame without running the verifier, and
+    /// only over the message it was recovered against.</summary>
+    [TestCase(true, true, true, TestName = "Execute_PreRecoveredSigner_MatchingTheKey_Holds")]
+    [TestCase(true, false, false, TestName = "Execute_PreRecoveredSigner_OtherThanTheKey_DoesNotHold")]
+    [TestCase(false, false, true, TestName = "Execute_PreRecoveredOverAnotherMessage_IsIgnored")]
+    public void Execute_PreRecoveredSecp256k1Signer_SettlesTheProofFrame(bool sameMessage, bool matchingSigner, bool holds)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame());
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+        ValueHash256 message = sameMessage ? FrameTxSigHash.ComputeValue(tx) : Keccak.Compute("another message"u8).ValueHash256;
+        tx.Frames![0].SetSecp256k1Recovery(in message, matchingSigner ? TestItem.AddressB : TestItem.AddressC);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) AssertProofClaimDoesNotHold(result);
+    }
+
+    /// <summary>A contract verifier's claim holds if and only if the call succeeds; it is called by <c>ENTRY_POINT</c>
+    /// with <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    [Test]
+    public void Execute_ContractVerifier_ClaimHoldsIfTheCallSucceedsOnTheResolvedCalldata([Values] bool succeeds)
+    {
+        Address verifier = TestItem.AddressD;
+        byte[] proofBytes = [0xde, 0xad];
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, proofBytes, 50_000), SelfVerifyFrame());
+        UInt256 sigHash = new(FrameTxSigHash.ComputeValue(tx).Bytes, isBigEndian: true);
+        byte[] calldataMatches = Prepare.EvmCode
+            .PushData(0).Op(Instruction.CALLDATALOAD).PushData(AddressAsWord(Sender)).Op(Instruction.EQ)
+            .PushData(32).Op(Instruction.CALLDATALOAD).PushData(sigHash).Op(Instruction.EQ).Op(Instruction.AND)
+            .Op(Instruction.CALLDATASIZE).PushData(TxFrame.ClaimLength + proofBytes.Length).Op(Instruction.EQ).Op(Instruction.AND)
+            .Op(Instruction.CALLVALUE).Op(Instruction.ISZERO).Op(Instruction.AND).Done;
+        DeployContract(verifier, BranchOnStackTop(calldataMatches,
+            succeeds ? Prepare.EvmCode.Op(Instruction.STOP).Done : RevertWithWord(1),
+            RevertWithWord(0)));
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(succeeds), result.ErrorDescription);
+        if (!succeeds) AssertProofClaimDoesNotHold(result);
+    }
+
+    [TestCase(false, TestName = "Execute_ProofFrameOnACodelessVerifier_Reverts")]
+    [TestCase(true, TestName = "Execute_ProofFrameOnADelegatedVerifier_Halts")]
+    public void Execute_ProofFrameOnAVerifierWithoutOwnCode_InvalidatesTheTransaction(bool delegated)
+    {
+        Address verifier = TestItem.AddressD;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        // A delegation to code that would succeed, so only the delegation itself can fail the claim.
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        if (delegated) DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000), SelfVerifyFrame());
+
+        AssertProofClaimDoesNotHold(Process(tx));
+    }
+
+    /// <summary>A proof frame is charged its whole execution limit and no state gas, whatever its verifier uses.</summary>
+    [Test]
+    public void Execute_ProofFrame_ChargedItsFullExecutionLimit([Values] bool contractVerifier)
+    {
+        const ulong limit = 50_000;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        TxFrame proof = contractVerifier
+            ? FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], limit)
+            : FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7, limit);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(FrameTx(nonce: 0, proof, SelfVerifyFrame()), tracer: tracer);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.FrameReceipts![0].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[0].ExecutionGasUsed, Is.EqualTo(limit));
+            Assert.That(tracer.FrameReceipts[0].StateGasUsed, Is.Zero);
+        }
+    }
+
+    /// <summary>A proof frame runs under its own access sets: a contract verifier is cold even when an earlier proof frame
+    /// called it, while a precompile is always warm.</summary>
+    [TestCase(false, 0UL, true, TestName = "Execute_ContractVerifierCalledBefore_AtItsColdCost_Holds")]
+    [TestCase(false, 1UL, false, TestName = "Execute_ContractVerifierCalledBefore_BelowItsColdCost_DoesNotHold")]
+    [TestCase(true, 0UL, true, TestName = "Execute_PrecompileVerifier_AtItsWarmCostPlusItsGas_Holds")]
+    [TestCase(true, 1UL, false, TestName = "Execute_PrecompileVerifier_BelowItsWarmCostPlusItsGas_DoesNotHold")]
+    public void Execute_ProofFrameEntryCharge(bool precompile, ulong shortfall, bool holds)
+    {
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = precompile
+            ? FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7, FrameTxTestFrames.Secp256k1ProofGas - shortfall), SelfVerifyFrame())
+            : FrameTx(nonce: 0,
+                FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000),
+                FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakB.Bytes, [1], Eip8038Constants.ColdAccountAccess - shortfall),
+                SelfVerifyFrame());
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) AssertProofClaimDoesNotHold(result);
+    }
+
+    [Test]
+    public void Execute_ProofFrame_WarmsNothingForLaterFrames()
+    {
+        Address verifier = TestItem.AddressD;
+        Address otherVerifier = TestItem.AddressF;
+        DeployContract(verifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeployContract(otherVerifier, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode.PushData(verifier).Op(Instruction.BALANCE).Op(Instruction.POP).Op(Instruction.STOP).Done);
+
+        ulong ObserverGas(ulong nonce, Address calledVerifier)
+        {
+            FrameReceiptTracer tracer = new();
+            TransactionResult result = Process(FrameTx(nonce,
+                FrameTxTestFrames.Proof(calledVerifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000),
+                SelfVerifyFrame(),
+                Frame(FrameMode.Default, target: Observer)), tracer: tracer);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            return tracer.FrameReceipts![2].ExecutionGasUsed;
+        }
+
+        Assert.That(ObserverGas(0, verifier), Is.EqualTo(ObserverGas(1, otherVerifier)),
+            "the later frame's BALANCE of the verifier stays cold");
+    }
+
+    [TestCaseSource(nameof(PureContextCases))]
+    public void Execute_ContractVerifier_RunsInThePureContext(byte[] code, bool holds)
+    {
+        // Active, so its opcodes halt because the pure context does not admit them rather than because they are undefined.
+        _spec.IsEip7979Enabled = true;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, code);
+        DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(holds), result.ErrorDescription);
+        if (!holds) AssertProofClaimDoesNotHold(result);
+    }
+
+    /// <summary>Under EIP-8151 ecRecover's output depends on the recovered account's state, so the pure context refuses it.</summary>
+    [Test]
+    public void Execute_ContractVerifier_StaticCallToEcRecover_HaltsUnderEip8151([Values] bool eip8151)
+    {
+        _spec.IsEip8151Enabled = eip8151;
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(ECRecoverPrecompile.Address)
+            .PushData(10_000).Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 100_000), SelfVerifyFrame());
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(!eip8151), result.ErrorDescription);
+        if (eip8151) AssertProofClaimDoesNotHold(result);
+    }
+
+    private static IEnumerable<TestCaseData> PureContextCases()
+    {
+        foreach (Instruction banned in (Instruction[])[
+            Instruction.SLOAD, Instruction.ADDRESS, Instruction.CALLER, Instruction.ORIGIN, Instruction.BALANCE, Instruction.TIMESTAMP,
+            Instruction.NUMBER, Instruction.BLOBHASH, Instruction.TXPARAM, Instruction.HASCLAIM, Instruction.FRAMEDATALOAD,
+            Instruction.APPROVE, Instruction.CALL, Instruction.DELEGATECALL, Instruction.EXTCODESIZE])
+        {
+            yield return new TestCaseData(OperandsThen(banned), false).SetName($"PureContext_{banned}_Halts");
+        }
+
+        foreach (Instruction admitted in (Instruction[])[Instruction.CALLVALUE, Instruction.GAS, Instruction.CALLDATASIZE, Instruction.KECCAK256])
+        {
+            yield return new TestCaseData(OperandsThen(admitted), true).SetName($"PureContext_{admitted}_Runs");
+        }
+
+        yield return new TestCaseData(StaticCallSucceeds(IdentityPrecompile.Address), true).SetName("PureContext_STATICCALLToAPrecompile_Runs");
+        yield return new TestCaseData(StaticCallSucceeds(Observer), false).SetName("PureContext_STATICCALLToAContract_Halts");
+
+        // An instruction a later EIP introduces halts unless that EIP admits it.
+        byte[] subroutine =
+        [
+            (byte)Instruction.PUSH1, 5, (byte)Instruction.JUMP,
+            (byte)Instruction.CALLDEST, (byte)Instruction.RETURNSUB,
+            (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 3, (byte)Instruction.CALLSUB,
+        ];
+        yield return new TestCaseData(subroutine, false).SetName("PureContext_CALLSUBOfALaterEip_Halts");
+        // Untraced PUSH2 runs a following CALLSUB itself, so the pair must halt as CALLSUB alone does.
+        byte[] fusedSubroutine = [(byte)Instruction.PUSH2, 0, 4, (byte)Instruction.CALLSUB, (byte)Instruction.CALLDEST, (byte)Instruction.STOP];
+        yield return new TestCaseData(fusedSubroutine, false).SetName("PureContext_PUSH2FusedCALLSUB_Halts");
+
+        // A precompile call that runs short of gas fails as an ordinary call does, without halting the frame.
+        foreach ((IPrecompile precompile, Address address) in ((IPrecompile, Address)[])[
+            (ECRecoverPrecompile.Instance, ECRecoverPrecompile.Address), (Sha256Precompile.Instance, Sha256Precompile.Address)])
+        {
+            ulong cost = precompile.BaseGasCost(Eip8141Prototype.Instance) + precompile.DataGasCost(ReadOnlyMemory<byte>.Empty, Eip8141Prototype.Instance);
+            foreach (ulong gas in (ulong[])[cost - 1, cost])
+            {
+                yield return new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(address).PushData(gas)
+                    .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done, true).SetName($"PureContext_STATICCALLTo{precompile.Name}With{gas}Gas_Runs");
+            }
+        }
+
+        // Zero operands below the opcode, so every opcode under test finds what it pops.
+        static byte[] OperandsThen(Instruction opcode) => Prepare.EvmCode
+            .PushData(0).PushData(0).PushData(0).PushData(0).PushData(0).PushData(0).PushData(0)
+            .Op(opcode).Op(Instruction.STOP).Done;
+
+        static byte[] StaticCallSucceeds(Address target) => BranchOnStackTop(
+            Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(target).PushData(10_000).Op(Instruction.STATICCALL).Done,
+            Prepare.EvmCode.Op(Instruction.STOP).Done,
+            RevertWithWord(0));
+    }
+
+    /// <summary>A simulation, which runs before any proof exists, takes a failing claim as holding unless its frame ran out
+    /// of gas, so a gas search still sizes the frame.</summary>
+    [TestCase(false, true, TestName = "Simulate_ContractVerifierReverts_ClaimTakenAsHolding")]
+    [TestCase(true, false, TestName = "Simulate_ContractVerifierOutOfGas_ClaimDoesNotHold")]
+    public void Simulate_FailingContractVerifier_TakenAsHoldingUnlessOutOfGas(bool outOfGas, bool executes)
+    {
+        Address verifier = TestItem.AddressD;
+        DeployContract(verifier, outOfGas ? Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(0).Op(Instruction.JUMP).Done : RevertWithWord(0));
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Proof(verifier, Sender.Bytes, TestItem.KeccakA.Bytes, [1], 50_000), SelfVerifyFrame());
+
+        TransactionResult result = CallAndRestore(tx);
+
+        Assert.That(result.TransactionExecuted, Is.EqualTo(executes), result.ErrorDescription);
+        if (!executes) AssertProofClaimDoesNotHold(result);
+    }
+
+    /// <summary>A leanSPHINCS verifier that cannot reach a verdict is a fault of the node: it escapes transaction execution
+    /// rather than invalidating the transaction.</summary>
+    [Test]
+    public void Execute_LeanSphincsBackendFault_EscapesTransactionExecution()
+    {
+        Dictionary<AddressAsKey, CodeInfo> precompiles = new(new EthereumPrecompileProvider().GetPrecompiles())
+        {
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsProtocolVerifier(new FaultingLeanSphincsVerifier()))
+        };
+        EthereumTransactionProcessor processor = BuildProcessor(_stateProvider,
+            new CacheCodeInfoRepository(_stateProvider, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)));
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakB.Bytes),
+            SelfVerifyFrame());
+
+        Assert.That(() => Process(processor, tx), Throws.TypeOf<LeanBackendException>());
+    }
+
+    private static void AssertProofClaimDoesNotHold(TransactionResult result)
+    {
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.False);
             Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
+            Assert.That(result.ErrorDescription, Is.EqualTo(FrameTxValidation.ProofClaimDoesNotHold));
         }
+    }
+
+    private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier
+    {
+        public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
+            throw new LeanBackendException("backend missing");
+    }
+
+    private sealed class FixedPrecompileProvider(FrozenDictionary<AddressAsKey, CodeInfo> precompiles) : IPrecompileProvider
+    {
+        public FrozenDictionary<AddressAsKey, CodeInfo> GetPrecompiles() => precompiles;
     }
 
     [Test]
@@ -999,8 +1261,7 @@ public partial class FrameTxProcessorTests
     [TestCase((byte)0x07, 0UL, TestName = "Execute_TxParam_BlobHashCount")]
     [TestCase((byte)0x09, 2UL, TestName = "Execute_TxParam_FrameCount")]
     [TestCase((byte)0x0A, 1UL, TestName = "Execute_TxParam_CurrentFrameIndex")]
-    [TestCase((byte)0x0B, 0UL, TestName = "Execute_TxParam_SignatureCount")]
-    [TestCase((byte)0x0C, DefaultFrameStateGasLimit, TestName = "Execute_TxParam_StateGasLeft")]
+    [TestCase((byte)0x0B, DefaultFrameStateGasLimit, TestName = "Execute_TxParam_StateGasLeft")]
     public void Execute_TxParamIntrospection_ExposesTransactionField(byte param, ulong expected)
     {
         Transaction tx = TxParamObserverTx(param);
@@ -1009,6 +1270,23 @@ public partial class FrameTxProcessorTests
 
         Assert.That(result.TransactionExecuted, Is.True);
         AssertStorage(Observer, 0, (UInt256)expected);
+    }
+
+    /// <summary><c>TXPARAM_STATE_GAS_LEFT</c> moved from 0x0C to 0x0B, so 0x0C halts without EIP-8250, which defines it.</summary>
+    [Test]
+    public void Execute_TxParamFormerStateGasLeft_ExceptionallyHalts()
+    {
+        _spec.IsEip8250Enabled = false;
+        Transaction tx = TxParamObserverTx(0x0C);
+        FrameReceiptTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+        }
     }
 
     [Test]
@@ -1042,12 +1320,12 @@ public partial class FrameTxProcessorTests
         Assert.That(placeholder, Is.GreaterThanOrEqualTo(signed));
     }
 
-    /// <summary>The max_cost a frame observes with a SECP256K1 entry, run as simulation with its state kept.</summary>
+    /// <summary>The max_cost a frame observes behind a secp256k1 proof frame, run as simulation with its state kept.</summary>
     private UInt256 SimulatedMaxCost(bool signed)
     {
         Transaction tx = MaxCostObserverTx();
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressB, default, default)];
-        if (signed) SignCanonicalHash(tx, 0, TestItem.PrivateKeyB, TestItem.AddressB);
+        tx.Frames = [FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), .. tx.Frames!];
+        if (signed) FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithTransactions(tx).WithGasLimit(30_000_000).TestObject;
         _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
 
@@ -1217,83 +1495,104 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, new UInt256(expected, isBigEndian: true));
     }
 
-    [Test]
-    public void Execute_SigParam_ReadsArbitrarySignatureMetadata()
+    /// <summary>EIP-8141 § HASCLAIM: 1 only for a claim some proof frame proves, compared as whole words, with the message
+    /// the verifier checked.</summary>
+    [TestCase(0, 7, false, 1, TestName = "Execute_HasClaim_ProvenClaim_PushesOne")]
+    [TestCase(1, 7, false, 0, TestName = "Execute_HasClaim_OtherKey_PushesZero")]
+    [TestCase(0, 8, false, 0, TestName = "Execute_HasClaim_OtherMsg_PushesZero")]
+    [TestCase(0, 7, true, 0, TestName = "Execute_HasClaim_VerifierWithUpperBytesSet_PushesZero")]
+    [TestCase(2, 7, false, 0, TestName = "Execute_HasClaim_OtherVerifier_PushesZero")]
+    public void Execute_HasClaim_TestsTheClaimSet(int claim, byte msg, bool dirtyVerifier, int expected)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        // Spec stack order: signatureIndex on top, param second.
+        UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.P256VerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
+        if (dirtyVerifier) verifier |= UInt256.One << 200;
+        // Spec stack order: verifier on top, then key, then msg.
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(0x01).PushData(0).Op(Instruction.SIGPARAM).PushData(0).Op(Instruction.SSTORE) // scheme
-            .PushData(0x02).PushData(0).Op(Instruction.SIGPARAM).PushData(1).Op(Instruction.SSTORE) // msg (0 = canonical)
-            .PushData(0x03).PushData(0).Op(Instruction.SIGPARAM).PushData(2).Op(Instruction.SSTORE) // len(signature)
+            .PushData(msg).PushData(AddressAsWord(claim == 1 ? TestItem.AddressD : TestItem.AddressB)).PushData(verifier)
+            .Op(Instruction.HASCLAIM).PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, new byte[] { 1, 2, 3 })];
+        Transaction tx = FrameTx(nonce: 0,
+            FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, fill: 1),
+            FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7),
+            SelfVerifyFrame(),
+            Frame(FrameMode.Default, target: Observer));
 
         TransactionResult result = Process(tx);
 
-        Assert.That(result.TransactionExecuted, Is.True);
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertStorage(Observer, 0, (UInt256)expected);
+    }
 
-        using (Assert.EnterMultipleScope())
+    /// <summary>A claim over the canonical signature hash matches <c>TXPARAM(0x08)</c>; a zero <c>msg</c> operand is the digest
+    /// zero, not a sentinel for it.</summary>
+    [Test]
+    public void Execute_HasClaim_SigHashClaim_MatchesTheSigHashNotZero([Values] bool zeroMsg)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        Prepare msg = zeroMsg ? Prepare.EvmCode.PushData(0) : Prepare.EvmCode.PushData(0x08).Op(Instruction.TXPARAM);
+        DeployContract(Observer, msg
+            .PushData(AddressAsWord(TestItem.AddressB)).PushData(AddressAsWord(Eip8141Constants.Secp256k1VerifierAddress))
+            .Op(Instruction.HASCLAIM).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        AssertStorage(Observer, 0, zeroMsg ? UInt256.Zero : UInt256.One);
+    }
+
+    [Test]
+    public void Execute_HasClaim_CostsThreeGas()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, Prepare.EvmCode
+            .Op(Instruction.GAS)
+            .PushData(0).PushData(0).PushData(0).Op(Instruction.HASCLAIM).Op(Instruction.POP)
+            .Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
+
+        TransactionResult result = Process(tx);
+
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+        // Between the two GAS readings: three PUSH1, HASCLAIM, POP and the second GAS.
+        AssertStorage(Observer, 0, (UInt256)(3 * GasCostOf.VeryLow + GasCostOf.VeryLow + GasCostOf.Base + GasCostOf.Base));
+    }
+
+    /// <summary>EIP-8141 <c>frame_data</c>: no frame reads a proof frame's data, so any read of it halts exceptionally, even a
+    /// copy of nothing.</summary>
+    [Test]
+    public void Execute_FrameDataReadOfAProofFrame_Halts(
+        [Values(FrameMode.Verify, FrameMode.Sender, FrameMode.Default)] FrameMode reader, [Values(0, 1, 2)] int read)
+    {
+        TxFrame proof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7);
+        byte[] readKey = read switch
         {
-            AssertStorage(Observer, 0, TxFrameSignature.SchemeArbitrary);
-            AssertStorage(Observer, 1, UInt256.Zero);
-            AssertStorage(Observer, 2, 3);
+            0 => Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.FRAMEDATALOAD).Op(Instruction.POP).Done,
+            1 => Prepare.EvmCode.PushData(0).PushData(32).PushData(0).PushData(0).Op(Instruction.FRAMEDATACOPY).Done,
+            _ => Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).Op(Instruction.FRAMEDATACOPY).Done,
+        };
+        if (reader == FrameMode.Verify)
+        {
+            DeploySmartSender([.. readKey, .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)]);
+
+            Assert.That(Process(FrameTx(nonce: 0, proof, SelfVerifyFrame())).TransactionExecuted, Is.False);
+            return;
         }
-    }
-
-    [Test]
-    public void Execute_SigDataCopy_UsesMemOffsetDataOffsetLengthOrder()
-    {
-        // signature bytes[i] == i; copy 8 bytes from dataOffset 4 into memOffset 0, then MLOAD(0).
-        // Operand order (top to bottom) is memOffset, dataOffset, length, signatureIndex — matching
-        // CALLDATACOPY. Asymmetric operands catch a reversed pop order.
-        byte[] signatureBytes = new byte[32];
-        for (int i = 0; i < signatureBytes.Length; i++) signatureBytes[i] = (byte)i;
 
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        DeployContract(Observer, Prepare.EvmCode
-            .PushData(0).PushData(8).PushData(4).PushData(0)
-            .Op(Instruction.SIGDATACOPY)
-            .PushData(0).Op(Instruction.MLOAD).PushData(0).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, signatureBytes)];
-
-        TransactionResult result = Process(tx);
-
-        Assert.That(result.TransactionExecuted, Is.True);
-        byte[] expected = new byte[32];
-        signatureBytes.AsSpan(4, 8).CopyTo(expected); // copied bytes land in the high-order end of the word
-        AssertStorage(Observer, 0, new UInt256(expected, isBigEndian: true));
-    }
-
-    [Test]
-    public void Execute_SigParamResolvedSignerOfArbitraryEntry_ExceptionallyHalts()
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        // Sentinels either side of the SIGPARAM separate the halt from an implementation that pushes the absent
-        // signer as zero and runs on, which would leave slot 0 at zero either way.
-        DeployContract(Observer, Prepare.EvmCode
-            .PushData(0xaa).PushData(2).Op(Instruction.SSTORE)
-            .PushData(0x00).PushData(0).Op(Instruction.SIGPARAM).PushData(0).Op(Instruction.SSTORE)
-            .PushData(0xff).PushData(1).Op(Instruction.SSTORE)
-            .Op(Instruction.STOP).Done);
-        TxFrame frame = Frame(FrameMode.Default, target: Observer);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), frame);
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, new byte[] { 1, 2, 3 })];
+        DeployContract(Observer, [.. readKey, .. Prepare.EvmCode.Op(Instruction.STOP).Done]);
+        TxFrame frame = Frame(reader, target: Observer);
         FrameReceiptTracer tracer = new();
 
-        TransactionResult result = Process(tx, tracer: tracer);
-
-        Assert.That(result.TransactionExecuted, Is.True);
+        Assert.That(Process(FrameTx(nonce: 0, proof, SelfVerifyFrame(), frame), tracer: tracer).TransactionExecuted, Is.True);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
-            Assert.That(tracer.FrameReceipts[1].ExecutionGasUsed, Is.EqualTo(frame.ExecutionGasLimit),
-                "an exceptional halt consumes the frame's execution gas limit");
-            AssertStorage(Observer, 1, UInt256.Zero, "the halt is what stopped the frame, not a zero-valued read");
-            AssertStorage(Observer, 2, UInt256.Zero, "the halted frame's earlier write is rolled back");
+            Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            Assert.That(tracer.FrameReceipts[2].ExecutionGasUsed, Is.EqualTo(frame.ExecutionGasLimit), "a halt, not a revert");
         }
     }
 
@@ -1818,9 +2117,7 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
 
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, DefaultCodeVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
 
         TransactionResult result = Process(tx);
 
@@ -1846,9 +2143,7 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
 
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, DefaultCodeVerifyFrame(), DefaultCodeVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
 
         TransactionResult result = Process(tx);
 
@@ -1860,26 +2155,20 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_CodelessEoaSponsor_ReadsPaymentSignatureAtIndexOne()
+    public void Execute_CodelessEoaSponsor_ApprovesPaymentOnItsOwnProofFrame()
     {
-        // A payment-only verifier reads the default-code signature at index 1, so a codeless EOA can
-        // sponsor a transaction whose sender approved execution at index 0.
+        // The default code reads the proof frame its data names, so a codeless EOA can sponsor a transaction
+        // whose sender approved execution through its own code.
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
         Address sponsor = TestItem.AddressB;
         _stateProvider.CreateAccount(sponsor, 1.Ether);
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
 
-        Transaction tx = FrameTx(nonce: 0,
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyB,
             new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
-            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, default),
+            DefaultCodeVerifyFrame(FrameFlags.ApprovePayment, sponsor),
             Frame(mode: FrameMode.Sender, target: Recipient));
-        tx.FrameSignatures =
-        [
-            new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, new byte[] { 0x01 }),
-            new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, sponsor, default, new byte[TxFrameSignature.Secp256k1SignatureLength]),
-        ];
-        SignCanonicalHash(tx, index: 1, TestItem.PrivateKeyB, sponsor);
 
         TransactionResult result = Process(tx);
 
@@ -1892,10 +2181,9 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
-    public void Execute_Secp256k1SignatureOnly_DoesNotRecordP256PrecompileInBal()
+    public void Execute_ProtocolVerifierProof_RecordsNoVerifierInBal()
     {
-        // EIP-7928: precompiles are BAL-included only when accessed, so resolving the P256VERIFY handle
-        // for a transaction that never takes the P256 branch must not create an entry.
+        // EIP-8141 § Protocol Verifiers: evaluating a protocol verifier reads no state, so it enters no EIP-7928 BAL.
         _stateProvider.CreateAccount(Sender, 1.Ether);
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
@@ -1915,8 +2203,8 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(bal.GetAccountChanges(Sender), Is.Not.Null, "the sender is accessed and recorded in the BAL");
-            Assert.That(bal.GetAccountChanges(FrameTxSignatureValidator.P256VerifyPrecompileAddress), Is.Null,
-                "no P256-scheme signature, so the P256VERIFY precompile is never accessed");
+            Assert.That(bal.GetAccountChanges(Eip8141Constants.Secp256k1VerifierAddress), Is.Null, "the proof frame reads no state");
+            Assert.That(bal.GetAccountChanges(Eip8141Constants.P256VerifierAddress), Is.Null);
         }
     }
 
@@ -1974,9 +2262,12 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(keyed, tracer: keyedTracer).TransactionExecuted, Is.True);
 
         ulong floorPerByte = spec.GasCosts.TxDataNonZeroMultiplier * spec.GasCosts.TotalCostFloorPerToken;
+        plainTx.FrameCalldataStats = FrameTxNonceCalldata.Measure(plainTx);
         FrameTxValidation.TryCalculateGasBudget(plainTx, spec, out _, out ulong plainFloor, out _);
         ulong baselineHeadroom = plain.GasSpent - plainFloor;
-        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)nonceCalldataBytes * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
+        // The plain transaction pays for its own nonce calldata too: the empty key set (0xc0) and nonce 0 (0x80).
+        const int plainNonceCalldataBytes = 2;
+        Assert.That(keyedTracer.GasSpent - plain.GasSpent, Is.EqualTo((ulong)(nonceCalldataBytes - plainNonceCalldataBytes) * floorPerByte + (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost - baselineHeadroom));
     }
 
     /// <remarks>The transitions are independent, so an 8141-on / 8250-off window is representable; a key set
@@ -2149,15 +2440,10 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
 
-        Transaction tx = FrameTx(nonce: 0,
-            Frame(FrameMode.Verify, FrameFlags.ApproveExecution, target: Observer),
-            Frame(FrameMode.Verify, FrameFlags.ApprovePayment, target: Observer),
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyB,
+            DefaultCodeVerifyFrame(FrameFlags.ApproveExecution, Observer),
+            DefaultCodeVerifyFrame(FrameFlags.ApprovePayment, Observer),
             Frame(FrameMode.Sender, target: Recipient, value: 5));
-        static TxFrameSignature Placeholder() =>
-            new(TxFrameSignature.SchemeSecp256k1, Observer, default, new byte[TxFrameSignature.Secp256k1SignatureLength]);
-        tx.FrameSignatures = [Placeholder(), Placeholder()];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyB, Observer);
-        SignCanonicalHash(tx, index: 1, TestItem.PrivateKeyB, Observer);
 
         TransactionResult result = CallAndRestore(tx);
 
@@ -2575,12 +2861,12 @@ public partial class FrameTxProcessorTests
         DeployContract(sponsorB, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
 
         Transaction tx = FrameTx(nonce: 0,
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            FrameTxTestFrames.Secp256k1Proof(Sender),
+            DefaultCodeVerifyFrame(FrameFlags.ApproveExecution),
             new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, sponsorA, executionGasLimit: 200_000, stateGasLimit, UInt256.Zero, default),
             new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, sponsorB, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
         if (emptyNonceKeys) tx.NonceKeys = [];
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default)];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(tx, tracer: tracer);
@@ -2588,8 +2874,8 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(expectedStatus));
-            Assert.That(tracer.FrameReceipts[1].StateGasUsed, Is.EqualTo(expectedStateGasUsed));
+            Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(expectedStatus));
+            Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.EqualTo(expectedStateGasUsed));
             AssertStorage(sponsorA, 0, (UInt256)expectedStorage);
         }
     }
@@ -2605,12 +2891,12 @@ public partial class FrameTxProcessorTests
         DeployContract(sponsor, ApproveCode(FrameFlags.ApprovePayment), 1.Ether);
 
         Transaction tx = FrameTx(nonce: 0,
-            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
+            FrameTxTestFrames.Secp256k1Proof(Sender),
+            DefaultCodeVerifyFrame(FrameFlags.ApproveExecution),
             Frame(FrameMode.Sender, target: Recipient, value: 1),
             new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, sponsor, executionGasLimit: 200_000, (ulong)GasCostOf.NewAccountState, UInt256.Zero, default));
         if (emptyNonceKeys) tx.NonceKeys = [];
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default)];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(tx, tracer: tracer);
@@ -2618,8 +2904,8 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True);
-            Assert.That(tracer.FrameReceipts![2].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(tracer.FrameReceipts[2].StateGasUsed, Is.EqualTo((ulong)GasCostOf.NewAccountState));
+            Assert.That(tracer.FrameReceipts![3].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(tracer.FrameReceipts[3].StateGasUsed, Is.EqualTo((ulong)GasCostOf.NewAccountState));
             Assert.That(_stateProvider.GetBalance(Recipient), Is.EqualTo(UInt256.One));
             Assert.That(_stateProvider.GetNonce(Sender), Is.EqualTo(1UL));
         }
@@ -2932,7 +3218,7 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(SelfSignedSelfVerifyTx(nonce: 0), tracer: tracer).TransactionExecuted, Is.True);
 #pragma warning restore NUnit2045
 
-        Assert.That(tracer.FrameReceipts![0].GasUsed, Is.EqualTo(Eip8038Constants.WarmAccess),
+        Assert.That(tracer.FrameReceipts![1].GasUsed, Is.EqualTo(Eip8038Constants.WarmAccess),
             "the default code draws no execution gas of its own, leaving the warm sender's entry access");
     }
 
@@ -3132,76 +3418,24 @@ public partial class FrameTxProcessorTests
             "an overridden precompile address must dispatch as code");
     }
 
-    /// <summary>
-    /// A P256 result from a run whose repository can answer the P256VERIFY address with another verifier stays local
-    /// to that run: it neither answers from nor adds to the records kept for the protocol's verifier.
-    /// </summary>
-    /// <remarks>
-    /// The moved verifier forwards to the real one, so the entry verifies under both and only the call counts tell
-    /// them apart: the protocol's verifier still runs on the same bytes in a new entry, and the moved one runs again
-    /// on an entry the protocol's verifier has recorded.
-    /// </remarks>
+    /// <summary>A state override on a protocol verifier's address, balance or code alike, leaves its claims evaluated
+    /// natively: the verifier is no precompile an override could disable.</summary>
     [Test]
-    public void ValidationPrefix_OverridableP256ResultIsLocal()
+    public void Execute_StateOverrideOnAProtocolVerifier_KeepsItsProofFrameValid([Values] bool withCode, [Values] bool retainNative)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
+        OverridableCodeInfoRepository repository = new(new EthereumCodeInfoRepository(_stateProvider), _stateProvider,
+            precompileOverridePolicy: new PrecompileOverridePolicy(disableOnAccountOverride: !retainNative));
+        AccountOverride verifierOverride = withCode
+            ? new AccountOverride { Code = Prepare.EvmCode.Op(Instruction.STOP).Done }
+            : new AccountOverride { Balance = 1 };
+        _stateProvider.ApplyStateOverridesNoCommit(repository,
+            new Dictionary<Address, AccountOverride> { [Eip8141Constants.Secp256k1VerifierAddress] = verifierOverride }, Spec);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, fill: 7), SelfVerifyFrame());
 
-        // As movePrecompileToAddress does, from an address that resolves to a second verifier instance.
-        FrameTxSignatureValidatorTests.CountingPrecompile movedVerifier = new(SecP256r1Precompile.Instance);
-        OverridableCodeInfoRepository repository = new(new EthereumCodeInfoRepository(_stateProvider), _stateProvider);
-        repository.SetCodeOverride(Spec, TestItem.AddressF, new CodeInfo(movedVerifier));
-        repository.MovePrecompile(Spec, TestItem.AddressF, FrameTxSignatureValidator.P256VerifyPrecompileAddress);
-        EthereumTransactionProcessor overridable = BuildProcessor(_stateProvider, repository);
+        TransactionResult result = Process(BuildProcessor(_stateProvider, repository), tx);
 
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [signed];
-        TransactionResult moved = SimulateValidationPrefix(overridable, tx);
-        int movedCalls = movedVerifier.Calls;
-
-        // The protocol's verifier on the same bytes in a new entry, as the pool or a block validates them.
-        FrameTxSignatureValidatorTests.CountingPrecompile protocolVerifier = new(SecP256r1Precompile.Instance);
-        Transaction fresh = FrameTx(nonce: 0, SelfVerifyFrame());
-        fresh.FrameSignatures = FrameTxTestFrames.Fresh([signed]);
-        bool trusted = FrameTxSignatureValidator.Validate(fresh, new EthereumEcdsa(TestBlockchainIds.ChainId), protocolVerifier, Spec, out string? trustedError);
-        TxFrameSignature.SignerRecovery? record = fresh.FrameSignatures[0].Recovered;
-
-        // The entry that now holds the protocol's record, back through the overridable prefix.
-        TransactionResult movedAgain = SimulateValidationPrefix(overridable, fresh);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(moved.TransactionExecuted, Is.True, moved.ErrorDescription);
-            Assert.That(movedCalls, Is.EqualTo(1), "the overridable run verifies with the verifier selected for it");
-            Assert.That(signed.Recovered, Is.Null, "the overridable run records nothing on the entry");
-            Assert.That(trusted, Is.True, trustedError);
-            Assert.That(protocolVerifier.Calls, Is.EqualTo(1), "the protocol's verifier is not answered by the overridable run");
-            Assert.That(record, Is.Not.Null);
-            Assert.That(movedAgain.TransactionExecuted, Is.True, movedAgain.ErrorDescription);
-            Assert.That(movedVerifier.Calls, Is.EqualTo(2), "the overridable run is not answered by the protocol's record");
-            Assert.That(fresh.FrameSignatures[0].Recovered, Is.SameAs(record), "the overridable run leaves the protocol's record intact");
-        }
-    }
-
-    /// <summary>A processor whose repository cannot be overridden records a verified P256 result on the entry, in
-    /// ordinary execution and in the validation prefix, so later validations of the entry can reuse it.</summary>
-    [Test]
-    public void ProtocolProcessor_RecordsP256Result([Values] bool prefixOnly)
-    {
-        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
-        tx.FrameSignatures = [signed];
-        TxFrameSignature.SignerRecovery? before = signed.Recovered;
-
-        TransactionResult result = prefixOnly ? SimulateValidationPrefix(tx) : Process(tx);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(before, Is.Null);
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(signed.Recovered?.Signer, Is.EqualTo(signed.Signer), "the protocol processor records its result on the entry");
-        }
+        Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
     }
 
     /// <summary>A repository whose precompile, unlike the spec's, has been moved to another address.</summary>
@@ -3459,13 +3693,13 @@ public partial class FrameTxProcessorTests
 
     /// <remarks>Only the state half of the check may follow <c>SkipValidation</c>: the RPC view caps nothing,
     /// so an oversized set would reach fixed-size buffers that assume a well-formed one. The in-pool prefix
-    /// simulator is the other such entry point, and <c>TXPARAM 0x0F</c> hashes the set into one of those buffers.</remarks>
+    /// simulator is the other such entry point, and <c>TXPARAM 0x0E</c> hashes the set into one of those buffers.</remarks>
     [TestCase(false, TestName = "CallAndRestore_KeyedNonceSetOverTheLimit_IsMalformedNotThrown")]
     [TestCase(true, TestName = "SimulateValidationPrefix_KeyedNonceSetOverTheLimit_IsMalformedNotThrown")]
     public void KeyedNonceSetOverTheLimit_IsMalformedNotThrown(bool validationPrefixOnly)
     {
         DeploySmartSender([
-            .. Prepare.EvmCode.PushData(0x0F).Op(Instruction.TXPARAM).Op(Instruction.POP).Done,
+            .. Prepare.EvmCode.PushData(0x0E).Op(Instruction.TXPARAM).Op(Instruction.POP).Done,
             .. ApproveCode(FrameFlags.ApproveExecutionAndPayment)]);
         // Full-width and strictly increasing, so the length is the only thing that is wrong with the set.
         UInt256[] keys = new UInt256[Eip8250Constants.MaxNonceKeys + 1];
@@ -3661,7 +3895,8 @@ public partial class FrameTxProcessorTests
         _stateProvider.Commit(Spec);
         _stateProvider.CommitTree(0);
         UInt256[] keys = [1, 7];
-        TxFrame verify = KeyedSelfVerifyFrame(keys.Length);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null,
+            executionGasLimit: 200_000, (ulong)(keys.Length * GasCostOf.SSetState), UInt256.Zero, default);
 
         FrameReceiptTracer firstUseTracer = new();
         Assert.That(Process(SelfSignedSelfVerifyTx(nonce: 0, keys, verify), tracer: firstUseTracer).TransactionExecuted, Is.True);
@@ -3673,9 +3908,9 @@ public partial class FrameTxProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(firstUseTracer.FrameReceipts![0].StateGasUsed,
+            Assert.That(firstUseTracer.FrameReceipts![1].StateGasUsed,
                 Is.EqualTo((ulong)(keys.Length * GasCostOf.SSetState)));
-            Assert.That(reuseTracer.FrameReceipts![0].StateGasUsed, Is.Zero, "the slots already exist");
+            Assert.That(reuseTracer.FrameReceipts![1].StateGasUsed, Is.Zero, "the slots already exist");
             Assert.That(reuseTracer.GasSpent, Is.EqualTo(reuseFloor),
                 "a reused key adds no frame gas, so the transaction owes only its floor");
             foreach (UInt256 key in keys)
@@ -3704,14 +3939,16 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(KeyedNonceTx(approveOpcode, nonce: 1, keys, executionGasLimit: 30_000, stateGasLimit: nonceStateGas),
             tracer: reuseTracer).TransactionExecuted, Is.True);
 
+        // The default-code layout leads with the sender's proof frame.
+        int verifyIndex = approveOpcode ? 0 : 1;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True, "the state dimension covers the fresh slots");
-            Assert.That(tracer.FrameReceipts![0].StateGasUsed, Is.EqualTo(nonceStateGas),
+            Assert.That(tracer.FrameReceipts![verifyIndex].StateGasUsed, Is.EqualTo(nonceStateGas),
                 "the approving frame's receipt carries the whole charge in the state dimension");
-            Assert.That(reuseTracer.FrameReceipts![0].StateGasUsed, Is.Zero, "the slots already exist");
-            Assert.That(tracer.FrameReceipts![0].ExecutionGasUsed,
-                Is.EqualTo(reuseTracer.FrameReceipts![0].ExecutionGasUsed),
+            Assert.That(reuseTracer.FrameReceipts![verifyIndex].StateGasUsed, Is.Zero, "the slots already exist");
+            Assert.That(tracer.FrameReceipts![verifyIndex].ExecutionGasUsed,
+                Is.EqualTo(reuseTracer.FrameReceipts![verifyIndex].ExecutionGasUsed),
                 "EIP-8250: the charge does not consume execution gas, so no part of it leaks into that dimension");
             foreach (UInt256 key in keys)
             {
@@ -3794,34 +4031,29 @@ public partial class FrameTxProcessorTests
         return tx;
     }
 
-    /// <summary>A codeless-sender self-verify transaction carrying the canonical-hash signature default code requires at index 0.</summary>
+    /// <summary>A codeless-sender self-verify transaction: the sender's secp256k1 proof frame over the canonical signature
+    /// hash, then the default-code VERIFY frame naming it.</summary>
     private static Transaction SelfSignedSelfVerifyTx(ulong nonce, UInt256[]? nonceKeys = null, TxFrame? verifyFrame = null)
     {
-        Transaction tx = FrameTx(nonce, verifyFrame ?? SelfVerifyFrame());
+        Transaction tx = FrameTx(nonce, FrameTxTestFrames.Secp256k1Proof(Sender), verifyFrame ?? DefaultCodeVerifyFrame());
         tx.NonceKeys = nonceKeys;
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
         return tx;
     }
 
-    /// <summary>
-    /// Replaces <paramref name="index"/>'s entry with a canonical-hash SECP256K1 signature over the
-    /// transaction's sig hash, as the default code requires.
-    /// </summary>
-    /// <remarks>
-    /// compute_sig_hash commits to the signature entries (bytes of empty-msg entries replaced by their length), so
-    /// a placeholder of the final scheme, signer and length is installed at <paramref name="index"/> before hashing.
-    /// </remarks>
-    private static void SignCanonicalHash(Transaction tx, int index, PrivateKey key, Address? signer)
+    /// <summary>Leads <paramref name="frames"/> with a secp256k1 proof frame by <paramref name="key"/> over the canonical
+    /// signature hash, and signs it.</summary>
+    private static Transaction ProvedFrameTx(ulong nonce, PrivateKey key, params TxFrame[] frames)
     {
-        tx.FrameSignatures![index] = new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer, default, new byte[TxFrameSignature.Secp256k1SignatureLength]);
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-        Signature signature = new Ecdsa().Sign(key, in sigHash);
-        byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        vrs[0] = signature.RecoveryId;
-        signature.Bytes.CopyTo(vrs.AsSpan(1));
-        tx.FrameSignatures![index] = new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer, default, vrs);
+        Transaction tx = FrameTx(nonce, [FrameTxTestFrames.Secp256k1Proof(key.Address), .. frames]);
+        FrameTxTestFrames.SignSecp256k1(tx, key);
+        return tx;
     }
+
+    /// <summary>A VERIFY frame for a codeless target, whose default code approves on the target's secp256k1 claim over the
+    /// canonical signature hash.</summary>
+    private static TxFrame DefaultCodeVerifyFrame(FrameFlags flags = FrameFlags.ApproveExecutionAndPayment, Address? target = null) =>
+        new(FrameMode.Verify, flags, target, gasLimit: 200_000, UInt256.Zero, default);
 
     // An unchecked increment wraps the account nonce to zero, replaying every prior transaction. Only
     // the pre-8250 envelope reaches payment approval at the ceiling.
@@ -3849,10 +4081,10 @@ public partial class FrameTxProcessorTests
     }
 
     // The EIP-8141 envelope answers as the empty key set, so verifier code reads one shape for both.
-    [TestCase(0x0E, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeyCount_WithoutKeys")]
-    [TestCase(0x0E, true, ExpectedResult = 2UL, TestName = "Execute_TxParam_NonceKeyCount_WithKeys")]
-    [TestCase(0x10, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_FirstNonceKey_WithoutKeys")]
-    [TestCase(0x10, true, ExpectedResult = 3UL, TestName = "Execute_TxParam_FirstNonceKey_WithKeys")]
+    [TestCase(0x0D, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeyCount_WithoutKeys")]
+    [TestCase(0x0D, true, ExpectedResult = 2UL, TestName = "Execute_TxParam_NonceKeyCount_WithKeys")]
+    [TestCase(0x0F, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_FirstNonceKey_WithoutKeys")]
+    [TestCase(0x0F, true, ExpectedResult = 3UL, TestName = "Execute_TxParam_FirstNonceKey_WithKeys")]
     public ulong Execute_TxParam_ReadsTheNonceKeySet(int param, bool keyed)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
@@ -3876,7 +4108,7 @@ public partial class FrameTxProcessorTests
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(0x0F).Op(Instruction.TXPARAM).PushData(0).Op(Instruction.SSTORE)
+            .PushData(0x0E).Op(Instruction.TXPARAM).PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
 
         UInt256[] keys = keyed ? [3, 9] : [];
@@ -3903,7 +4135,7 @@ public partial class FrameTxProcessorTests
         _stateProvider.IncrementNonce(Sender);
         _stateProvider.Commit(Spec);
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(0x0D).Op(Instruction.TXPARAM).PushData(0).Op(Instruction.SSTORE)
+            .PushData(0x0C).Op(Instruction.TXPARAM).PushData(0).Op(Instruction.SSTORE)
             .Op(Instruction.STOP).Done);
 
         Transaction tx = FrameTx(nonce: 1, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
@@ -3915,7 +4147,7 @@ public partial class FrameTxProcessorTests
         AssertStorage(Observer, 0, (UInt256)1);
     }
 
-    // Sentinel-based: index 0x10 answers 0 without keys, which a halted frame also leaves.
+    // Sentinel-based: index 0x0F answers 0 without keys, which a halted frame also leaves.
     [TestCase(true, ExpectedResult = 0UL, TestName = "Execute_NonceIntrospectionBeforeTheFork_Halts")]
     [TestCase(false, ExpectedResult = 1UL, TestName = "Execute_NonceIntrospectionAfterTheFork_Reads")]
     public ulong Execute_NonceIntrospection_IsGatedOnTheFork(bool beforeTheFork)
@@ -3923,7 +4155,7 @@ public partial class FrameTxProcessorTests
         _spec.IsEip8250Enabled = !beforeTheFork;
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(0x10).Op(Instruction.TXPARAM).Op(Instruction.POP)
+            .PushData(0x0F).Op(Instruction.TXPARAM).Op(Instruction.POP)
             .PushData(1).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
 
         Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
@@ -3932,9 +4164,9 @@ public partial class FrameTxProcessorTests
         return (ulong)StorageAt(new StorageCell(Observer, 0));
     }
 
-    [TestCase(0x0F, true, ExpectedResult = 1UL, TestName = "Execute_TxParam_NonceKeysHashIndex_ReadsWithRecentRootsActive")]
-    [TestCase(0x0F, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeysHashIndex_HaltsWithOnlyRecentRootsActive")]
-    [TestCase(0x11, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheKeyedNonceIndices_Halts")]
+    [TestCase(0x0E, true, ExpectedResult = 1UL, TestName = "Execute_TxParam_NonceKeysHashIndex_ReadsWithRecentRootsActive")]
+    [TestCase(0x0E, false, ExpectedResult = 0UL, TestName = "Execute_TxParam_NonceKeysHashIndex_HaltsWithOnlyRecentRootsActive")]
+    [TestCase(0x10, true, ExpectedResult = 0UL, TestName = "Execute_TxParam_PastTheKeyedNonceIndices_Halts")]
     public ulong Execute_TxParam_IndicesEndAtTheFirstNonceKey(int param, bool eip8250)
     {
         _spec.IsEip8250Enabled = eip8250;
@@ -4284,7 +4516,9 @@ public partial class FrameTxProcessorTests
         }
         else
         {
-            Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure),
+            // The approval-failure layout leads with the sender's proof frame.
+            int touchingFrame = rollback is RipemdRollback.ApprovalFailure ? 2 : 1;
+            Assert.That(tracer.FrameReceipts![touchingFrame].Status, Is.EqualTo(TxFrameReceipt.StatusFailure),
                 "the touching frame must be rolled back, or the touch is never at risk");
         }
 
@@ -4311,13 +4545,9 @@ public partial class FrameTxProcessorTests
                 {
                     // A codeless sender approves execution through the default code, leaving the payer unset so a
                     // payment-only APPROVE is admissible; a zero state-gas limit then starves its new-account charge.
-                    TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default);
-                    Transaction tx = FrameTx(nonce: 0, verify,
+                    return ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, DefaultCodeVerifyFrame(FrameFlags.ApproveExecution),
                         new TxFrame(FrameMode.Default, FrameFlags.ApprovePayment, Observer, 200_000, 0, UInt256.Zero, default),
                         Frame(FrameMode.Default, FrameFlags.ApprovePayment, target: Recipient));
-                    tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-                    SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
-                    return tx;
                 }
             default:
                 return FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer));
@@ -4351,7 +4581,6 @@ public partial class FrameTxProcessorTests
             Nonce = nonce,
             SenderAddress = Sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1, // max_priority_fee_per_gas
             // Ample at a zero base fee, so the tip of 1 per gas bounds max_cost to max_gas.
             MaxFee = DefaultMaxFee,
@@ -4370,6 +4599,48 @@ public partial class FrameTxProcessorTests
             .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done);
 
         Assert.That(Process(FrameTx(nonce: 0, SelfVerifyFrame())).TransactionExecuted, Is.False);
+    }
+
+    /// <summary>A transaction or a non-proof frame calling a protocol verifier halts, whatever code its account holds.</summary>
+    [Test]
+    public void Execute_MessageCallToAProtocolVerifier_Halts([Values] bool fromFrame, [Values] bool delegatesToStop)
+    {
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+        if (delegatesToStop) DeployContract(verifier, [.. Eip7702Constants.DelegationHeader, .. Recipient.Bytes]);
+
+        if (fromFrame)
+        {
+            DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+            FrameReceiptTracer frameTracer = new();
+            TransactionResult frameResult = Process(FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: verifier)), tracer: frameTracer);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameResult.TransactionExecuted, Is.True, frameResult.ErrorDescription);
+                Assert.That(frameTracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
+            }
+            return;
+        }
+
+        DeployContract(TestItem.AddressD, [], 1.Ether);
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithTo(verifier)
+            .WithGasLimit(100_000)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithChainId(TestBlockchainIds.ChainId)
+            .SignedAndResolved(TestItem.PrivateKeyD).TestObject;
+        CallOutputTracer tracer = new();
+
+        TransactionResult result = Process(tx, tracer: tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+        }
     }
 
     // The opcodes are in the jump table for every transaction once EIP-7906 is on.
@@ -5045,13 +5316,13 @@ public partial class FrameTxProcessorTests
     [TestCase(Instruction.FRAMEDATALOAD, (byte)0xB1, TestName = "RegistryByte_FRAMEDATALOAD_0xB1")]
     [TestCase(Instruction.FRAMEDATACOPY, (byte)0xB2, TestName = "RegistryByte_FRAMEDATACOPY_0xB2")]
     [TestCase(Instruction.FRAMEPARAM, (byte)0xB3, TestName = "RegistryByte_FRAMEPARAM_0xB3")]
-    [TestCase(Instruction.SIGPARAM, (byte)0xB4, TestName = "RegistryByte_SIGPARAM_0xB4")]
-    [TestCase(Instruction.SIGDATACOPY, (byte)0xB5, TestName = "RegistryByte_SIGDATACOPY_0xB5")]
+    [TestCase(Instruction.HASCLAIM, (byte)0xB4, TestName = "RegistryByte_HASCLAIM_0xB4")]
     [TestCase(Instruction.TXTRACE, (byte)0xB6, TestName = "RegistryByte_TXTRACE_0xB6")]
     [TestCase(Instruction.EVENTDATACOPY, (byte)0xB7, TestName = "RegistryByte_EVENTDATACOPY_0xB7")]
     public void FrameOpcodeByte_MatchesTheSpecRegistry(Instruction opcode, byte registryByte)
         => Assert.That((byte)opcode, Is.EqualTo(registryByte));
 
+    [TestCase((byte)0xB5, TestName = "UnallocatedFrameOpcode_0xB5_Halts")]
     [TestCase((byte)0xB8, TestName = "UnallocatedFrameOpcode_0xB8_Halts")]
     [TestCase((byte)0xB9, TestName = "UnallocatedFrameOpcode_0xB9_Halts")]
     [TestCase((byte)0xBA, TestName = "UnallocatedFrameOpcode_0xBA_Halts")]
@@ -5205,20 +5476,19 @@ public partial class FrameTxProcessorTests
         _stateProvider.CreateAccount(Sender, 1.Ether);
         DeployContract(Observer, Prepare.EvmCode.PushData(42).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
 
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, DefaultCodeVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
 
         using JsonDocument document = TraceCall(tx, mux: mux, throughReceipts: true).Trace;
         JsonElement frames = document.RootElement.GetProperty("calls");
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(frames.GetArrayLength(), Is.EqualTo(2), "a default-code VERIFY frame is still a frame");
-            Assert.That(frames[0].GetProperty("type").GetString(), Is.EqualTo("STATICCALL"));
-            Assert.That(frames[0].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));
-            Assert.That(frames[0].TryGetProperty("error", out _), Is.False, "the default code approved");
-            Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Observer.ToString()));
+            Assert.That(frames.GetArrayLength(), Is.EqualTo(3), "a default-code VERIFY frame is still a frame");
+            Assert.That(frames[0].GetProperty("to").GetString(), Is.EqualTo(Eip8141Constants.Secp256k1VerifierAddress.ToString()));
+            Assert.That(frames[1].GetProperty("type").GetString(), Is.EqualTo("STATICCALL"));
+            Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));
+            Assert.That(frames[1].TryGetProperty("error", out _), Is.False, "the default code approved");
+            Assert.That(frames[2].GetProperty("to").GetString(), Is.EqualTo(Observer.ToString()));
         }
     }
 
@@ -5388,18 +5658,16 @@ public partial class FrameTxProcessorTests
 
         // A codeless VERIFY target runs the default code without entering the VM, so only the frame
         // reports can place it in the trace.
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
-        SignCanonicalHash(tx, index: 0, TestItem.PrivateKeyA, signer: null);
+        Transaction tx = ProvedFrameTx(nonce: 0, TestItem.PrivateKeyA, DefaultCodeVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
 
         using JsonDocument document = TraceThroughReceiptsTracer(tx);
         JsonElement frames = document.RootElement.GetProperty("calls");
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(frames.GetArrayLength(), Is.EqualTo(2), "the frame reports have to reach the call tracer");
-            Assert.That(frames[0].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));
-            Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Observer.ToString()));
+            Assert.That(frames.GetArrayLength(), Is.EqualTo(3), "the frame reports have to reach the call tracer");
+            Assert.That(frames[1].GetProperty("to").GetString(), Is.EqualTo(Sender.ToString()));
+            Assert.That(frames[2].GetProperty("to").GetString(), Is.EqualTo(Observer.ToString()));
         }
     }
 
@@ -5768,26 +6036,21 @@ public partial class FrameTxProcessorTests
             DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
             // A codeless sponsor approves through the default code, which never enters the VM.
             DeployContract(sponsor, framePayer == FramePayer.Sponsor ? ApproveCode(FrameFlags.ApprovePayment) : [], 1.Ether);
-            tx = FrameTx(nonce: 0,
+            TxFrame[] frames =
+            [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 200_000, UInt256.Zero, default),
-                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, default),
+                framePayer == FramePayer.CodelessSponsor
+                    ? DefaultCodeVerifyFrame(FrameFlags.ApprovePayment, sponsor)
+                    : new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, default),
                 Frame(FrameMode.Sender, target: Observer),
-                Frame(FrameMode.Default, target: storageHelper));
+                Frame(FrameMode.Default, target: storageHelper),
+            ];
+            tx = framePayer == FramePayer.CodelessSponsor ? ProvedFrameTx(nonce: 0, TestItem.PrivateKeyF, frames) : FrameTx(nonce: 0, frames);
         }
         else
         {
             DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
             tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer), Frame(FrameMode.Default, target: storageHelper));
-        }
-
-        if (framePayer == FramePayer.CodelessSponsor)
-        {
-            tx.FrameSignatures =
-            [
-                new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, new byte[] { 0x01 }),
-                new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, sponsor, default, new byte[TxFrameSignature.Secp256k1SignatureLength]),
-            ];
-            SignCanonicalHash(tx, index: 1, TestItem.PrivateKeyF, sponsor);
         }
 
         Address payer = framePayer == FramePayer.Sender ? Sender : sponsor;

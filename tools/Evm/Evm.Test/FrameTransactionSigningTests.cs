@@ -5,7 +5,6 @@ using Evm.T8n.Errors;
 using Evm.T8n.JsonTypes;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth.RpcTransaction;
@@ -28,54 +27,54 @@ public class FrameTransactionSigningTests
     }
 
     [TestCaseSource(nameof(SenderResolutionCases))]
-    public void Resolves_sender_and_fills_canonical_signature(Address? sender)
+    public void Resolves_sender_and_fills_canonical_proof(Address? sender)
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, sender, [Entry()]));
+        Transaction transaction = Fill(BuildInput(key, sender, [ProofFrame(key.Address)]));
 
         Assert.That(transaction.SenderAddress, Is.EqualTo(key.Address));
-        AssertSignatureRecoversSigner(transaction, 0, key.Address);
+        AssertProofRecoversSigner(transaction, 0, key.Address);
     }
 
     [Test]
-    public void Derives_sender_when_signature_list_is_absent()
+    public void Derives_sender_when_there_is_no_proof_frame()
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, sender: null, signatures: null));
+        Transaction transaction = Fill(BuildInput(key, sender: null, proofs: []));
 
         Assert.That(transaction.SenderAddress, Is.EqualTo(key.Address));
     }
 
     [Test]
-    public void Fills_every_canonical_signature()
+    public void Fills_every_canonical_proof()
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, key.Address, [Entry(), Entry(signer: key.Address)]));
+        Transaction transaction = Fill(BuildInput(key, key.Address, [ProofFrame(key.Address), ProofFrame(key.Address)]));
 
-        AssertSignatureRecoversSigner(transaction, 0, key.Address);
-        AssertSignatureRecoversSigner(transaction, 1, key.Address);
+        AssertProofRecoversSigner(transaction, 0, key.Address);
+        AssertProofRecoversSigner(transaction, 1, key.Address);
     }
 
     [Test]
-    public void Fills_explicit_signer_for_a_contract_sender()
+    public void Fills_the_proof_of_a_contract_sender()
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, TestItem.AddressB, [Entry(signer: key.Address)]));
+        Transaction transaction = Fill(BuildInput(key, TestItem.AddressB, [ProofFrame(key.Address)]));
 
         Assert.That(transaction.SenderAddress, Is.EqualTo(TestItem.AddressB));
-        AssertSignatureRecoversSigner(transaction, 0, key.Address);
+        AssertProofRecoversSigner(transaction, 0, key.Address);
     }
 
     [Test]
-    public void Fills_a_signature_the_decoder_and_validation_both_accept()
+    public void Fills_a_proof_the_decoder_and_validation_both_accept()
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, key.Address, [Entry()]));
+        Transaction transaction = Fill(BuildInput(key, key.Address, [ProofFrame(key.Address)]));
 
         Assert.That(FrameTxValidation.IsWellFormed(transaction, assertEnabled: true, out string? error), Is.True, error);
 
@@ -87,7 +86,7 @@ public class FrameTransactionSigningTests
             Assert.That(FrameTxValidation.IsWellFormed(decoded, assertEnabled: true, out error), Is.True, error);
             Assert.That(transaction.Hash, Is.EqualTo(decoded.Hash));
         }
-        AssertSignatureRecoversSigner(decoded, 0, key.Address);
+        AssertProofRecoversSigner(decoded, 0, key.Address);
     }
 
     [Test]
@@ -95,85 +94,59 @@ public class FrameTransactionSigningTests
     {
         PrivateKey key = TestItem.PrivateKeyA;
 
-        Transaction transaction = Fill(BuildInput(key, key.Address, [Entry()], chainId: null));
+        Transaction transaction = Fill(BuildInput(key, key.Address, [ProofFrame(key.Address)], chainId: null));
 
         Assert.That(transaction.ChainId, Is.EqualTo(ChainId));
-        AssertSignatureRecoversSigner(transaction, 0, key.Address);
+        AssertProofRecoversSigner(transaction, 0, key.Address);
     }
 
     [Test]
-    public void Preserves_pre_signed_canonical_signature()
+    public void Preserves_a_pre_signed_proof()
     {
         PrivateKey key = TestItem.PrivateKeyA;
-        byte[] signature = new byte[TxFrameSignature.Secp256k1SignatureLength];
+        byte[] signature = new byte[Eip8141Constants.Secp256k1ProofLength];
         signature[0] = 1;
 
-        Transaction transaction = Fill(BuildInput(key, key.Address, [Entry(signature: signature)]));
+        Transaction transaction = Fill(BuildInput(key, key.Address, [ProofFrame(key.Address, proof: signature)]));
 
-        Assert.That(transaction.FrameSignatures![0].Signature, Is.SequenceEqualTo(signature));
+        Assert.That(transaction.Frames![0].Proof.ToArray(), Is.EqualTo(signature));
     }
 
-    [Test]
-    public void Preserves_explicit_digest_signature_while_filling_canonical_entries()
+    private static IEnumerable<TestCaseData> UnfillableProofCases()
+    {
+        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, msg: TestItem.KeccakA.BytesToArray())).SetName("explicit digest secp256k1");
+        yield return new TestCaseData(ProofFrame(TestItem.PrivateKeyA.Address, verifier: Eip8141Constants.P256VerifierAddress)).SetName("P256");
+    }
+
+    /// <remarks>Only a secp256k1 proof over the canonical signature hash is filled from the secret key.</remarks>
+    [TestCaseSource(nameof(UnfillableProofCases))]
+    public void Leaves_an_unfillable_proof_frame_while_filling_canonical_ones(FrameForRpc unfillable)
     {
         PrivateKey key = TestItem.PrivateKeyA;
-        byte[] explicitSignature = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        explicitSignature[0] = 1;
-        FrameSignatureForRpc explicitEntry = Entry(msg: TestItem.KeccakA.BytesToArray(), signature: explicitSignature);
+        byte[] claim = unfillable.Data.ToArray();
 
-        Transaction transaction = Fill(BuildInput(key, key.Address, [explicitEntry, Entry()]));
+        Transaction transaction = Fill(BuildInput(key, key.Address, [unfillable, ProofFrame(key.Address)]));
 
-        Assert.That(transaction.FrameSignatures![0].Signature, Is.SequenceEqualTo(explicitSignature));
-        AssertSignatureRecoversSigner(transaction, 1, key.Address);
+        Assert.That(transaction.Frames![0].Data.ToArray(), Is.EqualTo(claim));
+        AssertProofRecoversSigner(transaction, 1, key.Address);
     }
 
-    [Test]
-    public void Skips_arbitrary_signature_entry()
+    private static IEnumerable<TestCaseData> InvalidSenderAndKeyCases()
     {
-        PrivateKey key = TestItem.PrivateKeyA;
-
-        Transaction transaction = Fill(BuildInput(key, key.Address, [Entry(TxFrameSignature.SchemeArbitrary), Entry()]));
-
-        Assert.That(transaction.FrameSignatures![0].Signature.IsEmpty, Is.True);
-        AssertSignatureRecoversSigner(transaction, 1, key.Address);
-    }
-
-    private static IEnumerable<TestCaseData> InvalidSenderAndSignerCases()
-    {
-        yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.AddressB, null,
-            "frame transaction sender does not match secretKey").SetName("implicit signer differs from sender");
         yield return new TestCaseData(TestItem.PrivateKeyA, TestItem.PrivateKeyA.Address, TestItem.AddressB,
-            "frame signature signer does not match secretKey").SetName("explicit signer differs from key");
-        yield return new TestCaseData(null, null, null,
+            "proof frame 0 key does not match secretKey").SetName("proof key differs from secretKey");
+        yield return new TestCaseData(null, null, TestItem.AddressB,
             "frame transaction requires a sender or a secretKey").SetName("sender and key absent");
     }
 
-    [TestCaseSource(nameof(InvalidSenderAndSignerCases))]
-    public void Rejects_invalid_sender_or_signer(PrivateKey? key, Address? sender, Address? signer, string expectedMessage)
+    [TestCaseSource(nameof(InvalidSenderAndKeyCases))]
+    public void Rejects_invalid_sender_or_proof_key(PrivateKey? key, Address? sender, Address proofKey, string expectedMessage)
     {
-        InputData input = BuildInput(key, sender, [Entry(signer: signer)]);
+        InputData input = BuildInput(key, sender, [ProofFrame(proofKey)]);
 
         T8nException? exception = Assert.Throws<T8nException>(() => Fill(input));
 
         Assert.That(exception!.Message, Is.EqualTo(expectedMessage));
-    }
-
-    private static IEnumerable<TestCaseData> UnfillableSignatureCases()
-    {
-        yield return new TestCaseData(Entry(msg: TestItem.KeccakA.BytesToArray())).SetName("explicit digest secp256k1");
-        yield return new TestCaseData(Entry(TxFrameSignature.SchemeP256)).SetName("P256");
-    }
-
-    [TestCaseSource(nameof(UnfillableSignatureCases))]
-    public void Rejects_unfillable_signature_entry(FrameSignatureForRpc entry)
-    {
-        PrivateKey key = TestItem.PrivateKeyA;
-        InputData input = BuildInput(key, key.Address, [Entry(), entry]);
-
-        T8nException? exception = Assert.Throws<T8nException>(() => Fill(input));
-
-        Assert.That(exception!.Message,
-            Is.EqualTo("cannot fill frame signature 1: only canonical-hash secp256k1 entries are fillable"));
     }
 
     private static Transaction Fill(InputData input) => input.GetTransactions(null!, ChainId)[0];
@@ -188,11 +161,19 @@ public class FrameTransactionSigningTests
         return decoder.Decode(ref reader, RlpBehaviors.None)!;
     }
 
-    private static FrameSignatureForRpc Entry(byte scheme = TxFrameSignature.SchemeSecp256k1, Address? signer = null,
-        byte[]? msg = null, byte[]? signature = null) =>
-        new() { Scheme = scheme, Signer = signer, Msg = msg ?? [], Signature = signature ?? [] };
+    /// <summary>A proof frame claiming <paramref name="key"/> over <paramref name="msg"/> (zero for the canonical
+    /// signature hash), carrying <paramref name="proof"/>, none by default.</summary>
+    private static FrameForRpc ProofFrame(Address key, byte[]? msg = null, byte[]? proof = null, Address? verifier = null) => new()
+    {
+        Mode = (byte)FrameMode.Proof,
+        Target = verifier ?? Eip8141Constants.Secp256k1VerifierAddress,
+        ExecutionGas = FrameTxTestFrames.Secp256k1ProofGas,
+        StateGas = 0,
+        Value = UInt256.Zero,
+        Data = FrameTxTestFrames.ProofData(key.Bytes, msg ?? [], proof ?? []),
+    };
 
-    private static InputData BuildInput(PrivateKey? key, Address? sender, FrameSignatureForRpc[]? signatures,
+    private static InputData BuildInput(PrivateKey? key, Address? sender, FrameForRpc[] proofs,
         ulong? chainId = ChainId)
     {
         FrameTransactionForRpc transaction = new()
@@ -205,6 +186,7 @@ public class FrameTransactionSigningTests
             MaxPriorityFeePerGas = UInt256.Zero,
             Frames =
             [
+                .. proofs,
                 new FrameForRpc
                 {
                     Mode = (byte)FrameMode.Verify,
@@ -214,7 +196,6 @@ public class FrameTransactionSigningTests
                     Value = UInt256.Zero,
                 },
             ],
-            Signatures = signatures,
         };
 
         return new InputData
@@ -224,10 +205,10 @@ public class FrameTransactionSigningTests
         };
     }
 
-    private static void AssertSignatureRecoversSigner(Transaction transaction, int index, Address expected)
+    private static void AssertProofRecoversSigner(Transaction transaction, int index, Address expected)
     {
-        ReadOnlySpan<byte> raw = transaction.FrameSignatures![index].Signature.Span;
-        Assert.That(raw.Length, Is.EqualTo(TxFrameSignature.Secp256k1SignatureLength));
+        ReadOnlySpan<byte> raw = transaction.Frames![index].Proof.Span;
+        Assert.That(raw.Length, Is.EqualTo(Eip8141Constants.Secp256k1ProofLength));
 
         Signature signature = new(raw[1..], raw[0]);
         ValueHash256 hash = FrameTxSigHash.ComputeValue(transaction);

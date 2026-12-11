@@ -20,11 +20,10 @@ namespace Nethermind.Evm;
 /// <summary>Transaction-scoped context for an in-flight EIP-8141 frame transaction: the read-only envelope
 /// plus the approval state the outer loop advances and the <c>APPROVE</c> opcode writes.</summary>
 /// <remarks>One instance per transaction, not thread-safe: it is mutated by the single frame loop executing it.</remarks>
-/// <param name="sender">The transaction sender, and the default target and signer of frames and entries that name none.</param>
+/// <param name="sender">The transaction sender, and the default target of frames that name none.</param>
 /// <param name="nonce">The nonce the envelope was signed at: the account nonce, or the shared <c>nonce_seq</c> when
 /// <paramref name="nonceKeys"/> is set.</param>
 /// <param name="frames">The envelope's frames, in execution order.</param>
-/// <param name="signatures">The envelope's signature entries, already validated when execution begins.</param>
 /// <param name="transaction">The envelope <see cref="SigHash"/> is computed from on first read.</param>
 /// <param name="sigHash">The canonical signature hash when validation already computed it.</param>
 /// <param name="maxCost">The <c>max_cost</c> the payer's approval collects up front.</param>
@@ -35,7 +34,6 @@ public sealed class FrameTxContext(
     Address sender,
     ulong nonce,
     TxFrame[] frames,
-    TxFrameSignature[] signatures,
     Transaction transaction,
     ValueHash256? sigHash,
     in UInt256 maxCost,
@@ -43,7 +41,7 @@ public sealed class FrameTxContext(
     in UInt256 legacyNonce,
     UInt256[]? nonceKeys = null)
 {
-    /// <summary>The transaction sender: the default target of a frame and signer of an entry that names none.</summary>
+    /// <summary>The transaction sender: the default target of a frame that names none.</summary>
     public Address Sender { get; } = sender;
 
     /// <summary>The nonce the envelope was signed at; with <see cref="NonceKeys"/> set, the shared <c>nonce_seq</c>.</summary>
@@ -69,12 +67,9 @@ public sealed class FrameTxContext(
     /// <summary>The envelope's frames, in execution order.</summary>
     public TxFrame[] Frames { get; } = frames;
 
-    /// <summary>The envelope's signature entries, validated before the first frame runs.</summary>
-    public TxFrameSignature[] Signatures { get; } = signatures;
-
-    /// <summary>The hash entries carrying no explicit <c>msg</c> are taken to have signed.</summary>
-    /// <remarks>Computed on first read unless validation supplied it: only a canonical-hash signature entry and
-    /// <c>TXPARAM(0x08)</c> need it.</remarks>
+    /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
+    /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
+    /// need it.</remarks>
     public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.ComputeValue(transaction);
 
     private ValueHash256? _sigHash = sigHash;
@@ -132,8 +127,42 @@ public sealed class FrameTxContext(
     /// <summary>A frame's target with the omitted-target encoding resolved to the sender.</summary>
     public Address ResolvedTarget(int frameIndex) => Frames[frameIndex].Target ?? Sender;
 
-    /// <summary>An entry's signer with the omitted-signer encoding resolved to the sender.</summary>
-    public Address ResolvedSigner(int signatureIndex) => Signatures[signatureIndex].Signer ?? Sender;
+    private HashSet<FrameClaim>? _claims;
+
+    /// <summary><c>HASCLAIM</c>: whether some proof frame proves the claim <c>(verifier, key, msg)</c>, compared as whole words
+    /// with its resolved target, left-padded, and the <c>key</c> and <c>msg</c> that <c>resolve_claim</c> returns for it.</summary>
+    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup,
+    /// which the instruction's cost of 3 assumes. A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
+    public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg) =>
+        (_claims ??= ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
+
+    /// <inheritdoc cref="HasClaim(in ValueHash256, in ValueHash256, in ValueHash256)"/>
+    public bool HasClaim(Address verifier, Address key, in ValueHash256 msg) =>
+        HasClaim(AddressWord(verifier), AddressWord(key), in msg);
+
+    private HashSet<FrameClaim> ResolveClaims()
+    {
+        HashSet<FrameClaim> claims = [];
+        for (int i = 0; i < Frames.Length && Frames[i].IsProof; i++)
+        {
+            TxFrame frame = Frames[i];
+            claims.Add(new FrameClaim(
+                AddressWord(ResolvedTarget(i)),
+                new ValueHash256(frame.GetProofKey()),
+                frame.ProvesSigHash ? SigHash : new ValueHash256(frame.GetProofMsg())));
+        }
+
+        return claims;
+    }
+
+    private static ValueHash256 AddressWord(Address address)
+    {
+        ValueHash256 word = default;
+        address.Bytes.CopyTo(word.BytesAsSpan[(ValueHash256.MemorySize - Address.Size)..]);
+        return word;
+    }
+
+    private readonly record struct FrameClaim(ValueHash256 Verifier, ValueHash256 Key, ValueHash256 Msg);
 
     private const int NoOwner = -1;
 

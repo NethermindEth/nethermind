@@ -301,7 +301,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_pending_transactions_reports_a_frame_transaction_gas_at_the_next_block_spec()
     {
-        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         frameTx.GasLimit = 200_000;
         frameTx.Hash = TestItem.KeccakA;
         ITxPool txPool = Substitute.For<ITxPool>();
@@ -2886,7 +2886,6 @@ public partial class EthRpcModuleTests
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 0 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000, StateGas = 0 },
             ],
-            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
         };
 
         string serialized = await ctx.Test.TestEthRpc("eth_sendTransaction", request);
@@ -2894,7 +2893,7 @@ public partial class EthRpcModuleTests
 #pragma warning disable NUnit2045 // The sent transaction must exist before calculating its gas budget.
         Assert.That(sent, Is.Not.Null, serialized);
 #pragma warning restore NUnit2045
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas, estimateSignatureBytes: true), Is.True);
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(sent!, Eip8141Prototype.Instance, out _, out _, out ulong maxGas), Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(maxGas, Is.GreaterThan(sent!.GasLimit), "the frame gas sum leaves out intrinsic gas");

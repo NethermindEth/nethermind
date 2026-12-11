@@ -11,6 +11,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -31,6 +32,8 @@ public partial class FrameTxProcessorTests
 
     private ulong MaxGas(Transaction tx)
     {
+        // Measured as the processor does before pricing: EIP-8250 prices the nonce calldata of every frame tx.
+        tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, Spec, out _, out _, out ulong maxGas), Is.True);
         return maxGas;
     }
@@ -239,9 +242,8 @@ public partial class FrameTxProcessorTests
         DeployContract(Observer, Prepare.EvmCode.Op(Instruction.GASPRICE).PushData(0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done);
         _stateProvider.Set(new StorageCell(Observer, 0), (UInt256)1);
         _stateProvider.Commit(Spec);
-        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer, stateGasLimit: 0));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, null, default, default)];
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, Spec, out _, out _, out ulong maxGas, estimateSignatureBytes: true), Is.True);
+        Transaction tx = FrameTx(nonce: 0, FrameTxTestFrames.Secp256k1Proof(Sender), SelfVerifyFrame(), Frame(FrameMode.Default, target: Observer, stateGasLimit: 0));
+        ulong maxGas = MaxGas(tx);
         WithMaxFee(tx, (UInt256)maxGas * baseFee + (UInt256)maxGas * 4 - 1, tip);
 
         TransactionResult result = ProcessWith(tx, ExecutionOptions.SkipValidationAndCommit, baseFee);

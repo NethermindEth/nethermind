@@ -196,6 +196,10 @@ namespace Nethermind.Core
 
         private Memory<byte> _preHash;
         internal ref readonly Memory<byte> PreHash => ref _preHash;
+
+        /// <summary>Sets the hash while keeping the encoding the transaction root reads.</summary>
+        /// <remarks>For an EIP-8141 frame transaction, whose hash is not that of its encoding.</remarks>
+        internal void SetHashKeepingPreHashNoLock(Hash256 hash) => _hash = hash;
         private IMemoryOwner<byte>? _preHashMemoryOwner;
         public void SetPreHash(ReadOnlySpan<byte> transactionSequence)
         {
@@ -276,12 +280,6 @@ namespace Nethermind.Core
         /// https://eips.ethereum.org/EIPS/eip-8141
         /// </summary>
         public TxFrame[]? Frames { get; set; }
-
-        /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures { get; set; }
 
         /// <summary>The EIP-8141 expiry deadline recovered from storage, for a transaction reloaded without
         /// its frames. Null for every in-memory transaction, which carries the deadline in its frames.</summary>
@@ -411,7 +409,6 @@ namespace Nethermind.Core
                 obj._size = default;
                 obj.AuthorizationList = default;
                 obj.Frames = default;
-                obj.FrameSignatures = default;
                 obj.NonceKeys = default;
                 obj.FrameCalldataStats = default;
 
@@ -460,7 +457,6 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx.Frames = Frames;
-            tx.FrameSignatures = FrameSignatures;
             tx.NonceKeys = NonceKeys;
             tx.FrameCalldataStats = FrameCalldataStats;
         }

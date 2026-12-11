@@ -956,7 +956,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             {
                 tx.Type = TxType.FrameTx;
                 tx.Frames = [];
-                tx.Transaction.FrameSignatures = [];
                 tx.Hash = tx.Transaction.CalculateHash();
             }
 

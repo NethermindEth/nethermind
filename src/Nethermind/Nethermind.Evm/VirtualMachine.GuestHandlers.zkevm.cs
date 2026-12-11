@@ -3348,6 +3348,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
                 }
 
+                // As on the node: a call to a protocol verifier halts whatever code its account holds.
+                if (ProtocolVerifiers.IsActive(codeSource, spec))
+                {
+                    codeInfo = ProtocolVerifiers.HaltingCode;
+                }
+
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))
                     goto OutOfGas;
 

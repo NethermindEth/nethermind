@@ -2507,6 +2507,25 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    /// <summary>An EIP-8141 protocol verifier is no precompile, so moving one is rejected as invalid input, as the eth
+    /// namespace rejects it.</summary>
+    [Test]
+    public async Task Debug_traceCall_rejects_moving_a_protocol_verifier()
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(new TestSpecProvider(Eip8141Prototype.Instance));
+        Address verifier = Eip8141Constants.Secp256k1VerifierAddress;
+        Dictionary<string, object> overrides = new()
+        {
+            [verifier.ToString()] = new { movePrecompileToAddress = TestItem.AddressF.ToString() }
+        };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest", new { stateOverrides = overrides });
+
+        AssertTraceCallInputError(response, $"account {verifier.ToString(withEip55Checksum: true)} is not a precompile");
+    }
+
     [Test]
     public async Task Debug_traceCall_orders_override_validation(
         [Values] bool streaming, [Values] bool reverse,

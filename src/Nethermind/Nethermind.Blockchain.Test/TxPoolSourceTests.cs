@@ -550,7 +550,6 @@ public class TxPoolSourceTests
             [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             BlobVersionedHashes = versionedHashes,
         };
         tx.Hash = tx.CalculateHash();
@@ -1011,7 +1010,6 @@ public class TxPoolSourceTests
                     Nonce = (ulong)nonce,
                     SenderAddress = TestItem.AddressA,
                     Frames = frames,
-                    FrameSignatures = [],
                     GasLimit = FrameTxValidation.TotalGasLimit(frames),
                     GasPrice = 1,
                     DecodedMaxFeePerGas = 1,

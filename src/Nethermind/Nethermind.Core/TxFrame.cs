@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using Nethermind.Core.Crypto;
 using Nethermind.Int256;
 
 namespace Nethermind.Core;
@@ -34,7 +36,12 @@ public enum FrameMode : byte
 
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 3,
+    Assert = 4,
+
+    /// <summary>A leading frame, called by <c>ENTRY_POINT</c>, that proves a claim <c>(verifier, key, msg)</c> by
+    /// calling its target, the verifier, in the pure context.</summary>
+    /// <remarks>Its data is <c>key || msg || proof</c>. A claim that does not hold invalidates the transaction.</remarks>
+    Proof = 3,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>
@@ -77,6 +84,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
+    /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
+    public const int ClaimLength = 64;
+
     /// <summary>Constructs a frame whose entire budget is execution gas, with <c>limits.state == 0</c>.</summary>
     public TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong gasLimit, UInt256 value, ReadOnlyMemory<byte> data)
         : this(mode, flags, target, gasLimit, 0, value, data)
@@ -113,4 +123,48 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>Whether the frame belongs to an atomic batch, whose members stand or fall together.</summary>
     public bool IsAtomicBatch => (Flags & FrameFlags.AtomicBatch) != 0;
+
+    /// <summary>Whether the frame is a <see cref="FrameMode.Proof"/> frame.</summary>
+    public bool IsProof => Mode == FrameMode.Proof;
+
+    /// <summary>A proof frame's <c>key</c>, the first 32 bytes of <see cref="Data"/>, or fewer in a malformed frame.</summary>
+    public ReadOnlySpan<byte> GetProofKey() => Data.Span[..Math.Min(Data.Length, 32)];
+
+    /// <summary>A proof frame's encoded <c>msg</c>, bytes 32 to 64 of <see cref="Data"/> (fewer in a malformed frame); zero
+    /// stands for the canonical signature hash.</summary>
+    public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
+
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
+    public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
+
+    private Hash256? _proofDigest;
+
+    /// <summary>The Keccak-256 hash of <see cref="Proof"/>, which the transaction hash commits to and verdict caches key on.</summary>
+    /// <remarks>Computed on first read and kept, which is sound as <see cref="Data"/> is immutable. Held by reference, so a
+    /// racing first read only stores the same value again and no reader sees a torn one.</remarks>
+    public Hash256 ProofDigest => _proofDigest ??= Keccak.Compute(Proof.Span);
+
+    /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
+    public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
+
+    private Secp256k1Recovery? _secp256k1Recovery;
+
+    /// <summary>Records the signer a <c>SECP256K1_VERIFIER</c> proof recovers to over <paramref name="message"/>, so block
+    /// processing can recover signers off the execution thread.</summary>
+    /// <remarks>For a proof already checked to be a canonical 65-byte signature. Keying on the message alone is sound
+    /// because <see cref="Data"/> is immutable.</remarks>
+    public void SetSecp256k1Recovery(in ValueHash256 message, Address signer) => _secp256k1Recovery = new(message, signer);
+
+    /// <summary>The signer recorded by <see cref="SetSecp256k1Recovery"/>, if it was recovered over <paramref name="message"/>.</summary>
+    public bool TryGetSecp256k1Recovery(in ValueHash256 message, [NotNullWhen(true)] out Address? signer)
+    {
+        Secp256k1Recovery? recovery = _secp256k1Recovery;
+        signer = recovery is not null && recovery.Message == message ? recovery.Signer : null;
+        return signer is not null;
+    }
+
+    /// <summary>Whether a signer was recorded for this frame over any message.</summary>
+    public bool HasSecp256k1Recovery() => _secp256k1Recovery is not null;
+
+    private sealed record Secp256k1Recovery(ValueHash256 Message, Address Signer);
 }

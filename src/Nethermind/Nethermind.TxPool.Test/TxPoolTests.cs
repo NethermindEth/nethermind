@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
@@ -4331,9 +4330,9 @@ namespace Nethermind.TxPool.Test
         }
 
         // The decoder bounds the frame count off the wire; a locally submitted transaction never meets it,
-        // so the transaction validator is the pool's only gate on the count.
-        [TestCase(Eip8141Constants.MaxFrames - 1, true, TestName = "SubmitTx_FrameTransactionAtTheMaximumFrameCount_IsAccepted")]
-        [TestCase(Eip8141Constants.MaxFrames, false, TestName = "SubmitTx_FrameTransactionBeyondTheMaximumFrameCount_IsRejected")]
+        // so the transaction validator is the pool's only gate on the count, which includes the proof frame.
+        [TestCase(Eip8141Constants.MaxFrames - 2, true, TestName = "SubmitTx_FrameTransactionAtTheMaximumFrameCount_IsAccepted")]
+        [TestCase(Eip8141Constants.MaxFrames - 1, false, TestName = "SubmitTx_FrameTransactionBeyondTheMaximumFrameCount_IsRejected")]
         public void SubmitTx_FrameTransactionFrameCount_IsBoundedAtIngress(int trailingFrames, bool expectedAccepted)
         {
             _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 0 }, new TestSpecProvider(Eip8141Prototype.Instance));
@@ -4419,7 +4418,7 @@ namespace Nethermind.TxPool.Test
             SignedFrameTx([SelfVerifyPrefixFrame(), .. trailingFrames]);
 
         private static TxFrame SelfVerifyPrefixFrame() =>
-            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>());
+            new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 60_000, UInt256.Zero, Array.Empty<byte>());
 
         private Transaction SignedFrameTx(TxFrame[] frames, FrameSignatureDefect defect = FrameSignatureDefect.None)
         {
@@ -4430,14 +4429,12 @@ namespace Nethermind.TxPool.Test
                 Nonce = 0,
                 SenderAddress = TestItem.PrivateKeyA.Address,
                 Frames = frames,
-                FrameSignatures = [],
                 GasLimit = 1_000_000,
                 GasPrice = 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
                 MaxFee = (UInt256)1_000_000 * 1.GWei,
             };
-            frameTx.FrameSignatures = [FrameSignature(frameTx, defect)];
-            frameTx.Hash = frameTx.CalculateHash();
+            SignFrameTx(frameTx, defect);
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             return frameTx;
         }
@@ -4543,7 +4540,6 @@ namespace Nethermind.TxPool.Test
                 Nonce = 0,
                 SenderAddress = TestItem.PrivateKeyA.Address,
                 Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, executionGasLimit, stateGasLimit, UInt256.Zero, frameData)],
-                FrameSignatures = [],
                 GasLimit = executionGasLimit + stateGasLimit,
                 GasPrice = 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
@@ -4557,6 +4553,34 @@ namespace Nethermind.TxPool.Test
             Assert.That(result, expectedAccepted
                 ? Is.EqualTo(AcceptTxResult.Accepted)
                 : Is.EqualTo(AcceptTxResult.GasLimitExceeded));
+        }
+
+        // The expiry frame's only admitted slot is directly behind the proof frames; ahead of one it breaks the rule
+        // that proof frames lead the frame list, so the transaction is malformed rather than merely misplaced.
+        [TestCase(false, TestName = "Frame_transaction_with_its_expiry_frame_behind_the_proof_frame_is_accepted")]
+        [TestCase(true, TestName = "Frame_transaction_with_its_expiry_frame_ahead_of_the_proof_frame_is_rejected")]
+        public void Frame_transaction_expiry_frame_is_placed_behind_the_proof_frames(bool ahead)
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: ulong.MaxValue);
+            TxFrame expiry = tx.Frames![0];
+            TxFrame proof = FrameTxTestFrames.Secp256k1Proof(TestItem.PrivateKeyA.Address);
+            byte proofIndex = ahead ? (byte)1 : (byte)0;
+            tx.Frames = ahead
+                ? [expiry, proof, FrameTxTestFrames.SelfVerify(30_000)]
+                : [proof, expiry, FrameTxTestFrames.SelfVerify(30_000)];
+            FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex);
+            tx.Hash = tx.CalculateHash();
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(ahead ? AcceptTxResult.Invalid : AcceptTxResult.Accepted), result.ToString());
+                if (ahead) Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofFrameNotLeading));
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(ahead ? 0 : 1));
+            }
         }
 
         // EIP-8141: expired frame txs must be evicted on the new head; deadline == timestamp is still valid
@@ -4593,8 +4617,7 @@ namespace Nethermind.TxPool.Test
             MempoolTransaction SignedFrameTx(ulong deadline)
             {
                 Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline);
-                tx.FrameSignatures = [FrameSignature(tx, FrameSignatureDefect.None)];
-                tx.Hash = tx.CalculateHash();
+                SignFrameTx(tx);
                 return tx;
             }
 
@@ -4892,83 +4915,63 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        // A protocol-validated signature is invalid for every future chain state, so pooling one and
+        // A claim a protocol verifier refutes is invalid for every future chain state, so pooling one and
         // gossiping it costs peers work they must repeat and can only end in a peer-side rejection.
         [TestCase(FrameSignatureDefect.None, true)]
         [TestCase(FrameSignatureDefect.HighS, false)]
         [TestCase(FrameSignatureDefect.LegacyRecoveryId, false)]
         [TestCase(FrameSignatureDefect.ForeignSigner, false)]
+        [TestCase(FrameSignatureDefect.TamperedProof, false)]
+        [TestCase(FrameSignatureDefect.FrameEditedAfterSigning, false)]
         public void Frame_transaction_signatures_are_verified_at_ingress(FrameSignatureDefect defect, bool expectedAccepted)
         {
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
             Transaction frameTx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            frameTx.FrameSignatures = [FrameSignature(frameTx, defect)];
-            frameTx.Hash = frameTx.CalculateHash();
+            SignFrameTx(frameTx, defect);
 
             AcceptTxResult result = _txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result == AcceptTxResult.Accepted, Is.EqualTo(expectedAccepted), result.ToString());
+                if (!expectedAccepted) Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(expectedAccepted ? 1 : 0));
             }
         }
 
-        // The EVM resolves P256VERIFY through the code-info repository, so gating it on a fork flag here would
-        // refuse — and disconnect the peer over — a transaction the processor accepts.
-        [TestCase(true, false, true, TestName = "P256VERIFY reached through EIP-7951")]
-        [TestCase(false, true, true, TestName = "P256VERIFY reached through RIP-7212")]
-        [TestCase(false, false, false, TestName = "P256VERIFY absent from the active precompiles")]
-        public void Frame_transaction_with_a_valid_p256_signature_is_pooled(bool eip7951, bool rip7212, bool expectedAccepted)
+        // A P256_VERIFIER claim is evaluated before admission like a secp256k1 one, whichever frame it proves.
+        [Test]
+        public void Frame_transaction_with_a_p256_proof_frame_is_verified_at_ingress([Values] bool valid)
         {
-            OverridableReleaseSpec spec = new(Eip8141Prototype.Instance) { IsEip7951Enabled = eip7951, IsRip7212Enabled = rip7212 };
-            _txPool = CreatePool(null, new TestSpecProvider(spec));
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
 
             Transaction frameTx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            frameTx.FrameSignatures = [P256Signature(frameTx)];
-            frameTx.Hash = frameTx.CalculateHash();
+            frameTx.Frames = [FrameTxProofFilterTests.P256DigestProof(fill: 1, valid), .. frameTx.Frames!];
+            SignFrameTx(frameTx);
 
             AcceptTxResult result = _txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result == AcceptTxResult.Accepted, Is.EqualTo(expectedAccepted), result.ToString());
-                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(expectedAccepted ? 1 : 0));
+                Assert.That(result == AcceptTxResult.Accepted, Is.EqualTo(valid), result.ToString());
+                if (!valid) Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(valid ? 1 : 0));
             }
         }
 
-        private static TxFrameSignature P256Signature(Transaction tx)
+        public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }
+
+        /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, the claim the sender's default code
+        /// approves on, and signs it with <paramref name="defect"/> applied.</summary>
+        private static void SignFrameTx(Transaction tx, FrameSignatureDefect defect = FrameSignatureDefect.None)
         {
-            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-            ECPoint q = key.ExportParameters(false).Q;
-            byte[] publicKey = [.. q.X!, .. q.Y!];
-            Address signer = new(Keccak.Compute(publicKey).Bytes[12..]);
-
-            tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, new byte[TxFrameSignature.P256SignatureLength])];
-            byte[] signature = key.SignHash(FrameTxSigHash.ComputeValue(tx).Bytes);
-
-            UInt256 s = new(signature.AsSpan(32, 32), isBigEndian: true);
-            if (s > SecP256r1Curve.HalfN)
-            {
-                (SecP256r1Curve.N - s).ToBigEndian(signature.AsSpan(32, 32));
-            }
-
-            byte[] raw = [.. signature, .. publicKey];
-            return new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, raw);
-        }
-
-        public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner }
-
-        private static TxFrameSignature FrameSignature(Transaction tx, FrameSignatureDefect defect)
-        {
-            PrivateKey key = defect == FrameSignatureDefect.ForeignSigner ? TestItem.PrivateKeyB : TestItem.PrivateKeyA;
-            Address signer = TestItem.PrivateKeyA.Address;
-            FrameTxTestFrames.SignSecp256k1(tx, key, signer);
-            byte[] bytes = tx.FrameSignatures![0].Signature.ToArray();
-
+            tx.Frames = [FrameTxTestFrames.Secp256k1Proof(tx.SenderAddress!), .. tx.Frames!];
+            FrameTxTestFrames.SignSecp256k1(tx, defect == FrameSignatureDefect.ForeignSigner ? TestItem.PrivateKeyB : TestItem.PrivateKeyA);
+            TxFrame proof = tx.Frames[0];
+            byte[] bytes = proof.Proof.ToArray();
             switch (defect)
             {
                 case FrameSignatureDefect.HighS:
@@ -4979,17 +4982,27 @@ namespace Nethermind.TxPool.Test
                 case FrameSignatureDefect.LegacyRecoveryId:
                     bytes[0] += 27;
                     break;
+                case FrameSignatureDefect.TamperedProof:
+                    bytes[^1] ^= 1;
+                    break;
+                // The signature hash covers the frame list, so a payload edited after signing no longer matches its proof.
+                case FrameSignatureDefect.FrameEditedAfterSigning:
+                    TxFrame last = tx.Frames[^1];
+                    tx.Frames[^1] = new TxFrame(last.Mode, last.Flags, last.Target, last.ExecutionGasLimit + 1, last.StateGasLimit, last.Value, last.Data);
+                    break;
             }
 
-            return new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer, default, bytes);
+            tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value,
+                FrameTxTestFrames.ProofData(proof.GetProofKey(), proof.GetProofMsg(), bytes));
+            tx.Hash = tx.CalculateHash();
         }
 
         // MAX_VERIFY_GAS is a public-mempool DoS bound, not a validity rule: a prefix over the ceiling is
         // still consensus-valid, so the pool must refuse it at ingress rather than the validator.
         [TestCase(300_000UL, false, true, TestName = "prefix exactly at MAX_VERIFY_GAS is accepted")]
         [TestCase(300_001UL, false, false, TestName = "prefix one gas over MAX_VERIFY_GAS is rejected")]
-        [TestCase(300_000UL, true, false, TestName = "signature verification cost pushes the prefix over the ceiling")]
-        [TestCase(297_200UL, true, true, TestName = "prefix plus signature cost exactly at the ceiling is accepted")]
+        [TestCase(300_000UL, true, false, TestName = "a proof frame's limit pushes the prefix over the ceiling")]
+        [TestCase(300_000UL - FrameTxTestFrames.Secp256k1ProofGas, true, true, TestName = "prefix plus a proof frame's limit exactly at the ceiling is accepted")]
         public void Frame_transaction_prefix_is_bounded_by_max_verify_gas(ulong verifyGasLimit, bool withSignature, bool expectedAccepted)
         {
             _txPool = CreatePool(new TxPoolConfig { FrameTxMaxVerifyGas = 300_000 }, new TestSpecProvider(Eip8141Prototype.Instance));
@@ -5001,10 +5014,9 @@ namespace Nethermind.TxPool.Test
             Transaction frameTx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null, verifyGasLimit: verifyGasLimit);
             if (withSignature)
             {
-                // A secp256k1 entry verifies for 2 800 gas, deciding the outcome on its own at a 297 200-gas
-                // prefix. It must actually verify: the pool rejects a bad one before comparing the budget.
-                frameTx.FrameSignatures = [FrameSignature(frameTx, FrameSignatureDefect.None)];
-                frameTx.Hash = frameTx.CalculateHash();
+                // The proof frame's limit decides the outcome on its own at the ceiling. It must actually verify:
+                // the pool rejects a refuted claim regardless of the budget.
+                SignFrameTx(frameTx);
             }
 
             AcceptTxResult result = _txPool.SubmitTx(frameTx, TxHandlingOptions.PersistentBroadcast);
@@ -5600,17 +5612,17 @@ namespace Nethermind.TxPool.Test
 
         // A prefix that approves and then fails a later filter cost the full validation, so the sending peer pays for it;
         // a duplicate is turned away before any validation work and costs it nothing.
-        [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterSignaturesAndSimulation")]
+        [TestCase(true, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterProofsAndSimulation")]
         [TestCase(false, TestName = "SubmitOwnedTx_ChargesThePeer_ForARejectionAfterSimulationAlone")]
-        public void SubmitOwnedTx_ChargesThePeer_ForARejectionAfterValidationButNotForADuplicate(bool withSignatures)
+        public void SubmitOwnedTx_ChargesThePeer_ForARejectionAfterValidationButNotForADuplicate(bool withProofs)
         {
             CreatePoolWithSimulator(FrameTxSimulationResult.Accept(TestItem.AddressD),
                 config: new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxPeerSimulationFairShare = true });
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.Zero);
             Transaction tx = SponsoredFrameTx(TestItem.PrivateKeyA, TestItem.PrivateKeyD);
-            if (!withSignatures)
+            if (!withProofs)
             {
-                tx.FrameSignatures = [];
+                tx.Frames = tx.Frames![FrameTxValidation.ProofFrameCount(tx.Frames)..];
                 tx.Hash = tx.CalculateHash();
             }
             EnsureSenderBalance(TestItem.AddressD, MaxCostOf(tx) - 1);
@@ -6357,7 +6369,6 @@ namespace Nethermind.TxPool.Test
                         new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
                         new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, paymaster, gasLimit: 100_000, UInt256.Zero, Array.Empty<byte>()),
                     ],
-                FrameSignatures = [],
                 GasLimit = 1_000_000,
                 GasPrice = 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
@@ -6873,12 +6884,14 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            // Two signatures: the first verifying entry always runs, so only a later one can yield.
-            tx.FrameSignatures = [FrameTxTestFrames.DigestSignature(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DigestSignature(TestItem.PrivateKeyC, 2)];
+            // The first claim evaluated is never preempted and a held claim is not evaluated again, so three proof frames
+            // leave the retry a claim to yield on.
+            tx.Frames = [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2),
+                FrameTxTestFrames.DigestProof(TestItem.PrivateKeyD, 3), .. tx.Frames!];
             tx.Hash = tx.CalculateHash();
             IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
             if (announced) Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
-            long before = Metrics.FrameTxSignatureVerificationsPreempted;
+            long before = Metrics.FrameTxProofVerificationsPreempted;
             _blockProcessing.IsProcessingBlock = true;
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
@@ -6892,7 +6905,7 @@ namespace Nethermind.TxPool.Test
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(Metrics.FrameTxSignatureVerificationsPreempted - before, Is.EqualTo(expectedYields));
+                Assert.That(Metrics.FrameTxProofVerificationsPreempted - before, Is.EqualTo(expectedYields));
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.Zero);
                 Assert.That(_txPool.IsKnown(tx.Hash), Is.True);
                 // A yielded push waits for its first announcement to refetch it; an announced one spent its retry.
@@ -6930,8 +6943,8 @@ namespace Nethermind.TxPool.Test
             _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
             EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
             Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
-            // Two signatures: only an entry after the first can yield, so this tx would be deferred if gossiped now.
-            tx.FrameSignatures = [FrameTxTestFrames.DigestSignature(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DigestSignature(TestItem.PrivateKeyC, 2)];
+            // Two proof frames: only a claim after the first can yield, so this tx would be deferred if gossiped now.
+            tx.Frames = [FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2), .. tx.Frames!];
             tx.Hash = tx.CalculateHash();
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -6939,7 +6952,7 @@ namespace Nethermind.TxPool.Test
             await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
             Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.False, "the included tx must have left the pool");
 
-            long before = Metrics.FrameTxSignatureVerificationsPreempted;
+            long before = Metrics.FrameTxProofVerificationsPreempted;
             _blockProcessing.IsProcessingBlock = true;
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
 
@@ -6947,7 +6960,7 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.True,
                     "a re-added tx has no peer to refetch it from, so block work must not defer it");
-                Assert.That(Metrics.FrameTxSignatureVerificationsPreempted, Is.EqualTo(before));
+                Assert.That(Metrics.FrameTxProofVerificationsPreempted, Is.EqualTo(before));
             }
         }
 
@@ -7513,7 +7526,7 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
-                simulator.Received(1).Simulate(tx, signaturesPreValidated: true, local: Arg.Any<bool>(), token: Arg.Any<CancellationToken>(), preempt: Arg.Any<Func<bool>>());
+                simulator.Received(1).Simulate(tx, proofsPreVerified: true, local: Arg.Any<bool>(), token: Arg.Any<CancellationToken>(), preempt: Arg.Any<Func<bool>>());
             }
         }
 
@@ -7700,7 +7713,7 @@ namespace Nethermind.TxPool.Test
                 TxFrame frame = tx.Frames![i];
                 tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, TestItem.PrivateKeyA.Address, frame.GasLimit, frame.Value, frame.Data);
             }
-            tx.FrameSignatures = [FrameSignature(tx, FrameSignatureDefect.None)];
+            SignFrameTx(tx);
             // As FrameTxDecoder sets it: the frame-gas sum, so the sender-balance filters price below the
             // payer gate and the exposure bound is what binds.
             ulong frameGas = 0;
@@ -7730,7 +7743,6 @@ namespace Nethermind.TxPool.Test
                 SenderAddress = sender,
                 Frames = [.. frames],
                 NonceKeys = nonceKeys,
-                FrameSignatures = [],
                 GasLimit = TxGasLimit,
                 GasPrice = maxPriorityFeePerGas ?? 1.GWei,
                 DecodedMaxFeePerGas = maxFeePerGas ?? 1.GWei,
@@ -7815,7 +7827,7 @@ namespace Nethermind.TxPool.Test
         // An only_verify|pay prefix naming the sponsor: opaque to native resolution, so it is simulated.
         private Transaction SponsoredFrameTx(PrivateKey senderKey, PrivateKey sponsorKey, UInt256[] nonceKeys = null, ulong? deadline = null, UInt256? feePerGas = null, ulong nonce = 0)
         {
-            // An expiry verifier frame may appear only as the first frame (EIP-8141 "Expiry Verifier Frame").
+            // An expiry verifier frame may appear only as the first frame after the proof frames (EIP-8141 "Expiry Verifier Frame").
             TxFrame[] frames = deadline is null
                 ?
                 [
@@ -7835,25 +7847,14 @@ namespace Nethermind.TxPool.Test
                 Nonce = nonce,
                 SenderAddress = senderKey.Address,
                 NonceKeys = nonceKeys,
-                Frames = frames,
-                FrameSignatures =
-                [
-                    new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer: null, default, new byte[TxFrameSignature.Secp256k1SignatureLength]),
-                    new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer: sponsorKey.Address, default, new byte[TxFrameSignature.Secp256k1SignatureLength]),
-                ],
+                Frames = [FrameTxTestFrames.Secp256k1Proof(senderKey.Address), FrameTxTestFrames.Secp256k1Proof(sponsorKey.Address), .. frames],
                 GasLimit = 1_000_000,
                 GasPrice = feePerGas ?? 1.GWei,
                 DecodedMaxFeePerGas = feePerGas ?? 1.GWei,
                 MaxFee = (UInt256)1_000_000 * (feePerGas ?? 1.GWei),
             };
-            // compute_sig_hash replaces each empty-msg entry's signature bytes with their length, so the entries are
-            // installed with 65-byte placeholders before hashing, then their bytes are filled in.
-            ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-            tx.FrameSignatures =
-            [
-                Secp256k1FrameSignature(senderKey, in sigHash, signer: null),
-                Secp256k1FrameSignature(sponsorKey, in sigHash, signer: sponsorKey.Address),
-            ];
+            FrameTxTestFrames.SignSecp256k1(tx, senderKey, proofIndex: 0);
+            FrameTxTestFrames.SignSecp256k1(tx, sponsorKey, proofIndex: 1);
             tx.Hash = tx.CalculateHash();
             return tx;
         }
@@ -7879,7 +7880,6 @@ namespace Nethermind.TxPool.Test
                 SenderAddress = sender,
                 NonceKeys = [nonceKey],
                 Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default)],
-                FrameSignatures = [],
                 GasLimit = KeyedFrameTxGasLimit,
                 Value = value,
                 GasPrice = maxFee,
@@ -7889,10 +7889,6 @@ namespace Nethermind.TxPool.Test
             tx.Hash = tx.CalculateHash();
             return tx;
         }
-
-        private static TxFrameSignature Secp256k1FrameSignature(PrivateKey key, in ValueHash256 sigHash, Address signer) =>
-            new(TxFrameSignature.SchemeSecp256k1, signer, default,
-                FrameTxTestFrames.Secp256k1SignatureBytes(new Ecdsa().Sign(key, sigHash)));
 
         [Test]
         public async Task Over_value_keyed_tx_does_not_dump_a_valid_plain_tx_from_the_same_sender()
@@ -8788,7 +8784,6 @@ namespace Nethermind.TxPool.Test
                 ChainId = TestBlockchainIds.ChainId,
                 SenderAddress = TestItem.AddressA,
                 Frames = [FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas)],
-                FrameSignatures = [],
                 NonceKeys = [UInt256.One],
             },
             // The optional frame extensions carry their own fork gates, and each needs a transaction that
@@ -8803,7 +8798,6 @@ namespace Nethermind.TxPool.Test
                     FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas),
                     new TxFrame(FrameMode.Assert, FrameFlags.None, TestItem.AddressB, gasLimit: 1_000, UInt256.Zero, Array.Empty<byte>())
                 ],
-                FrameSignatures = [],
                 NonceKeys = [UInt256.One],
             },
             NearCapFrameTx(),
@@ -8835,7 +8829,6 @@ namespace Nethermind.TxPool.Test
                     FrameTxTestFrames.SelfVerify(FrameTxTestFrames.PrefixFrameGas),
                     new TxFrame(FrameMode.Sender, FrameFlags.None, TestItem.AddressB, executionGasLimit, UInt256.One, Array.Empty<byte>())
                 ],
-                FrameSignatures = [],
                 NonceKeys = [UInt256.One],
             };
         }
@@ -9653,7 +9646,7 @@ namespace Nethermind.TxPool.Test
         public Task Early_rejection_keeps_transaction_intact_and_reports_ownership() =>
             Run(fixture => fixture.AssertEarlyRejectionKeepsTransactionIntactAndReportsOwnership());
 
-        // Both read Metrics.FrameTxSignatureVerificationsPreempted, which the first one increments.
+        // Both read Metrics.FrameTxProofVerificationsPreempted, which the first one increments.
         [TestCase(true, 2)]
         [TestCase(false, 1)]
         public Task Gossiped_frame_tx_whose_signature_verification_yielded_is_refetchable_once_per_request(bool announced, int expectedYields) =>

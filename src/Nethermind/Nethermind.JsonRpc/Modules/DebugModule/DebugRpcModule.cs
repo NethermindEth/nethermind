@@ -229,7 +229,7 @@ public class DebugRpcModule(
                 if (accountOverride?.MovePrecompileToAddress is { } destination)
                 {
                     string? moveError = StateOverridesExtensions.GetPrecompileMoveError(address, destination,
-                        codeInfoRepository.GetPrecompile(address, spec) is not null, stateOverrides);
+                        !Eip8141Constants.IsProtocolVerifier(address) && codeInfoRepository.GetPrecompile(address, spec) is not null, stateOverrides);
                     if (moveError is not null)
                         return ResultWrapper<GethLikeTxTrace>.Fail(moveError, ErrorCodes.InvalidInput);
                 }
