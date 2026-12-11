@@ -3,6 +3,7 @@
 
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -11,8 +12,10 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
@@ -67,6 +70,17 @@ public sealed class SingleAttestationValidator(
     /// </param>
     /// <param name="verifySignature"><c>false</c> for a vote whose signature the caller verified before; every other rule still runs, and the vote is not pooled.</param>
     internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet, bool verifySignature)
+    {
+        long started = Stopwatch.GetTimestamp();
+        AttestationCheck check = CheckRules(attestation, subnet, verifySignature);
+        if (Metrics.BeaconChainSingleAttestationCheckMicros is not NoopMetricObserver)
+        {
+            Metrics.ObserveMicros(Metrics.BeaconChainSingleAttestationCheckMicros, started, StableStringLabel.Get(check.Validity.ToString()));
+        }
+        return check;
+    }
+
+    private AttestationCheck CheckRules(SingleAttestation attestation, ulong? subnet, bool verifySignature)
     {
         if (attestation.Data is not { BeaconBlockRoot: { } blockRoot, Source: not null, Target: { Root: { } targetRoot } target } data)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, "The attestation has no data.");
@@ -143,9 +157,12 @@ public sealed class SingleAttestationValidator(
 
     private bool IsSignatureValid(BeaconStateFulu state, ulong validatorIndex, Hash256 dataRoot, ulong targetEpoch, BlsSignature signature)
     {
+        long started = Stopwatch.GetTimestamp();
         if (!SignatureSets.TryGetValidatorKey(pubkeys, state.ReadOnlyValidators, validatorIndex, out G1Affine key)) return false;
         Hash256 domain = state.GetDomain(DomainType.BeaconAttester, targetEpoch);
-        return BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
+        bool valid = BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
+        Metrics.ObserveMicros(Metrics.BeaconChainSingleAttestationSignatureMicros, started);
+        return valid;
     }
 
     private SnapshotNodes NodesOf(ForkChoiceSnapshot forkChoice)

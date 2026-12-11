@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Trie;
@@ -86,6 +87,22 @@ public interface ITreeSyncStore
     /// </summary>
     /// <param name="pivotHeader">The block header containing the synced state root.</param>
     void FinalizeSync(BlockHeader pivotHeader);
+
+    /// <summary>Checks whether sync staged the exact state root for a pivot without publishing it.</summary>
+    /// <param name="pivotHeader">The pivot whose state root is being checked.</param>
+    /// <returns><see langword="true"/> when the exact root is staged and available for verification.</returns>
+    bool HasStagedRoot(BlockHeader pivotHeader) => false;
+
+    /// <summary>Publishes a state root that was verified after sync without finalizing the state boundary.</summary>
+    /// <param name="pivotHeader">The pivot whose verified state root is being published.</param>
+    /// <exception cref="InvalidOperationException">The store does not support this operation.</exception>
+    void PublishVerifiedRoot(BlockHeader pivotHeader) =>
+        throw new InvalidOperationException("This tree sync store does not support publishing a verified root.");
+
+    /// <summary>Verifies the state staged by sync against the pivot before it is finalized.</summary>
+    /// <remarks>The default is a fail-closed unsupported operation for backends without a verifier.</remarks>
+    /// <returns>Whether the staged state is complete and consistent.</returns>
+    bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) => false;
 
     /// <summary>
     /// Create a verification context for checking storage roots during sync.

@@ -205,7 +205,7 @@ public class LightClientTests
     private static Hash256 ExecutionRoot(LightClientHeader header, BeaconChainSpec spec)
     {
         if (header.Execution is not null) return SszRoots.HashTreeRoot(header.Execution);
-        if (spec.GetEpoch(header.Beacon!.Slot) >= spec.GloasForkEpoch) return header.ExecutionBlockHash!;
+        if (spec.IsGloasSlot(header.Beacon!.Slot)) return header.ExecutionBlockHash!;
         // The Gloas view of an older header reconstructs its payload-header root from the inner five nodes.
         Span<byte> root = stackalloc byte[32];
         header.ExecutionBlockHash!.Bytes.CopyTo(root);
