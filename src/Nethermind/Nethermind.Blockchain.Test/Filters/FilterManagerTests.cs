@@ -16,6 +16,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
+using Nethermind.Facade.Eth;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.TxPool;
@@ -461,7 +462,10 @@ public class FilterManagerTests
     {
         LogFilter filter = BuildFilter(static _ => { });
         _filterStore.TrySaveFilter(filter);
-        CreateFilterManager(storeReceipts);
+        // Same-height blocks differ in their extra data, so each must report its own value.
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + call.Arg<BlockHeader>().ExtraData[0] * 100UL);
+        CreateFilterManager(storeReceipts, provider);
         (Block first, TxReceipt[] firstReceipts) = RaiseChainBlockProcessed(null);
         (Block second, TxReceipt[] secondReceipts) = RaiseChainBlockProcessed(first);
         (Block third, TxReceipt[] thirdReceipts) = RaiseChainBlockProcessed(second);
@@ -475,8 +479,8 @@ public class FilterManagerTests
         (Block replacement, TxReceipt[] replacementReceipts) = RaiseChainBlockProcessed(second, 1);
         RaiseAddedToMain(storeReceipts, replacement, replacementReceipts);
 
-        Assert.That(Drain(_filterManager.PollLogs(filter.Id)).Select(static log => (log.Removed, log.BlockHash)),
-            Is.EqualTo(new[] { (true, third.Hash), (false, replacement.Hash) }));
+        Assert.That(Drain(_filterManager.PollLogs(filter.Id)).Select(static log => (log.Removed, log.BlockHash, log.BlockTimestampMs)),
+            Is.EqualTo(new (bool, Hash256?, ulong?)[] { (true, third.Hash, 3_000), (false, replacement.Hash, 3_100) }));
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -860,9 +864,9 @@ public class FilterManagerTests
         return !reference.IsAlive;
     }
 
-    private void CreateFilterManager(bool storeReceipts = true) =>
+    private void CreateFilterManager(bool storeReceipts = true, IBlockTimestampMsProvider? blockTimestampMsProvider = null) =>
         _filterManager = new FilterManager(_filterStore, _mainProcessingContext, _txPool, _receiptMonitor, _logManager,
-            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts });
+            MainnetSpecProvider.Instance, _blockTree, new ReceiptConfig { StoreReceipts = storeReceipts }, blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance);
 
     private Block RaiseBlockProcessed(params TxReceipt[] receipts)
     {

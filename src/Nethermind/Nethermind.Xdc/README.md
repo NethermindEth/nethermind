@@ -383,7 +383,8 @@ those blocks. XDC therefore rebuilds them as part of state sync:
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
-  configured pivot as the sync target.
+  configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
+  sync has stored the bodies below the pivot that the first epoch rewards read.
 
 ---
 

@@ -136,14 +136,15 @@ namespace Nethermind.Synchronization.Test.FastSync
             local.CompareTrees(remote, _logger, "END");
         }
 
-        [Test]
-        public async Task Calls_verify_trie_on_state_sync_finished()
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Finalizes_synced_state_only_once_when_verification_passes(bool verified)
         {
             RemoteDbContext remote = new(_logManager);
             remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
             remote.StateTree.Commit();
 
-            IVerifyTrieStarter verifyTrieStarter = Substitute.For<IVerifyTrieStarter>();
+            List<BlockHeader> verifiedPivots = [];
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
@@ -153,13 +154,30 @@ namespace Nethermind.Synchronization.Test.FastSync
                         cfg.VerifyTrieOnStateSyncFinished = true;
                         return cfg;
                     })
-                    .AddSingleton<IVerifyTrieStarter>(verifyTrieStarter);
+                    .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+                    {
+                        verifiedPivots.Add(pivot);
+                        return verified;
+                    }));
             });
 
             SafeContext ctx = container.Resolve<SafeContext>();
-            await ctx.RunFinalizingFeed(ctx.CancellationToken).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
+            Task sync = ctx.RunFinalizingFeed(ctx.CancellationToken).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
-            verifyTrieStarter.Received(1).TryStartVerifyTrie(Arg.Any<BlockHeader>());
+            if (verified)
+            {
+                await sync;
+            }
+            else
+            {
+                Assert.That(async () => await sync, Throws.InvalidOperationException.With.Message.Contains("did not pass verification"));
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedPivots, Has.Count.EqualTo(1));
+                Assert.That(verifiedPivots[0].StateRoot, Is.EqualTo(remote.StateTree.RootHash));
+            }
         }
 
         [Test]

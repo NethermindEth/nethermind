@@ -157,6 +157,8 @@ jobs:
       cl: ${{ matrix.config.cl }}
       cl_image: ${{ matrix.config.cl_image }}
       checkpoint_sync_url: ${{ matrix.config.checkpoint-sync-url }}
+      # 75% of Lodestar's default 200 cuts upload while keeping enough peers per PeerDAS custody group to follow the head
+      cl_args: ${{ matrix.config.cl == 'lodestar' && 'targetPeers=150' || '' }}
 
   publish-metrics:
     needs: [setup-matrix, sync]

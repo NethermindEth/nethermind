@@ -278,6 +278,20 @@ public abstract class StateSyncFeedTestsBase(
         }
     }
 
+    protected sealed class VerificationTreeSyncStore(
+        ITreeSyncStore inner,
+        Func<BlockHeader, CancellationToken, bool> verifyState) : ITreeSyncStore
+    {
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
+        public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
+        public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
+    }
+
     protected class SyncPeerMock : BaseSyncPeerMock
     {
         public override string Name => "Mock";

@@ -22,6 +22,31 @@ namespace Nethermind.Store.Test
     public class StatsCollectorTests
     {
         [Test]
+        public void Strict_code_hash_validation_rejects_mismatching_content(
+            [Values(false, true)] bool matchingCodeHash)
+        {
+            byte[] code = [1, 2, 3];
+            Hash256 codeHash = Keccak.Compute(matchingCodeHash ? code : [4, 5, 6]);
+            using MemDb codeDb = new();
+            codeDb[codeHash.Bytes] = code;
+
+            TrieStatsCollector collector = new(codeDb, LimboLogs.Instance, default, expectAccounts: true, verifyCodeHashes: true);
+            TrieStatsCollector.Context context = default;
+            NodeRecordRef node = default;
+            AccountStruct account = new Account(1).WithChangedCodeHash(codeHash).ToStruct();
+
+            collector.VisitAccount(in context, node, in account);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(collector.Stats.CodeCount, Is.EqualTo(matchingCodeHash ? 1 : 0));
+                Assert.That(collector.Stats.CodeSize, Is.EqualTo(matchingCodeHash ? code.Length : 0));
+                Assert.That(collector.Stats.MissingCode, Is.EqualTo(matchingCodeHash ? 0 : 1));
+                Assert.That(collector.Stats.MissingNodes, Is.EqualTo(matchingCodeHash ? 0 : 1));
+            }
+        }
+
+        [Test]
         public void Can_collect_stats([Values(false, true)] bool parallel)
         {
             MemDb codeDb = new();

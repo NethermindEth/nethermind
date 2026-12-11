@@ -4790,4 +4790,16 @@ public class BlockCachePreWarmerTests
 
         Assert.That(claims, Is.All.EqualTo(1));
     }
+
+    [Test]
+    public void CancellationPollTracers_AreMarkedStackIndependent(
+        [Values(typeof(BlockCachePreWarmer.InFlightCancellationTracer), typeof(FootprintRecorder.OutcomeTracer))] Type tracerType)
+    {
+        // Without the marker the EVM runs these cancelable executions on pinned StackPool arrays instead of its stack slab.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracerType.IsAssignableTo(typeof(IStackIndependentCancellationPoll)), Is.True);
+            Assert.That(tracerType.IsSealed, Is.True, "a subclass would inherit the marker with any IsCancelled override");
+        }
+    }
 }
