@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Kademlia;
@@ -57,11 +58,11 @@ public class NodeHealthTrackerTests
 
     [Test]
     [CancelAfter(10000)]
-    public async Task TryRefresh_ShouldRemoveStaleNode_WhenPingTimesOut(CancellationToken token)
+    public async Task TryRefresh_ShouldRemoveStaleNode_WhenPingTimesOut([Values] bool pingThrows, CancellationToken token)
     {
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
         sender.Ping(Stale, Arg.Any<CancellationToken>())
-            .Returns(false);
+            .Returns(pingThrows ? Task.FromException<bool>(new InvalidOperationException()) : Task.FromResult(false));
 
         (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
             toRefresh: Stale,
@@ -70,14 +71,16 @@ public class NodeHealthTrackerTests
         tracker.OnIncomingMessageFrom(Remote);
 
         await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+        _ = sender.Received(3).Ping(Stale, Arg.Any<CancellationToken>());
     }
 
     [Test]
     [CancelAfter(10000)]
-    public async Task TryRefresh_ShouldKeepNode_WhenPingSucceeds(CancellationToken token)
+    public async Task TryRefresh_ShouldKeepNode_WhenPingSucceeds([Values(0, 1, 2)] int missedPings, CancellationToken token)
     {
         IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
-        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(true);
+        bool[] answers = [.. Enumerable.Repeat(false, missedPings), true];
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(answers[0], answers[1..]);
 
         (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
             toRefresh: Stale,
@@ -87,6 +90,25 @@ public class NodeHealthTrackerTests
 
         await AssertEventuallyAsync(() => routing.HasAddedNode(Stale), token);
         Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task TryRefresh_ShouldKeepNode_WhenPingThrows(CancellationToken token)
+    {
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(Task.FromException<bool>(new TimeoutException()));
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await AssertEventuallyAsync(() => sender.ReceivedCalls().Any(), token);
+        await tracker.DisposeAsync();
+
+        Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+        _ = sender.Received(1).Ping(Stale, Arg.Any<CancellationToken>());
     }
 
     [TestCase(false)]

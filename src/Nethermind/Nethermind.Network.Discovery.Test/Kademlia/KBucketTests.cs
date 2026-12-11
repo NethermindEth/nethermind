@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Kademlia;
 using NUnit.Framework;
@@ -76,18 +77,34 @@ public class KBucketTests
     }
 
     [Test]
-    public void RemoveAndReplace_ShouldReplaceNodeWithLatestInReplacementCache()
+    public void RemoveAndReplace_ShouldReplaceNodeWithEntryFromReplacementCache()
     {
         (KBucket<int, int> bucket, int[] toAdd) = BuildFullBucket();
 
         bucket.RemoveAndReplace(toAdd[0]);
 
-        int[] expected = [.. toAdd[1..5], toAdd[9]];
+        int[] remaining = bucket.GetAll();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(bucket.GetAll().ToHashSet(), Is.EquivalentTo(expected.ToHashSet()));
-            Assert.That(bucket.GetAllWithHash().ToHashSet(), Is.EquivalentTo(expected.Select(static it => (it, it)).ToHashSet()));
+            Assert.That(remaining, Has.Length.EqualTo(5));
+            Assert.That(remaining, Is.SupersetOf(toAdd[1..5]));
+            Assert.That(remaining.Except(toAdd[1..5]).Single(), Is.AnyOf(toAdd[5..].Cast<object>().ToArray()));
+            Assert.That(bucket.GetAllWithHash().ToHashSet(), Is.EquivalentTo(remaining.Select(static it => (it, it)).ToHashSet()));
         }
+    }
+
+    [Test]
+    public void RemoveAndReplace_ShouldNotAlwaysPickMostRecentReplacement()
+    {
+        HashSet<int> replacements = [];
+        for (int i = 0; i < 64; i++)
+        {
+            (KBucket<int, int> bucket, int[] toAdd) = BuildFullBucket();
+            bucket.RemoveAndReplace(toAdd[0]);
+            replacements.UnionWith(bucket.GetAll().Except(toAdd[1..5]));
+        }
+
+        Assert.That(replacements, Has.Count.GreaterThan(1));
     }
 
     [Test]

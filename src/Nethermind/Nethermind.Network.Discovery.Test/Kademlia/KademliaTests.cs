@@ -114,7 +114,7 @@ public class KademliaTests
             .Ping(Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>())
             .Returns(async call =>
             {
-                pingStarted.SetResult();
+                pingStarted.TrySetResult();
                 return await pingSource.Task.WaitAsync(call.Arg<CancellationToken>());
             });
 
@@ -146,8 +146,13 @@ public class KademliaTests
         pingSource.SetResult(false);
         await nodeRemoved.Task.WaitAsync(token);
 
-        HashSet<ValueHash256> afterCancelled = (testHashes[1..5].Concat([testHashes[9]])).ToHashSet();
-        Assert.That(kad.GetAllAtDistance(250).ToHashSet(), Is.EquivalentTo(afterCancelled));
+        ValueHash256[] afterRemoval = kad.GetAllAtDistance(250);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterRemoval, Has.Length.EqualTo(5));
+            Assert.That(afterRemoval, Is.SupersetOf(testHashes[1..5]));
+            Assert.That(afterRemoval.Except(testHashes[1..5]).Single(), Is.AnyOf(testHashes[5..].Cast<object>().ToArray()));
+        }
     }
 
     [Test]

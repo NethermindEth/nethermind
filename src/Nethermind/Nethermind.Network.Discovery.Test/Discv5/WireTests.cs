@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -548,9 +549,8 @@ public class WireTests
         {
             Assert.That(table.IsInBucket(siblingBucketKeys[0].PublicKey), Is.True);
             Assert.That(table.IsInBucket(siblingBucketKeys[1].PublicKey), Is.True);
-            Assert.That(table.IsInBucket(ownBucketKeys[0].PublicKey), Is.False);
-            Assert.That(table.IsInBucket(ownBucketKeys[1].PublicKey), Is.False);
-            Assert.That(table.IsInBucket(competingKey.PublicKey), Is.False);
+            // The replacement is picked at random, so any one of the other own-bucket nodes can share the bucket with the live node.
+            Assert.That(ownBucketKeys[..4].Count(key => table.IsInBucket(key.PublicKey)), Is.EqualTo(1));
         }
     }
 

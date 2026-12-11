@@ -42,6 +42,9 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private int _disposed;
 
+    /// <summary>One lost packet must not evict a live node, so a refresh removes the node only after this many unanswered pings.</summary>
+    private const int RefreshPingAttempts = 3;
+
     private bool SameAsSelf(TNode node) => EqualityComparer<TKadKey>.Default.Equals(nodeHashProvider.GetHash(node), _currentNodeIdAsHash);
 
     private void TryRefresh(TNode toRefresh)
@@ -63,29 +66,36 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     {
         try
         {
-            // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
-            await Task.Delay(_refreshPingDelay, token);
-            if (!_isRefreshing.ContainsKey(nodeHash))
+            for (int attempt = 0; attempt < RefreshPingAttempts; attempt++)
             {
-                return;
-            }
-
-            try
-            {
-                if (await kademliaMessageSender.Ping(toRefresh, token))
+                // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
+                await Task.Delay(_refreshPingDelay, token);
+                if (!_isRefreshing.ContainsKey(nodeHash))
                 {
-                    OnIncomingMessageFrom(toRefresh);
+                    return;
                 }
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                _isRefreshing.TryRemove(nodeHash, out _);
-                return;
-            }
-            catch (Exception e)
-            {
-                OnRequestFailed(toRefresh);
-                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
+
+                try
+                {
+                    if (await kademliaMessageSender.Ping(toRefresh, token))
+                    {
+                        OnIncomingMessageFrom(toRefresh);
+                        return;
+                    }
+                }
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+                {
+                    // The ping did not complete, for example it was not sent, so it says nothing about the node.
+                    _isRefreshing.TryRemove(nodeHash, out _);
+                    if (e is TimeoutException && _logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Refresh ping to {toRefresh} did not complete: {e.Message}");
+                    return;
+                }
+                catch (Exception e)
+                {
+                    // Any other failure counts as an unanswered ping, so a sender that always throws for a dead node cannot keep it.
+                    OnRequestFailed(toRefresh);
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
+                }
             }
 
             if (_isRefreshing.TryRemove(nodeHash, out _))

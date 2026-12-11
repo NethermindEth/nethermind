@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 
 namespace Nethermind.Kademlia;
 
@@ -95,6 +96,34 @@ public class DoubleEndedLru<TKey, TValue>(int capacity)
             _index.Remove(key);
             Unlink(head);
             ReleaseSlot(head);
+            return true;
+        }
+    }
+
+    /// <summary>Removes and returns an entry picked uniformly at random.</summary>
+    /// <remarks>Walks the list to the picked entry, so it costs O(<see cref="Count"/>) and does not allocate.</remarks>
+    internal bool TryPopRandom(out TKey key, out TValue? value)
+    {
+        lock (_lock)
+        {
+            if (_head == None)
+            {
+                key = default!;
+                value = default;
+                return false;
+            }
+
+            int picked = _head;
+            for (int steps = RandomNumberGenerator.GetInt32(_index.Count); steps > 0; steps--)
+            {
+                picked = _entries[picked].Next;
+            }
+
+            key = _entries[picked].Key;
+            value = _entries[picked].Value;
+            _index.Remove(key);
+            Unlink(picked);
+            ReleaseSlot(picked);
             return true;
         }
     }
