@@ -79,9 +79,9 @@ public class PackedHistoryFinalizedIndexTests
     }
 
     [Test]
-    public void Repeated_address_tail_appends_reuse_bounded_scratch_without_aliasing_published_chunks()
+    public void Repeated_address_tail_appends_reuse_bounded_scratch_without_aliasing_published_chunks([Values(4000, 5000)] int positionCount)
     {
-        const int addressCount = 64, positionCount = 4000;
+        const int addressCount = 64;
         using FaultColumns db = new();
         using PackedHistoryFinalizedIndex index = new(db, Anchor);
         Block first = Child(Genesis, positionCount), second = Child(first, 1);
@@ -106,16 +106,17 @@ public class PackedHistoryFinalizedIndexTests
         Assert.That(allocated, Is.LessThan(256 * 1024), "Writer-only decode and merge scratch must not allocate owned posting arrays");
 
         int chunks = 0;
-        foreach (KeyValuePair<byte[], byte[]> pair in packed.GetAll())
+        foreach (IGrouping<byte, KeyValuePair<byte[], byte[]>> address in packed.GetAll().GroupBy(pair => pair.Key[19]))
         {
-            ulong[] expected = Enumerable.Range(0, positionCount - pair.Key[19])
+            ulong[] expected = Enumerable.Range(0, positionCount - address.Key)
                 .Select(position => (1ul << 16) | (uint)position).Append(2ul << 16).ToArray();
-            Assert.That(PackedHistoryReader.Decode(pair.Value), Is.EqualTo(expected));
-            chunks++;
+            ulong[] actual = address.SelectMany(pair => PackedHistoryReader.Decode(pair.Value)).Order().ToArray();
+            Assert.That(actual, Is.EqualTo(expected));
+            chunks += address.Count();
         }
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chunks, Is.EqualTo(addressCount));
+            Assert.That(chunks, Is.EqualTo(addressCount * ((positionCount + PackedHistoryReader.ChunkCount) / PackedHistoryReader.ChunkCount)));
             Assert.That(index.Current.To, Is.EqualTo(2));
         }
     }
