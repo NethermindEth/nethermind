@@ -11,61 +11,81 @@ namespace Nethermind.RpcTests.Generator;
 // not thread-safe
 public sealed class TestWriter(Filter filter, Format outputFormat) : IAsyncDisposable
 {
+    private static readonly byte[] ArrayStart = "["u8.ToArray();
+    private static readonly byte[] ArrayEnd = "\n]"u8.ToArray();
+    private static readonly byte[] FirstItemSeparator = "\n"u8.ToArray();
+    private static readonly byte[] ItemSeparator = ",\n"u8.ToArray();
+
+    // Case-insensitive on every platform: on a case-insensitive file system two spellings of one path
+    // would otherwise truncate each other, and on a case-sensitive one merging them loses no tests.
+    private readonly HashSet<string> _writtenPaths = [with(StringComparer.OrdinalIgnoreCase)];
     private int _testN;
     private string? _currentOutFile;
     private FileStream? _fileStream;
-    private Utf8JsonWriter? _jsonWriter;
+    private bool _isFileEmpty;
 
-    public int OutputCount { get; private set; }
+    public int OutputCount => _writtenPaths.Count;
 
     public async Task WriteAsync(TestCase testCase)
     {
         if (!filter.IncludeResponse(testCase.Response)) return;
 
-        string outFile = GetOutputPath(testCase);
-        if (outFile != _currentOutFile)
+        string outFile = Path.GetFullPath(GetOutputPath(testCase));
+        if (!_writtenPaths.Comparer.Equals(outFile, _currentOutFile))
         {
             await CloseCurrentFileAsync();
-            OpenNewFile(outFile);
+            await OpenFileAsync(outFile);
         }
 
-        WriteTest(testCase.Request, testCase.Response);
+        await WriteTestAsync(testCase.Request, testCase.Response);
     }
 
     public ValueTask DisposeAsync() => CloseCurrentFileAsync();
 
-    private void OpenNewFile(string outputPath)
+    /// <remarks>
+    /// A path written earlier in this run is reopened and its array continued: tests for one output
+    /// can arrive split, e.g. when a response is recorded in the rotated file after its request's file.
+    /// </remarks>
+    private async Task OpenFileAsync(string outputPath)
     {
-        _currentOutFile = outputPath;
-        OutputCount++;
+        if (_writtenPaths.TryGetValue(outputPath, out string? writtenPath))
+        {
+            _fileStream = new FileStream(writtenPath, FileMode.Open, FileAccess.Write, FileShare.None, 4096, useAsync: true);
+            _fileStream.SetLength(_fileStream.Length - ArrayEnd.Length);
+            _fileStream.Seek(0, SeekOrigin.End);
+            _currentOutFile = writtenPath;
+            _isFileEmpty = false;
+            return;
+        }
 
         _fileStream = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-        _jsonWriter = new Utf8JsonWriter(_fileStream, new JsonWriterOptions { Indented = true });
-
-        _jsonWriter.WriteStartArray();
+        await _fileStream.WriteAsync(ArrayStart);
+        _currentOutFile = outputPath;
+        _isFileEmpty = true;
+        _writtenPaths.Add(outputPath);
     }
 
-    private void WriteTest(JsonNode request, JsonNode response)
+    private async Task WriteTestAsync(JsonNode request, JsonNode response)
     {
-        _jsonWriter!.WriteStartObject();
-        _jsonWriter.WritePropertyName("request");
-        request.WriteTo(_jsonWriter);
-        _jsonWriter.WritePropertyName("response");
-        response.WriteTo(_jsonWriter);
-        _jsonWriter.WriteEndObject();
+        await _fileStream!.WriteAsync(_isFileEmpty ? FirstItemSeparator : ItemSeparator);
+        _isFileEmpty = false;
+
+        await using Utf8JsonWriter jsonWriter = new(_fileStream, new JsonWriterOptions { Indented = true, NewLine = "\n" });
+        jsonWriter.WriteStartObject();
+        jsonWriter.WritePropertyName("request");
+        request.WriteTo(jsonWriter);
+        jsonWriter.WritePropertyName("response");
+        response.WriteTo(jsonWriter);
+        jsonWriter.WriteEndObject();
     }
 
     private async ValueTask CloseCurrentFileAsync()
     {
-        if (_jsonWriter is null) return;
+        if (_fileStream is null) return;
 
-        _jsonWriter.WriteEndArray();
+        await _fileStream.WriteAsync(ArrayEnd);
+        await _fileStream.DisposeAsync();
 
-        await _jsonWriter.FlushAsync();
-        await _jsonWriter.DisposeAsync();
-        await _fileStream!.DisposeAsync();
-
-        _jsonWriter = null;
         _fileStream = null;
         _currentOutFile = null;
     }

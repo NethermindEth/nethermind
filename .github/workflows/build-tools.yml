@@ -69,6 +69,11 @@ jobs:
         working-directory: tools
         run: dotnet test --project ./ProfilingMcp/Nethermind.Tools.ProfilingMcp.Test/Nethermind.Tools.ProfilingMcp.Test.csproj -c ${{ matrix.config }} --no-build
 
+      - name: Test RpcTests
+        if: matrix.project == 'RpcTests/RpcTests.slnx'
+        working-directory: tools
+        run: dotnet test --project ./RpcTests/RpcTests.Generator.Test/Nethermind.RpcTests.Generator.Test.csproj -c ${{ matrix.config }} --no-build
+
       - name: Test SendBlobs
         if: matrix.project == 'SendBlobs/SendBlobs.slnx'
         working-directory: tools
