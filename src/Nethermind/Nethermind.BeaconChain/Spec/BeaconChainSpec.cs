@@ -41,7 +41,7 @@ public sealed class BeaconFork
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
         MaxAttestationDataIndex = 0,
-        GossipTopicNames = GossipTopics.SubscribedTopicNames,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
         CurrentSyncCommitteeGindex = 86,
         FinalizedRootGindex = 169,
         NextSyncCommitteeGindex = 87,
@@ -55,7 +55,7 @@ public sealed class BeaconFork
         AttestationDueBps = GloasTiming.AttestationDueBps,
         SyncMessageDueBps = 3_333,
         MaxAttestationDataIndex = 0,
-        GossipTopicNames = GossipTopics.SubscribedTopicNames,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
         CurrentSyncCommitteeGindex = 86,
         FinalizedRootGindex = 169,
         NextSyncCommitteeGindex = 87,
@@ -111,7 +111,7 @@ public sealed class BeaconFork
     public ulong MaxAttestationDataIndex { get; private init; }
 
     /// <summary>The gossip topics subscribed for this fork's digests.</summary>
-    public string[] GossipTopicNames { get; private init; } = null!;
+    public ImmutableArray<string> GossipTopicNames { get; private init; }
 
     /// <summary>The generalized index of <c>current_sync_committee</c> in the beacon state.</summary>
     public int CurrentSyncCommitteeGindex { get; private init; }
