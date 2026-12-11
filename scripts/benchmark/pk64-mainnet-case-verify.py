@@ -25,14 +25,15 @@ def uncompressed_bound(name):
     return (512 if name.startswith('expb-single-logs-') else 64) * 1024**2
 
 
-def collect(run, expected_sha, expected_attempt):
+def collect(run, expected_sha, expected_attempt, *, diagnose_failed=False):
     assert re.fullmatch(r"[0-9a-f]{40}", expected_sha) and expected_attempt >= 1
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Large log verification is HOSTED ONLY"
     status = json.loads(api(f'actions/runs/{run}'))
-    assert status['conclusion'] == 'success', 'Failed/pending runs cannot become qualified comparisons'
+    expected_conclusion = 'failure' if diagnose_failed else 'success'
+    assert status['conclusion'] == expected_conclusion, 'Failed/pending runs cannot become qualified comparisons'
     assert status['head_sha'] == expected_sha and status['run_attempt'] == expected_attempt, 'Wrong source or run attempt'
     attempt = json.loads(api(f'actions/runs/{run}/attempts/{expected_attempt}'))
-    assert attempt['conclusion'] == 'success' and attempt['head_sha'] == expected_sha
+    assert attempt['conclusion'] == expected_conclusion and attempt['head_sha'] == expected_sha
     attempt_started = attempt['run_started_at']
     output = ROOT / 'ci' / str(run)
     output.mkdir(parents=True, exist_ok=True)
@@ -71,6 +72,18 @@ def collect(run, expected_sha, expected_attempt):
     assert sum(x['name'].startswith('pk64-finality-') for x in receipts) == 1
     log = next(output.glob('expb-single-logs*/combined.clean.log')).read_text()
     rows = [json.loads(line) for line in next(output.glob('pk64-process-memory-*/pk64-memory-*/process.jsonl')).read_text().splitlines()]
+    if diagnose_failed:
+        return dict(qualified=False, runID=run, runAttempt=expected_attempt, source=expected_sha, artifacts=receipts,
+                    scope='Failed/partial capture diagnostics ONLY; no valid completed-workload timings or retained/native attribution.',
+                    processHWM=max(row['statusBytes'].get('VmHWM', 0) for row in rows),
+                    safetyAborts=[json.loads(path.read_text()) for path in output.glob('pk64-process-memory-*/**/SAFETY-ABORT.json')],
+                    observedSSEBlocks=len(set(re.findall(r'client_metric block_number=(\d+)', log))),
+                    logMatches={key: [line[:512] for line in log.splitlines() if key in line][:100]
+                                for key in ('Exception', 'Invalid Block', 'Invalid Blocks', 'Unhandled', 'Fatal', 'ERROR')},
+                    clientFooter=[line[:4096] for line in log.splitlines() if 'PK64 coordinator stopped:' in line][-8:],
+                    normalShutdown='Nethermind is shut down' in log,
+                    cleanupCompleted='event="Cleanup completed"' in log,
+                    snapshotDeleted='event="Snapshot deleted successfully"' in log)
     assert rows and not next(output.glob('pk64-process-memory-*/pk64-memory-sampler.log')).read_text().strip()
     assert not list(output.glob('pk64-process-memory-*/**/SAFETY-ABORT.json'))
     identity = {(row['containerID'], row['imageID'], row['pid'], row['processStartTicks']) for row in rows}
@@ -135,6 +148,11 @@ if __name__ == '__main__':
         result = collect(int(sys.argv[1]), sys.argv[2], int(sys.argv[4]))
     except Exception as error:
         ROOT.mkdir(parents=True, exist_ok=True)
-        (ROOT / 'VERIFICATION-FAILED.json').write_text(json.dumps(dict(qualified=False, errorType=type(error).__name__, details=str(error)[:16000], originalRun=sys.argv[1])) + '\n')
+        failure: dict[str, object] = dict(qualified=False, errorType=type(error).__name__, details=str(error)[:16000], originalRun=sys.argv[1])
+        try:
+            failure['diagnostic'] = collect(int(sys.argv[1]), sys.argv[2], int(sys.argv[4]), diagnose_failed=True)
+        except Exception as diagnostic_error:
+            failure['diagnosticError'] = str(diagnostic_error)[:16000]
+        (ROOT / 'VERIFICATION-FAILED.json').write_text(json.dumps(failure) + '\n')
         raise
     print(json.dumps({key: result[key] for key in ('runID', 'processHWM', 'processSamples', 'sse', 'clientFooter')}, indent=2))

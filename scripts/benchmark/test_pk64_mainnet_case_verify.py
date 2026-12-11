@@ -103,6 +103,22 @@ class VerifyTests(unittest.TestCase):
                     verify.collect(123, SHA, 2)
                 self.assertFalse((Path(temp) / 'CASE-VERIFIED.json').exists())
 
+    def test_failed_capture_diagnostics_never_create_qualified_output(self):
+        responses = fixture(lambda text: text + '\nException: fixture failure')
+        for key in ('actions/runs/123', 'actions/runs/123/attempts/2'):
+            status = json.loads(responses[key])
+            status['conclusion'] = 'failure'
+            responses[key] = json.dumps(status).encode()
+        with tempfile.TemporaryDirectory() as temp, patch.object(verify, 'ROOT', Path(temp)), patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}), patch.object(verify, 'api', side_effect=lambda p: responses[p]):
+            with self.assertRaises(AssertionError):
+                verify.collect(123, SHA, 2)
+            result = verify.collect(123, SHA, 2, diagnose_failed=True)
+            self.assertFalse(result['qualified'])
+            self.assertEqual(result['observedSSEBlocks'], 2)
+            self.assertEqual(result['logMatches']['Exception'], ['Exception: fixture failure'])
+            self.assertNotIn('sse', result)
+            self.assertFalse((Path(temp) / 'CASE-VERIFIED.json').exists())
+
     def test_digest_and_traversal_are_refused(self):
         for traversal in (False, True):
             responses = fixture()
