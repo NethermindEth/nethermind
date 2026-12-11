@@ -351,6 +351,28 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void Delete_in_a_batch_clears_a_level_loaded_before_the_batch_commits([Values] bool flush)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.Delete(1, batch);
+            Assert.That(repository.LoadLevel(1), Is.Not.Null, "the level stays stored until the batch commits");
+            if (flush)
+            {
+                batch.Flush();
+                Assert.That(repository.LoadLevel(1), Is.Null);
+            }
+        }
+
+        Assert.That(repository.LoadLevel(1), Is.Null);
+    }
+
+    [Test]
     public void Delete_clears_a_level_loaded_before_the_db_delete()
     {
         RemoveHookDb db = new();

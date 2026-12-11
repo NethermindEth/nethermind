@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 
@@ -11,13 +12,16 @@ namespace Nethermind.State.Repositories
     {
         private readonly object _lockObject;
         private readonly Func<IWriteBatch> _writeBatchFactory;
+        private readonly Action<ulong> _onDeletionCommitted;
+        private readonly List<ulong> _deletedNumbers = [];
         private bool _lockTaken;
         private int _disposed;
 
-        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory)
+        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action<ulong> onDeletionCommitted)
         {
             _lockObject = lockObject;
             _writeBatchFactory = writeBatchFactory;
+            _onDeletionCommitted = onDeletionCommitted;
             Monitor.Enter(_lockObject, ref _lockTaken);
 
             try
@@ -43,6 +47,21 @@ namespace Nethermind.State.Repositories
             IWriteBatch old = WriteBatch;
             WriteBatch = _writeBatchFactory();
             old.Dispose();
+            ReportCommittedDeletions();
+        }
+
+        /// <summary>Deletes <paramref name="number"/> in this batch.</summary>
+        /// <remarks>Each deletion is reported to the callback given at construction once the batch commits it.</remarks>
+        public void Delete(ulong number)
+        {
+            WriteBatch.Delete(number);
+            _deletedNumbers.Add(number);
+        }
+
+        private void ReportCommittedDeletions()
+        {
+            foreach (ulong number in _deletedNumbers) _onDeletionCommitted(number);
+            _deletedNumbers.Clear();
         }
 
         public void Dispose()
@@ -55,6 +74,7 @@ namespace Nethermind.State.Repositories
             try
             {
                 WriteBatch.Dispose();
+                ReportCommittedDeletions();
             }
             finally
             {

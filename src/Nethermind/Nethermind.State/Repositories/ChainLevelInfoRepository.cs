@@ -53,8 +53,15 @@ namespace Nethermind.State.Repositories
             {
                 Interlocked.Increment(ref _deletions);
                 _blockInfoCache.Delete(in key);
-                batch.WriteBatch.Delete(number);
+                batch.Delete(number);
             }
+        }
+
+        private void EvictCommittedDeletion(ulong number)
+        {
+            Interlocked.Increment(ref _deletions);
+            // A load that read the level before the batch committed may have cached it since.
+            _blockInfoCache.Delete(new LevelNumber(number));
         }
 
         public void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null)
@@ -81,7 +88,7 @@ namespace Nethermind.State.Repositories
             }
         }
 
-        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch);
+        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, EvictCommittedDeletion);
 
         public ChainLevelInfo? LoadLevel(ulong number)
         {
