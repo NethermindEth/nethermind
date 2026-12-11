@@ -4,10 +4,8 @@
 using System;
 using System.Net;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core.Caching;
-using Nethermind.Core.Extensions;
 
 namespace Nethermind.Network;
 

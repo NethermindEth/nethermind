@@ -4,7 +4,6 @@
 using System.Net;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
-using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.Stats.Model;
 
