@@ -59,19 +59,31 @@ public class PackedHistoryPendingBlocksTests
     }
 
     [Test]
-    public void Read_returns_sorted_owned_positions_without_mutating_the_encoded_record([Values] bool buffered)
+    public void Read_returns_sorted_owned_positions_without_mutating_the_encoded_record([Values] bool buffered, [Values(2, 8192)] int addressCount)
     {
         using FaultDb db = new();
         using PackedHistoryPendingBlocks journal = new(db, Anchor, buffered: buffered);
         Block block = Block();
-        journal.Stage(block, new() { [TestItem.AddressA] = [1, 0], [TestItem.AddressB] = [1] }, CancellationToken.None);
+        Dictionary<Address, HashSet<int>> input = new() { [TestItem.AddressA] = [1, 0], [TestItem.AddressB] = [1] };
+        for (int i = 2; i < addressCount; i++)
+        {
+            byte[] bytes = new byte[Address.Size];
+            BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(Address.Size - sizeof(int)), i);
+            input.Add(new(bytes), [1]);
+        }
+        journal.Stage(block, input, CancellationToken.None);
         Dictionary<Address, int[]> first = journal.Read(block, CancellationToken.None) ?? throw new AssertionException("Missing memberships");
         Assert.That(first[TestItem.AddressA], Is.EqualTo(new[] { 0, 1 }));
         first[TestItem.AddressA][0] = 1;
         first.Remove(TestItem.AddressB);
+        long before = GC.GetAllocatedBytesForCurrentThread();
         Dictionary<Address, int[]> second = journal.Read(block, CancellationToken.None) ?? throw new AssertionException("Missing memberships");
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Progress.WriteLine($"Pending projection: addresses={addressCount}, allocated bytes={allocated}");
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(allocated, Is.LessThan(112L * addressCount + 4096), "Owned address/position outputs remain; avoid geometric dictionary growth");
+            Assert.That(second.Count, Is.EqualTo(addressCount));
             Assert.That(second[TestItem.AddressA], Is.EqualTo(new[] { 0, 1 }));
             Assert.That(second[TestItem.AddressA], Is.Not.SameAs(first[TestItem.AddressA]));
             Assert.That(second[TestItem.AddressB], Is.EqualTo(new[] { 1 }));
