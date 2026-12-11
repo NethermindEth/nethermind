@@ -1009,6 +1009,49 @@ public class HistoryPrunerTests
         CheckOldestAndCutoff(cutoff, cutoff, historyPruner);
     }
 
+    [Test]
+    public async Task First_load_persists_the_discovered_oldest_block_only_when_pruning([Values] bool pruneFirst, [Values] bool restartWithPruning)
+    {
+        const int blocks = 100;
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.Rolling, RetentionEpochs = 1, PruningInterval = 0 };
+        using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, blocks, syncPivot: blocks);
+        if (pruneFirst) ((HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>()).TryPruneHistory(CancellationToken.None);
+
+        IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
+        metadataDb.Delete(MetadataDbKeys.HistoryPruningDeletePointer);
+        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(testBlockchain, restartWithPruning ? historyConfig : new HistoryConfig { Pruning = PruningModes.Disabled }, out _);
+        ulong expectedOldest = pruneFirst ? 36UL : 1UL;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
+            Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
+                Is.EqualTo(restartWithPruning ? expectedOldest : null));
+        }
+    }
+
+    [Test]
+    public async Task Bal_only_pass_after_the_oldest_block_lookup_persists_only_the_bal_pointer()
+    {
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.Disabled, BalRetentionEpochs = 1, PruningInterval = 0 };
+        using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, 100, syncPivot: 100,
+            blockAccessListStore: Substitute.For<IBlockAccessListStore>(), enableBlockAccessLists: true);
+        HistoryPruner pruner = (HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>();
+        IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
+
+        Assert.That(pruner.OldestBlockHeader?.Number, Is.EqualTo(1UL));
+        ulong balsBefore = pruner.BalsDeletePointer;
+        pruner.TryPruneHistory(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pruner.BalsDeletePointer, Is.GreaterThan(balsBefore));
+            Assert.That(RlpCodec.Read(metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer)!, static (ref RlpReader r) => r.DecodeULong()), Is.EqualTo(pruner.BalsDeletePointer));
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningDeletePointer), Is.False);
+            Assert.That(metadataDb.KeyExists(MetadataDbKeys.HistoryPruningReclaimCursor), Is.False);
+        }
+    }
+
     [TestCase(PruningModes.Disabled, 100UL)]
     [TestCase(PruningModes.Rolling, 0UL)]
     public async Task Does_not_prune_when_pruning_is_disabled_or_sync_pivot_is_missing(PruningModes pruning, ulong syncPivot)

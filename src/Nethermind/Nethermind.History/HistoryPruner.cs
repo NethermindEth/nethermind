@@ -89,7 +89,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
     private Func<ulong, bool>? _sweepRetentionLookup;
     private ulong _balsDeletePointer = 1;
     private ulong _balAdmissionFloor;
-    private ulong _lastSavedBlocksDeletePointer = 1;
+    private ulong _lastSavedBlocksDeletePointer = ulong.MaxValue;
     private ulong _lastSavedBlocksReclaimCursor = 1;
     private ulong _sliceCleanupCursor = 1;
     private ulong _lastSavedSliceCleanupCursor = 1;
@@ -554,10 +554,6 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             {
                 _frontierFrozen = true;
                 _lastSavedBlocksDeletePointer = _blocksDeletePointer;
-            }
-            else
-            {
-                SaveDeletePointers();
             }
             return true;
         }
@@ -1392,15 +1388,18 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
 
         _hasLoadedDeletePointers = true;
+        // Without pruning nothing re-derives a persisted boundary, so it would stay above a later downward backfill.
+        if (persistedPointer is null && _enabled) SaveDeletePointers();
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
     }
 
     private void SaveDeletePointers()
     {
-        if (!_hasLoadedDeletePointers)
+        // Without history pruning only the BAL pointer moves; a block boundary loaded by OldestBlockHeader stays off disk.
+        if (!_hasLoadedDeletePointers || !_enabled)
         {
-            if (_hasLoadedBalsDeletePointer && _balsDeletePointer != _lastSavedBalsDeletePointer)
+            if ((_hasLoadedDeletePointers || _hasLoadedBalsDeletePointer) && _balsDeletePointer != _lastSavedBalsDeletePointer)
             {
                 _metadataDb.PutSpan(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(_balsDeletePointer, stackalloc byte[Rlp.MaxLengthOfUInt64Rlp]));
                 _lastSavedBalsDeletePointer = _balsDeletePointer;
