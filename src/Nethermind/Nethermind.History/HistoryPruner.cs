@@ -1388,7 +1388,8 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
 
         _hasLoadedDeletePointers = true;
-        if (persistedPointer is null) SaveDeletePointers();
+        // Without pruning nothing re-derives a persisted boundary, so it would stay above a later downward backfill.
+        if (persistedPointer is null && _enabled) SaveDeletePointers();
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
     }

@@ -1010,7 +1010,7 @@ public class HistoryPrunerTests
     }
 
     [Test]
-    public async Task First_load_persists_the_discovered_oldest_block([Values] bool pruneFirst)
+    public async Task First_load_persists_the_discovered_oldest_block_only_when_pruning([Values] bool pruneFirst, [Values] bool restartWithPruning)
     {
         const int blocks = 100;
         HistoryConfig historyConfig = new() { Pruning = PruningModes.Rolling, RetentionEpochs = 1, PruningInterval = 0 };
@@ -1019,14 +1019,14 @@ public class HistoryPrunerTests
 
         IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
         metadataDb.Delete(MetadataDbKeys.HistoryPruningDeletePointer);
-        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(testBlockchain, historyConfig, out _);
+        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(testBlockchain, restartWithPruning ? historyConfig : new HistoryConfig { Pruning = PruningModes.Disabled }, out _);
         ulong expectedOldest = pruneFirst ? 36UL : 1UL;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
             Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
-                Is.EqualTo(expectedOldest));
+                Is.EqualTo(restartWithPruning ? expectedOldest : null));
         }
     }
 
