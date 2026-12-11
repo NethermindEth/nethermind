@@ -128,7 +128,16 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             ClientSubscriptions clientSubscriptions = _subscriptionsByJsonRpcClient.GetOrAdd(client.Id, created);
             if (ReferenceEquals(clientSubscriptions, created))
             {
-                client.Closed += OnJsonRpcDuplexClientClosed;
+                // A removal can take the entry before Closed is hooked, so hook and unhook pair up under the entry's lock.
+                lock (created)
+                {
+                    if (IsRegistered(client, created))
+                    {
+                        client.Closed += OnJsonRpcDuplexClientClosed;
+                        created.IsClosedHooked = true;
+                    }
+                }
+
                 if (_logger.IsTrace) _logger.Trace($"Created subscriptions of client {client.Id}.");
             }
 
@@ -193,9 +202,13 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         public void RemoveClientSubscriptions(IJsonRpcDuplexClient jsonRpcDuplexClient)
         {
             string clientId = jsonRpcDuplexClient.Id;
-            jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
             if (_subscriptionsByJsonRpcClient.TryRemove(clientId, out ClientSubscriptions? clientSubscriptions))
             {
+                lock (clientSubscriptions)
+                {
+                    if (clientSubscriptions.IsClosedHooked) jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
+                }
+
                 DisposeAndRemoveFromDictionary(clientSubscriptions);
                 if (_logger.IsTrace) _logger.Trace($"Client {clientId} removed from dictionary _subscriptionsByJsonRpcClient.");
             }
@@ -220,6 +233,8 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         private sealed class ClientSubscriptions
         {
             private int _count;
+
+            public bool IsClosedHooked { get; set; }
 
             public ConcurrentDictionary<string, Subscription> Subscriptions { get; } = new(concurrencyLevel: 1, capacity: 4);
 

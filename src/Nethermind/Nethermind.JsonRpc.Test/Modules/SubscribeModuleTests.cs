@@ -2286,6 +2286,32 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public void RemoveClientSubscriptions_racing_the_first_subscription_leaves_no_stale_closed_handler()
+        {
+            for (int i = 0; i < 2000; i++)
+            {
+                SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+                ClosedHandlerCountingClient client = new();
+                using Barrier barrier = new(2);
+
+                Task.WaitAll(
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        manager.AddSubscription(client, "test");
+                    }),
+                    Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        manager.RemoveClientSubscriptions(client);
+                    }));
+
+                manager.AddSubscription(client, "test");
+                Assert.That(client.ClosedHandlers, Is.EqualTo(1), $"iteration {i}");
+            }
+        }
+
+        [Test]
         public void AddSubscription_releases_both_slots_when_the_factory_throws()
         {
             ISubscriptionFactory factory = Substitute.For<ISubscriptionFactory>();
