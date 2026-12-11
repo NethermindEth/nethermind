@@ -33,6 +33,33 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "ExpansionCost-scalar",
+      "method": "EvmPooledMemory::ExpansionCost(ulong,ulong)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": ["Nethermind.Evm.EvmPooledMemory"],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Gas/Gates/ExpansionCost.lean",
+      "theorem": "EvmGasProof.ExpansionCost.correctness"
+    },
+    {
+      "name": "TryReserveChildGasCore-scalar",
+      "method": "Nethermind.Evm.GasPolicy.EthereumGasPolicy::TryReserveChildGasCore(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,bool,ulong&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Gas/Gates/TryReserveChildGasCore.lean",
+      "theorem": "EvmGasProof.TryReserveChildGasCore.correctness"
+    },
+    {
+      "name": "UpdateGas-scalar",
+      "method": "Nethermind.Evm.GasPolicy.EthereumGasPolicy::UpdateGas(Nethermind.Evm.GasPolicy.EthereumGasPolicy&,ulong)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Gas/Gates/UpdateGas.lean",
+      "theorem": "EvmGasProof.UpdateGas.correctness"
     }
   ]
 }
