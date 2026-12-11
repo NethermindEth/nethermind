@@ -306,6 +306,7 @@ public class ReceiptTxHashesMigrationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(blocks.Borrows, Is.EqualTo(3));
+            Assert.That(blocks.CacheMissHints, Is.EqualTo(3));
             Assert.That(blocks.Spans, Is.Zero);
             Assert.That(blocks.ArrayReads, Is.Zero);
             Assert.That(blocks.SpanWrites, Is.EqualTo(3));
@@ -442,6 +443,7 @@ public class ReceiptTxHashesMigrationTests
     private sealed class SpanCountingDb(IDb inner) : IDb
     {
         public int Borrows { get; private set; }
+        public int CacheMissHints { get; private set; }
         public int Spans { get; private set; }
         public int ArrayReads { get; private set; }
         public int SpanWrites { get; private set; }
@@ -450,6 +452,7 @@ public class ReceiptTxHashesMigrationTests
         bool IReadOnlyKeyValueStore.TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg)
         {
             Borrows++;
+            if ((flags & ReadFlags.HintCacheMiss) != 0) CacheMissHints++;
             return inner.TryGet(key, flags, action, arg);
         }
 

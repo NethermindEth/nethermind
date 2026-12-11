@@ -202,7 +202,7 @@ public sealed class ReceiptTxHashesMigration(
         Span<byte> key = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, blockHash, key);
         int added = -1;
-        _receipts.TryGet(key, ReadFlags.None,
+        _receipts.TryGet(key, ReadFlags.HintCacheMiss,
             static (receipts, block) => block.Migration.Rewrite(receipts, block),
             new BlockRewrite(this, number, blockHash, key, ref added));
         return added;
@@ -216,11 +216,12 @@ public sealed class ReceiptTxHashesMigration(
         if (recoveryBlock is null) return;
 
         ReceiptRecoveryBlock block = recoveryBlock.Value;
-        int txHashesLength = block.TransactionCount * Hash256.Size;
-        int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(migratedLength);
+        byte[]? buffer = null;
         try
         {
+            int txHashesLength = block.TransactionCount * Hash256.Size;
+            int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
+            buffer = ArrayPool<byte>.Shared.Rent(migratedLength);
             Span<byte> migrated = buffer.AsSpan(0, migratedLength);
             Span<byte> txHashes = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashesLength, migrated);
             for (int i = 0; i < block.TransactionCount; i++)
@@ -233,7 +234,7 @@ public sealed class ReceiptTxHashesMigration(
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
             block.Dispose();
         }
     }
