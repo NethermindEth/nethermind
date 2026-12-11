@@ -43,20 +43,20 @@ theorem recoveryId_legacy (fork : Fork) (v : BitVec 64) {chain : Option U256} {i
   by_cases h27 : v.toNat = 27
   · simp [h27] at recovered
     obtain ⟨-, rfl⟩ := recovered
-    rw [if_pos (by bv_omega)]
+    rw [ite_eq_left (by bv_omega)]
     change _ = 0
     bv_omega
   by_cases h28 : v.toNat = 28
   · simp [h28] at recovered
     obtain ⟨-, rfl⟩ := recovered
-    rw [if_pos (by bv_omega)]
+    rw [ite_eq_left (by bv_omega)]
     change _ = 1
     bv_omega
   by_cases fork155 : fork ≥ .spuriousDragon
   · by_cases range : 35 ≤ v.toNat ∧ (v.toNat - 35) / 2 < 2 ^ 64
     · simp [h27, h28, fork155, range] at recovered
       obtain ⟨-, rfl⟩ := recovered
-      rw [if_neg (by bv_omega)]
+      rw [ite_eq_right (by bv_omega)]
       simp only [Fin.val_ofNat]
       simp only [BitVec.toNat_setWidth, BitVec.toNat_sub, BitVec.toNat_ofNat,
         Nat.reducePow, Nat.reduceMod]
@@ -97,11 +97,11 @@ theorem div32CeilingWords_toNat (x : BitVec 64) :
   · have zero : x.toNat % 32 = 0 := by
       rw [BitVec.le_def, low] at r
       simpa using r
-    rw [if_pos r, shifted, if_pos zero]
+    rw [ite_eq_left r, shifted, ite_eq_left zero]
   · have nonzero : x.toNat % 32 ≠ 0 := by
       rw [BitVec.le_def, low] at r
       simpa using r
-    rw [if_neg r, BitVec.toNat_add, shifted, if_neg nonzero]
+    rw [ite_eq_right r, BitVec.toNat_add, shifted, ite_eq_right nonzero]
     simp only [BitVec.toNat_ofNat]
     omega
 
@@ -114,11 +114,11 @@ theorem div32Ceiling_eq (x : BitVec 64) :
   have words := div32CeilingWords_toNat x
   unfold div32Ceiling
   by_cases small : wordCount x.toNat ≤ 0xFFFFFFFF
-  · rw [if_pos (by rw [BitVec.le_def, words]; simp only [BitVec.toNat_ofNat]; omega), if_pos small]
+  · rw [ite_eq_left (by rw [BitVec.le_def, words]; simp only [BitVec.toNat_ofNat]; omega), ite_eq_left small]
     congr 1
     apply BitVec.eq_of_toNat_eq
     rw [words, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
-  · rw [if_neg (by rw [BitVec.le_def, words]; simp only [BitVec.toNat_ofNat]; omega), if_neg small]
+  · rw [ite_eq_right (by rw [BitVec.le_def, words]; simp only [BitVec.toNat_ofNat]; omega), ite_eq_right small]
 
 /-- EIP-3860's init code charge is twice `Div32Ceiling`'s words whenever its flag is clear. -/
 theorem initCodeCost_div32Ceiling (x : BitVec 64) (fits : (div32Ceiling x).2 = false) :
@@ -127,7 +127,7 @@ theorem initCodeCost_div32Ceiling (x : BitVec 64) (fits : (div32Ceiling x).2 = f
   unfold div32Ceiling at fits ⊢
   unfold initCodeCost
   by_cases small : div32CeilingWords x ≤ 0xFFFFFFFF#64
-  · simp only [if_pos small, words]
+  · simp only [ite_eq_left small, words]
   · simp [small] at fits
 
 /-- EIP-7623: the least gas limit is the larger of the intrinsic gas and the floor, which is what
@@ -136,6 +136,6 @@ theorem minimumGas_pectra (fork : Fork) (sender : Address) (tx : Transaction)
     (pectra : fork ≥ .pectra) :
     minimumGas fork sender tx = max (intrinsicGas fork sender tx) (calldataFloor fork sender tx) := by
   unfold minimumGas
-  rw [if_pos pectra]
+  rw [ite_eq_left pectra]
 
 end TxValidityProof

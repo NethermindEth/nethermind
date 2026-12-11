@@ -37,18 +37,11 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
     | exact Confined.refl _ _
-    | exact frameConfined
-    | exact .ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _) enter.entryMemory.grown
-    | exact (Confined.ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _)
-        enter.entryMemory.grown).after_leaveFrame (by simp [entry.frame])
-    | exact (Confined.ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _)
-        enter.entryMemory.grown).after_leaveFrame (fun _ member => by simp_all)
     | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]; bv_omega)
     | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]
        apply BitVec.eq_of_toNat_eq
        simp only [BitVec.toNat_setWidth]
        omega)
-    | done
 #print axioms correctness
 
 end TxValidityProof.GetRecoveryId

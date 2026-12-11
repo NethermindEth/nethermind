@@ -44,7 +44,6 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   dsimp only [contract] at valid ⊢
   obtain ⟨_, enter⟩ := entry.checked memory r standard floor valid.wellFormed
   have frame := enter.frame [(r, 24)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 24⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   -- `Math.Max` returns its `ulong` result through a width test the stepper leaves unreduced.
   simp (config := { decide := true }) only [Bool.false_eq_true, ↓reduceIte]
@@ -52,25 +51,18 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) []
   refine ⟨?_, (), rfl, ?_⟩
-  · first
-      | exact frameConfined
-      | exact ((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
-          (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
-          (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))
-      | exact (((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
-          (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
-          (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))).then_below
-          frameLeaveBelow (by simp [leaveFrame_nextIdentity])
+  · exact ((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
+      (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
+      (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))
   have w2 := word_after_write (view := ⟨r, 24⟩) (at' := 16) written_2
   have w1 := word_after_write (view := ⟨r, 24⟩) (at' := 8) written_1
   have w0 := word_after_write (view := ⟨r, 24⟩) (at' := 0) written
-  try simp only [ArgumentView.word_below frameLeaveBelow _ old]
   refine ⟨?_, ?_, ?_⟩
   · rw [w2 0 (by simp) (by omega), w1 0 (by simp) (by omega), w0 0 (by simp) (by omega)]
     first | rfl | simp
   · rw [w2 8 (by simp) (by omega), w1 8 (by simp) (by omega)]
     first | rfl | simp
-  · rw [w2 16 (by simp) (by omega), if_pos rfl]
+  · rw [w2 16 (by simp) (by omega), ite_eq_left rfl]
     first
       | rfl
       | rw [show max (standard.toNat : Int) floor.toNat =
