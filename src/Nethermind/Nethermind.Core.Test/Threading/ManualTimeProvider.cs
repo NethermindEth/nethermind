@@ -24,6 +24,7 @@ public sealed class ManualTimeProvider : TimeProvider
     private long _utcTicks;
 
     public Task TimerCreated => _timerCreated.Task;
+    public TimeSpan DueTime { get; private set; }
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -33,6 +34,7 @@ public sealed class ManualTimeProvider : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
+        DueTime = dueTime;
         _timerCallback = callback;
         _timerState = state;
         _timerCreated.TrySetResult();

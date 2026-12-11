@@ -1102,10 +1102,20 @@ public partial class DbOnTheRocks : IDb, ITunableDb, IReadOnlyNativeKeyValueStor
                         return true;
                     }
 
-                    return false;
+                    break;
                 }
 
                 IteratorNextWithErrorHandling(iterator);
+            }
+
+            try
+            {
+                iterator.ThrowIfError();
+            }
+            catch (RocksDbException e)
+            {
+                HandleFatalDbError(e);
+                throw;
             }
 
             return false;
