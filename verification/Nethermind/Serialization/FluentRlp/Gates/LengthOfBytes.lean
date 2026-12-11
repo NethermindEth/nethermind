@@ -51,7 +51,7 @@ def bytesContract : MethodContract Input W32 where
   args input := [.bufferSpan input.view]
   results size := [.scalar (.i32 size)]
   pre input memory := CheckedSpan memory input.view 1 false input.bytes ∧
-    input.bytes.length ≤ 2147483642 ∧ ∃ literal : Reference,
+    input.bytes.length ≤ maxPayloadLength ∧ ∃ literal : Reference,
       memory.literals.lookup "length" = some literal ∧
       formObject memory (.address literal) = .ok (.object (.address literal))
   footprint _ := []
@@ -105,7 +105,7 @@ theorem correctness : bytesContract.Holds Extracted.program 0 := by
         length, loaded, found, element, literalObject_of_lookup bound, formed]
       case precondition.lengthOfString =>
         dsimp only [contract]
-        exact ⟨by show 1 ≤ 2147483642; omega, literal, bound, formed⟩
+        exact ⟨by show 1 ≤ maxPayloadLength; omega, literal, bound, formed⟩
       case postcondition =>
         have post := call.post
         dsimp only [contract] at post

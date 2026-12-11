@@ -31,7 +31,7 @@ bind_method prefixed prefixedBody :=
 def contract : MethodContract W32 W32 where
   args length := [.scalar (.i32 length)]
   results size := [.scalar (.i32 size)]
-  pre length memory := length.toNat ≤ 2147483642 ∧ ∃ literal : Reference,
+  pre length memory := length.toNat ≤ maxPayloadLength ∧ ∃ literal : Reference,
     memory.literals.lookup "length" = some literal ∧
     formObject memory (.address literal) = .ok (.object (.address literal))
   footprint _ := []

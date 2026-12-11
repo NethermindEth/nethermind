@@ -17,6 +17,13 @@ namespace RlpProof
 open EthLib.Serialization.Rlp
 open EthLib.Base.ByteOrder (byteLength byteLength_eq_of_bounds)
 
+/-- The longest payload whose encoded size `RlpCodec` computes without overflow, `int.MaxValue - 5`:
+    its checked sum adds a prefix of up to five bytes. A macro rather than a definition, so the
+    terms the gate tactics see keep the literal. -/
+macro "maxPayloadLength" : term => `(2147483642)
+
+theorem maxPayloadLength_eq : (maxPayloadLength : Nat) = (2 ^ 31 - 1) - 5 := rfl
+
 /-- The size of the prefix before a payload of `length` bytes: one byte below 56, else one byte
     and `BE(length)`. -/
 def prefixSize (length : Nat) : Nat := if length < 56 then 1 else 1 + byteLength length
