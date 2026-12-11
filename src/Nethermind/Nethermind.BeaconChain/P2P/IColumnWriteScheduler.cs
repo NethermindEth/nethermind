@@ -10,5 +10,5 @@ public interface IColumnWriteScheduler
     void Post(Action write);
 
     /// <summary>Completes once every write posted before this call has run.</summary>
-    Task WaitDrain();
+    Task WaitDrain(CancellationToken cancellationToken);
 }

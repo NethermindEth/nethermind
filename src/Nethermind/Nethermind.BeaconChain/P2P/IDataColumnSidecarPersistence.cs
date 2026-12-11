@@ -48,7 +48,7 @@ public interface IDataColumnSidecarPersistence
     void AddGloas(Hash256 blockRoot, DataColumnSidecarGloas sidecar);
 
     /// <summary>Completes once every sidecar added before this call is kept, or failed to be.</summary>
-    Task WaitDrain();
+    Task WaitDrain(CancellationToken cancellationToken);
 
     bool Holds(Hash256 blockRoot, ulong column);
 

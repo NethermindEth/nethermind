@@ -45,18 +45,18 @@ public sealed class ColumnStoreWriter : IColumnWriteScheduler, IDisposable
     }
 
     /// <summary>Completes once every write posted before this call has run; after <see cref="Dispose"/> has started, once the writer has drained the queue.</summary>
-    /// <remarks>Waits on the caller for room when the queue is full, as <see cref="Post"/> does.</remarks>
-    public Task WaitDrain()
+    /// <remarks>Waits on the caller for room when the queue is full, as <see cref="Post"/> does; <paramref name="cancellationToken"/> ends that wait too.</remarks>
+    public Task WaitDrain(CancellationToken cancellationToken)
     {
         TaskCompletionSource written = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            _writes.Add(written.SetResult);
-            return written.Task;
+            _writes.Add(written.SetResult, cancellationToken);
+            return written.Task.WaitAsync(cancellationToken);
         }
         catch (InvalidOperationException)
         {
-            return _drained.Task;
+            return _drained.Task.WaitAsync(cancellationToken);
         }
     }
 

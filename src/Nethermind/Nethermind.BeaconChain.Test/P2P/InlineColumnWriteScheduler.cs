@@ -12,5 +12,5 @@ public sealed class InlineColumnWriteScheduler : IColumnWriteScheduler
 
     public void Post(Action write) => write();
 
-    public Task WaitDrain() => Task.CompletedTask;
+    public Task WaitDrain(CancellationToken cancellationToken) => Task.CompletedTask;
 }

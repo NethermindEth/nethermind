@@ -343,7 +343,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
     }
 
     /// <remarks>A reader of the store itself, such as a check of the columns it holds, must wait for this first.</remarks>
-    public Task WaitDrain() => writeScheduler.WaitDrain();
+    public Task WaitDrain(CancellationToken cancellationToken) => writeScheduler.WaitDrain(cancellationToken);
 
     /// <remarks>Failed writes raise the persisted floor where possible, so eviction or restart cannot claim the slot servable.</remarks>
     private void Persist(ulong slot, Hash256 blockRoot, ulong column, DataColumnSidecar? fulu, DataColumnSidecarGloas? gloas)
