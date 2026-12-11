@@ -26,5 +26,9 @@ From any well-formed memory, each method returns, without fault and without chan
 
 - The callers `ExpandNibbles`/`PackNibbles` (`ExpandLong`, `PackLong`, `ExpandPair`, `PackPair` and
   the Vector128/256 paths), which read and write through `ref byte`.
-- `HexPrefix` (`ByteLength`, `CopyToSpan`, `ReadHeader`/`FromBytes`) and `Nibbles.ToByte`, which
-  LeanCIL does not extract yet.
+- `HexPrefix.ByteLength(byte[])` and `Nibbles.ToByte(Nibble, Nibble)`: both extract with
+  `Nethermind.Trie.HexPrefix` assumed initialized, but no gate here yet takes an array reference or
+  a struct by value, the arguments they need.
+- `HexPrefix.CopyToSpan`: taken up on #16867.
+- `HexPrefix.ReadHeader`/`FromBytes`, `CompactToHexEncode` and `CommonPrefixLength`, which LeanCIL
+  does not extract yet.
