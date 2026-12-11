@@ -836,7 +836,16 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         return txHashes;
     }
 
-    /// <summary>Gets the length of the value that <see cref="AddTxHashes"/> builds.</summary>
+    /// <inheritdoc cref="AddTxHashes(ReadOnlySpan{byte}, int, Span{byte})"/>
+    /// <returns>A new array with <paramref name="txHashes"/> added.</returns>
+    public static byte[] AddTxHashes(ReadOnlySpan<byte> compactReceiptsData, ReadOnlySpan<byte> txHashes)
+    {
+        byte[] result = new byte[GetLengthWithTxHashes(compactReceiptsData.Length, txHashes.Length)];
+        txHashes.CopyTo(AddTxHashes(compactReceiptsData, txHashes.Length, result));
+        return result;
+    }
+
+    /// <summary>Gets the length of the value that <see cref="AddTxHashes(ReadOnlySpan{byte}, int, Span{byte})"/> builds.</summary>
     public static int GetLengthWithTxHashes(int compactReceiptsLength, int txHashesLength) =>
         compactReceiptsLength + Rlp.LengthOfByteString(txHashesLength, byte.MaxValue);
 

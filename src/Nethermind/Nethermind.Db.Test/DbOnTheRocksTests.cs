@@ -118,17 +118,17 @@ namespace Nethermind.Db.Test
             db.PutSpan(key, original, WriteFlags.None);
             if (flush) db.Flush();
 
-            byte[]? borrowedAfterWrite = null;
+            bool borrowedIntactAfterWrite = false;
             bool found = ((IReadOnlyKeyValueStore)db).TryGet(key, ReadFlags.HintCacheMiss, (borrowed, _) =>
             {
                 db.PutSpan(key, rewritten, WriteFlags.None);
-                borrowedAfterWrite = borrowed.ToArray();
+                borrowedIntactAfterWrite = borrowed.SequenceEqual(original);
             }, 0);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(found, Is.True);
-                Assert.That(borrowedAfterWrite, Is.EqualTo(original));
+                Assert.That(borrowedIntactAfterWrite, Is.True);
                 Assert.That(((IReadOnlyKeyValueStore)db).Get(key), Is.EqualTo(rewritten));
             }
         }
