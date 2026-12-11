@@ -5,6 +5,7 @@ import Extracted
 import CIL.Verification
 import CIL.Safety.SymbolicExecution
 import CIL.Safety.MethodContract
+import CIL.Safety.EntryBinding
 import CIL.Safety.CallingFields
 import CIL.Safety.CallingTransport
 import CIL.Safety.LocalSnapshotSteps

@@ -39,7 +39,8 @@ theorem reversedPrefix_lt (x n : Nat) : reversedPrefix x n < 256 ^ n := by
 
 /-- The first `n ≤ 8` steps of `reverseBytes` on a word read its low `n` bytes back. -/
 theorem reverseBytes_fold (x : BitVec 64) (n : Nat) (within : n ≤ 8) :
-    ((List.range n).foldl (fun result i => (result <<< 8) ||| ((x >>> (8 * i)) &&& 255)) 0).toNat =
+    ((List.range n).foldl (fun (result : BitVec 64) i => (result <<< 8) ||| ((x >>> (8 * i)) &&& 255))
+      (0 : BitVec 64)).toNat =
       reversedPrefix x.toNat n := by
   induction n with
   | zero => rfl
@@ -159,7 +160,7 @@ theorem index_readIndexBits (digest : List (BitVec 8)) :
   have := digestByte_lt digest 5
   have := digestByte_lt digest 6
   have := digestByte_lt digest 7
-  simp only [index_toNat, readIndexBits_toNat, pairBit]
+  simp only [index_toNat, readIndexBits_toNat, pairBit, Nat.reducePow, Nat.reduceAdd]
   refine ⟨?_, ?_, ?_⟩ <;> omega
 
 /-! ## `ApplyDigestToSingleBloom` -/
@@ -182,7 +183,7 @@ theorem byteIndex_digestWord (digest : List (BitVec 8)) :
   have := digestByte_lt digest 5
   have := digestByte_lt digest 6
   have := digestByte_lt digest 7
-  simp only [byteIndex_toNat, readIndexBits_toNat, pairBit]
+  simp only [byteIndex_toNat, readIndexBits_toNat, pairBit, Nat.reducePow, Nat.reduceAdd]
   refine ⟨?_, ?_, ?_⟩ <;> omega
 
 /-- The masks `ApplyDigestToSingleBloom` ORs in are bits `m(x, i) % 8` of those bytes. -/
@@ -193,7 +194,9 @@ theorem bitMaskOf_digestWord (digest : List (BitVec 8)) :
   have d1 := digestWord_digit digest (i := 1) (by decide)
   have d3 := digestWord_digit digest (i := 3) (by decide)
   have d5 := digestWord_digit digest (i := 5) (by decide)
-  simp only [bitMaskOf, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, pairBit]
+  simp only [Nat.reducePow, Nat.pow_one] at d1 d3 d5
+  simp only [bitMaskOf, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, pairBit, Nat.reducePow,
+    Nat.reduceAdd]
   refine ⟨congrArg (BitVec.twoPow 8) ?_, congrArg (BitVec.twoPow 8) ?_,
     congrArg (BitVec.twoPow 8) ?_⟩ <;> omega
 
@@ -221,7 +224,7 @@ theorem bloomBytesOf_getD (bloom : BitVec 2048) {i : Nat} (inside : i < 256) :
 theorem digit_or_twoPow (x k j : Nat) :
     (x ||| 2 ^ k) / 256 ^ j % 256 =
       x / 256 ^ j % 256 ||| (if j = k / 8 then 2 ^ (k % 8) else 0) := by
-  have bytes : (256 : Nat) ^ j = 2 ^ (8 * j) := by rw [Nat.pow_mul]; rfl
+  have bytes : (256 : Nat) ^ j = 2 ^ (8 * j) := by rw [Nat.pow_mul]
   rw [bytes, show (256 : Nat) = 2 ^ 8 from rfl]
   apply Nat.eq_of_testBit_eq
   intro t
@@ -276,14 +279,26 @@ theorem applyDigest_bloomBytesOf (digest : List (BitVec 8)) (bloom : BitVec 2048
 /-! ## Against EthLib -/
 
 /-- The bytes of a Keccak-256 hash, as the C# holds them. -/
-def digestOf (hash : Vector UInt8 32) : List (BitVec 8) :=
+def digestOf {n : Nat} (hash : Vector UInt8 n) : List (BitVec 8) :=
   hash.toList.map UInt8.toBitVec
+
+theorem digestByte_digestOf {n : Nat} (hash : Vector UInt8 n) {i : Nat} (inside : i < n) :
+    digestByte (digestOf hash) i = hash[i].toNat := by
+  simp [digestByte, digestOf, List.getD_eq_getElem?_getD, Vector.getElem?_eq_getElem inside]
+
+/-- `x ||| 0 = x`, with the literal zero EthLib's folds end in. -/
+theorem or_zero' {w : Nat} (x : BitVec w) : x ||| 0 = x := BitVec.or_zero
 
 /-- EthLib's three bits of an entry are `pairBit` of its hash at 0, 2 and 4. -/
 theorem bits_eq (entry : ByteArray) :
     Bloom.bits entry = [pairBit (digestOf (keccak256 entry)) 0,
       pairBit (digestOf (keccak256 entry)) 2, pairBit (digestOf (keccak256 entry)) 4] := by
-  simp [Bloom.bits, pairBit, digestByte, digestOf, List.getD_eq_getElem?_getD]
+  have k : ∀ {i : Nat}, i < 6 → i < EthLib.Cryptography.Hash.Keccak.DIGEST_LEN_256 := fun h => by
+    change _ < 32; omega
+  simp only [Bloom.bits, pairBit, Nat.reduceAdd, digestByte_digestOf _ (k (i := 0) (by decide)),
+    digestByte_digestOf _ (k (i := 1) (by decide)), digestByte_digestOf _ (k (i := 2) (by decide)),
+    digestByte_digestOf _ (k (i := 3) (by decide)), digestByte_digestOf _ (k (i := 4) (by decide)),
+    digestByte_digestOf _ (k (i := 5) (by decide))]
 
 /-- `BloomExtract.Index1`, `Index2` and `Index3` of an entry are EthLib's bits of the entry,
     counted from the first bit of the filter. -/
@@ -308,14 +323,9 @@ theorem ofEntry_eq (entry : ByteArray) :
 theorem applyDigest_eq (entry : ByteArray) (bloom : BitVec 2048) :
     applyDigest (digestWord (digestOf (keccak256 entry))) (bloomBytesOf bloom) =
       bloomBytesOf (Bloom.ofEntry entry ||| bloom) := by
-  rw [applyDigest_bloomBytesOf, ofEntry_eq, BitVec.or_zero]
+  rw [applyDigest_bloomBytesOf, ofEntry_eq, or_zero']
   congr 1
-  first
-    | ac_rfl
-    | (apply BitVec.eq_of_getLsbD_eq
-       intro i _
-       simp only [BitVec.getLsbD_or]
-       cases bloom.getLsbD i <;> simp [Bool.or_comm, Bool.or_left_comm])
+  ac_rfl
 
 /-- The step `Bloom.Add` takes for each address and topic: `ApplyDigestToSingleBloom` with the
     first `digestBytes` bytes of its Keccak-256 hash. -/
@@ -341,11 +351,12 @@ theorem addEntries_logsBloom (logs : List Log) :
       (logsBloom logs).toList.map UInt8.toBitVec := by
   have empty : List.replicate bloomBytes (0 : BitVec 8) = bloomBytesOf 0 := by
     apply List.ext_getElem
-    · simp [bloomBytesOf_length]
+    · rw [List.length_replicate, bloomBytesOf_length]
     · intro i _ h
-      rw [bloomBytesOf_getElem _ h]
-      simp
-  rw [empty, addEntries_eq, BitVec.or_zero]
+      have zero : (0 : BitVec 2048).toNat = 0 := rfl
+      rw [bloomBytesOf_getElem _ h, List.getElem_replicate, zero, Nat.zero_div, Nat.zero_mod]
+      rfl
+  rw [empty, addEntries_eq, or_zero']
   rfl
 
 end BloomProof
