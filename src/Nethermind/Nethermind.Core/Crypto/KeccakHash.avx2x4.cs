@@ -344,6 +344,357 @@ public sealed partial class KeccakHash
         Avx2.Xor(Avx2.Xor(fb0, Avx2.AndNot(fb1, fb2)), Vector256.Create(FinalRoundConstant)).StoreUnsafe(ref outputPrefixes);
     }
 
+    /// <summary><see cref="PermuteInterleaved"/> with AVX2, four adjacent states per pass.</summary>
+    /// <remarks>A single leftover state goes through <see cref="KeccakF"/>, which is cheaper than a four-state pass.</remarks>
+    internal static void PermuteInterleavedQuadsAvx2(ref ulong states, int count)
+    {
+        for (int k = 0; k < count; k += 4)
+        {
+            ref ulong quad = ref Unsafe.Add(ref states, k);
+            switch (count - k)
+            {
+                case >= 4: PermuteInterleavedQuadAvx2<OnFlag>(ref quad, 4); break;
+                case 1: PermuteInterleavedEach(ref quad, 1); break;
+                default: PermuteInterleavedQuadAvx2<OffFlag>(ref quad, count - k); break;
+            }
+        }
+    }
+
+    /// <summary>Permutes the four interleaved states at <paramref name="quad"/>; only the first <paramref name="used"/> are stored unless <typeparamref name="TAll"/> is on.</summary>
+    /// <remarks>
+    /// Sixteen vector registers cannot hold 25 lanes, so the lanes live in two 32-byte-aligned stack buffers and
+    /// each round reads one and writes the other, carrying the next round's column parities in registers.
+    /// </remarks>
+    [SkipLocalsInit]
+    private static unsafe void PermuteInterleavedQuadAvx2<TAll>(ref ulong quad, int used) where TAll : struct, IFlag
+    {
+        Debug.Assert(Avx2.IsSupported);
+        ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
+        // Both buffers lie inside the stackalloc: 4 spare elements cover rounding the start up to 32 bytes.
+        ulong* raw = stackalloc ulong[2 * STATE_LANES * 4 + 4];
+        ulong* a = (ulong*)(((nuint)raw + 31) & ~(nuint)31);
+        ulong* e = a + STATE_LANES * 4;
+        Vector256<ulong> c0, c1, c2, c3, c4, d0, d1, d2, d3, d4, b0, b1, b2, b3, b4, t;
+        c0 = Vector256.LoadUnsafe(ref quad, 0 * InterleavedStates);
+        c0.Store(a + 0);
+        c1 = Vector256.LoadUnsafe(ref quad, 1 * InterleavedStates);
+        c1.Store(a + 4);
+        c2 = Vector256.LoadUnsafe(ref quad, 2 * InterleavedStates);
+        c2.Store(a + 8);
+        c3 = Vector256.LoadUnsafe(ref quad, 3 * InterleavedStates);
+        c3.Store(a + 12);
+        c4 = Vector256.LoadUnsafe(ref quad, 4 * InterleavedStates);
+        c4.Store(a + 16);
+        t = Vector256.LoadUnsafe(ref quad, 5 * InterleavedStates);
+        t.Store(a + 20);
+        c0 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 6 * InterleavedStates);
+        t.Store(a + 24);
+        c1 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 7 * InterleavedStates);
+        t.Store(a + 28);
+        c2 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 8 * InterleavedStates);
+        t.Store(a + 32);
+        c3 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 9 * InterleavedStates);
+        t.Store(a + 36);
+        c4 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 10 * InterleavedStates);
+        t.Store(a + 40);
+        c0 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 11 * InterleavedStates);
+        t.Store(a + 44);
+        c1 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 12 * InterleavedStates);
+        t.Store(a + 48);
+        c2 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 13 * InterleavedStates);
+        t.Store(a + 52);
+        c3 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 14 * InterleavedStates);
+        t.Store(a + 56);
+        c4 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 15 * InterleavedStates);
+        t.Store(a + 60);
+        c0 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 16 * InterleavedStates);
+        t.Store(a + 64);
+        c1 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 17 * InterleavedStates);
+        t.Store(a + 68);
+        c2 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 18 * InterleavedStates);
+        t.Store(a + 72);
+        c3 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 19 * InterleavedStates);
+        t.Store(a + 76);
+        c4 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 20 * InterleavedStates);
+        t.Store(a + 80);
+        c0 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 21 * InterleavedStates);
+        t.Store(a + 84);
+        c1 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 22 * InterleavedStates);
+        t.Store(a + 88);
+        c2 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 23 * InterleavedStates);
+        t.Store(a + 92);
+        c3 ^= t;
+        t = Vector256.LoadUnsafe(ref quad, 24 * InterleavedStates);
+        t.Store(a + 96);
+        c4 ^= t;
+
+        for (int round = 0; round < ROUNDS; round += 2)
+        {
+            d0 = c4 ^ RotateLeftAvx2(c1, 1);
+            d1 = c0 ^ RotateLeftAvx2(c2, 1);
+            d2 = c1 ^ RotateLeftAvx2(c3, 1);
+            d3 = c2 ^ RotateLeftAvx2(c4, 1);
+            d4 = c3 ^ RotateLeftAvx2(c0, 1);
+            b0 = Vector256.Load(a + 0) ^ d0;
+            b1 = RotateLeftAvx2(Vector256.Load(a + 24) ^ d1, 44);
+            b2 = RotateLeftAvx2(Vector256.Load(a + 48) ^ d2, 43);
+            b3 = RotateLeftAvx2(Vector256.Load(a + 72) ^ d3, 21);
+            b4 = RotateLeftAvx2(Vector256.Load(a + 96) ^ d4, 14);
+            c0 = b0 ^ Avx2.AndNot(b1, b2) ^ Vector256.Create(Unsafe.Add(ref roundConstants, round));
+            c0.Store(e + 0);
+            c1 = b1 ^ Avx2.AndNot(b2, b3);
+            c1.Store(e + 4);
+            c2 = b2 ^ Avx2.AndNot(b3, b4);
+            c2.Store(e + 8);
+            c3 = b3 ^ Avx2.AndNot(b4, b0);
+            c3.Store(e + 12);
+            c4 = b4 ^ Avx2.AndNot(b0, b1);
+            c4.Store(e + 16);
+            b0 = RotateLeftAvx2(Vector256.Load(a + 12) ^ d3, 28);
+            b1 = RotateLeftAvx2(Vector256.Load(a + 36) ^ d4, 20);
+            b2 = RotateLeftAvx2(Vector256.Load(a + 40) ^ d0, 3);
+            b3 = RotateLeftAvx2(Vector256.Load(a + 64) ^ d1, 45);
+            b4 = RotateLeftAvx2(Vector256.Load(a + 88) ^ d2, 61);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(e + 20);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(e + 24);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(e + 28);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(e + 32);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(e + 36);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(a + 4) ^ d1, 1);
+            b1 = RotateLeftAvx2(Vector256.Load(a + 28) ^ d2, 6);
+            b2 = RotateLeftAvx2(Vector256.Load(a + 52) ^ d3, 25);
+            b3 = RotateLeftAvx2(Vector256.Load(a + 76) ^ d4, 8);
+            b4 = RotateLeftAvx2(Vector256.Load(a + 80) ^ d0, 18);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(e + 40);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(e + 44);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(e + 48);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(e + 52);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(e + 56);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(a + 16) ^ d4, 27);
+            b1 = RotateLeftAvx2(Vector256.Load(a + 20) ^ d0, 36);
+            b2 = RotateLeftAvx2(Vector256.Load(a + 44) ^ d1, 10);
+            b3 = RotateLeftAvx2(Vector256.Load(a + 68) ^ d2, 15);
+            b4 = RotateLeftAvx2(Vector256.Load(a + 92) ^ d3, 56);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(e + 60);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(e + 64);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(e + 68);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(e + 72);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(e + 76);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(a + 8) ^ d2, 62);
+            b1 = RotateLeftAvx2(Vector256.Load(a + 32) ^ d3, 55);
+            b2 = RotateLeftAvx2(Vector256.Load(a + 56) ^ d4, 39);
+            b3 = RotateLeftAvx2(Vector256.Load(a + 60) ^ d0, 41);
+            b4 = RotateLeftAvx2(Vector256.Load(a + 84) ^ d1, 2);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(e + 80);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(e + 84);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(e + 88);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(e + 92);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(e + 96);
+            c4 ^= t;
+            d0 = c4 ^ RotateLeftAvx2(c1, 1);
+            d1 = c0 ^ RotateLeftAvx2(c2, 1);
+            d2 = c1 ^ RotateLeftAvx2(c3, 1);
+            d3 = c2 ^ RotateLeftAvx2(c4, 1);
+            d4 = c3 ^ RotateLeftAvx2(c0, 1);
+            b0 = Vector256.Load(e + 0) ^ d0;
+            b1 = RotateLeftAvx2(Vector256.Load(e + 24) ^ d1, 44);
+            b2 = RotateLeftAvx2(Vector256.Load(e + 48) ^ d2, 43);
+            b3 = RotateLeftAvx2(Vector256.Load(e + 72) ^ d3, 21);
+            b4 = RotateLeftAvx2(Vector256.Load(e + 96) ^ d4, 14);
+            c0 = b0 ^ Avx2.AndNot(b1, b2) ^ Vector256.Create(Unsafe.Add(ref roundConstants, round + 1));
+            c0.Store(a + 0);
+            c1 = b1 ^ Avx2.AndNot(b2, b3);
+            c1.Store(a + 4);
+            c2 = b2 ^ Avx2.AndNot(b3, b4);
+            c2.Store(a + 8);
+            c3 = b3 ^ Avx2.AndNot(b4, b0);
+            c3.Store(a + 12);
+            c4 = b4 ^ Avx2.AndNot(b0, b1);
+            c4.Store(a + 16);
+            b0 = RotateLeftAvx2(Vector256.Load(e + 12) ^ d3, 28);
+            b1 = RotateLeftAvx2(Vector256.Load(e + 36) ^ d4, 20);
+            b2 = RotateLeftAvx2(Vector256.Load(e + 40) ^ d0, 3);
+            b3 = RotateLeftAvx2(Vector256.Load(e + 64) ^ d1, 45);
+            b4 = RotateLeftAvx2(Vector256.Load(e + 88) ^ d2, 61);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(a + 20);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(a + 24);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(a + 28);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(a + 32);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(a + 36);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(e + 4) ^ d1, 1);
+            b1 = RotateLeftAvx2(Vector256.Load(e + 28) ^ d2, 6);
+            b2 = RotateLeftAvx2(Vector256.Load(e + 52) ^ d3, 25);
+            b3 = RotateLeftAvx2(Vector256.Load(e + 76) ^ d4, 8);
+            b4 = RotateLeftAvx2(Vector256.Load(e + 80) ^ d0, 18);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(a + 40);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(a + 44);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(a + 48);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(a + 52);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(a + 56);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(e + 16) ^ d4, 27);
+            b1 = RotateLeftAvx2(Vector256.Load(e + 20) ^ d0, 36);
+            b2 = RotateLeftAvx2(Vector256.Load(e + 44) ^ d1, 10);
+            b3 = RotateLeftAvx2(Vector256.Load(e + 68) ^ d2, 15);
+            b4 = RotateLeftAvx2(Vector256.Load(e + 92) ^ d3, 56);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(a + 60);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(a + 64);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(a + 68);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(a + 72);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(a + 76);
+            c4 ^= t;
+            b0 = RotateLeftAvx2(Vector256.Load(e + 8) ^ d2, 62);
+            b1 = RotateLeftAvx2(Vector256.Load(e + 32) ^ d3, 55);
+            b2 = RotateLeftAvx2(Vector256.Load(e + 56) ^ d4, 39);
+            b3 = RotateLeftAvx2(Vector256.Load(e + 60) ^ d0, 41);
+            b4 = RotateLeftAvx2(Vector256.Load(e + 84) ^ d1, 2);
+            t = b0 ^ Avx2.AndNot(b1, b2);
+            t.Store(a + 80);
+            c0 ^= t;
+            t = b1 ^ Avx2.AndNot(b2, b3);
+            t.Store(a + 84);
+            c1 ^= t;
+            t = b2 ^ Avx2.AndNot(b3, b4);
+            t.Store(a + 88);
+            c2 ^= t;
+            t = b3 ^ Avx2.AndNot(b4, b0);
+            t.Store(a + 92);
+            c3 ^= t;
+            t = b4 ^ Avx2.AndNot(b0, b1);
+            t.Store(a + 96);
+            c4 ^= t;
+        }
+
+        Vector256<ulong> permuted = Vector256.LessThan(Vector256<ulong>.Indices, Vector256.Create((ulong)used));
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 0), ref quad, 0 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 4), ref quad, 1 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 8), ref quad, 2 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 12), ref quad, 3 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 16), ref quad, 4 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 20), ref quad, 5 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 24), ref quad, 6 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 28), ref quad, 7 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 32), ref quad, 8 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 36), ref quad, 9 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 40), ref quad, 10 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 44), ref quad, 11 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 48), ref quad, 12 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 52), ref quad, 13 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 56), ref quad, 14 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 60), ref quad, 15 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 64), ref quad, 16 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 68), ref quad, 17 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 72), ref quad, 18 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 76), ref quad, 19 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 80), ref quad, 20 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 84), ref quad, 21 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 88), ref quad, 22 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 92), ref quad, 23 * InterleavedStates, permuted);
+        StoreInterleavedQuad<TAll>(Vector256.Load(a + 96), ref quad, 24 * InterleavedStates, permuted);
+    }
+
+    /// <remarks>Rotations by whole bytes are one byte shuffle; the rest are a shift pair and an or.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<ulong> RotateLeftAvx2(Vector256<ulong> value, [ConstantExpected] byte count) => count switch
+    {
+        8 => Avx2.Shuffle(value.AsByte(), Vector256.Create(0x0605040302010007UL, 0x0E0D0C0B0A09080FUL, 0x0605040302010007UL, 0x0E0D0C0B0A09080FUL).AsByte()).AsUInt64(),
+        56 => Avx2.Shuffle(value.AsByte(), Vector256.Create(0x0007060504030201UL, 0x080F0E0D0C0B0A09UL, 0x0007060504030201UL, 0x080F0E0D0C0B0A09UL).AsByte()).AsUInt64(),
+        _ => (value << count) | (value >> (64 - count)),
+    };
+
+    /// <remarks>A blend with the old lanes rather than <c>vpmaskmovq</c>, whose store form is slow on AMD cores.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreInterleavedQuad<TAll>(Vector256<ulong> lane, ref ulong quad, nuint offset, Vector256<ulong> permuted) where TAll : struct, IFlag
+    {
+        if (TAll.IsActive) lane.StoreUnsafe(ref quad, offset);
+        else Vector256.ConditionalSelect(permuted, lane, Vector256.LoadUnsafe(ref quad, offset)).StoreUnsafe(ref quad, offset);
+    }
+
     /// <remarks>
     /// AVX-512 rotates a 64-bit lane in one instruction; without it the rotate costs a shift pair
     /// plus an or. The check folds at JIT time, so the unused arm is never emitted.

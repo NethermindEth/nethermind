@@ -362,6 +362,82 @@ public sealed partial class KeccakHash
             ref output);
     }
 
+    /// <summary><see cref="PermuteInterleaved"/> with AVX-512F, all eight states in one register per lane.</summary>
+    [SkipLocalsInit]
+    internal static unsafe void PermuteInterleaved8Avx512(ref ulong states, int count)
+    {
+        Debug.Assert(Avx512F.IsSupported);
+        ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
+
+        Vector512<ulong> a0 = Vector512.LoadUnsafe(ref states, 0 * InterleavedStates);
+        Vector512<ulong> a1 = Vector512.LoadUnsafe(ref states, 1 * InterleavedStates);
+        Vector512<ulong> a2 = Vector512.LoadUnsafe(ref states, 2 * InterleavedStates);
+        Vector512<ulong> a3 = Vector512.LoadUnsafe(ref states, 3 * InterleavedStates);
+        Vector512<ulong> a4 = Vector512.LoadUnsafe(ref states, 4 * InterleavedStates);
+        Vector512<ulong> a5 = Vector512.LoadUnsafe(ref states, 5 * InterleavedStates);
+        Vector512<ulong> a6 = Vector512.LoadUnsafe(ref states, 6 * InterleavedStates);
+        Vector512<ulong> a7 = Vector512.LoadUnsafe(ref states, 7 * InterleavedStates);
+        Vector512<ulong> a8 = Vector512.LoadUnsafe(ref states, 8 * InterleavedStates);
+        Vector512<ulong> a9 = Vector512.LoadUnsafe(ref states, 9 * InterleavedStates);
+        Vector512<ulong> a10 = Vector512.LoadUnsafe(ref states, 10 * InterleavedStates);
+        Vector512<ulong> a11 = Vector512.LoadUnsafe(ref states, 11 * InterleavedStates);
+        Vector512<ulong> a12 = Vector512.LoadUnsafe(ref states, 12 * InterleavedStates);
+        Vector512<ulong> a13 = Vector512.LoadUnsafe(ref states, 13 * InterleavedStates);
+        Vector512<ulong> a14 = Vector512.LoadUnsafe(ref states, 14 * InterleavedStates);
+        Vector512<ulong> a15 = Vector512.LoadUnsafe(ref states, 15 * InterleavedStates);
+        Vector512<ulong> a16 = Vector512.LoadUnsafe(ref states, 16 * InterleavedStates);
+        Vector512<ulong> a17 = Vector512.LoadUnsafe(ref states, 17 * InterleavedStates);
+        Vector512<ulong> a18 = Vector512.LoadUnsafe(ref states, 18 * InterleavedStates);
+        Vector512<ulong> a19 = Vector512.LoadUnsafe(ref states, 19 * InterleavedStates);
+        Vector512<ulong> a20 = Vector512.LoadUnsafe(ref states, 20 * InterleavedStates);
+        Vector512<ulong> a21 = Vector512.LoadUnsafe(ref states, 21 * InterleavedStates);
+        Vector512<ulong> a22 = Vector512.LoadUnsafe(ref states, 22 * InterleavedStates);
+        Vector512<ulong> a23 = Vector512.LoadUnsafe(ref states, 23 * InterleavedStates);
+        Vector512<ulong> a24 = Vector512.LoadUnsafe(ref states, 24 * InterleavedStates);
+
+        for (int round = 0; round < ROUNDS; round++)
+        {
+            RoundX8(
+                ref a0, ref a1, ref a2, ref a3, ref a4,
+                ref a5, ref a6, ref a7, ref a8, ref a9,
+                ref a10, ref a11, ref a12, ref a13, ref a14,
+                ref a15, ref a16, ref a17, ref a18, ref a19,
+                ref a20, ref a21, ref a22, ref a23, ref a24,
+                Vector512.Create(Unsafe.Add(ref roundConstants, round)));
+        }
+
+        Vector512<ulong> permuted = Vector512.LessThan(Vector512<ulong>.Indices, Vector512.Create((ulong)count));
+        // The caller supplies all 200 elements, so each store stays within them; the mask leaves states count to 7 as they were.
+        fixed (ulong* destination = &states)
+        {
+            Avx512F.MaskStore(destination + 0 * InterleavedStates, permuted, a0);
+            Avx512F.MaskStore(destination + 1 * InterleavedStates, permuted, a1);
+            Avx512F.MaskStore(destination + 2 * InterleavedStates, permuted, a2);
+            Avx512F.MaskStore(destination + 3 * InterleavedStates, permuted, a3);
+            Avx512F.MaskStore(destination + 4 * InterleavedStates, permuted, a4);
+            Avx512F.MaskStore(destination + 5 * InterleavedStates, permuted, a5);
+            Avx512F.MaskStore(destination + 6 * InterleavedStates, permuted, a6);
+            Avx512F.MaskStore(destination + 7 * InterleavedStates, permuted, a7);
+            Avx512F.MaskStore(destination + 8 * InterleavedStates, permuted, a8);
+            Avx512F.MaskStore(destination + 9 * InterleavedStates, permuted, a9);
+            Avx512F.MaskStore(destination + 10 * InterleavedStates, permuted, a10);
+            Avx512F.MaskStore(destination + 11 * InterleavedStates, permuted, a11);
+            Avx512F.MaskStore(destination + 12 * InterleavedStates, permuted, a12);
+            Avx512F.MaskStore(destination + 13 * InterleavedStates, permuted, a13);
+            Avx512F.MaskStore(destination + 14 * InterleavedStates, permuted, a14);
+            Avx512F.MaskStore(destination + 15 * InterleavedStates, permuted, a15);
+            Avx512F.MaskStore(destination + 16 * InterleavedStates, permuted, a16);
+            Avx512F.MaskStore(destination + 17 * InterleavedStates, permuted, a17);
+            Avx512F.MaskStore(destination + 18 * InterleavedStates, permuted, a18);
+            Avx512F.MaskStore(destination + 19 * InterleavedStates, permuted, a19);
+            Avx512F.MaskStore(destination + 20 * InterleavedStates, permuted, a20);
+            Avx512F.MaskStore(destination + 21 * InterleavedStates, permuted, a21);
+            Avx512F.MaskStore(destination + 22 * InterleavedStates, permuted, a22);
+            Avx512F.MaskStore(destination + 23 * InterleavedStates, permuted, a23);
+            Avx512F.MaskStore(destination + 24 * InterleavedStates, permuted, a24);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void PermuteAndStore8(
         Vector512<ulong> a0, Vector512<ulong> a1, Vector512<ulong> a2, Vector512<ulong> a3, Vector512<ulong> a4,

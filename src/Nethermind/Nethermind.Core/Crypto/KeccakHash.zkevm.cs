@@ -20,7 +20,7 @@ public sealed partial class KeccakHash
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static partial void KeccakF(Span<ulong> st)
+    internal static partial void KeccakF(Span<ulong> st)
     {
         Debug.Assert(st.Length == STATE_LANES);
         Accelerators.KeccakF(ref MemoryMarshal.GetReference(st));
