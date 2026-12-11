@@ -366,7 +366,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
 
     private static void LoadAllocations(GethGenesisJson gethGenesis, ChainSpec chainSpec)
     {
-        chainSpec.Allocations = [];
+        chainSpec.Allocations = [with(gethGenesis.Alloc?.Count ?? 0)];
 
         if (gethGenesis.Alloc is not null)
         {
