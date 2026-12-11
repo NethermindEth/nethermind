@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
@@ -155,6 +156,32 @@ public class Eip7851Tests : VirtualMachineTestsBase
             AssertCode(Wallet, walletCode);
         }
     }
+
+    // Only the low 160 bits of the stack word name the delegate: dirty high bytes neither change it nor make a zero
+    // delegate non-zero.
+    [TestCase(false, TestName = "SetSelfDelegate_DirtyHighBytes_NameTheLowAddress")]
+    [TestCase(true, TestName = "SetSelfDelegate_DirtyHighBytesOverZero_Halt")]
+    public void SetSelfDelegate_IgnoresTheHighBytesOfTheWord(bool zeroDelegate)
+    {
+        byte[] delegation = Delegation(EcdsaEnabled, Wallet);
+        Deploy(Wallet, Prepare.EvmCode.PushData(0).Op(Instruction.CALLDATALOAD).Op(Instruction.SETSELFDELEGATE).Done);
+        Deploy(Helper, delegation);
+        byte[] word = [.. Enumerable.Repeat((byte)0xff, 32 - Address.Size), .. (zeroDelegate ? Address.Zero : NewDelegate).Bytes];
+
+        TestAllTracerWithOutput result = Execute(Prepare.EvmCode.CallWithInput(Helper, 50_000, word).MSTORE(0).Return(32, 0).Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success), result.Error);
+            Assert.That(Word(result, 0).IsZero, Is.EqualTo(zeroDelegate), "call result");
+            AssertCode(Helper, zeroDelegate ? delegation : Delegation(EcdsaDisabled, NewDelegate));
+        }
+    }
+
+    [TestCase(Address.Size - 1)]
+    [TestCase(Address.Size + 1)]
+    public void CreateEcdsaDisabledDelegation_RejectsADelegateThatIsNotAnAddress(int length) =>
+        Assert.Throws<ArgumentException>(() => Eip7851Constants.CreateEcdsaDisabledDelegation(new byte[length]));
 
     [TestCase(false, TestName = "SetSelfDelegate_EnclosingFrameReverts_RevertsTheWrite")]
     [TestCase(true, TestName = "SetSelfDelegate_TopLevelFrameReverts_RevertsTheWrite")]

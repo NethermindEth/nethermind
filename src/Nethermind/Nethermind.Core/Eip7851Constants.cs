@@ -47,8 +47,12 @@ public static class Eip7851Constants
 
     /// <summary>Builds the ECDSA-disabled delegation indicator <c>0xef0101 || <paramref name="delegateAddress"/></c>.</summary>
     /// <param name="delegateAddress">The 20 address bytes of the delegate.</param>
+    /// <exception cref="ArgumentException"><paramref name="delegateAddress"/> is not exactly 20 bytes.</exception>
     public static byte[] CreateEcdsaDisabledDelegation(ReadOnlySpan<byte> delegateAddress)
     {
+        if (delegateAddress.Length != Address.Size)
+            throw new ArgumentException($"A delegate address must contain {Address.Size} bytes.", nameof(delegateAddress));
+
         byte[] code = new byte[Eip7702Constants.DelegationHeaderLength + Address.Size];
         DelegationHeader.CopyTo(code);
         delegateAddress.CopyTo(code.AsSpan(Eip7702Constants.DelegationHeaderLength));
