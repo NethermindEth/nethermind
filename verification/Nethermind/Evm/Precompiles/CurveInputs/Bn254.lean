@@ -253,7 +253,12 @@ theorem deserializeG1_eq {mcl : Mcl} (valid : mcl.Valid) {raw : List UInt8}
 /-! ## ECADD and ECMUL -/
 
 /-- What the C# assumes of `mclBnG1_add`, `mclBnG1_mul`, `mclBnG1_normalize` and `SerializeG1`: the
-    output is EthLib's encoding of the sum, or of the multiple. -/
+    output is EthLib's encoding of the sum, or of the multiple.
+
+    The contract folds in two failure branches of the C#: `mclBnFr_setBigEndianMod` reduces the 32-byte
+    scalar mod `r` and cannot fail on 32 bytes, so `mclBnFr_isValid` holds and the multiple by the
+    reduced scalar equals the multiple by the unreduced one (`G1` has order `r`); and `SerializeG1`
+    does not fail on a normalized point. -/
 structure Arithmetic where
   add : Point → Point → List UInt8
   mul : Point → Nat → List UInt8

@@ -51,20 +51,20 @@ def pairingAgrees (eip1108 : Bool) (input : String) (gas : Nat) (expected : Stri
 
 /-- Point evaluation on `input`: the versioned hash `TryComputeCommitmentHashV1` composes matches
     the call's exactly when `hashMatches`, and `IsCanonicalFieldElement` holds of `z` and `y`
-    exactly when `zCanonical` and `yCanonical` (both computed outside Lean); a call that succeeds
-    passed all three, costs `gas` and returns `_successResult`. -/
+    exactly when `zCanonical` and `yCanonical` (all three computed outside Lean); `RunInternal`,
+    with blst's verdict on the points given as `accepted`, gives `expected`, and when it succeeds
+    the C#'s price is `gas`. -/
 def pointEvaluationAgrees (input : String) (gas : Nat) (expected : String)
-    (hashMatches zCanonical yCanonical : Bool) : Bool :=
+    (hashMatches zCanonical yCanonical accepted : Bool) : Bool :=
   let bytes := bytesOf input
-  let native := PointEvaluationProof.referenceNative
-  if bytes.length = 192 then
-    (PointEvaluationProof.versionedHash native (slice bytes 96 48) == slice bytes 0 32) == hashMatches &&
-      PointEvaluationProof.isCanonical (slice bytes 32 32) == zCanonical &&
-      PointEvaluationProof.isCanonical (slice bytes 64 32) == yCanonical &&
-      (expected == "fail" ||
-        (hashMatches && zCanonical && yCanonical && gas == 50000 &&
-          expected == hexString PointEvaluationProof.successResult))
-  else expected == "fail"
+  let native : PointEvaluationProof.Native :=
+    { PointEvaluationProof.referenceNative with verifyPoints := fun _ _ _ _ => accepted }
+  outcome (PointEvaluationProof.run native bytes) == expected &&
+    (expected == "fail" || (pointEvaluationGas : Nat) == gas) &&
+    (bytes.length != 192 ||
+      (PointEvaluationProof.versionedHash native (slice bytes 96 48) == slice bytes 0 32) == hashMatches &&
+        PointEvaluationProof.isCanonical (slice bytes 32 32) == zCanonical &&
+        PointEvaluationProof.isCanonical (slice bytes 64 32) == yCanonical)
 
 /-- P256VERIFY gives `expected`, and costs `gas`. -/
 def p256Agrees (input : String) (gas : Nat) (expected : String) : Bool :=

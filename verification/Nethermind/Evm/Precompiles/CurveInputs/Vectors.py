@@ -276,7 +276,8 @@ def guard(name, fork, data, gas, outcome):
     if name == "pairing":
         return f"#guard pairingAgrees {eip1108} {hexed} {gas} {expected}"
     if name == "kzg":
-        return f"#guard pointEvaluationAgrees {hexed} {gas} {expected} {kzg_flags(data)}"
+        accepted = "false" if outcome == "fail" else "true"
+        return f"#guard pointEvaluationAgrees {hexed} {gas} {expected} {kzg_flags(data)} {accepted}"
     return f"#guard p256Agrees {hexed} {gas} {expected}"
 
 
@@ -303,8 +304,8 @@ def main():
             "#guard ", "#guard !").replace(" 6000 ", " 6001 "),
         next(g for g in guards if g.startswith("#guard pairingAgrees true") and '"fail"' not in g).replace(
             "#guard ", "#guard !").replace("#guard !pairingAgrees true", "#guard !pairingAgrees false"),
-        next(g for g in guards if g.startswith("#guard pointEvaluationAgrees") and g.endswith("true true true")
-             ).replace("#guard ", "#guard !")[:-len("true true true")] + "false true true",
+        next(g for g in guards if g.startswith("#guard pointEvaluationAgrees") and g.endswith("true true true true")
+             ).replace("#guard ", "#guard !")[:-len("true true true true")] + "false true true true",
         next(g for g in guards if g.startswith("#guard p256Agrees") and g.endswith('"0x"')).replace(
             "#guard ", "#guard !")[:-len('"0x"')] + '"0x' + "00" * 31 + '01"',
     ]
