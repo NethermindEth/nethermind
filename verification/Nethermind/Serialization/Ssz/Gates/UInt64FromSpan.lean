@@ -61,7 +61,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
   have entered : enterFrame Extracted.method0 [.bufferSpan ⟨.address base, bytes.length, 1, false⟩]
       memory = .ok (⟨memory.nextIdentity,
-        [.span 1 false (some ⟨.address base, bytes.length, 1, false⟩)], [], 0, []⟩, memory) := by
+        [.span 1 false (some ⟨.address base, bytes.length, 1, false⟩)], []⟩, memory) := by
     simp [enterFrame, Extracted.method0, makeLocals, makeParameterHomes, makeLocal, storeLocal,
       CIL.Safety.Value.hasUnspecified, valid, checkedAt, Except.mapError, Bind.bind, Except.bind,
       Pure.pure, Except.pure]
@@ -72,7 +72,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   simp only [CIL.Safety.invoke_eq, Extracted.program_method0]
   simp [checkedValue, numericValue, valid, entered, checkedAt, Except.mapError, Bind.bind,
     Except.bind, Pure.pure, Except.pure, List.mapM_cons, List.mapM_nil]
-  cil_checked_steps [makeParameterHomes, makeLocal, storeLocal, loadLocal, valid, loadedField,
+  cil_checked_steps [Extracted.program_method0, makeParameterHomes, makeLocal, storeLocal, loadLocal, valid, loadedField,
     readField, sized, small, numericOfWidth, fits]
 #print axioms correctness
 
