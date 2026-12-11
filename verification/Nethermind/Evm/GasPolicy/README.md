@@ -2,7 +2,7 @@
 
 Proofs about the EIP-8037 state-gas accounting of `Nethermind.Evm.GasPolicy.EthereumGasPolicy`
 and `Eip8037BlockGasInclusionCheck`, against EthLib's `Execution/Evm/Gas/StateGas` and
-`Execution/Transactions/Settlement` (`Specs/EthLib/`).
+`Execution/Transactions/Settlement`, from the pinned EthLib dependency.
 
 The proof has three layers:
 
@@ -87,11 +87,10 @@ Each hypothesis has a concrete witness: `sharedPool_satisfiable` and `disjoint_s
 
 ## Spec comparison
 
-`Specs/EthLib/` is the `EthLib` tree of [ethereum/EthLib](https://github.com/ethereum/EthLib) at
-`c30c67f837a0c6f3d042b68d432ff3afec8b9efd`, under its CC0 licence (`Specs/EthLib/LICENSE`).
-
-One line is patched: `EthLib/Execution/Trie/Root.lean` adds the `Ord ByteArray` instance. That
-instance is in Lean 4.36 core but missing from LeanCIL's 4.35.0. The patch is marked in the file.
+EthLib is the pinned Lake dependency described in `../../../README.md`:
+[ethereum/EthLib](https://github.com/ethereum/EthLib) (CC0) at
+`c30c67f837a0c6f3d042b68d432ff3afec8b9efd`, plus the `Ord ByteArray` instance in
+`EthLib/Execution/Trie/Root.lean` that Lean 4.36 core has and LeanCIL's 4.35.0 lacks.
 
 EthLib's meter was checked against two references:
 

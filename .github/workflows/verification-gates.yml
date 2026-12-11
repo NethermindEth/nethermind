@@ -1,25 +1,12 @@
 name: Verification gates
 
+# Runs on every pull request so that the `Verification gates` check always reports; the `changes` job
+# then skips the Lean work that no changed file can affect.
 on:
   pull_request:
-    # The gate inputs: every proof source, the C# the gates extract and the build inputs of its assembly.
-    # Add the source files of each newly verified method here.
-    paths: &gate-inputs
-      - .github/workflows/verification-gates.yml
-      - scripts/verification/**
-      - global.json
-      - src/Nethermind/Directory.Build.props
-      - src/Nethermind/Directory.Packages.props
-      - src/Nethermind/Nethermind.Core/Nethermind.Core.csproj
-      - src/Nethermind/Nethermind.Core/Crypto/KeccakHash*.cs
-      - src/Nethermind/Nethermind.Evm/Nethermind.Evm.csproj
-      - src/Nethermind/Nethermind.Evm/GasPolicy/EthereumGasPolicy*.cs
-      - src/Nethermind/Nethermind.Evm/GasPolicy/Eip8037BlockGasInclusionCheck.cs
-      - verification/**
   push:
     branches: [master]
-    paths: *gate-inputs
-  # Catches a gate broken by a change outside the path filter.
+  # Catches a gate broken by a change outside the selection.
   schedule:
     - cron: '0 3 * * 1'
   workflow_dispatch:
@@ -42,21 +29,126 @@ env:
   ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
 
 jobs:
+  changes:
+    name: Select verification work
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      lean: ${{ steps.select.outputs.lean }}
+      gates: ${{ steps.select.outputs.gates }}
+      changed: ${{ steps.select.outputs.changed }}
+      pin: ${{ steps.select.outputs.pin }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is the base it is compared with.
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Select gates and Lean build
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Inputs shared by every gate and by the Lean project.
+          shared='^(\.github/workflows/verification-gates\.yml|\.github/actions/setup-dotnet/|scripts/verification/|global\.json$|nuget\.config$|src/Nethermind/Directory\.|verification/(lakefile\.toml|lake-manifest\.json|lean-toolchain|gates\.json)$|verification/Specs/)'
+          all_gates=false
+          lean=false
+          changed=""
+          case "$EVENT" in
+            pull_request)
+              changed=$(git diff --name-only --no-renames HEAD^1 HEAD) || all_gates=true ;;
+            push)
+              if git fetch --quiet --depth=1 origin "$BEFORE"; then
+                changed=$(git diff --name-only --no-renames "$BEFORE" HEAD) || all_gates=true
+              else
+                all_gates=true
+              fi ;;
+            *) all_gates=true ;;
+          esac
+
+          # The extracted projects, and the projects they reference: a referenced project can change the
+          # compiled IL (an inlined constant, say) without touching a source file the gates select by.
+          extracted=$(jq -r '[.defaults.assembly, .gates[].assembly] | map(select(. != null)) | unique | .[]' \
+            verification/gates.json | sed -E 's|.*/artifacts/bin/([^/]+)/release/.*|\1|' | sort -u | xargs)
+          referenced=()
+          read -r -a queue <<< "$extracted"
+          declare -A seen=()
+          while ((${#queue[@]})); do
+            project=${queue[0]}
+            queue=("${queue[@]:1}")
+            [[ -n ${seen[$project]:-} ]] && continue
+            seen[$project]=1
+            [[ " $extracted " == *" $project "* ]] || referenced+=("$project")
+            csproj="src/Nethermind/$project/$project.csproj"
+            if [[ ! -f $csproj ]]; then all_gates=true; continue; fi
+            while read -r reference; do
+              [[ -n $reference ]] && queue+=("$reference")
+            done < <(grep -oE 'ProjectReference Include="[^"]+"' "$csproj" | sed -E 's|.*[\\/]([^\\/]+)\.csproj"$|\1|')
+          done
+
+          selective=()
+          while read -r path; do
+            [[ -z $path ]] && continue
+            if [[ $path =~ $shared ]]; then
+              all_gates=true
+              lean=true
+            elif [[ $path == verification/* ]]; then
+              [[ $path == *.md ]] && continue
+              lean=true
+              selective+=("$path")
+            else
+              for project in $extracted; do
+                [[ $path == "src/Nethermind/$project/"* ]] && selective+=("$path")
+              done
+              for project in "${referenced[@]}"; do
+                [[ $path == "src/Nethermind/$project/"* ]] && all_gates=true
+              done
+            fi
+          done <<< "$changed"
+
+          if [[ $all_gates == true ]]; then
+            gates=all
+            lean=true
+          elif ((${#selective[@]})); then
+            gates=selective
+          else
+            gates=none
+          fi
+          pin=$(jq -r '.packages[] | select(.name == "leancil") | .rev' verification/lake-manifest.json)
+          {
+            echo "lean=$lean"
+            echo "gates=$gates"
+            echo "pin=$pin"
+            echo "changed<<CHANGED_PATHS"
+            printf '%s\n' "${selective[@]}"
+            echo "CHANGED_PATHS"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Verification selection"
+            echo "- Gate selection: \`$gates\`"
+            echo "- Lean project build and audit: \`$lean\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Gate selection: $gates; Lean project build: $lean"
+          printf 'Selects by: %s\n' "${selective[@]}"
+
   prepare:
     name: Build gate inputs
+    needs: changes
+    if: needs.changes.outputs.gates != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
-      gates: ${{ steps.gates.outputs.gates }}
+      gates: ${{ steps.plan.outputs.gates }}
       inputs-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: List gates and the projects they extract
+      - name: List the projects the gates extract
         id: gates
         run: |
-          echo "gates=$(jq --compact-output '[.gates[].name]' verification/gates.json)" >> "$GITHUB_OUTPUT"
           # Each gate's assembly is `../src/Nethermind/artifacts/bin/<project>/release/<project>.dll`.
           projects=$(jq -r '[.defaults.assembly, .gates[].assembly] | map(select(. != null)) | unique | .[]' \
             verification/gates.json | sed -E 's|.*/artifacts/bin/([^/]+)/release/.*|\1|' | sort -u | xargs)
@@ -99,11 +191,10 @@ jobs:
         name: Install leancil
         working-directory: ${{ runner.temp }}
         env:
-          MANIFEST: ${{ github.workspace }}/verification/lake-manifest.json
+          REVISION: ${{ needs.changes.outputs.pin }}
         run: |
-          revision=$(jq -r '.packages[] | select(.name == "leancil") | .rev' "$MANIFEST")
           git init --quiet leancil-source
-          git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$revision"
+          git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$REVISION"
           git -C leancil-source checkout --quiet FETCH_HEAD
           dotnet pack leancil-source/Extractor -c Release -o leancil-package
           # Pinned to the version just packed so that no other source can supply the tool.
@@ -112,8 +203,33 @@ jobs:
             --version "${package#Nethermind.LeanCIL.}"
           leancil-tool/leancil --version
 
+      # `--changed` selects a gate by the Lean modules its proof imports, directly or not, and by the C#
+      # files that hold its extracted methods; a path under `selection.all` in gates.json selects every gate.
+      - name: Select the affected gates
+        id: plan
+        working-directory: verification
+        env:
+          SELECTION: ${{ needs.changes.outputs.gates }}
+          CHANGED: ${{ needs.changes.outputs.changed }}
+        run: |
+          if [[ $SELECTION == all ]]; then
+            gates=$(jq --compact-output '[.gates[].name]' gates.json)
+          else
+            args=()
+            while read -r path; do
+              [[ -n $path ]] && args+=(--changed "../$path")
+            done <<< "$CHANGED"
+            "$RUNNER_TEMP/leancil-tool/leancil" gates gates.json --plan 1 "${args[@]}" --format json \
+              > "$RUNNER_TEMP/plan.json"
+            gates=$(jq --compact-output '[.selected[] | split("/")[0]] | unique' "$RUNNER_TEMP/plan.json")
+          fi
+          echo "gates=$gates" >> "$GITHUB_OUTPUT"
+          echo "- Gates run: \`$gates\` of \`$(jq --compact-output '[.gates[].name]' gates.json)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected gates: $gates"
+
       # A tarball keeps the executable bits that an artifact upload drops.
       - name: Pack gate inputs
+        if: steps.plan.outputs.gates != '[]'
         env:
           PROJECTS: ${{ steps.gates.outputs.projects }}
         run: |
@@ -125,22 +241,40 @@ jobs:
       # Kept for a week so that re-running only a failed gate can still download it.
       - name: Upload gate inputs
         id: upload
+        if: steps.plan.outputs.gates != '[]'
         uses: actions/upload-artifact@v7
         with:
           name: verification-gate-inputs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-inputs.tar.gz
           retention-days: 7
 
-  # The specs, their `#guard` vectors and the lemmas outside the gates, which `leancil gates` does not build.
-  # Independent of `prepare`, so a failing C# build cannot hide a broken spec; on a cold cache the
-  # install step downloads elan.
-  lean-build:
-    name: Build the Lean project
+  # The certified LeanCIL library, which `leancil gates` and `leancil audit-library` read instead of building
+  # their own. It is restored from the ref-scoped cache for the same pin and toolchain and checked and
+  # kernel-replayed before use; on a miss, or when the check fails, it is built.
+  library:
+    name: Prepare the certified LeanCIL library
+    needs: [changes, prepare]
+    # Independent of `prepare` succeeding, so that a failing C# build cannot hide a broken spec.
+    if: >-
+      always() && needs.changes.result == 'success' &&
+      (needs.changes.outputs.lean == 'true' || (needs.prepare.result == 'success' && needs.prepare.outputs.gates != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    outputs:
+      manifest-sha256: ${{ steps.certify.outputs.manifest-sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      - name: Name the library
+        id: key
+        env:
+          PIN: ${{ needs.changes.outputs.pin }}
+        run: echo "key=verification-leancil-library-v1-$RUNNER_OS-$PIN-${{ hashFiles('verification/lean-toolchain') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
 
       - name: Restore Lean toolchain
         uses: actions/cache/restore@v5
@@ -151,6 +285,102 @@ jobs:
       - name: Install elan
         run: *install-elan
 
+      - name: Fetch LeanCIL
+        working-directory: ${{ runner.temp }}
+        env:
+          REVISION: ${{ needs.changes.outputs.pin }}
+        run: |
+          git init --quiet leancil-source
+          git -C leancil-source fetch --quiet --depth 1 https://github.com/NethermindEth/LeanCIL.git "$REVISION"
+          git -C leancil-source checkout --quiet FETCH_HEAD
+
+      - name: Restore the library from the cache
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/library
+          key: ${{ steps.key.outputs.key }}
+
+      # Reuse binds the cached library's sources to this pin, checks every file against its manifest and
+      # kernel-replays the whole library (no `--producer-replayed`); if any of that fails, it is built fresh.
+      - name: Reuse or build the library
+        id: certify
+        working-directory: ${{ runner.temp }}/leancil-source
+        run: |
+          library="${RUNNER_TEMP:?}/certified-library"
+          archive="${RUNNER_TEMP:?}/library/certified-library.tar.zst"
+          digest="${RUNNER_TEMP:?}/library/manifest.sha256"
+          reused=false
+          if [[ -f $archive && -f $digest ]]; then
+            if tar --zstd -xf "$archive" -C "$RUNNER_TEMP" &&
+              dotnet run --file scripts/PrepareLibrary.cs -- "$library" --reuse "$(< "$digest")"; then
+              reused=true
+            else
+              echo "::warning::The cached LeanCIL library did not check; building it fresh"
+            fi
+          fi
+          if [[ $reused != true ]]; then
+            rm -rf "${RUNNER_TEMP:?}/certified-library" "${RUNNER_TEMP:?}/library"
+            dotnet run --file scripts/PrepareLibrary.cs -- "$library"
+            mkdir -p "$RUNNER_TEMP/library"
+            grep '^manifest-sha256=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2 > "$digest"
+            tar --zstd -cf "$archive" -C "$RUNNER_TEMP" certified-library
+          fi
+          echo "- Certified LeanCIL library: $([[ $reused == true ]] && echo reused || echo built)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the library to the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/library
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Upload the library for this run
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-certified-library-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/library/certified-library.tar.zst
+          compression-level: 0
+          retention-days: 7
+
+  # The specs, their `#guard` vectors and the lemmas outside the gates, which `leancil gates` does not build.
+  lean-build:
+    name: Build the Lean project
+    needs: [changes, library]
+    if: always() && needs.changes.outputs.lean == 'true' && needs.library.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      # Only the pinned Lake dependencies' build output is cached; this project's modules are always rebuilt.
+      - name: Name the dependency build
+        id: key
+        run: echo "key=verification-lake-packages-v2-$RUNNER_OS-${{ hashFiles('verification/lake-manifest.json', 'verification/lean-toolchain') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Lean toolchain
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.elan
+          key: *elan-key
+
+      - name: Install elan
+        run: *install-elan
+
+      # Cloned before the build output is restored into it, so that Lake finds the pinned checkout.
+      - name: Fetch Lean packages
+        working-directory: verification
+        run: lake resolve-deps
+
+      - name: Restore the dependency build from the cache
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: verification/.lake/packages/*/.lake
+          key: ${{ steps.key.outputs.key }}
+
       # `lake build` only warns on `sorry`; this catches one in an `example` or `def` too.
       - name: Build
         working-directory: verification
@@ -160,23 +390,50 @@ jobs:
             echo "::error::A library declaration uses sorry"
             exit 1
           fi
+          built=$(grep -cE 'Built CIL[. ]' "$RUNNER_TEMP/lake-build.log" || true)
+          echo "LeanCIL modules compiled: $built"
+          echo "- LeanCIL modules compiled by \`lake build\`: $built" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the dependency build to the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: verification/.lake/packages/*/.lake
+          key: ${{ steps.key.outputs.key }}
 
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
 
       - *install-leancil
 
+      - name: Download the certified library
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.library.outputs.artifact-id }}
+          path: ${{ runner.temp }}/library
+          merge-multiple: true
+
+      - name: Unpack the certified library
+        run: tar --zstd -xf "$RUNNER_TEMP/library/certified-library.tar.zst" -C "$RUNNER_TEMP"
+
       # The gates audit only the axioms of their own theorems, so a refinement or spec lemma outside a
       # gate's dependencies would otherwise go unaudited. This kernel-replays the `Nethermind` library
-      # and audits every theorem it declares. An assumed contract stated as an axiom must be listed in
-      # APPROVED_AXIOMS by name.
+      # and the EthLib modules `Specs.EthLib` imports, and audits every theorem they declare. An assumed
+      # contract stated as an axiom must be listed in APPROVED_AXIOMS by name.
       - name: Audit library axioms
         working-directory: verification
         env:
           APPROVED_AXIOMS: propext,Quot.sound,Classical.choice
+          LEANCIL_CERTIFIED_LIBRARY: ${{ runner.temp }}/certified-library
+          # An output of the job that built or kernel-replayed the library, never artifact text.
+          LEANCIL_CERTIFIED_LIBRARY_SHA256: ${{ needs.library.outputs.manifest-sha256 }}
         run: |
           modules=$(cd .lake/build/lib/lean && find Nethermind -name '*.olean' | sed 's/\.olean$//; s|/|.|g' | sort)
-          prefixes=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/theorem-namespaces.lean" $modules)
+          # Read from the closure, not the dependency's build directory, which a restored cache may widen.
+          ethlib=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/module-closure.lean" Specs.EthLib |
+            grep '^EthLib\.')
+          modules="$modules Specs.EthLib"
+          prefixes=$(lake env lean --run "$GITHUB_WORKSPACE/scripts/verification/theorem-namespaces.lean" $modules $ethlib)
           echo "Auditing theorems under: $(xargs <<< "$prefixes")"
           args=()
           for module in $modules; do args+=(--module "$module"); done
@@ -185,7 +442,8 @@ jobs:
 
   gates:
     name: Check gate ${{ matrix.gate }}
-    needs: prepare
+    needs: [prepare, library]
+    if: needs.prepare.outputs.gates != '[]'
     runs-on: ubuntu-latest
     # The Keccak-f[1600] gate alone takes about 18 minutes on an M2 Max.
     timeout-minutes: 90
@@ -210,7 +468,7 @@ jobs:
       - name: Install elan
         run: *install-elan
 
-      # The gates build their own certified library, so they need only the pinned LeanCIL checkout.
+      # The gates read the certified library, so they need only the pinned LeanCIL checkout.
       - name: Fetch Lean packages
         working-directory: verification
         run: lake resolve-deps
@@ -222,16 +480,27 @@ jobs:
           path: ${{ runner.temp }}/gate-inputs
           merge-multiple: true
 
+      - name: Download the certified library
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.library.outputs.artifact-id }}
+          path: ${{ runner.temp }}/library
+          merge-multiple: true
+
       - name: Unpack gate inputs
         run: |
           tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$GITHUB_WORKSPACE" src/Nethermind/artifacts/bin
           tar -xzf "$RUNNER_TEMP/gate-inputs/gate-inputs.tar.gz" -C "$RUNNER_TEMP" leancil-tool
+          tar --zstd -xf "$RUNNER_TEMP/library/certified-library.tar.zst" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/leancil-tool" >> "$GITHUB_PATH"
 
       - name: Check gate
         working-directory: verification
         env:
           GATE: ${{ matrix.gate }}
+          LEANCIL_CERTIFIED_LIBRARY: ${{ runner.temp }}/certified-library
+          # An output of the job that built or kernel-replayed the library, never artifact text.
+          LEANCIL_CERTIFIED_LIBRARY_SHA256: ${{ needs.library.outputs.manifest-sha256 }}
         run: |
           mkdir -p artifacts
           leancil gates gates.json --only "$GATE" 2>&1 | tee artifacts/gates.log
@@ -246,3 +515,37 @@ jobs:
             verification/Generated
           if-no-files-found: ignore
           retention-days: 14
+
+  # The check to require: it passes when every selected job passed, including when none was selected.
+  verification:
+    name: Verification gates
+    needs: [changes, prepare, library, lean-build, gates]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected job
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SELECTION: ${{ needs.changes.outputs.gates }}
+          LEAN: ${{ needs.changes.outputs.lean }}
+          PREPARE: ${{ needs.prepare.result }}
+          SELECTED_GATES: ${{ needs.prepare.outputs.gates }}
+          LIBRARY: ${{ needs.library.result }}
+          LEAN_BUILD: ${{ needs.lean-build.result }}
+          GATES: ${{ needs.gates.result }}
+        run: |
+          failed=false
+          require() { if [[ $2 != success ]]; then echo "::error::$1: $2"; failed=true; fi; }
+          require "Selection" "$CHANGES"
+          if [[ $SELECTION != none ]]; then require "Gate inputs" "$PREPARE"; fi
+          if [[ -n $SELECTED_GATES && $SELECTED_GATES != '[]' ]]; then
+            require "Certified library" "$LIBRARY"
+            require "Gates $SELECTED_GATES" "$GATES"
+          fi
+          if [[ $LEAN == true ]]; then
+            require "Certified library" "$LIBRARY"
+            require "Lean project build and audit" "$LEAN_BUILD"
+          fi
+          if [[ $failed == true ]]; then exit 1; fi
+          echo "Gates run: ${SELECTED_GATES:-none}; Lean project build: $LEAN"
