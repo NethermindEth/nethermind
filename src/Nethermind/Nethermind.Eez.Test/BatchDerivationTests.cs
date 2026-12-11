@@ -134,7 +134,7 @@ public class BatchDerivationTests
     {
         EezSettlementException error = Assert.Throws<EezSettlementException>(() => _ = otherRollup
             ? BatchDerivation.Derive(DaPayloadCodec.Decode(_fixture.Payload()), new ProducingSlice(0, 2), SyncSettlementFixture.ChainId,
-                SyncSettlementFixture.RollupId + 1, SyncSettlementFixture.L1Parent)
+                SyncSettlementFixture.RollupId + 1, SyncSettlementFixture.L1Parent, EezConstants.Eezl2Address)
             : Derive(new ProducingSlice(0, 2), _fixture.Payload(settlingPublished: [])))!;
         if (!otherRollup) Assert.That(error.Failure, Is.EqualTo(EezSettlementFailure.InvalidDaPayload), "the DA cannot pair every outbound effect with its user transaction");
     }
@@ -156,7 +156,7 @@ public class BatchDerivationTests
         EezSettlementContext context = new(oracle.GetProperty("rollup_id").GetUInt64(), oracle.GetProperty("l2_chain_id").GetUInt64(), Address.Zero, default,
             oracle.GetProperty("l2_block_time_seconds").GetUInt64());
         DerivedBlock[] derived = BatchDerivation.Derive(DaPayloadCodec.Decode(batch.CallData), ProducingSlice.OfSettledRun(0, batch.Entries.Length),
-            context.ChainId, context.RollupId, null);
+            context.ChainId, context.RollupId, null, EezConstants.Eezl2Address);
         return (recorded, derived, context);
     }
 
@@ -165,7 +165,7 @@ public class BatchDerivationTests
     public void Derive_Rollup0Effects_SettleOnlyInALiveL1Block(ulong anchorSelector)
     {
         EezSettlementContext context = new(SyncSettlementFixture.RollupId, SyncSettlementFixture.ChainId, Address.Zero, default, 2);
-        DecodedBatch decoded = new Rollup0BatchDerivation(context).Decode(_fixture.Payload());
+        DecodedBatch decoded = new Rollup0BatchDerivation(context, EezChainRules.Rollup0).Decode(_fixture.Payload());
         DerivationInputs inputs = new(Keccak.Zero, Build.A.BlockHeader.TestObject,
             new L1Anchor(1, Keccak.Zero, 0, Keccak.Zero) { ParentHash = SyncSettlementFixture.L1Parent }, false)
         { AnchorSelector = anchorSelector };
@@ -179,7 +179,7 @@ public class BatchDerivationTests
 
     private static DerivedBlock[] Derive(ProducingSlice slice, byte[] payload) =>
         BatchDerivation.Derive(DaPayloadCodec.Decode(payload), slice, SyncSettlementFixture.ChainId, SyncSettlementFixture.RollupId,
-            SyncSettlementFixture.L1Parent);
+            SyncSettlementFixture.L1Parent, EezConstants.Eezl2Address);
 
     /// <summary>The block before the window, which the first block's witness carries.</summary>
     private static BlockHeader WindowParent()

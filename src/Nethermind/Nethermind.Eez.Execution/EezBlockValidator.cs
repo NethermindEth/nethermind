@@ -12,7 +12,9 @@ using Nethermind.TxPool;
 namespace Nethermind.Eez.Execution;
 
 /// <summary>
-/// EEZ L2 blocks carry no blob transactions and no beacon withdrawals: L2 ether is minted only by system transactions.
+/// EEZ L2 blocks carry no blob transactions and no beacon withdrawals: L2 ether is minted only by system transactions. On a chain
+/// that continues another chain at a fork block, these rules apply from the first era block on; blocks up to the fork block keep the
+/// legacy chain's rules.
 /// </summary>
 public class EezBlockValidator(
     ITxValidator txValidator,
@@ -28,6 +30,7 @@ public class EezBlockValidator(
 
     protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
     {
+        if (!AppliesEezRules(block.Number)) return base.ValidateTransactions(block, spec, ref errorMessage);
         if (!ValidateL2Header(block.Header, out errorMessage)) return false;
         Transaction[] transactions = block.Transactions;
         for (int i = 0; i < transactions.Length; i++)
@@ -44,7 +47,7 @@ public class EezBlockValidator(
 
     protected override bool ValidateWithdrawals(Block block, IReleaseSpec spec, bool validateHashes, ref string? error)
     {
-        if (block.Withdrawals is { Length: > 0 })
+        if (block.Withdrawals is { Length: > 0 } && AppliesEezRules(block.Number))
         {
             error = WithdrawalsNotAllowed;
             return false;
@@ -55,6 +58,11 @@ public class EezBlockValidator(
 
     public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, out string? error)
     {
+        if (!AppliesEezRules(header.Number))
+        {
+            return base.ValidateBodyAgainstHeader(header, toBeValidated, out error);
+        }
+
         if (toBeValidated.Withdrawals is { Length: > 0 })
         {
             error = WithdrawalsNotAllowed;
@@ -63,6 +71,8 @@ public class EezBlockValidator(
 
         return ValidateL2Header(header, out error) && base.ValidateBodyAgainstHeader(header, toBeValidated, out error);
     }
+
+    protected bool AppliesEezRules(ulong number) => rules?.Fork is not { } fork || fork.IsEraBlock(number);
 
     private bool ValidateL2Header(BlockHeader header, out string? error)
     {

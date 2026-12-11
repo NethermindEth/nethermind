@@ -21,9 +21,11 @@ namespace Nethermind.Eez.Execution.Settlement;
 public static class SyncBlock
 {
     /// <param name="outbound">Each outbound entry, as its DA sidecar carries it, and the user transaction that consumes it.</param>
+    /// <param name="eezl2">The EEZL2 manager the system transactions call.</param>
     internal static byte[][] BuildNativeTransactions(IReadOnlyList<(ExecutionEntry Entry, byte[] UserTransaction)> outbound, IReadOnlyList<ExecutionEntry> inbound,
-        ulong rollupId, ulong firstOrdinal, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0)
+        ulong rollupId, ulong firstOrdinal, Address eezl2, NativeLiveSource source, TxReceipt[]? receipts = null, ulong gasLimit = 0)
     {
+        EezNativeSystemTxDecoder decoder = DecoderFor(eezl2);
         foreach (ExecutionEntry entry in inbound)
         {
             EnsureLowerable(entry, "inbound");
@@ -65,10 +67,13 @@ public static class SyncBlock
         return transactions.ToArray();
 
         byte[] Encode(in UInt256 value, byte[] data) =>
-            EncodeNative(source.ChainId, source.Entry(next++), value, data, NativeBudget(receipts, gasLimit, transactions.Count));
+            EncodeNative(source.ChainId, source.Entry(next++), value, data, NativeBudget(receipts, gasLimit, transactions.Count), eezl2, decoder);
     }
 
     private static readonly EezNativeSystemTxDecoder NativeDecoder = new(EezConstants.Eezl2Address);
+
+    /// <summary>The native system transaction codec of a Rollup0 chain whose EEZL2 manager is <paramref name="eezl2"/>.</summary>
+    internal static EezNativeSystemTxDecoder DecoderFor(Address eezl2) => eezl2 == EezConstants.Eezl2Address ? NativeDecoder : new(eezl2);
 
     private static ulong NativeBudget(TxReceipt[]? receipts, ulong gasLimit, int index)
     {
@@ -80,19 +85,20 @@ public static class SyncBlock
         return Math.Min(gasLimit - cumulative, EezChainRules.SystemTxGasCap);
     }
 
-    private static byte[] EncodeNative(ulong chainId, in ValueHash256 sourceHash, in UInt256 value, byte[] data, ulong gas)
+    private static byte[] EncodeNative(ulong chainId, in ValueHash256 sourceHash, in UInt256 value, byte[] data, ulong gas, Address eezl2,
+        EezNativeSystemTxDecoder decoder)
     {
         Transaction transaction = new()
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = chainId,
             ExtensionData = new Hash256(sourceHash.Bytes),
-            To = EezConstants.Eezl2Address,
+            To = eezl2,
             GasLimit = gas,
             Value = value,
             Data = data,
         };
-        return EncodeNative(transaction);
+        return EncodeNative(transaction, decoder);
     }
 
     internal static byte[] EncodeNative(Transaction transaction, EezNativeSystemTxDecoder? decoder = null)

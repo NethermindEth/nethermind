@@ -262,7 +262,7 @@ public class StreamingEndpointTests(string fixture, int from, int to)
             AttesterOptions options = new(new IPEndPoint(IPAddress.Loopback, 0), "", 1, context.VerificationKey, AttesterServer.AttesterKey.Address, context.ProofSystem,
                 "", "", 2, _limits, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30), _tls ? Tls.DirectoryPath : null);
             EezAttestationSigner signer = new(AttesterServer.AttesterKey);
-            AttestationPipeline pipeline = new(specs, context, LimboLogs.Instance);
+            AttestationPipeline pipeline = new(specs, context, LimboLogs.Instance, EezChainRules.Rollup0);
             _runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, EezChainRules.Rollup0);
             WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();

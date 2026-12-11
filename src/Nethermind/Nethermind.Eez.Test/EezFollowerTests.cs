@@ -15,10 +15,12 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Network;
 using Nethermind.Eez.Sequencer;
+using Nethermind.Eez.Test.Fork;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using NSubstitute;
@@ -601,13 +603,68 @@ public class EezFollowerTests
 
     private static ManualTimestamper Clock() => new(DateTime.UnixEpoch.AddSeconds(1_000));
 
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Boot_ForkChain_StartsFromForkBlock()
+    {
+        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
+        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+
+        await _follower.Boot(TestContext.CurrentContext.CancellationToken);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(3).Hash), "with no settlement the follower resumes from F, not genesis");
+            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "F is the first finalized block of the fork chain");
+        }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Boot_ForkChainWithLegacyHeadsBelowF_StartsFromForkBlock()
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: L2(2).Hash!);
+        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
+        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+
+        await _follower.Boot(TestContext.CurrentContext.CancellationToken);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(3).Hash), "a legacy safe head below F resumes from F");
+            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(3).Hash), "a legacy finalized head below F is replaced by F");
+        }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Boot_ForkChainSafeAtF_IgnoresLegacySettlements()
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(3).Hash!, safeBlockBlockHash: L2(3).Hash!);
+        SettledRootLogs().Returns([SettledRoot(SettlingL1Block, 2)]);
+        ForkAnchor anchor = ForkChainFixture.Anchor with { Number = 3, Hash = L2(3).Hash! };
+        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(anchor));
+
+        await _follower.Boot(TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(3).Hash), "a safe head at F resumes from F, not from a settlement below it");
+    }
+
+    [Test]
+    public void Boot_ForkBlockMissing_Throws()
+    {
+        _follower = Follower(_engine, chainRules: EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { Number = 3 }));
+
+        Assert.That(() => _follower.Boot(TestContext.CurrentContext.CancellationToken), Throws.TypeOf<EezFollowerException>(), "a fork chain never falls back to genesis");
+    }
+
     private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null,
-        bool snapSync = false)
+        bool snapSync = false, EezChainRules? chainRules = null)
     {
         rules ??= Rollup0FollowerRules.Instance;
         ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks);
         return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config,
-            new SyncConfig { SnapSync = snapSync }, LimboLogs.Instance, history, recovery);
+            new SyncConfig { SnapSync = snapSync }, chainRules ?? EezChainRules.Rollup0, LimboLogs.Instance, history, recovery);
     }
 
     private sealed class RejectingFollowerRules : IEezFollowerRules

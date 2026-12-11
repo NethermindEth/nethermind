@@ -10,6 +10,7 @@ public class EezConfig : IEezConfig
 {
     public bool Enabled { get; set; }
     public bool SkipConsensusLayerCalls { get; set; }
+    public string? ForkConfigPath { get; set; }
     public bool FollowerEnabled { get; set; }
     public bool P2PEnabled { get; set; }
     public string P2PLocalIp { get; set; } = "0.0.0.0";

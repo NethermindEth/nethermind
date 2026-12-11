@@ -31,7 +31,8 @@ public static class Program
         root.SetAction(async (result, cancellation) =>
         {
             string chainConfig = AttesterCommandLine.Required(result, AttesterCommandLine.ChainConfig);
-            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainConfig);
+            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) =
+                ChainConfigLoader.LoadProfile(chainConfig, result.GetValue(AttesterCommandLine.ForkConfig));
             await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis);
         });
 
@@ -83,10 +84,10 @@ public static class Program
     {
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
-        if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
+        rules = ConfigureRules(rules, options.SkipConsensusLayerCalls);
         EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
         await StreamingProfile.Select(rules).InitializeAsync();
-        EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
+        EezSettlementContext context = SettlementContext(options, specProvider.ChainId, rules);
 
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specProvider, context, logManager, rules);
@@ -100,6 +101,22 @@ public static class Program
         try { await app.StartAsync(); await app.WaitForShutdownAsync(); }
         finally { await StopAndDrain(app, admission); }
     }
+
+    /// <summary>Applies the command-line rule flag; a fork file is the only source of the rules of a fork chain, so it refuses it.</summary>
+    /// <exception cref="FormatException">The flag is set for a fork chain.</exception>
+    internal static EezChainRules ConfigureRules(EezChainRules rules, bool skipConsensusLayerCalls) =>
+        rules.Fork is not null
+            ? skipConsensusLayerCalls
+                ? throw new FormatException($"{AttesterCommandLine.SkipConsensusLayerCalls.Name} cannot be set with {AttesterCommandLine.ForkConfig.Name}: the fork file sets it")
+                : rules
+            : skipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
+
+    /// <summary>The deployment the attester signs for; a fork chain's blocks are on the era grid.</summary>
+    /// <exception cref="FormatException">The command line block time is not the era grid's on a fork chain.</exception>
+    internal static EezSettlementContext SettlementContext(AttesterOptions options, ulong chainId, EezChainRules rules) =>
+        rules.Fork is not null && options.BlockTimeSeconds != ForkAnchor.BlockIntervalSeconds
+            ? throw new FormatException($"{AttesterCommandLine.BlockTime.Name} must be {ForkAnchor.BlockIntervalSeconds}, the block interval of the era grid")
+            : new(options.RollupId, chainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds);
 
     internal static async Task StopAndDrain(WebApplication app, BackendAdmission admission)
     {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,7 @@ using Autofac;
 using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -19,12 +21,14 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Profiles;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Init.Steps;
 using Nethermind.KeyStore.Config;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Proofs;
 using Nethermind.TxPool;
@@ -142,7 +146,7 @@ public class EezProfileIsolationTests
             IEezConfig config = new EezConfig { Enabled = true };
             INethermindPlugin[] plugins = new INethermindPlugin[matching];
             for (int i = 0; i < matching; i++) plugins[i] = new CustomPlugin(new ChainSpec(), config, new InitConfig { ChainSpecPath = path });
-            Assert.That(() => EezPlugin.EnsureSingleProfile(plugins).EnsureConfig(new KeyStoreConfig()),
+            Assert.That(() => EezPlugin.EnsureSingleProfile(plugins).EnsureConfig(new KeyStoreConfig(), new SyncConfig()),
                 Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(message));
         }
         finally { File.Delete(path); }
@@ -171,7 +175,7 @@ public class EezProfileIsolationTests
     /// <summary>Loads the enabled plugins as the runner does: each module, then each plugin.</summary>
     private static IContainer Load(INethermindPlugin[] installed)
     {
-        ContainerBuilder builder = new ContainerBuilder().AddSingleton<IKeyStoreConfig>(new KeyStoreConfig());
+        ContainerBuilder builder = new ContainerBuilder().AddSingleton<IKeyStoreConfig>(new KeyStoreConfig()).AddSingleton<ISyncConfig>(new SyncConfig());
         foreach (INethermindPlugin plugin in installed.Where(static plugin => plugin.Enabled))
         {
             if (plugin.Module is { } module) builder.AddModule(module);
@@ -262,6 +266,38 @@ public class EezProfileIsolationTests
             Assert.That(BlockBodyDecoder.ReadTransactionGasLimits(encoded), Is.EqualTo(new[] { system.GasLimit, history.GasLimit }));
         }
         finally { EezTestSetup.RegisterRollupXDecoders(); }
+    }
+
+    [Test]
+    public void Rollup0_native_block_validator_groups_transactions_to_the_eezl2_address_of_the_rules()
+    {
+        Address otherEezl2 = new("0x00000000000000000000000000000000000Ee702");
+        EezChainRules rules = Rollup0ExecutionProfile.Instance.Create(eezl2Address: otherEezl2);
+        using NativeDecoderScope decoders = new(rules);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(NativeGroupError(rules, otherEezl2), Is.Null.Or.Not.Contain("destination"));
+        Assert.That(NativeGroupError(rules, EezConstants.Eezl2Address), Does.Contain("destination"));
+    }
+
+    private static string? NativeGroupError(EezChainRules rules, Address target)
+    {
+        byte[] selector = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(selector, EezCalldata.ExecuteIncomingCrossChainCallSelector);
+        Transaction delivery = new()
+        {
+            Type = EezConstants.NativeSystemTxType,
+            ChainId = 123,
+            ExtensionData = TestItem.KeccakA,
+            To = target,
+            GasLimit = 200_000,
+            Data = selector,
+            SenderAddress = Address.SystemUser,
+        };
+        IBlockValidator validator = rules.Profile.BindBlockValidator(MainnetSpecProvider.Instance, rules, LimboLogs.Instance)(
+            Always.Valid, Substitute.For<IHeaderValidator>(), Always.Valid);
+        validator.ValidateBodyAgainstHeader(Build.A.BlockHeader.TestObject, new BlockBody([delivery], [], null), out string? error);
+        return error;
     }
 
     private static Transaction NativeTransaction(EezChainRules rules) =>

@@ -41,7 +41,7 @@ public class BatchReconcilerTests
         _engine = new ChainEngine(_chain);
         _heads = new FollowerHeads(_engine, _chain, _genesis);
         _reconciler = new BatchReconciler(_chain, new FakeExecutor(), _engine,
-            new Rollup0BatchDerivation(DerivedChain.Context), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), DerivedChain.Context,
+            new Rollup0BatchDerivation(DerivedChain.Context, EezChainRules.Rollup0), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context), DerivedChain.Context,
             LimboLogs.Instance);
     }
 
@@ -184,7 +184,7 @@ public class BatchReconcilerTests
         if (!nativeEffects)
         {
             _reconciler = new BatchReconciler(_chain, new FakeExecutor(), _engine,
-                new WithoutNativeEffects(new Rollup0BatchDerivation(DerivedChain.Context)), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context),
+                new WithoutNativeEffects(new Rollup0BatchDerivation(DerivedChain.Context, EezChainRules.Rollup0)), new Rollup0HeaderRules(DerivedChain.SpecProvider, DerivedChain.Context),
                 DerivedChain.Context, LimboLogs.Instance);
         }
 

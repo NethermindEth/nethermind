@@ -18,6 +18,7 @@ internal static class AttesterCommandLine
 {
     public static readonly Option<string?> ListenAddress = Flag("--listen-addr", "EEZ_PROOF_SIGNER_ADDR", "Address the Prove service listens on", "127.0.0.1:50061");
     public static readonly Option<string?> ChainConfig = Flag("--chain-config", "EEZ_CHAIN_CONFIG", "Complete L2 genesis JSON");
+    public static readonly Option<string?> ForkConfig = Flag("--fork-config", "EEZ_FORK_CONFIG", "Fork file of a chain that continues a Gnosis database; the node's Eez.ForkConfigPath");
     public static readonly Option<string?> RollupId = Flag("--rollup-id", "EEZ_ROLLUP_ID", "Rollup id registered on L1");
     public static readonly Option<string?> VerificationKey = Flag("--vkey", "EEZ_VKEY", "Proof system verification key, 32 bytes");
     public static readonly Option<string?> AttesterAddress = Flag("--attester-address", "EEZ_ATTESTER_ADDRESS", "Address of the attestation key");
@@ -77,7 +78,7 @@ internal static class AttesterCommandLine
 
     public static void AddTo(Command command)
     {
-        foreach (Option option in (Option[])[ListenAddress, ChainConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
+        foreach (Option option in (Option[])[ListenAddress, ChainConfig, ForkConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
                      PasswordFile, BlockTime, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, TlsDirectory, L1ChainConfig, RegistryAddress, ManagerAddress,
                      SkipConsensusLayerCalls])
         {

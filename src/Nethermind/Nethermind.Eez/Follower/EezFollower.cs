@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Config;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -44,6 +45,7 @@ public sealed class EezFollower(
     IEezL2Engine engine,
     IEezConfig config,
     ISyncConfig syncConfig,
+    EezChainRules chainRules,
     ILogManager logManager,
     IEezL1History? l1History = null,
     IFollowerStateRecovery? stateRecovery = null)
@@ -61,6 +63,7 @@ public sealed class EezFollower(
     private readonly Queue<SettledRecord> _settled = new();
 
     private FollowerHeads _heads = null!;
+    private BlockHeader _start = null!;
     private SettledHead _cursor;
     private EezL1Block _lastScanned;
     private Hash256? _followedLatest;
@@ -92,9 +95,10 @@ public sealed class EezFollower(
         await rules.ValidateL1Reference(token);
         if (NeedsSnapSync() && !await SyncToLastCommitment(token)) return false;
 
-        BlockHeader genesis = blockTree.Genesis ?? throw new EezFollowerException("The L2 chain has no genesis.");
-        _heads = new FollowerHeads(engine, blockTree, Header(blockTree.FinalizedHash) ?? genesis);
-        await Resume(await Latest(token), fromGenesis: Header(blockTree.SafeHash) is not { } safe || safe.Number == 0, token);
+        _start = StartHeader();
+        _heads = new FollowerHeads(engine, blockTree,
+            Header(blockTree.FinalizedHash) is { } finalized && finalized.Number >= _start.Number ? finalized : _start);
+        await Resume(await Latest(token), fromStart: Header(blockTree.SafeHash) is not { } safe || safe.Number <= _start.Number, token);
         return true;
     }
 
@@ -176,7 +180,7 @@ public sealed class EezFollower(
         if (await l1.GetBlockByNumber(_lastScanned.Number, token) is not { } scanned || scanned.Hash != _lastScanned.Hash)
         {
             if (_logger.IsWarn) _logger.Warn($"L1 reorganized at or below block {_lastScanned.Number}; resuming from the last settlement that survived.");
-            await Resume(latest, fromGenesis: false, token);
+            await Resume(latest, fromStart: false, token);
         }
 
         if (latest.Number >= _nextL1) await Scan(Math.Min(latest.Number, _nextL1 + config.L1LogScanBlocks - 1), token);
@@ -286,19 +290,25 @@ public sealed class EezFollower(
         for (int i = 0; i < eligible; i++) _settled.Dequeue();
     }
 
-    /// <summary>Continues from the last settlement L1 and the local chain agree on, or from genesis when there is none.</summary>
+    /// <summary>The block the chain starts from: the fork block of a chain that continues another chain's database, or genesis.</summary>
+    private BlockHeader StartHeader() => chainRules.Fork is { } fork
+        ? blockTree.FindHeader(fork.Hash, BlockTreeLookupOptions.RequireCanonical, fork.Number)
+            ?? throw new EezFollowerException($"The fork block {fork.Number} is not in the block tree.")
+        : blockTree.Genesis ?? throw new EezFollowerException("The L2 chain has no genesis.");
+
+    /// <summary>Continues from the last settlement L1 and the local chain agree on, or from the start block when there is none.</summary>
     /// <remarks>
     /// A snap synced node never processed the blocks below the state it synced. When an L1 reorganization leaves only
     /// such a settlement, the follower waits for L1 to settle a block the node processed.
     /// </remarks>
-    private async Task Resume(EezL1Block latest, bool fromGenesis, CancellationToken token)
+    private async Task Resume(EezL1Block latest, bool fromStart, CancellationToken token)
     {
-        SettledRecord? record = fromGenesis ? null : await resumePoints.Find(latest.Number, token);
+        SettledRecord? record = fromStart ? null : await resumePoints.Find(latest.Number, token);
         if (record is not null && blockTree.GetInfo(record.L2End.Number, record.L2End.Hash!).Info is not { WasProcessed: true })
         {
             throw new EezEngineUnavailableException($"The last settlement on L1 names L2 block {record.L2End.Number}, which this node never processed; the follower waits for L1 to settle a processed block.");
         }
-        BlockHeader endpoint = record?.L2End ?? blockTree.Genesis!;
+        BlockHeader endpoint = record?.L2End ?? _start;
         ulong next = record is null ? config.RegistryDeployBlock : record.L1Number + 1;
         EezL1Block lastScanned = await Block(next - 1, token);
         if (stateRecovery is not null) await stateRecovery.Restore(endpoint, token);

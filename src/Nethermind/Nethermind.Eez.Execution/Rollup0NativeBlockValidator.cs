@@ -15,13 +15,15 @@ internal sealed class Rollup0NativeBlockValidator(ITxValidator txValidator, IHea
     IUnclesValidator unclesValidator, ISpecProvider specProvider, ILogManager logManager, EezChainRules rules)
     : EezBlockValidator(txValidator, headerValidator, unclesValidator, specProvider, logManager, rules)
 {
+    private readonly Address _eezl2 = rules.Eezl2Address;
+
     protected override bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage) =>
-        ValidateGroups(block.Transactions, out errorMessage) && base.ValidateTransactions(block, spec, ref errorMessage);
+        (!AppliesEezRules(block.Number) || ValidateGroups(block.Transactions, out errorMessage)) && base.ValidateTransactions(block, spec, ref errorMessage);
 
     public override bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody body, out string? error) =>
-        ValidateGroups(body.Transactions, out error) && base.ValidateBodyAgainstHeader(header, body, out error);
+        (!AppliesEezRules(header.Number) || ValidateGroups(body.Transactions, out error)) && base.ValidateBodyAgainstHeader(header, body, out error);
 
-    private static bool ValidateGroups(ReadOnlySpan<Transaction> transactions, out string? error)
+    private bool ValidateGroups(ReadOnlySpan<Transaction> transactions, out string? error)
     {
         try
         {
@@ -33,7 +35,7 @@ internal sealed class Rollup0NativeBlockValidator(ITxValidator txValidator, IHea
                     error = "An ordinary Rollup0 transaction cannot use the system sender.";
                     return false;
                 }
-                group = group.After(tx, EezConstants.Eezl2Address, out _);
+                group = group.After(tx, _eezl2, out _);
             }
             group.EnsureComplete();
             error = null;

@@ -8,8 +8,14 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Test.Fork;
+using Nethermind.Int256;
+using Nethermind.Logging;
+using Nethermind.Serialization.Json;
 using Nethermind.Specs;
+using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.GnosisForks;
 using Nethermind.Specs.Test;
 using NUnit.Framework;
 
@@ -44,6 +50,63 @@ public class EezSpecProviderTests
         Assert.That(specProvider.GetSpec(new ForkActivation(1)), Is.SameAs(inner),
             "a spec with nothing to override keeps its direct property reads on the processing path");
     }
+
+    [Test]
+    public void GetSpec_Denominator_AroundF()
+    {
+        EezChainRules rules = ForkChainFixture.Rules();
+        EezSpecProvider provider = new(new TestSpecProvider(Osaka.Instance), rules);
+        ulong f = rules.Fork!.Number;
+        IReleaseSpec beforeF = provider.GetSpec(new ForkActivation(f - 1));
+        IReleaseSpec atF = provider.GetSpec(new ForkActivation(f));
+        IReleaseSpec atN = provider.GetSpec(new ForkActivation(f + 1));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforeF.BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)8), "the spec of F - 1 keeps the legacy denominator");
+            Assert.That(atF, Is.SameAs(Osaka.Instance), "F is a legacy block; the pool reads the first era spec at head F through the head spec");
+            Assert.That(atN.BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)50), "N derives its base fee with denominator 50");
+            Assert.That(provider.GetSpec(new ForkActivation(f + 9)), Is.SameAs(atN), "one era spec instance per inner spec");
+            Assert.That(atN.Name, Is.Not.EqualTo(beforeF.Name), "the pool's persisted spec marker differs across the boundary");
+            Assert.That(beforeF, Is.SameAs(Osaka.Instance), "pre-fork specs stay unwrapped");
+            Assert.That(((EezReleaseSpec)atN).IsEraSpec, Is.True, "the era spec carries its marker");
+        }
+    }
+
+    [Test]
+    public void GetSpec_TimestampOnly_EraFromFirstEraTimestamp()
+    {
+        EezSpecProvider provider = new(new TestSpecProvider(Osaka.Instance), ForkChainFixture.Rules());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(ForkChainFixture.FirstEraTimestamp - 1)).BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)8),
+                "a timestamp before S0 belongs to the legacy chain");
+            Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(ForkChainFixture.FirstEraTimestamp)).BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)50),
+                "S0 is the timestamp of N, the first era block");
+        }
+    }
+
+    [TestCase(GnosisSpecProvider.CancunTimestamp, true, TestName = "S0AtCancun")]
+    [TestCase(GnosisSpecProvider.CancunTimestamp + 1, false, TestName = "S0AfterCancun")]
+    [TestCase(GnosisSpecProvider.ShanghaiTimestamp + 1, true, TestName = "S0BeforeCancun")]
+    public void TryGetForkSpec_GnosisChainSpec_EraOnlyForForksFromS0(ulong firstEraTimestamp, bool cancunIsEra)
+    {
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        EezSpecProvider provider = new(new ChainSpecBasedSpecProvider(chainSpec),
+            EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = firstEraTimestamp }));
+
+        bool cancunFound = provider.TryGetForkSpec(CancunGnosis.Instance.Name, out IReleaseSpec? cancun);
+        bool shanghaiFound = provider.TryGetForkSpec(ShanghaiGnosis.Instance.Name, out IReleaseSpec? shanghai);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cancunFound && shanghaiFound, Is.True, "precondition: the Gnosis chain spec knows its named forks");
+            Assert.That(cancun is EezReleaseSpec { IsEraSpec: true }, Is.EqualTo(cancunIsEra), "Cancun is era only when it activates at or after S0");
+            Assert.That(shanghai is EezReleaseSpec { IsEraSpec: true }, Is.False, "Shanghai activates before every S0 here");
+        }
+    }
+
 
     [TestCase("\"0x0000000000000000000000000000000000000001\"", TestName = "ConfiguredCollector")]
     [TestCase("\"0x0000000000000000000000000000000000000000\"", TestName = "ZeroAddressCollector")]

@@ -6,6 +6,7 @@ using Autofac.Core;
 using Nethermind.Api.Extensions;
 using Nethermind.Api;
 using Nethermind.Api.Steps;
+using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core;
@@ -56,9 +57,10 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     }
 
     /// <summary>Rejects a configuration the selected profile cannot run.</summary>
-    internal void EnsureConfig(IKeyStoreConfig keyStoreConfig)
+    internal void EnsureConfig(IKeyStoreConfig keyStoreConfig, ISyncConfig syncConfig)
     {
         EnsureEezGenesis(chainSpec, Rules);
+        EnsureForkConfig(eezConfig, syncConfig, Rules);
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
         EnsureP2PConfig(eezConfig);
@@ -100,22 +102,48 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
     {
         if (!_profileLoaded)
         {
-            string genesisPath = initConfig.ChainSpecPath.GetApplicationResourcePath();
-            try
-            {
-                _rules = EezChainRules.LoadProfile(genesisPath, ExecutionProfile, out _genesisProfileId);
-                if (_rules is not null)
-                    _rules = eezConfig.SkipConsensusLayerCalls ? _rules.WithoutConsensusLayerCalls() : _rules;
-                _profileLoaded = true;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                throw new InvalidConfigurationException($"Eez.Enabled needs a valid EEZ genesis at {genesisPath}: {exception.Message}",
-                    ExitCodes.ConflictingConfigurations);
-            }
+            _rules = string.IsNullOrEmpty(eezConfig.ForkConfigPath)
+                ? LoadGenesisRules(initConfig.ChainSpecPath.GetApplicationResourcePath(), ExecutionProfile, eezConfig, out _genesisProfileId)
+                : LoadForkRules(eezConfig.ForkConfigPath.GetApplicationResourcePath(), ExecutionProfile, eezConfig, out _genesisProfileId);
+            _profileLoaded = true;
         }
 
         return _rules;
+    }
+
+    internal static EezChainRules? LoadGenesisRules(string genesisPath, EezExecutionProfile profile, IEezConfig config, out string selectedId)
+    {
+        try
+        {
+            EezChainRules? rules = EezChainRules.LoadProfile(genesisPath, profile, out selectedId);
+            return rules is not null && config.SkipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new InvalidConfigurationException($"Eez.Enabled needs a valid EEZ genesis at {genesisPath}: {exception.Message}",
+                ExitCodes.ConflictingConfigurations);
+        }
+    }
+
+    /// <summary>The fork file's rules if <paramref name="profile"/> matches its profile; the fork file is their only source.</summary>
+    internal static EezChainRules? LoadForkRules(string forkPath, EezExecutionProfile profile, IEezConfig config, out string selectedId)
+    {
+        if (config.SkipConsensusLayerCalls)
+            throw new InvalidConfigurationException(
+                $"{nameof(IEezConfig)}.{nameof(IEezConfig.SkipConsensusLayerCalls)} cannot be set with {nameof(IEezConfig)}.{nameof(IEezConfig.ForkConfigPath)}: " +
+                "the fork file sets it.", ExitCodes.ConflictingConfigurations);
+
+        try
+        {
+            EezChainRules rules = ForkAnchorFile.LoadRules(forkPath);
+            selectedId = rules.Profile.Id;
+            return selectedId == profile.Id ? rules : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.ForkConfigPath)} needs a valid fork file at {forkPath}: {exception.Message}",
+                ExitCodes.ConflictingConfigurations);
+        }
     }
 
     /// <summary>Rejects EEZ startup unless exactly one enabled plugin matches the genesis.</summary>
@@ -271,8 +299,29 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         return null;
     }
 
+    internal static void EnsureForkConfig(IEezConfig config, ISyncConfig syncConfig, EezChainRules rules)
+    {
+        if (rules.Fork is null) return;
+
+        string? violation = config switch
+        {
+            { FollowerEnabled: false } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.FollowerEnabled)}: the fork chain is derived from L1",
+            _ when rules.IsRollupX => "does not support a RollupX profile",
+            _ when syncConfig.SnapSync => $"cannot run with {nameof(ISyncConfig)}.{nameof(ISyncConfig.SnapSync)}: the snap sync boot does not wait for the fork block check",
+            _ when config.L2BlockTimeSeconds != ForkAnchor.BlockIntervalSeconds =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L2BlockTimeSeconds)} to be {ForkAnchor.BlockIntervalSeconds}, the block interval of the era grid",
+            _ when config.L1BlockTimeMs != ForkAnchor.SyncIntervalMilliseconds =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1BlockTimeMs)} to be {ForkAnchor.SyncIntervalMilliseconds}, one L1 slot of {ForkAnchor.SyncIntervalBlocks} era blocks",
+            _ => null,
+        };
+        if (violation is not null)
+            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.ForkConfigPath)} {violation}.", ExitCodes.ConflictingConfigurations);
+    }
+
     internal static void EnsureEezGenesis(ChainSpec chainSpec, EezChainRules rules)
     {
+        if (rules.Fork is not null) return;
+
         ChainSpecAllocation? eezl2 = chainSpec.Allocations is { } allocations
             && allocations.TryGetValue(rules.Eezl2Address, out ChainSpecAllocation? allocation)
                 ? allocation

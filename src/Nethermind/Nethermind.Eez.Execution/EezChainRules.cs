@@ -25,9 +25,10 @@ public sealed class EezChainRules
     private readonly EezExecutionPolicy _policy;
 
     internal EezChainRules(EezExecutionProfile profile, EezExecutionPolicy policy, Address eezl2Address,
-        RollupXSchedule? schedule = null, Address? feeCollector = null, uint nativeHistoryOffset = 0)
+        RollupXSchedule? schedule = null, Address? feeCollector = null, uint nativeHistoryOffset = 0, ForkAnchor? fork = null)
     {
         Profile = profile;
+        Fork = fork;
         _policy = policy;
         Eezl2Address = eezl2Address;
         Schedule = schedule;
@@ -63,11 +64,14 @@ public sealed class EezChainRules
 
     /// <summary>Loads the genesis rules if the supplied profile matches the genesis ID.</summary>
     /// <param name="selectedId">The profile ID the genesis selects.</param>
+    /// <exception cref="InvalidDataException">The genesis has no <c>config</c> section, as an AuRa chain spec, or is malformed.</exception>
     public static EezChainRules? LoadProfile(string path, EezExecutionProfile profile, out string selectedId)
     {
         using JsonDocument document = ReadGenesisFile(path);
         JsonElement genesis = document.RootElement;
         JsonElement config = ReadConfig(genesis);
+        if (config.ValueKind == JsonValueKind.Undefined)
+            throw new InvalidDataException("the chain spec has no config section to select an EEZ profile; a Gnosis chain spec needs Eez.ForkConfigPath");
         selectedId = EezExecutionProfile.ReadId(in config);
         return selectedId == profile.Id ? profile.ReadGenesis(in genesis, in config) : null;
     }
@@ -90,6 +94,9 @@ public sealed class EezChainRules
             throw new InvalidDataException($"{path} is not a JSON genesis: {e.Message}", e);
         }
     }
+
+    /// <summary>The boundary data of a chain that continues another chain's database; <c>null</c> for a chain that starts at genesis.</summary>
+    public ForkAnchor? Fork { get; }
 
     public Address Eezl2Address { get; }
 
@@ -121,7 +128,11 @@ public sealed class EezChainRules
 
     internal EezChainRules WithoutConsensusLayerCalls() =>
         new(Profile, _policy with { CallsConsensusContracts = false }, Eezl2Address, Schedule, FeeCollector,
-            NativeHistoryOffset);
+            NativeHistoryOffset, Fork);
+
+    /// <summary>The same rules on a chain that continues another chain's database at <paramref name="fork"/>.</summary>
+    internal EezChainRules WithFork(ForkAnchor fork) =>
+        new(Profile, _policy, Eezl2Address, Schedule, FeeCollector, NativeHistoryOffset, fork);
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>

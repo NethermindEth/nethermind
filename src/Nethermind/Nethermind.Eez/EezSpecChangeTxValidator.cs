@@ -13,6 +13,9 @@ namespace Nethermind.Eez;
 /// <remarks>
 /// A system transaction is unsigned, so anyone can build one; only derivation may place it in a block.
 /// Block import uses the chain-selected <see cref="EezTxType"/> validators instead, which this key never reaches.
+/// On a chain that continues another chain at a fork block, blob transactions are refused only under an era spec, from the head at
+/// the fork block on, so the pool drops the pending ones when the head reaches the fork block and block building never selects one
+/// for an era block.
 /// </remarks>
 public sealed class EezSpecChangeTxValidator : ITxValidator, ILightTxValidator, ISpecChangeTxValidator
 {
@@ -20,29 +23,34 @@ public sealed class EezSpecChangeTxValidator : ITxValidator, ILightTxValidator, 
     internal const string BlobTransactionNotAllowed = "EEZ L2 does not support blob transactions.";
 
     private readonly SpecChangeTxValidator _ethereumValidator;
+    private readonly ForkAnchor? _fork;
 
-    public EezSpecChangeTxValidator(ulong chainId)
+    public EezSpecChangeTxValidator(ulong chainId, EezChainRules? rules = null)
     {
         _ethereumValidator = new SpecChangeTxValidator(chainId);
-        PersistenceFingerprint = FormattableString.Invariant(
+        _fork = rules?.Fork;
+        string fingerprint = FormattableString.Invariant(
             $"1|{typeof(EezSpecChangeTxValidator).Module.ModuleVersionId:N}|{_ethereumValidator.PersistenceFingerprint}");
+        PersistenceFingerprint = _fork is null ? fingerprint : FormattableString.Invariant($"{fingerprint}|fork:{_fork.Number}:{_fork.Hash}");
     }
 
     public string PersistenceFingerprint { get; }
 
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
-        GetRejection(transaction) ?? _ethereumValidator.IsWellFormed(transaction, releaseSpec);
+        GetRejection(transaction, releaseSpec) ?? _ethereumValidator.IsWellFormed(transaction, releaseSpec);
 
     public ValidationResult IsWellFormedAfterFullValidation(Transaction transaction, IReleaseSpec releaseSpec) =>
-        GetRejection(transaction) ?? _ethereumValidator.IsWellFormedAfterFullValidation(transaction, releaseSpec);
+        GetRejection(transaction, releaseSpec) ?? _ethereumValidator.IsWellFormedAfterFullValidation(transaction, releaseSpec);
 
     public ValidationResult IsWellFormedLight(LightTransaction transaction, IReleaseSpec releaseSpec) =>
-        transaction.Type.SupportsBlobs()
+        transaction.Type.SupportsBlobs() && RefusesBlobs(releaseSpec)
             ? BlobTransactionNotAllowed
             : _ethereumValidator.IsWellFormedLight(transaction, releaseSpec);
 
-    private static string? GetRejection(Transaction transaction) =>
+    private string? GetRejection(Transaction transaction, IReleaseSpec releaseSpec) =>
         transaction.IsEezSystemTransaction() ? SystemTransactionNotAllowed
-        : transaction.SupportsBlobs || transaction.CarriesBlobs ? BlobTransactionNotAllowed
+        : (transaction.SupportsBlobs || transaction.CarriesBlobs) && RefusesBlobs(releaseSpec) ? BlobTransactionNotAllowed
         : null;
+
+    private bool RefusesBlobs(IReleaseSpec releaseSpec) => _fork is null || EezReleaseSpec.IsEra(releaseSpec);
 }
