@@ -1613,6 +1613,7 @@ jobs:
             [[ "${EXPB_PK64_MAX_RUNTIME_SECONDS:-}" =~ ^[1-9][0-9]{0,3}$ ]] && (( EXPB_PK64_MAX_RUNTIME_SECONDS <= 5400 )) || { echo "Invalid PK64 runtime bound"; exit 1; }
             export EXPB_PK64_AUTHORITY_DEADLINE_UTC="$(date -u -d "+$((EXPB_PK64_MAX_RUNTIME_SECONDS + CLEANUP_GRACE_SECONDS + 120)) seconds" +%Y-%m-%dT%H:%M:%SZ)"
           fi
+          [[ "${EXPB_PK64_MEMORY_SAMPLE:-0}" =~ ^[01]$ ]] || { echo "Invalid PK64 memory sampling mode"; exit 1; }
           pk64_max_rss_bytes="${EXPB_PK64_MAX_RSS_BYTES:-$((40 * 1024 * 1024 * 1024))}"
           [[ "${pk64_max_rss_bytes}" =~ ^[1-9][0-9]{0,10}$ ]] && (( pk64_max_rss_bytes <= 64 * 1024 * 1024 * 1024 )) || { echo "Invalid PK64 RSS safety ceiling"; exit 1; }
           runtime_prefix=()
@@ -1651,7 +1652,7 @@ jobs:
             ${profiling_flags[@]+"${profiling_flags[@]}"} \
             > "${fifo}" 2>&1 &
           expb_pid=$!
-          if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then
+          if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" || "${EXPB_PK64_MEMORY_SAMPLE:-0}" == 1 ]]; then
             memory_output="${RUNNER_TEMP}/pk64-memory-${GITHUB_RUN_ID}"
             image_id="$(docker image inspect --format '{{.Id}}' "${NETHERMIND_IMAGE}")"
             sampler_prefix=()
@@ -1674,7 +1675,7 @@ jobs:
                   kill -TERM "${expb_pid}" 2>/dev/null || true
                   break
                 fi
-                if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" ]]; then sleep 1; else sleep 15; fi
+                if [[ -n "${EXPB_DOTNET_TRACE_PROFILE:-}" || "${EXPB_PK64_MEMORY_SAMPLE:-0}" == 1 ]]; then sleep 1; else sleep 15; fi
               done
             ) &
             disk_guard_pid=$!
@@ -1743,7 +1744,7 @@ jobs:
           exit "${expb_exit_code}"
 
       - name: Upload diagnostic process memory samples
-        if: always() && contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=')
+        if: always() && (contains(needs.resolve.outputs.expb_env, 'EXPB_DOTNET_TRACE_PROFILE=') || contains(needs.resolve.outputs.expb_env, 'EXPB_PK64_MEMORY_SAMPLE=1'))
         uses: actions/upload-artifact@v7
         with:
           name: pk64-process-memory-${{ github.run_id }}
