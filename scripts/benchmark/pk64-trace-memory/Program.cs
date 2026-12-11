@@ -16,6 +16,7 @@ string output = Path.GetFullPath(args[1]);
 Directory.CreateDirectory(output);
 using StreamWriter events = new(new FileStream(Path.Combine(output, "memory-events.jsonl"), FileMode.CreateNew));
 using StreamWriter pauses = new(new FileStream(Path.Combine(output, "gc-pauses.jsonl"), FileMode.CreateNew));
+using StreamWriter segments = new(new FileStream(Path.Combine(output, "gc-segment-events.jsonl"), FileMode.CreateNew));
 Dictionary<string, long> eventCounts = new(StringComparer.Ordinal);
 Dictionary<(int Pid, string Type), (long Ticks, long WeightedBytes)> allocations = [];
 HashSet<int> processes = [];
@@ -48,6 +49,8 @@ try
             Type = gc.Type.ToString(), Reason = gc.Reason.ToString(),
             gc.PauseStartRelativeMSec, gc.PauseDurationMSec, gc.PromotedMB
         }))));
+    source.Clr.GCCreateSegment += data => WriteEvent(segments, data);
+    source.Clr.GCFreeSegment += data => WriteEvent(segments, data);
     source.Clr.GCHeapStats += data =>
     {
         heapStats++;
