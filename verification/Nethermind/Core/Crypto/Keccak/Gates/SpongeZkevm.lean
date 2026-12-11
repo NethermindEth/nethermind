@@ -221,7 +221,9 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     have framedShort : Confined [(state, 200)] memory called_1 := call_1.framed
     have lane16 := shortContents.load_word (index := 16)
       (List.getElem?_eq_getElem (by simp [shortState]))
-    cil_contract_steps [validShort, shortContents, lane16, keccakHolds,
+    have padLoad : loadValue called_1 (.address ⟨state.allocation, state.offset + 128⟩) 8 =
+        .ok (.i64 _) := lane16
+    cil_contract_steps [validShort, shortContents, padLoad, keccakHolds,
       Nethermind.Zkvm.Abstractions.Accelerators.keccakF]
     done
 #print axioms sponge_fixed_holds
