@@ -24,25 +24,26 @@ public class BlobPoolWarmUpTests
     private const int CacheSize = 2;
 
     [Test]
-    public void Warm_up_loads_the_best_transactions_that_left_the_cache()
+    public void Warm_up_loads_the_best_transactions_that_left_the_cache([Values(2, 4)] int cacheSize)
     {
+        const int TransactionCount = 8;
         ServeReadCountingBlobTxStorage storage = new(new BlobTxStorage());
-        using PersistentBlobTxDistinctSortedPool pool = NewPool(storage);
+        using PersistentBlobTxDistinctSortedPool pool = NewPool(storage, cacheSize);
         // Reverse insertion makes the bounded selection replace its initial worst heads.
-        MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: 5, reverseInsertion: true);
-        foreach (MempoolTransaction tx in txs[CacheSize..])
+        MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: TransactionCount, reverseInsertion: true);
+        foreach (MempoolTransaction tx in txs[cacheSize..])
         {
             Assert.That(pool.TryGetMempoolTransaction(tx.Hash!.ValueHash256, out _), Is.True);
         }
-        MempoolTransaction[] best = txs[..CacheSize];
+        MempoolTransaction[] best = txs[..cacheSize];
 
         storage.ResetCounts();
-        int loaded = pool.WarmBestBlobs(maxBlobs: CacheSize);
+        int loaded = pool.WarmBestBlobs(maxBlobs: cacheSize);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(loaded, Is.EqualTo(CacheSize));
-            Assert.That(storage.FullRowReads, Is.EqualTo(CacheSize));
+            Assert.That(loaded, Is.EqualTo(cacheSize));
+            Assert.That(storage.FullRowReads, Is.EqualTo(cacheSize));
         }
 
         storage.ResetCounts();
@@ -165,9 +166,9 @@ public class BlobPoolWarmUpTests
         }
     }
 
-    private static PersistentBlobTxDistinctSortedPool NewPool(ServeReadCountingBlobTxStorage storage)
+    private static PersistentBlobTxDistinctSortedPool NewPool(ServeReadCountingBlobTxStorage storage, int cacheSize = CacheSize)
     {
-        TxPoolConfig config = new() { BlobCacheSize = CacheSize };
+        TxPoolConfig config = new() { BlobCacheSize = cacheSize };
         IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(MainnetSpecProvider.Instance, Substitute.For<IBlockTree>()).GetDefaultComparer();
         return new PersistentBlobTxDistinctSortedPool(storage, config, comparer, LimboLogs.Instance);
     }
