@@ -1250,6 +1250,9 @@ public partial class EthRpcModule(
                 : ResultWrapper<AccountProof>.Fail(ErrorMessages.PrunedHistoryUnavailable, ErrorCodes.PrunedHistoryUnavailable);
         }
 
+        if (_specProvider.GetSpec(header).IsEip8347Enabled)
+            return ResultWrapper<AccountProof>.Fail("MPT proofs are not available for the PBT state backend", ErrorCodes.ResourceUnavailable);
+
         AccountProofCollector accountProofCollector = new(accountAddress, storageKeys, cancellationToken);
         _blockchainBridge.RunTreeVisitor(accountProofCollector, header!);
         return ResultWrapper<AccountProof>.Success(EchoStorageKeys(accountProofCollector.BuildResult(), storageKeys));

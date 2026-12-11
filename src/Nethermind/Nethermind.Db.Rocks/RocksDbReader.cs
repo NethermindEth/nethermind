@@ -5,6 +5,8 @@ using System;
 using System.Buffers;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Buffers;
+using Nethermind.Core.Extensions;
 using Nethermind.RocksDbBindings;
 
 namespace Nethermind.Db.Rocks;
@@ -140,6 +142,29 @@ public class RocksDbReader(DbOnTheRocks mainDb,
         finally
         {
             EndRead(reads);
+        }
+    }
+
+    /// <inheritdoc/>
+    public MemoryManager<byte>? GetOwnedMemory(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+    {
+        Span<byte> span = GetSpan(key, flags);
+        if (span.IsNull()) return null;
+
+        if (span.IsEmpty)
+        {
+            _mainDb.DangerousReleaseMemory(span);
+            return null;
+        }
+
+        try
+        {
+            return new DbSpanMemoryManager(_mainDb, span);
+        }
+        catch
+        {
+            _mainDb.DangerousReleaseMemory(span);
+            throw;
         }
     }
 

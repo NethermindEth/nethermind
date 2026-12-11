@@ -919,6 +919,13 @@
           "Nethermind.Synchronization": "[2.4.0-preview, )"
         }
       },
+      "nethermind.pbt": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Numerics.Int256": "[1.15.0, )"
+        }
+      },
       "nethermind.portfolioviewer.plugin": {
         "type": "Project",
         "dependencies": {
@@ -1027,6 +1034,25 @@
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
           "Nethermind.State": "[2.4.0-preview, )",
           "Nethermind.State.Flat": "[2.4.0-preview, )",
+          "Nethermind.Trie": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.state.pbt": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Api": "[2.4.0-preview, )",
+          "Nethermind.Blockchain": "[2.4.0-preview, )",
+          "Nethermind.Config": "[2.4.0-preview, )",
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Db": "[2.4.0-preview, )",
+          "Nethermind.Evm": "[2.4.0-preview, )",
+          "Nethermind.Init": "[2.4.0-preview, )",
+          "Nethermind.JsonRpc": "[2.4.0-preview, )",
+          "Nethermind.Pbt": "[2.4.0-preview, )",
+          "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
+          "Nethermind.State": "[2.4.0-preview, )",
+          "Nethermind.State.Flat": "[2.4.0-preview, )",
+          "Nethermind.Synchronization": "[2.4.0-preview, )",
           "Nethermind.Trie": "[2.4.0-preview, )"
         }
       },
