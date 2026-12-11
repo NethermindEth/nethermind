@@ -83,6 +83,8 @@ def write_native_ready(path, container, name, image, created_after, pinned, valu
               'containerName': name, 'imageID': image, 'createdAfter': created_after,
               'commandSHA256': command_hash, 'utc': dt.datetime.now(dt.timezone.utc).isoformat(),
               'WorkingSet64': value['statusBytes']['VmRSS'], 'nativeOnly': True}
+    if 'nativeTrigger' in value:
+        marker['nativeTrigger'] = value['nativeTrigger']
     temporary = path.with_name(path.name + '.tmp')
     with temporary.open('x') as stream:
         stream.write(json.dumps(marker) + '\n')
@@ -99,10 +101,13 @@ def main():
     parser.add_argument('--abort-file', type=Path)
     parser.add_argument('--native-ready-file', type=Path)
     parser.add_argument('--native-after-seconds', type=native_delay, default=20)
+    parser.add_argument('--native-min-rss-bytes', type=int, default=0)
     parser.add_argument('--max-rss-bytes', type=int, default=40 * 1024**3)
     parser.add_argument('--min-available-bytes', type=int, default=12 * 1024**3)
     args = parser.parse_args()
     assert 1 <= args.max_seconds <= 5400
+    assert 0 <= args.native_min_rss_bytes < args.max_rss_bytes, 'Native RSS threshold must be below the safety ceiling'
+    assert args.native_min_rss_bytes == 0 or args.native_ready_file is not None, 'Native RSS threshold requires a native marker'
     if args.native_ready_file is not None:
         assert args.native_ready_file.resolve().parent == args.output.resolve().parent, 'Native marker must be in the owned diagnostic output directory'
         assert args.native_ready_file.resolve() != args.output.resolve(), 'Native marker cannot replace sample output'
@@ -149,7 +154,16 @@ def main():
                 now = time.monotonic()
                 if qualified_start is None:
                     qualified_start = now
-                if now - qualified_start >= args.native_after_seconds:
+                status_bytes = value['statusBytes']
+                assert isinstance(status_bytes, dict)
+                rss = status_bytes['VmRSS']
+                assert isinstance(rss, int)
+                if now - qualified_start >= args.native_after_seconds and rss >= args.native_min_rss_bytes:
+                    if args.native_min_rss_bytes:
+                        value['nativeTrigger'] = {'minimumQualifiedSeconds': args.native_after_seconds,
+                                                  'minimumRssBytes': args.native_min_rss_bytes,
+                                                  'observedRssBytes': rss,
+                                                  'qualifiedSeconds': now - qualified_start}
                     try:
                         write_native_ready(args.native_ready_file, container, args.container, args.image_id,
                                            args.created_after, pinned, value)

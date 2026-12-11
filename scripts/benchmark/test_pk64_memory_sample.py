@@ -109,6 +109,11 @@ class MemorySampleTests(unittest.TestCase):
                                      'commandSHA256': hashlib.sha256(command).hexdigest(), 'WorkingSet64': 8192,
                                      'nativeOnly': True})
             self.assertFalse(marker.with_name(marker.name + '.tmp').exists())
+            marker.unlink()
+            value['nativeTrigger'] = {'minimumQualifiedSeconds': 20, 'minimumRssBytes': 8000,
+                                      'observedRssBytes': 8192, 'qualifiedSeconds': 25}
+            SAMPLER.write_native_ready(marker, container, name, image, created_after, pinned, value, root / 'proc')
+            self.assertEqual(json.loads(marker.read_text())['nativeTrigger'], value['nativeTrigger'])
             for changed in ['start', 'container', 'image', 'stopped']:
                 with self.subTest(changed=changed):
                     changed_container = dict(container, State=dict(container['State']))
@@ -141,33 +146,63 @@ class MemorySampleTests(unittest.TestCase):
                      'State': {'Pid': 123, 'Running': True}}
         observed = {'processStartTicks': '987', 'statusBytes': {'VmRSS': 1},
                     'hostMemoryBytes': {'MemAvailable': 100 * 1024**3}}
-        for enabled in [False, True]:
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temporary:
+        for enabled, threshold in [(False, 0), (True, 0), (True, 5), (True, 50)]:
+            with self.subTest(enabled=enabled, threshold=threshold), tempfile.TemporaryDirectory() as temporary:
                 output = Path(temporary) / 'memory.jsonl'
                 marker = Path(temporary) / 'NATIVE-READY.json'
                 args = ['sampler', '--container', name, '--image-id', image,
                         '--created-after', '2026-12-10T10:00:00Z', '--output', str(output), '--max-seconds', '10']
                 if enabled:
-                    args += ['--native-ready-file', str(marker), '--native-after-seconds', '2']
+                    args += ['--native-ready-file', str(marker), '--native-after-seconds', '2',
+                             '--native-min-rss-bytes', str(threshold)]
                 clock = [0]
                 def sleep(seconds):
                     clock[0] += seconds
                 calls = []
                 with patch('sys.argv', args), patch.object(SAMPLER.subprocess, 'run', return_value=SimpleNamespace(
                         returncode=0, stdout=json.dumps([container]))), patch.object(SAMPLER, 'sample',
-                        side_effect=[dict(observed) for _ in range(4)] + [ProcessLookupError('exited')]), \
+                        side_effect=[dict(observed, statusBytes={'VmRSS': rss, 'VmHWM': 200}) for rss in [1, 2, 3, 10]]
+                        + [ProcessLookupError('exited')]), \
                         patch.object(SAMPLER.time, 'monotonic', side_effect=lambda: clock[0]), \
                         patch.object(SAMPLER.time, 'sleep', side_effect=sleep), \
                         patch.object(SAMPLER, 'write_native_ready', side_effect=lambda *args: calls.append((clock[0], args))):
                     SAMPLER.main()
                 self.assertEqual(len(output.read_text().splitlines()), 4)
-                if enabled:
+                if enabled and threshold < 50:
                     self.assertEqual(len(calls), 1)
-                    self.assertEqual(calls[0][0], 2)
+                    self.assertEqual(calls[0][0], 3 if threshold else 2)
                     self.assertEqual(calls[0][1][:6], (marker, container, name, image, '2026-12-10T10:00:00Z', (container['Id'], 123, '987')))
+                    if threshold:
+                        self.assertEqual(calls[0][1][6]['nativeTrigger'],
+                                         {'minimumQualifiedSeconds': 2, 'minimumRssBytes': 5,
+                                          'observedRssBytes': 10, 'qualifiedSeconds': 3})
                 else:
                     self.assertEqual(calls, [])
                     self.assertFalse(marker.exists())
+
+    def test_native_rss_threshold_requires_marker_and_stays_below_safety_ceiling(self):
+        for threshold, enabled in [(-1, True), (10, True), (11, True), (1, False)]:
+            with self.subTest(threshold=threshold, enabled=enabled), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / 'process.jsonl'
+                args = ['sampler', '--container', 'expb-executor-owned-nethermind', '--image-id', 'sha256:' + 'a' * 64,
+                        '--created-after', '2026-12-10T10:00:00Z', '--output', str(output),
+                        '--max-rss-bytes', '10', '--native-min-rss-bytes', str(threshold)]
+                if enabled:
+                    args += ['--native-ready-file', str(Path(temporary) / 'NATIVE-READY.json')]
+                with patch('sys.argv', args), patch.object(SAMPLER.subprocess, 'run') as inspect:
+                    with self.assertRaises(AssertionError):
+                        SAMPLER.main()
+                    inspect.assert_not_called()
+                self.assertFalse(output.exists())
+
+    def test_native_rss_configuration_is_validated_before_any_workload_child_starts(self):
+        workflow = (Path(__file__).parents[2] / '.github/workflows/run-expb-reproducible-benchmarks.yml').read_text()
+        validation = workflow.index('native_ready_wait=150')
+        fifo = workflow.index('fifo="${RUNNER_TEMP}/expb-pipe"')
+        launch = workflow.index('"${runtime_prefix[@]}" expb execute-scenarios')
+        self.assertLess(validation, fifo)
+        self.assertLess(fifo, launch)
+        self.assertIn('Native RSS trigger requires the owned native tool', workflow[validation:fifo])
 
     def test_wrong_image_or_stale_container_is_refused(self):
         marker = dt.datetime.fromisoformat('2026-12-10T10:00:00+00:00')

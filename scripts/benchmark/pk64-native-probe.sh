@@ -6,6 +6,8 @@ tool="$1"
 ready="$2"
 output="$3"
 expb_pid="$4"
+ready_wait="${5:-150}"
+[[ "$ready_wait" =~ ^[1-9][0-9]{0,2}$ ]] && (( ready_wait <= 600 )) || { echo 'Invalid native-ready wait (1..600 seconds)'; exit 1; }
 child=""
 mkdir -p "$output"
 stop_owned_probe() {
@@ -28,7 +30,7 @@ run_tool() {
   child=""
   return "$result"
 }
-for ((attempt=0; attempt<150; attempt++)); do
+for ((attempt=0; attempt<ready_wait; attempt++)); do
   [[ -s "$ready" ]] && break
   kill -0 "$expb_pid" 2>/dev/null || { echo 'Owned expb exited before native-ready marker'; exit 1; }
   sleep 1

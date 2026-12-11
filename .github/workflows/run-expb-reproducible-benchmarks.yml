@@ -1663,6 +1663,14 @@ jobs:
             echo "Waiting for the snapshot checkpoint at block ${STARTUP_BLOCK} before payload delivery."
           fi
 
+          native_ready_wait=150
+          native_min_rss="${EXPB_PK64_NATIVE_MIN_RSS_BYTES:-0}"
+          [[ "$native_min_rss" =~ ^(0|[1-9][0-9]{0,10})$ ]] && (( native_min_rss < 40 * 1024 * 1024 * 1024 )) || { echo "Invalid native RSS trigger"; exit 1; }
+          if (( native_min_rss > 0 )); then
+            [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]] || { echo "Native RSS trigger requires the owned native tool"; exit 1; }
+            native_ready_wait=600
+          fi
+
           fifo="${RUNNER_TEMP}/expb-pipe"
           mkfifo "${fifo}"
           tee "${RAW_RUN_LOG}" < "${fifo}" &
@@ -1688,13 +1696,13 @@ jobs:
             if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
               mkdir -p "$memory_output"
               cp "${RUNNER_TEMP}/pk64-native-tool/tool-source-revision.txt" "${RUNNER_TEMP}/pk64-native-tool/tool-sha256.txt" "$memory_output/"
-              native_flags+=(--native-ready-file "$memory_output/NATIVE-READY.json" --native-after-seconds "${EXPB_PK64_NATIVE_AFTER_SECONDS:-20}")
+              native_flags+=(--native-ready-file "$memory_output/NATIVE-READY.json" --native-after-seconds "${EXPB_PK64_NATIVE_AFTER_SECONDS:-20}" --native-min-rss-bytes "$native_min_rss")
             fi
             "${sampler_prefix[@]}" python3 "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-memory-sample.py" "${native_flags[@]}"               --container "expb-executor-${SCENARIO_NAME}-nethermind"               --image-id "${image_id}" --created-after "${memory_created_after}"               --output "${memory_output}/process.jsonl" --abort-file "${memory_output}/SAFETY-ABORT.json" --max-seconds "${EXPB_PK64_MAX_RUNTIME_SECONDS:-1800}"               > "${RUNNER_TEMP}/pk64-memory-sampler.log" 2>&1 &
             memory_sampler_pid=$!
             if [[ -n "$PK64_NATIVE_TOOL_RUN_ID" ]]; then
               "${sampler_prefix[@]}" bash "${GITHUB_WORKSPACE}/pk64-ci-tools/scripts/benchmark/pk64-native-probe.sh" \
-                "${RUNNER_TEMP}/pk64-native-tool/NativeCapture" "$memory_output/NATIVE-READY.json" "$memory_output/native-probe" "$expb_pid" \
+                "${RUNNER_TEMP}/pk64-native-tool/NativeCapture" "$memory_output/NATIVE-READY.json" "$memory_output/native-probe" "$expb_pid" "$native_ready_wait" \
                 > "$memory_output/native-probe.log" 2>&1 &
               native_probe_pid=$!
             fi
