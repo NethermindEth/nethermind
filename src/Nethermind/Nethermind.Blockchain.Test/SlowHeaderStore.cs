@@ -24,7 +24,6 @@ public class SlowHeaderStore(IHeaderStore headerStore) : IHeaderStore
     public void BulkInsert(IReadOnlyList<BlockHeader> headers) => headerStore.BulkInsert(headers);
     public BlockHeader? Get(Hash256 blockHash, bool shouldCache, ulong? blockNumber = null) => headerStore.Get(blockHash, shouldCache, blockNumber);
     public void Cache(BlockHeader header) => headerStore.Cache(header);
-    public BlockHeader? GetCached(Hash256 blockHash) => headerStore.GetCached(blockHash);
     public void Delete(Hash256 blockHash) => headerStore.Delete(blockHash);
     public void InsertBlockNumber(Hash256 blockHash, ulong blockNumber) => headerStore.InsertBlockNumber(blockHash, blockNumber);
     public ulong? GetBlockNumber(Hash256 blockHash) => headerStore.GetBlockNumber(blockHash);

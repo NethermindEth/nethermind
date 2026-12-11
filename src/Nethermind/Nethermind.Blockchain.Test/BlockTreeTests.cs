@@ -1777,7 +1777,7 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Total_difficulty_lookups_do_not_load_the_level_of_a_new_or_cached_block()
+    public void Lookups_of_blocks_without_a_level_read_it_at_most_once_and_do_not_create_it()
     {
         TestMemDb blockInfosDb = new();
         BlockTreeBuilder builder = Build.A.BlockTree().WithBlockInfoDb(blockInfosDb).OfChainLength(3);
@@ -1793,7 +1793,7 @@ public class BlockTreeTests
         UInt256? newHeaderTotalDifficulty = blockTree.GetTotalDifficulty(newHeader);
         UInt256? newHeaderTotalDifficultyAgain = blockTree.GetTotalDifficulty(newHeader);
         BlockHeader? foundHeader = blockTree.FindHeader(cachedHeader.Hash, BlockTreeLookupOptions.None);
-        Block? foundBlock = blockTree.FindBlock(cachedBlock.Hash, BlockTreeLookupOptions.None);
+        Block? foundBlock = blockTree.FindBlock(cachedBlock.Hash, BlockTreeLookupOptions.None, cachedBlock.Number);
 
         using (Assert.EnterMultipleScope())
         {
@@ -3721,12 +3721,9 @@ public class BlockTreeTests
             blockTreeBuilder.ChainLevelInfoRepository.Delete(i);
         }
 
-        // A cached block is served without its level, so only a block read from the database recovers the deleted levels.
-        ((IClearableCache)blockTreeBuilder.BlockStore).ClearCache();
-        ((IClearableCache)blockTreeBuilder.HeaderStore).ClearCache();
-
-        Block head = blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.None)!;
-        Assert.That(blockTree.GetTotalDifficulty(head.Header), Is.EqualTo((UInt256?)new UInt256(expectedTotalDifficulty)));
+        // The recreated level of the head is not on the main chain, so the canonical lookup itself finds nothing.
+        blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.RequireCanonical);
+        Assert.That(blockTree.GetTotalDifficulty(blockTree.Head!.Header), Is.EqualTo((UInt256?)new UInt256(expectedTotalDifficulty)));
 
         for (ulong i = chainLength; i > 0;)
         {

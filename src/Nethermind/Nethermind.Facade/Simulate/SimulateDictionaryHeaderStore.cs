@@ -59,9 +59,6 @@ public class SimulateDictionaryHeaderStore(IHeaderStore readonlyBaseHeaderStore)
 
     public void Cache(BlockHeader header) => Insert(header);
 
-    public BlockHeader? GetCached(Hash256 blockHash) =>
-        _headerDict.TryGetValue(blockHash, out BlockHeader? header) ? header : readonlyBaseHeaderStore.GetCached(blockHash);
-
     public void Delete(Hash256 blockHash)
     {
         _headerDict.Remove(blockHash);
