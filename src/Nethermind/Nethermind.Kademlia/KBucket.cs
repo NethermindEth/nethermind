@@ -39,10 +39,9 @@ public class KBucket<TNode, TKadKey>(int k)
         // Either added or refreshed
         if (addResult != BucketAddResult.Full)
         {
-            // Keep active and replacement membership disjoint: a parked candidate
-            // admitted (or refreshed) here must not survive as a stale copy that a
-            // later removal could promote over the newer endpoint.
-            _replacement.Remove(hash);
+            // Keep active and replacement membership disjoint. Only an add can leave
+            // a stale parked copy; a refreshed identity is already active.
+            if (addResult == BucketAddResult.Added) _replacement.Remove(hash);
             toRefresh = default;
             return addResult;
         }
