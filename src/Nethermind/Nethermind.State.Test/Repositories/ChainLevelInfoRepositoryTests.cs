@@ -407,18 +407,25 @@ public class ChainLevelInfoRepositoryTests
         Assert.That(repository.LoadLevel(1), Is.SameAs(level));
     }
 
-    [Test]
-    public void LoadLevel_serves_a_batch_level_evicted_and_missed_before_the_commit([Values] bool flush)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public void LoadLevel_serves_a_level_evicted_and_missed_while_it_is_written(bool inBatch, bool flush)
     {
-        using IContainer container = CreateContainer(new TestMemDb());
+        SetHookDb db = new();
+        using IContainer container = CreateContainer(db);
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
         ChainLevelInfo level = new(true, new BlockInfo(TestItem.KeccakA, 1));
+        db.BeforeSet = () =>
+        {
+            db.BeforeSet = null;
+            ((IClearableCache)repository).ClearCache();
+            Assert.That(repository.LoadLevel(1), Is.Null);
+        };
 
         using (BatchWrite batch = repository.StartBatch())
         {
-            repository.PersistLevel(1, level, batch);
-            ((IClearableCache)repository).ClearCache();
-            Assert.That(repository.LoadLevel(1), Is.Null);
+            repository.PersistLevel(1, level, inBatch ? batch : null);
             if (flush) batch.Flush();
         }
 
@@ -695,6 +702,17 @@ public class ChainLevelInfoRepositoryTests
                 byte[] value = Get(keys.Slice(i * keyLength, keyLength));
                 values[i] = value is null ? default! : decoder.Decode(value);
             }
+        }
+    }
+
+    private sealed class SetHookDb : TestMemDb
+    {
+        public Action BeforeSet { get; set; }
+
+        public override void Set(ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None)
+        {
+            BeforeSet?.Invoke();
+            base.Set(key, value, flags);
         }
     }
 

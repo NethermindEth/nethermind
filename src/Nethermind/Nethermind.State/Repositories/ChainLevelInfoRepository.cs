@@ -85,6 +85,8 @@ namespace Nethermind.State.Repositories
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 _blockInfoDb.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                Interlocked.Increment(ref _invalidations);
+                WithdrawMissingLevel(number);
             }
 
             if (batch is null || batch.Disposed)
@@ -105,19 +107,20 @@ namespace Nethermind.State.Repositories
 
         public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, OnBatchCommitted);
 
-        /// <summary>Withdraws the misses cached for the levels a batch has just committed.</summary>
-        /// <remarks>A level persisted in a batch can be evicted from the cache before the commit, and a load in that
-        /// window finds it missing from the database.</remarks>
         private void OnBatchCommitted()
         {
             Interlocked.Increment(ref _invalidations);
-            foreach (ulong number in _batchLevels)
-            {
-                LevelNumber key = new(number);
-                _blockInfoCache.TryRemove(in key, MissingLevel);
-            }
-
+            foreach (ulong number in _batchLevels) WithdrawMissingLevel(number);
             _batchLevels.Clear();
+        }
+
+        /// <summary>Withdraws the miss cached for a level that has just been written to the database.</summary>
+        /// <remarks>A level being persisted can be evicted from the cache before its write lands, and a load in that
+        /// window finds it missing from the database. A level cached since stays.</remarks>
+        private void WithdrawMissingLevel(ulong number)
+        {
+            LevelNumber key = new(number);
+            _blockInfoCache.TryRemove(in key, MissingLevel);
         }
 
         public ChainLevelInfo? LoadLevel(ulong number)
