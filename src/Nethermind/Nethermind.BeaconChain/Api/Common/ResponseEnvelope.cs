@@ -17,14 +17,6 @@ internal static class ResponseEnvelope
     private static readonly ConditionalWeakTable<ForkChoiceSnapshot, Lazy<Dictionary<Hash256, ForkChoiceSnapshotNode>>> SnapshotNodes = [];
     public const string ConsensusVersionHeader = "Eth-Consensus-Version";
 
-    public static string ForkName(BeaconFork fork) => fork switch
-    {
-        BeaconFork.Electra => "electra",
-        BeaconFork.Fulu => "fulu",
-        BeaconFork.Gloas => "gloas",
-        _ => throw new ArgumentOutOfRangeException(nameof(fork), fork, null),
-    };
-
     /// <summary>
     /// True while the current head has not been confirmed VALID by the execution layer.
     /// </summary>
