@@ -2292,21 +2292,32 @@ namespace Nethermind.JsonRpc.Test.Modules
             using ManualResetEventSlim releaseFirstHook = new();
             using ClosedHandlerCountingClient client = new() { FirstHookGate = releaseFirstHook };
 
+            // The time limits only turn a hang into a failure.
+            TimeSpan deadline = TimeSpan.FromMinutes(1);
             Task subscribe = Task.Run(() => manager.AddSubscription(client, "test"));
-            client.FirstHookReached.Wait();
+            Thread remover = new(() => manager.RemoveClientSubscriptions(client)) { IsBackground = true };
+            try
+            {
+                if (!client.FirstHookReached.Wait(deadline)) Assert.Fail("The subscriber did not reach the Closed hook.");
 
-            int idReads = client.IdReads;
-            Thread remover = new(() => manager.RemoveClientSubscriptions(client));
-            remover.Start();
-            SpinWait.SpinUntil(() => client.IdReads > idReads);
-            // After its only Id read the removal takes the entry without waiting, so its first wait is on the entry's
-            // lock; without that lock it runs to the end. The time limit only stops a hang.
-            Assert.That(SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TimeSpan.FromMinutes(1)), Is.True);
+                int idReads = client.IdReads;
+                remover.Start();
+                if (!SpinWait.SpinUntil(() => client.IdReads > idReads, deadline)) Assert.Fail("The removal did not read the client id.");
+                // After its only Id read the removal takes the entry without waiting, so its first wait is on the entry's
+                // lock; without that lock it runs to the end.
+                if (!SpinWait.SpinUntil(() => (remover.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, deadline))
+                    Assert.Fail("The removal did not wait or stop.");
 
-            if (resubscribeDuringHook) manager.AddSubscription(client, "test");
-            releaseFirstHook.Set();
-            subscribe.Wait();
-            remover.Join();
+                if (resubscribeDuringHook) manager.AddSubscription(client, "test");
+            }
+            finally
+            {
+                releaseFirstHook.Set();
+                Task.WaitAny([subscribe], deadline);
+                if (remover.IsAlive) remover.Join(deadline);
+            }
+
+            if (!subscribe.Wait(TimeSpan.Zero) || remover.IsAlive) Assert.Fail("The subscriber or the removal did not finish.");
             if (!resubscribeDuringHook) manager.AddSubscription(client, "test");
 
             Assert.That(client.ClosedHandlers, Is.EqualTo(1));
