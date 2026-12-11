@@ -73,12 +73,12 @@ public sealed class RocksDbInstance(
         // application layer even when the DB files themselves are intact.
         if (corruption)
         {
-            if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}. Please restart Nethermind to attempt repair.");
+            if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair.");
             fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), "marker");
         }
         else if (logger.IsWarn)
         {
-            logger.Warn($"IO error on DB path {fullPath}. Shutting down without repair; please restart Nethermind.");
+            logger.Warn($"IO error on DB path {fullPath}: {rocksDbException.Message}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.");
         }
 
         logger.Error($"Fast shutdown due to {name} DB {(corruption ? "corruption" : "IO error")}. Please restart.");
