@@ -45,13 +45,9 @@ set_option hygiene false in
 /-- Carries the state run, the lanes, the message read, the call validity and the message end
     across the store `w` of lane `k`, wherever that store is in the context. -/
 local macro "store_lane " w:ident k:num : tactic => `(tactic| (
-  try have framedZero := confined_state_write framedZero $w rfl
-    (by first | omega | (simp only [numberBytes_length] <;> omega))
-    (by first | omega | (simp only [numberBytes_length] <;> omega))
+  try have framedZero := confined_state_write framedZero $w rfl (by first | omega | (simp only [numberBytes_length] <;> omega)) (by first | omega | (simp only [numberBytes_length] <;> omega))
   try have zeroed := write_lane (k := $k) (v := ⟨data, _⟩) zeroed loadedZero $w
-  try have loadedZero := write_preserves_disjoint_read $w loadedZero
-    (lane_apart (8 * $k) (apart _ (List.mem_singleton_self _)) rfl rfl
-      (by simp [numberBytes_length]) (by decide))
+  try have loadedZero := write_preserves_disjoint_read $w loadedZero (lane_apart (8 * $k) (apart _ (List.mem_singleton_self _)) rfl rfl (by simp [numberBytes_length]) (by decide))
   try have validZero := validZero.after_write $w
   try have endCalled := write_preserves_form $w endCalled))
 
