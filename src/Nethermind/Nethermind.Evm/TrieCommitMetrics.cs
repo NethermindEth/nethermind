@@ -217,6 +217,7 @@ public static class TrieCommitMetrics
         long hints = _transactionLateHints;
         _transactionLateHints = mark;
         _transactionDepth--;
+        if (hints == 0) return;
         switch (source)
         {
             case HintSource.ReplayedMempool: Interlocked.Add(ref _lateReplayedMempool, hints); break;
