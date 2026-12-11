@@ -74,7 +74,11 @@ namespace Nethermind.Config.Test
 
         [TestCase(typeof(int), "0x100000000")]
         [TestCase(typeof(uint), "0x100000000")]
+        [TestCase(typeof(int), "0xFFFFFFFFFFFFFFFF")]
         [TestCase(typeof(short), "0x10000")]
+        [TestCase(typeof(short), "0xFFFFFFFFFFFF8000")]
+        [TestCase(typeof(ushort), "0x10000")]
+        [TestCase(typeof(sbyte), "0x100")]
         [TestCase(typeof(byte), "0x100")]
         public void ParseValue_rejects_out_of_range_hex(Type type, string valueString) =>
             Assert.That(() => ConfigSourceHelper.ParseValue(type, valueString, "Category", "Name"),
