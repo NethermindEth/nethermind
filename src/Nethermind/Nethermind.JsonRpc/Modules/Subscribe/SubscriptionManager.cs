@@ -144,17 +144,12 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private void RemoveSubscriptionsOfClosedClient(IJsonRpcDuplexClient client, Subscription? subscription)
         {
-            client.Closed -= OnJsonRpcDuplexClientClosed;
             RemoveClientSubscriptions(client);
             if (subscription is not null && TryRemoveFromDictionary(subscription.Id, out _)) subscription.Dispose();
         }
 
-        private void OnJsonRpcDuplexClientClosed(object? sender, EventArgs e)
-        {
-            IJsonRpcDuplexClient jsonRpcDuplexClient = (IJsonRpcDuplexClient)sender;
-            RemoveClientSubscriptions(jsonRpcDuplexClient!);
-            jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
-        }
+        private void OnJsonRpcDuplexClientClosed(object? sender, EventArgs e) =>
+            RemoveClientSubscriptions((IJsonRpcDuplexClient)sender!);
 
         public bool RemoveSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionId)
         {
@@ -198,6 +193,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         public void RemoveClientSubscriptions(IJsonRpcDuplexClient jsonRpcDuplexClient)
         {
             string clientId = jsonRpcDuplexClient.Id;
+            jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
             if (_subscriptionsByJsonRpcClient.TryRemove(clientId, out ClientSubscriptions? clientSubscriptions))
             {
                 DisposeAndRemoveFromDictionary(clientSubscriptions);

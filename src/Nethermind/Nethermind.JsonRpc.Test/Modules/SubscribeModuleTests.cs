@@ -2272,6 +2272,20 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public void RemoveClientSubscriptions_unhooks_the_closed_handler()
+        {
+            SubscriptionManager manager = new(NoopSubscriptionFactory(), new JsonRpcConfig(), LimboLogs.Instance);
+            ClosedHandlerCountingClient client = new();
+
+            manager.AddSubscription(client, "test");
+            manager.RemoveClientSubscriptions(client);
+            Assert.That(client.ClosedHandlers, Is.Zero);
+
+            manager.AddSubscription(client, "test");
+            Assert.That(client.ClosedHandlers, Is.EqualTo(1));
+        }
+
+        [Test]
         public void AddSubscription_releases_both_slots_when_the_factory_throws()
         {
             ISubscriptionFactory factory = Substitute.For<ISubscriptionFactory>();
@@ -2425,6 +2439,25 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Disposed = true;
                 base.Dispose();
             }
+        }
+
+        private sealed class ClosedHandlerCountingClient : IJsonRpcDuplexClient
+        {
+            private EventHandler? _closed;
+
+            public int ClosedHandlers => _closed?.GetInvocationList().Length ?? 0;
+
+            public string Id => "counting-client";
+
+            public event EventHandler Closed
+            {
+                add => _closed += value;
+                remove => _closed -= value;
+            }
+
+            public Task<int> SendJsonRpcResult(JsonRpcResult result, CancellationToken cancellationToken = default) => Task.FromResult(0);
+
+            public void Dispose() { }
         }
     }
 }
