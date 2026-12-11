@@ -1,0 +1,107 @@
+# Parallel execution from a block access list (EIP-7928)
+
+Proofs that Nethermind's parallel execution of a block from its block access list (BAL) gives the
+same result as executing it in order, and rejects any block whose list differs from the one its
+execution generates.
+
+## How the code runs a block in parallel
+
+`BlockProcessor.ParallelBlockValidationTransactionsExecutor` runs a block in parallel when
+`BlockAccessListManager.ParallelExecutionEnabled` holds: Amsterdam, not genesis, `Blocks.ParallelExecution`
+set, validating rather than building, the block carries a decoded list, and the world state has a
+scope and a parent reader pool. Otherwise it runs the same steps in order.
+
+Before execution, `BlockValidator.ValidateSuggestedBlock` has checked the list on its own: canonical
+decoding, ordering and uniqueness, the size limit, every index at most `txCount + 1`, and the hash in
+the header (task 13). The proofs here assume that.
+
+A block is `txCount + 2` steps, one per access index: the system calls (beacon root, block hashes)
+at 0, transaction `i` at `i + 1`, the withdrawals and requests at `txCount + 1`.
+
+- **No speculation and no retry.** Each step runs once, on a `BlockAccessListBasedWorldState` at
+  its index: a read takes the account's or slot's last change in the list before that index, or
+  else the value in the parent state, through a snapshot of the parent. That state is the parent
+  with the rows before the index applied, so a step needs nothing from the steps before it, and the
+  workers run the transactions in any order (`ParallelUnbalancedWork.For`, largest gas limit first after a
+  prefix in block order).
+- **Undeclared accesses fail.** A read of an account or slot that the list does not name throws an
+  `InvalidBlockLevelAccessListException`. That only adds failures: a step that succeeds read what
+  it would have read from the state the steps before it left.
+- **Writes are only recorded.** `BlockAccessListBasedWorldState` drops writes, and
+  `TracedAccessWorldState` records what the step writes and reads into a row for its index.
+- **The list is applied, not the outputs.** The first iteration of the parallel loop lays the whole
+  suggested list over the shared state (`IWorldState.ApplyBal`): every field takes its last change
+  in the list. No step's output reaches the state.
+- **Validation compares each row.** `BlockAccessListManager.IncrementalValidation` waits for each
+  transaction in block order, merges its row, and calls `ValidateBlockAccessList` at its index:
+  the column-index fast path (`BlockAccessListValidationIndex.ChangesEqual`) or a slow path that
+  names the account. It compares every balance, nonce, code and storage change at that index, and
+  rejects a change the list leaves out, a change it adds, and an account the list does not name.
+  The pre-execution row is compared first, and the post-execution row in `PrepareBlockAccessList`,
+  followed by `ValidateStructuralEquivalence` for the account set and the storage reads of each
+  account, and a gas budget for the reads.
+- **A mismatch rejects the block.** A failed comparison or step throws an `InvalidBlockException`
+  (`ParallelExecutionException` around a step's own); the block is invalid. There is no fallback to
+  sequential execution on that path. The only sequential retry, `BlockAccessListSequentialRetryException`,
+  belongs to BAL catch-up sync (`FinalizedBlockAccessListProcessor`), which applies a finalized list
+  without executing it and re-executes when the state root differs.
+- A frame transaction (EIP-8141) that failed on an undeclared access is re-run once with undeclared
+  reads allowed (`RetryFrame`) only to choose the error; the block is rejected either way.
+- The parallel path also checks the gas of each transaction and of the block (EIP-8037 inclusion,
+  the gas limit). Those checks only add rejections, so they do not affect the theorems.
+
+Shared state between workers (the parent reader pool, `PreBlockCaches`, the prewarmer, the per-row
+slots and the validation index) is out of scope: the proofs assume each step sees the state above.
+Threading and cache races are left to tests and race detection.
+
+## What is proved
+
+### The model (`Model.lean`)
+
+A step is a function from a state to the state it leaves and the row it generated, or an error.
+`run` is the specification's step and `work` is what a parallel worker runs.
+
+- `parallel_sound`: if every step `k`, run on the parent state with the suggested rows before `k`
+  applied, succeeds and generates exactly row `k`, then running the steps in order succeeds,
+  generates exactly the suggested rows, and leaves the parent state with every row applied, which is
+  the state the parallel path writes.
+- `parallel_rejects_mismatch`: if running the steps in order generates rows other than the
+  suggested ones, the parallel path rejects the block. `parallel_rejects_failure`: so it does when
+  the ordered run fails.
+- `parallel_iff_sequential`: when a worker runs the specification's step itself, the parallel path
+  accepts exactly the rows the ordered run generates.
+
+Hypotheses:
+
+- `Records run apply`: applying the row a step generated to the state it ran on gives the state it
+  left, which is what a block access list is for. EthLib proves it for a whole block (below); the
+  model assumes it of each step.
+- `Refines work run`: a worker's step fails or agrees with the specification's. That is the
+  undeclared-access check above; `parallel_iff_sequential` takes `work = run`, a list that names
+  every access.
+
+`addStep` is a witness for both: the state is a number and step `k` adds `k + 1`. Its three-step
+block is accepted from 10 and leaves 16 as the ordered run does, and a changed row is rejected.
+
+### Against EthLib (`Rebuild.lean`)
+
+`applyBal_eq_stateTransition`: from Glamsterdam, for a block that EthLib's `stateTransition`
+(`Execution/Blocks/Transition`) accepts, a suggested list equal to the one the block's body builds,
+laid over the state before the block (`balanceAfter`, `nonceAfter`, `codeHashAfter`,
+`storageAfter`), gives each balance, nonce, code hash and storage word of `stateTransition`'s state
+after it. It is EthLib's `stateTransition_rebuild` with the list named by the equality the parallel
+path establishes, and it carries that theorem's assumptions on the calls of the body
+(`KeepsFollowable`, the wipes). With `parallel_sound`, the state the parallel path writes is
+EthLib's state after the block.
+
+`#print axioms` for every theorem: `propext`, `Classical.choice`, `Quot.sound`, as the CI audit
+checks.
+
+## Not covered
+
+- The model's step is abstract. That each step of Nethermind's EVM, run on a
+  `BlockAccessListBasedWorldState`, computes EthLib's step is tasks 24 to 26.
+- The model compares rows as values. That the comparison code compares every lane needs the
+  validation methods extracted. `leancil blockers` at the LeanCIL pin:
+
+<!-- survey table: filled in from the bal-parallel-blockers CI artifact -->
