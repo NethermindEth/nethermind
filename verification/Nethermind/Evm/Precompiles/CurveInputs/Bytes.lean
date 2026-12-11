@@ -140,4 +140,8 @@ theorem lexLt_iff (a b : List UInt8) (same : a.length = b.length) :
           rw [Nat.add_mul, Nat.one_mul] at scaled
           omega
 
+#print axioms lexLt_iff
+#print axioms fixedInput_eq
+#print axioms slice_eq_readBytes
+
 end CurveInputsProof

@@ -119,4 +119,8 @@ theorem run_eq {ssl : BoringSsl} (valid : ssl.Valid) (input : List UInt8) {gasLe
   · rw [ite_eq_right length, ite_eq_left (show input.length ≠ INPUT_BYTES from length)]
     rfl
 
+#print axioms gas_eq
+#print axioms run_eq
+#print axioms referenceSsl_valid
+
 end P256VerifyProof

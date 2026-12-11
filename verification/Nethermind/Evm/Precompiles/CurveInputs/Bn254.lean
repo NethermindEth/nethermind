@@ -315,4 +315,15 @@ theorem mul_eq {mcl : Mcl} {arithmetic : Arithmetic} (valid : mcl.Valid)
   cases bytesToG1 (bufferRead ⟨input.toArray⟩ 0 g1Bytes) <;>
     simp [Except.toOption, bind, Except.bind, pure, Except.pure, arithmeticValid.mul_eq]
 
+#print axioms addGas_eq
+#print axioms mulGas_eq
+#print axioms pairingGas_eq
+#print axioms pairingDataGas_fits
+#print axioms pairing_invalidLength
+#print axioms deserializeG1_eq
+#print axioms add_eq
+#print axioms mul_eq
+#print axioms referenceMcl_valid
+#print axioms referenceArithmetic_valid
+
 end Bn254Proof

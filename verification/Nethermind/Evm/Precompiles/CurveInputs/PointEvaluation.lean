@@ -197,4 +197,11 @@ theorem verifyProof_iff {native : Native} (valid : native.Valid) (rejects : Reje
     · intro holds
       exact absurd holds (rejects commitment proof z y both)
 
+#print axioms blsModulus_eq
+#print axioms isCanonical_iff
+#print axioms versionedHash_eq
+#print axioms verifyProof_iff
+#print axioms successResult_eq
+#print axioms referenceNative_valid
+
 end PointEvaluationProof

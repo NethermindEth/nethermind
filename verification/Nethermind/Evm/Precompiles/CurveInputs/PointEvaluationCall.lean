@@ -107,4 +107,7 @@ theorem run_eq {native : Native} (valid : native.Valid) (rejects : RejectsNoncan
     obtain ⟨sized, _⟩ := (pointEvaluation_ok_iff _ _ _).mp ok
     exact size sized
 
+#print axioms pointEvaluation_ok_iff
+#print axioms run_eq
+
 end PointEvaluationProof
