@@ -37,6 +37,24 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "NibblesSpread-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Trie/release/Nethermind.Trie.dll",
+      "initializedTypes": [],
+      "method": "Nibbles::Spread(uint)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Trie/Nibbles/Gates/Spread.lean",
+      "theorem": "NibblesProof.Spread.correctness"
+    },
+    {
+      "name": "NibblesFold-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Trie/release/Nethermind.Trie.dll",
+      "initializedTypes": [],
+      "method": "Nibbles::Fold(ulong)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Trie/Nibbles/Gates/Fold.lean",
+      "theorem": "NibblesProof.Fold.correctness"
     }
   ]
 }
