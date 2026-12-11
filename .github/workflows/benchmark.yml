@@ -29,6 +29,16 @@ on:
         required: false
         default: ''
         type: string
+      pk64_memory_expected_source:
+        description: Exact captured workload workflow SHA for filter pk64-mainnet-evidence.
+        required: false
+        default: ''
+        type: string
+      pk64_memory_expected_attempt:
+        description: Exact captured workload attempt for filter pk64-mainnet-evidence.
+        required: false
+        default: '1'
+        type: string
       pk64_source_qualification:
         description: Compile and test PK64 and flat-state projects on hosted Linux; skips cloud runner creation and benchmarks.
         required: false
@@ -89,7 +99,7 @@ env:
 jobs:
   source-qualification:
     name: Qualify PK64 source on Linux
-    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-manifest-identity' && inputs.filter != 'pk64-memory-native-tool' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large'
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.pk64_fixture_inventory != true && inputs.filter != 'pk64-memory-diagnostics' && inputs.filter != 'pk64-memory-analyze' && inputs.filter != 'pk64-memory-manifest-identity' && inputs.filter != 'pk64-memory-native-tool' && inputs.filter != 'pk64-memory-retention' && inputs.filter != 'pk64-memory-large' && inputs.filter != 'pk64-memory-retention-large' && inputs.filter != 'pk64-mainnet-evidence'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -158,6 +168,39 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  memory-mainnet-evidence:
+    name: Verify existing mainnet capture without rerunning workloads
+    if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && inputs.filter == 'pk64-mainnet-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify immutable artifacts on hosted disk; export only bounded summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.pk64_memory_run_id }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.pk64_memory_expected_source }}
+          EXPECTED_ATTEMPT: ${{ inputs.pk64_memory_expected_attempt }}
+        run: |
+          set -euo pipefail
+          python3 scripts/benchmark/pk64-mainnet-case-verify.py \
+            "$SOURCE_RUN_ID" "$EXPECTED_SOURCE_SHA" "${RUNNER_TEMP}/pk64-evidence" "$EXPECTED_ATTEMPT"
+      - name: Upload verification summary or bounded failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pk64-mainnet-verified-${{ inputs.pk64_memory_run_id }}-attempt${{ inputs.pk64_memory_expected_attempt }}
+          path: |
+            ${{ runner.temp }}/pk64-evidence/CASE-VERIFIED.json
+            ${{ runner.temp }}/pk64-evidence/VERIFICATION-FAILED.json
+          if-no-files-found: error
+          retention-days: 14
+
   memory-analysis:
     name: Analyze existing memory capture (${{ matrix.arm }})
     if: github.repository_owner == 'NethermindEth' && inputs.pk64_source_qualification == true && (inputs.filter == 'pk64-memory-analyze' || inputs.filter == 'pk64-memory-manifest-identity')
@@ -197,7 +240,8 @@ jobs:
           assert len(archives) == 1, 'Exactly one profiling archive required'
           with zipfile.ZipFile(archives[0]) as archive:
               traces = [item for item in archive.infolist() if item.filename.endswith('.nettrace')]
-              assert len(traces) == 1 and 0 < traces[0].file_size <= 1024**3, 'Expected one bounded trace'
+              assert len(traces) == 1 and 0 < traces[0].file_size <= 4 * 1024**3, 'Expected one hosted trace bounded to 4 GiB'
+              assert shutil.disk_usage(root).free >= 3 * traces[0].file_size + 4 * 1024**3, 'Insufficient hosted extraction/index disk budget'
               with archive.open(traces[0]) as source, (root / 'runtime.nettrace').open('xb') as target:
                   shutil.copyfileobj(source, target)
               for item in archive.infolist():
