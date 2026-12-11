@@ -27,6 +27,8 @@ env:
   DOTNET_NOLOGO: true
   ELAN_VERSION: v4.2.4
   ELAN_SHA256: 42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+  # The SDK that compiles the extracted assemblies, selected exactly: another SDK can emit other IL.
+  VERIFICATION_DOTNET_SDK: 11.0.101
 
 jobs:
   changes:
@@ -46,6 +48,23 @@ jobs:
         with:
           fetch-depth: 2
 
+      # A generator under a `Gates/` folder writes gate support modules from no inputs. Rerunning each must
+      # leave `verification/` as committed: no file changed, deleted or added.
+      - name: Check generated proof modules
+        env:
+          PYTHONDONTWRITEBYTECODE: 1
+        run: |
+          while read -r generator; do
+            echo "Running $generator"
+            python3 "$generator"
+          done < <(git ls-files 'verification/**/Gates/*.py')
+          stale=$(git status --porcelain --untracked-files=all -- verification)
+          if [[ -n $stale ]]; then
+            echo "$stale"
+            echo "::error::Generated proof modules differ from their generators' output; rerun them and commit the result"
+            exit 1
+          fi
+
       - name: Select gates and Lean build
         id: select
         env:
@@ -53,7 +72,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           # Inputs shared by every gate and by the Lean project.
-          shared='^(\.github/workflows/verification-gates\.yml|\.github/actions/setup-dotnet/|scripts/verification/|global\.json$|nuget\.config$|src/Nethermind/Directory\.|verification/(lakefile\.toml|lake-manifest\.json|lean-toolchain|gates\.json)$|verification/Specs/)'
+          shared='^(\.github/workflows/verification-gates\.yml|\.github/actions/setup-dotnet/|scripts/verification/|global\.json$|nuget\.config$|Directory\.(Build\.(props|targets)|Packages\.props)$|src/Nethermind/Directory\.|verification/(lakefile\.toml|lake-manifest\.json|lean-toolchain|gates\.json)$|verification/Specs/)'
           all_gates=false
           lean=false
           changed=""
@@ -112,9 +131,24 @@ jobs:
               [[ $path == *.md ]] && continue
               lean=true
               selective+=("$path")
+              # A gate importing a contract sidecar is selected by any change in the sidecar's folder, which
+              # holds the interface sources the sidecar was exported from.
+              while read -r name; do
+                [[ -n $name ]] && added+=("$name")
+              done < <(jq -r --arg path "${path#verification/}" '.gates[] |
+                select(any(.imports[]?; split("/")[:-1] | join("/") as $folder |
+                  $folder != "" and ($path | startswith($folder + "/")))) | .name' verification/gates.json)
             else
+              # Any change to an extracted project selects every gate that extracts from it: a constant inlined
+              # from another file of the project changes a method's IL without touching its own sources.
               for project in $extracted; do
-                [[ $path == "src/Nethermind/$project/"* ]] && selective+=("$path")
+                if [[ $path == "src/Nethermind/$project/"* ]]; then
+                  while read -r name; do
+                    [[ -n $name ]] && added+=("$name")
+                  done < <(jq -r --arg project "$project" '.defaults.assembly as $default |
+                    .gates[] | select((.assembly // $default) | contains("/bin/" + $project + "/release/")) | .name' \
+                    verification/gates.json)
+                fi
               done
               for project in "${referenced[@]}"; do
                 [[ $path == "src/Nethermind/$project/"* ]] && all_gates=true
@@ -169,6 +203,13 @@ jobs:
             verification/gates.json | sed -E 's|.*/artifacts/bin/([^/]+)/release/.*|\1|' | sort -u | xargs)
           echo "projects=$projects" >> "$GITHUB_OUTPUT"
 
+      # Only for this job's build: the repository's global.json rolls forward to the newest feature band.
+      - name: Select the verification SDK
+        run: |
+          jq --arg version "$VERIFICATION_DOTNET_SDK" '.sdk.version = $version | .sdk.rollForward = "disable"' \
+            global.json > "$RUNNER_TEMP/global.json"
+          mv "$RUNNER_TEMP/global.json" global.json
+
       - name: Set up .NET
         uses: ./.github/actions/setup-dotnet
 
@@ -176,6 +217,11 @@ jobs:
         env:
           PROJECTS: ${{ steps.gates.outputs.projects }}
         run: |
+          sdk=$(dotnet --version)
+          if [[ $sdk != "$VERIFICATION_DOTNET_SDK" ]]; then
+            echo "::error::Built with .NET SDK $sdk, not $VERIFICATION_DOTNET_SDK"
+            exit 1
+          fi
           # The gates read only the compiled IL, so a NuGet advisory published after the fact must not
           # block them; the main build workflows still audit packages.
           for project in $PROJECTS; do
