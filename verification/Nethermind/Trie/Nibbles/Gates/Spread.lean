@@ -31,7 +31,7 @@ example : contract.pre 0 (fixtureMemory 1 []) := fixtureMemory_wellFormed _ _
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro x memory formed
   dsimp only [contract] at formed
-  obtain ⟨entered, enter⟩ := entry.checked memory x formed
+  obtain ⟨home, entered, enter⟩ := entry.checked memory x formed
   have frame := enter.frame []
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
   all_goals refine ⟨?_, _, rfl, ?_⟩
