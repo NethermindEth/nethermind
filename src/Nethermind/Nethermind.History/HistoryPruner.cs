@@ -1396,9 +1396,10 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 
     private void SaveDeletePointers()
     {
-        if (!_hasLoadedDeletePointers)
+        // Without history pruning only the BAL pointer moves; a block boundary loaded by OldestBlockHeader stays off disk.
+        if (!_hasLoadedDeletePointers || !_enabled)
         {
-            if (_hasLoadedBalsDeletePointer && _balsDeletePointer != _lastSavedBalsDeletePointer)
+            if ((_hasLoadedDeletePointers || _hasLoadedBalsDeletePointer) && _balsDeletePointer != _lastSavedBalsDeletePointer)
             {
                 _metadataDb.PutSpan(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(_balsDeletePointer, stackalloc byte[Rlp.MaxLengthOfUInt64Rlp]));
                 _lastSavedBalsDeletePointer = _balsDeletePointer;
