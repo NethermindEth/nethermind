@@ -14,7 +14,7 @@ namespace Nethermind.TxPool;
 /// <summary>
 /// Tracks the code dependencies of pending EIP-8141 frame transactions: accounts their validation prefix relied on
 /// whose code could change, that is EIP-8298 targets reachable through DELEGATECALL or CALLCODE, and accounts EIP-8151
-/// ecRecover returned.
+/// ecRecover returned, and EIP-7702 delegates of paymasters.
 /// </summary>
 /// <remarks>Keyed by transaction hash, so release is idempotent and cannot drift from what was reserved.
 /// The per-account count bounds how many pending transactions one code change can invalidate at once: SETCODEFROM

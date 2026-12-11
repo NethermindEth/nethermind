@@ -723,8 +723,9 @@ namespace Nethermind.TxPool
         /// Two kinds of dependency sit outside the set (EIP8141-GAP): helper contracts an opaque prefix reaches
         /// through <c>CALL*</c>, so a code change at one does not trigger revalidation; and block context it
         /// reads (<c>TIMESTAMP</c>, <c>NUMBER</c>), which no change list can describe. The exception is a helper
-        /// whose code can change under EIP-8298 by delegating, or an account EIP-8151 ecRecover returned, which
-        /// admission records and this indexes; a record restored without simulation carries none.
+        /// whose code can change under EIP-8298 by delegating, an account EIP-8151 ecRecover returned, or the EIP-7702
+        /// delegate of a paymaster, which admission records and this indexes; a record restored without simulation
+        /// carries none.
         /// A persistent blob pool holds a frameless light record, which is indexed all the same: the set is
         /// addresses that record carries, and <see cref="RevalidateFrameTransactions"/> reloads the prefix
         /// from blob storage. Skipping it would exempt every blob-carrying frame transaction from revalidation.
