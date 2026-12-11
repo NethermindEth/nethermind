@@ -223,11 +223,11 @@ theorem holds : contract.Holds Extracted.program 0 := by
   cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) 7 [homesSet, slot1, slot2, slot3, slot4, slot5, slot6, slot7, slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15, slot16, slot17, slot18, slot19, slot20, slot21, slot22, slot23, slot24, slot25, slot26, slot27, slot28, slot29, slot30, slot31, slot32, slot33, slot34, slot35, slot36, slot37, slot38, slot39, slot40, slot41, slot42, slot43, slot44, slot45, slot46, slot47, slot48, slot49, slot50, slot51, slot52, slot53, slot54, slot55, slot56, slot57, slot58, slot59, slot60, slot61,
     List.getElem?_set, List.length_set, frameLength]
   have formedH : storedLocal_25.WellFormed := localFormed_25
-  have homesH : WritableHomes storedLocal_25 memory.nextIdentity Kinds (cutFrame memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals := homesSet
+  have homesH : WritableHomes storedLocal_25 memory.nextIdentity Kinds (cutFrame memory .null state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals := homesSet
   have grows : memory.nextIdentity ≤ storedLocal_25.nextIdentity :=
     grows_of_home homesH formedH (index := 2) (kind := .word64) (home := h2) rfl
   have snaps := LocalSnapshots.forget localSnapshots_25
-    (known_forget (0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)) _
+    (known_forget 0 (0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)) _
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul, List.drop_zero])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])
@@ -255,14 +255,14 @@ theorem holds : contract.Holds Extracted.program 0 := by
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])
       (by simp only [rememberLocal, ↓reduceIte])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte]; rfl))
-  have owned : ∀ id ∈ (cutFrame memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).owned, memory.nextIdentity ≤ id :=
+  have owned : ∀ id ∈ (cutFrame memory .null state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).owned, memory.nextIdentity ≤ id :=
     fun id member => ((enterFrame_setup _ _ _ _ _ enter.setup).fresh.2 id member).1
   obtain ⟨cost, ⟨final, results⟩, ran, posted⟩ := loop (lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory))
-    memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 _
+    memory .null 0 state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 _ _
+    (fun m frame validM _ _ => finish memory .null 0 state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 _ _ m frame (by decide) validM stateOld owned)
     ⟨(0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)), storedLocal_25,
       ⟨Confined.ofMemoryBelow walkBelow (Nat.le_refl _) grows, formedH, homesH, snaps⟩⟩
     ⟨rfl, by dsimp only; decide, by dsimp only; decide, ‹ValidCall storedLocal_25 _ _›, rcContents formedH rcRead, rcForm, rcOld⟩
-    stateOld owned
   refine ⟨cost, final, results, ran, posted.2.2, (), posted.1, ?_⟩
   show Contents final state 8 ((LeanVM.Semantics.keccakF1600 a).map UInt64.toBitVec).toList
   rw [KeccakProof.Round.keccakF1600_toBitVec, ← lanes_of_contents valid lanes]

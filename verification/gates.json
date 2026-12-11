@@ -37,6 +37,13 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "AbsorbBlocksScalar-scalar",
+      "method": "KeccakHash::AbsorbBlocksScalar(ulong&,byte&,int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/AbsorbBlocksScalar.lean",
+      "theorem": "KeccakProof.Absorb.absorb_correctness"
     }
   ]
 }

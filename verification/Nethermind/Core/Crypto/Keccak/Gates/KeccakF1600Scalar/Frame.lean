@@ -125,15 +125,17 @@ theorem state_element {m : Memory} {state : Reference}
 
 abbrev Kinds : List CIL.LocalKind := [.span 8 true, .reference, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word64, .word32, .reference, .word32]
 
-/-- The entry frame with the state span in local 0 and the round-constant span in local 1. -/
-abbrev cutFrame (memory : Memory) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) : Frame :=
+/-- The entry frame with the state span in local 0, the round-constant span in local 1 and the
+    input reference `ptr` in local 62. -/
+abbrev cutFrame (memory : Memory) (ptr : ManagedReference) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) : Frame :=
   { entry.frame memory h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 with
-    locals := ((entry.frame memory h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals.set 0
-      (.span 8 true (some ⟨.address state, 25, 8, true⟩))).set 1 (.root (some (.address output))) }
+    locals := (((entry.frame memory h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals.set 0
+      (.span 8 true (some ⟨.address state, 25, 8, true⟩))).set 1 (.root (some (.address output)))).set 62
+      (.root (some ptr)) }
 
-/-- The locals known at the loop header: the lanes, the round counter and the zero block count. -/
-def known (v : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
-  [none, none, some (.i64 v.2[0]), some (.i64 v.2[1]), some (.i64 v.2[2]), some (.i64 v.2[3]), some (.i64 v.2[4]), some (.i64 v.2[5]), some (.i64 v.2[6]), some (.i64 v.2[7]), some (.i64 v.2[8]), some (.i64 v.2[9]), some (.i64 v.2[10]), some (.i64 v.2[11]), some (.i64 v.2[12]), some (.i64 v.2[13]), some (.i64 v.2[14]), some (.i64 v.2[15]), some (.i64 v.2[16]), some (.i64 v.2[17]), some (.i64 v.2[18]), some (.i64 v.2[19]), some (.i64 v.2[20]), some (.i64 v.2[21]), some (.i64 v.2[22]), some (.i64 v.2[23]), some (.i64 v.2[24]), none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, some (.i32 v.1), none, some (.i32 0)]
+/-- The locals known at the loop header: the lanes, the round counter and the block count `b`. -/
+def known (b : W32) (v : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
+  [none, none, some (.i64 v.2[0]), some (.i64 v.2[1]), some (.i64 v.2[2]), some (.i64 v.2[3]), some (.i64 v.2[4]), some (.i64 v.2[5]), some (.i64 v.2[6]), some (.i64 v.2[7]), some (.i64 v.2[8]), some (.i64 v.2[9]), some (.i64 v.2[10]), some (.i64 v.2[11]), some (.i64 v.2[12]), some (.i64 v.2[13]), some (.i64 v.2[14]), some (.i64 v.2[15]), some (.i64 v.2[16]), some (.i64 v.2[17]), some (.i64 v.2[18]), some (.i64 v.2[19]), some (.i64 v.2[20]), some (.i64 v.2[21]), some (.i64 v.2[22]), some (.i64 v.2[23]), some (.i64 v.2[24]), none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, some (.i32 v.1), none, some (.i32 b)]
 
 theorem LocalSnapshots.forget {m : Memory} {slots : List LocalSlot}
     {known known' : Nat → Option CIL.Value} (snapshots : LocalSnapshots m slots known)
@@ -141,10 +143,10 @@ theorem LocalSnapshots.forget {m : Memory} {slots : List LocalSlot}
     LocalSnapshots m slots known' :=
   fun index value found => snapshots index value (sub index value found)
 
-theorem known_forget (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
+theorem known_forget (b : W32) (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
     (l0 : chain 2 = some (.i64 x.2[0])) (l1 : chain 3 = some (.i64 x.2[1])) (l2 : chain 4 = some (.i64 x.2[2])) (l3 : chain 5 = some (.i64 x.2[3])) (l4 : chain 6 = some (.i64 x.2[4])) (l5 : chain 7 = some (.i64 x.2[5])) (l6 : chain 8 = some (.i64 x.2[6])) (l7 : chain 9 = some (.i64 x.2[7])) (l8 : chain 10 = some (.i64 x.2[8])) (l9 : chain 11 = some (.i64 x.2[9])) (l10 : chain 12 = some (.i64 x.2[10])) (l11 : chain 13 = some (.i64 x.2[11])) (l12 : chain 14 = some (.i64 x.2[12])) (l13 : chain 15 = some (.i64 x.2[13])) (l14 : chain 16 = some (.i64 x.2[14])) (l15 : chain 17 = some (.i64 x.2[15])) (l16 : chain 18 = some (.i64 x.2[16])) (l17 : chain 19 = some (.i64 x.2[17])) (l18 : chain 20 = some (.i64 x.2[18])) (l19 : chain 21 = some (.i64 x.2[19])) (l20 : chain 22 = some (.i64 x.2[20])) (l21 : chain 23 = some (.i64 x.2[21])) (l22 : chain 24 = some (.i64 x.2[22])) (l23 : chain 25 = some (.i64 x.2[23])) (l24 : chain 26 = some (.i64 x.2[24]))
-    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 0)) :
-    ∀ index value, knownLocals (known x) index = some value → chain index = some value := by
+    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 b)) :
+    ∀ index value, knownLocals (known b x) index = some value → chain index = some value := by
   intro index value found
   simp only [knownLocals] at found
   match index with
@@ -215,13 +217,13 @@ theorem known_forget (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → O
   | _ + 64 => simp [known] at found
 
 /-- The locals known between the two rounds of one iteration. -/
-def knownHalf (x : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
-  [none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, some (.i64 x.2[0]), some (.i64 x.2[2]), some (.i64 x.2[3]), some (.i64 x.2[4]), some (.i64 x.2[5]), some (.i64 x.2[6]), some (.i64 x.2[7]), some (.i64 x.2[8]), some (.i64 x.2[9]), some (.i64 x.2[10]), some (.i64 x.2[11]), some (.i64 x.2[12]), some (.i64 x.2[13]), some (.i64 x.2[14]), some (.i64 x.2[15]), some (.i64 x.2[16]), some (.i64 x.2[17]), some (.i64 x.2[18]), some (.i64 x.2[19]), some (.i64 x.2[20]), some (.i64 x.2[21]), some (.i64 x.2[22]), some (.i64 x.2[23]), some (.i64 x.2[24]), some (.i32 x.1), none, some (.i32 0)]
+def knownHalf (b : W32) (x : CIL.W32 × KeccakProof.Round.Lanes) : List (Option CIL.Value) :=
+  [none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, some (.i64 x.2[0]), some (.i64 x.2[2]), some (.i64 x.2[3]), some (.i64 x.2[4]), some (.i64 x.2[5]), some (.i64 x.2[6]), some (.i64 x.2[7]), some (.i64 x.2[8]), some (.i64 x.2[9]), some (.i64 x.2[10]), some (.i64 x.2[11]), some (.i64 x.2[12]), some (.i64 x.2[13]), some (.i64 x.2[14]), some (.i64 x.2[15]), some (.i64 x.2[16]), some (.i64 x.2[17]), some (.i64 x.2[18]), some (.i64 x.2[19]), some (.i64 x.2[20]), some (.i64 x.2[21]), some (.i64 x.2[22]), some (.i64 x.2[23]), some (.i64 x.2[24]), some (.i32 x.1), none, some (.i32 b)]
 
-theorem half_forget (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
+theorem half_forget (b : W32) (x : CIL.W32 × KeccakProof.Round.Lanes) (chain : Nat → Option CIL.Value)
     (e0 : chain 37 = some (.i64 x.2[0])) (e2 : chain 38 = some (.i64 x.2[2])) (e3 : chain 39 = some (.i64 x.2[3])) (e4 : chain 40 = some (.i64 x.2[4])) (e5 : chain 41 = some (.i64 x.2[5])) (e6 : chain 42 = some (.i64 x.2[6])) (e7 : chain 43 = some (.i64 x.2[7])) (e8 : chain 44 = some (.i64 x.2[8])) (e9 : chain 45 = some (.i64 x.2[9])) (e10 : chain 46 = some (.i64 x.2[10])) (e11 : chain 47 = some (.i64 x.2[11])) (e12 : chain 48 = some (.i64 x.2[12])) (e13 : chain 49 = some (.i64 x.2[13])) (e14 : chain 50 = some (.i64 x.2[14])) (e15 : chain 51 = some (.i64 x.2[15])) (e16 : chain 52 = some (.i64 x.2[16])) (e17 : chain 53 = some (.i64 x.2[17])) (e18 : chain 54 = some (.i64 x.2[18])) (e19 : chain 55 = some (.i64 x.2[19])) (e20 : chain 56 = some (.i64 x.2[20])) (e21 : chain 57 = some (.i64 x.2[21])) (e22 : chain 58 = some (.i64 x.2[22])) (e23 : chain 59 = some (.i64 x.2[23])) (e24 : chain 60 = some (.i64 x.2[24]))
-    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 0)) :
-    ∀ index value, knownLocals (knownHalf x) index = some value → chain index = some value := by
+    (round : chain 61 = some (.i32 x.1)) (blocks : chain 63 = some (.i32 b)) :
+    ∀ index value, knownLocals (knownHalf b x) index = some value → chain index = some value := by
   intro index value found
   simp only [knownLocals] at found
   match index with
@@ -314,18 +316,18 @@ theorem grows_of_home {m : Memory} {lower : Nat} {kinds : List CIL.LocalKind}
   Nat.le_of_lt (Nat.lt_of_le_of_lt (homes.home_bound index kind home slot)
     (formed.form_bound (access_reference_valid _ _ _ _ _ (homes.writable_at slot))))
 
-abbrev State (memory : Memory) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) :=
+abbrev State (memory : Memory) (ptr : ManagedReference) (b : W32) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) :=
   FrameState [(state, 200)] memory Kinds (CIL.W32 × KeccakProof.Round.Lanes)
-    (fun _ => (cutFrame memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals) known
+    (fun _ => (cutFrame memory ptr state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63).locals) (known b)
 
-bind_cutpoint header (memory : Memory) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) (s : State memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63) :=
+bind_cutpoint header (memory : Memory) (ptr : ManagedReference) (b : W32) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) (s : State memory ptr b state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63) :=
   Extracted.method0 matching (· matches .blt _)
-  with cutFrame memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63, [.scalar (.i32 24), .scalar (.i32 s.values.1)], s.memory
+  with cutFrame memory ptr state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63, [.scalar (.i32 24), .scalar (.i32 s.values.1)], s.memory
 
 def rcWords : List (BitVec (8 * 8)) := LeanVM.Parameters.keccakRC.map UInt64.toBitVec
 
 /-- At round `r` (even, at most 24) the lanes are `r` rounds of the input `a0`. -/
-def invariant (a0 : KeccakProof.Round.Lanes) (memory : Memory) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) (s : State memory state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63) : Prop :=
+def invariant (a0 : KeccakProof.Round.Lanes) (memory : Memory) (ptr : ManagedReference) (b : W32) (state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63 : Reference) (s : State memory ptr b state output h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20 h21 h22 h23 h24 h25 h26 h27 h28 h29 h30 h31 h32 h33 h34 h35 h36 h37 h38 h39 h40 h41 h42 h43 h44 h45 h46 h47 h48 h49 h50 h51 h52 h53 h54 h55 h56 h57 h58 h59 h60 h61 h63) : Prop :=
   s.values.2 = KeccakProof.Round.rounds s.values.1.toNat a0 ∧ s.values.1.toNat % 2 = 0 ∧
     s.values.1.toNat ≤ 24 ∧ ValidCall s.memory [⟨state, 200⟩] [⟨state, 200⟩] ∧
     Contents s.memory output 8 rcWords ∧ form s.memory output = .ok output ∧
