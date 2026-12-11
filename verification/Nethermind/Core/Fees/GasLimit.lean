@@ -76,11 +76,11 @@ theorem validateGasLimitRange_eq (parentFork fork : Fork) {gasLimit parentGasLim
         checkRange 1024 5000 gasLimit (parentGasLimit * 2) := by
       show checkRange 1024 5000 gasLimit (parentGasLimit * 2 % 2 ^ 64) = _
       rw [Nat.mod_eq_of_lt (show parentGasLimit * 2 < 2 ^ 64 by omega)]
-    rw [decide_eq_true transition, if_pos transition, adjusted, checkRange_eq header (by omega)]
+    rw [decide_eq_true transition, ite_eq_left transition, adjusted, checkRange_eq header (by omega)]
     all_goals rfl
   · have plain : validateGasLimitRange false 2 1024 5000 gasLimit parentGasLimit =
         checkRange 1024 5000 gasLimit parentGasLimit := rfl
-    rw [decide_eq_false transition, if_neg transition, plain]
+    rw [decide_eq_false transition, ite_eq_right transition, plain]
     exact checkRange_eq header parent
 
 /-- With the mainnet divisor and minimum, away from the transition block, `GetGasLimit` toward a

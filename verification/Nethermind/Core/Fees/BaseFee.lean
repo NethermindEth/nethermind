@@ -69,14 +69,14 @@ theorem tryCalculate_eq {gasLimit gasUsed baseFee : Nat} (fee : baseFee < WORD)
     rw [calculateBaseFeePerGas_of_lt (parentGasLimit := gasLimit) (parentGasUsed := gasUsed) baseFee below]
     unfold tryCalculate subtractWrapping scaleByGasRatio ELASTICITY_MULTIPLIER
       BASE_FEE_MAX_CHANGE_DENOMINATOR
-    rw [if_neg unequal, if_neg positive, if_neg notAbove]
+    rw [ite_eq_right unequal, ite_eq_right positive, ite_eq_right notAbove]
     generalize baseFee * (gasLimit / 2 - gasUsed) / (gasLimit / 2) / 8 = drop at fall ⊢
-    rw [Nat.min_eq_left (show drop ≤ WORD - 1 by omega), if_pos (show baseFee - drop < WORD by omega),
+    rw [Nat.min_eq_left (show drop ≤ WORD - 1 by omega), ite_eq_left (show baseFee - drop < WORD by omega),
       show baseFee + WORD - drop = baseFee - drop + WORD by omega, Nat.add_mod_right,
       Nat.mod_eq_of_lt (show baseFee - drop < WORD by omega)]
   · rw [calculateBaseFeePerGas_of_eq (parentGasLimit := gasLimit) (parentGasUsed := gasUsed) baseFee equal]
     unfold tryCalculate
-    rw [if_pos equal, if_pos fee]
+    rw [ite_eq_left equal, ite_eq_left fee]
   · have unequal : gasUsed ≠ gasLimit / 2 := Nat.ne_of_gt above
     have rises : gasUsed > gasLimit / 2 := above
     have zero : baseFee = 0 → baseFee * (gasUsed - gasLimit / 2) / (gasLimit / 2) / 8 = 0 := by
@@ -85,11 +85,11 @@ theorem tryCalculate_eq {gasLimit gasUsed baseFee : Nat} (fee : baseFee < WORD)
     rw [calculateBaseFeePerGas_of_gt (parentGasLimit := gasLimit) (parentGasUsed := gasUsed) baseFee above]
     unfold tryCalculate addOrSaturate scaleByGasRatio ELASTICITY_MULTIPLIER
       BASE_FEE_MAX_CHANGE_DENOMINATOR
-    rw [if_neg unequal, if_neg positive, if_pos rises]
+    rw [ite_eq_right unequal, ite_eq_right positive, ite_eq_left rises]
     generalize baseFee * (gasUsed - gasLimit / 2) / (gasLimit / 2) / 8 = rise at zero ⊢
     by_cases fits : baseFee + max rise 1 < WORD
-    · rw [Nat.min_eq_left (show rise ≤ WORD - 1 by omega), if_pos fits, if_pos fits]
-    · rw [if_neg fits, if_neg (show ¬baseFee + max (min rise (WORD - 1)) 1 < WORD by omega)]
+    · rw [Nat.min_eq_left (show rise ≤ WORD - 1 by omega), ite_eq_left fits]
+    · rw [ite_eq_right fits, ite_eq_right (show ¬baseFee + max (min rise (WORD - 1)) 1 < WORD by omega)]
 
 /-- The precondition of `tryCalculate_eq` holds for a mainnet-sized parent. -/
 example : (10 ^ 9 : Nat) < WORD ∧ 0 < 30000000 / 2 := by decide

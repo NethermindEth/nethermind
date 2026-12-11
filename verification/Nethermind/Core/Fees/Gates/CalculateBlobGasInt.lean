@@ -64,8 +64,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     | (refine ⟨?_, _, rfl, ?_⟩ <;> first
         | exact Confined.refl _ _
         | exact frameConfined
-        | (rw [call.post]; rfl)
-        | (simp only [call.post, calculateBlobGasInt]; done)
+        | exact lastCall.framed
+        | (rw [lastCall.post]; rfl)
+        | (simp only [lastCall.post, calculateBlobGasInt]; done)
         | (simp_all [calculateBlobGasInt]; done))
 #print axioms correctness
 

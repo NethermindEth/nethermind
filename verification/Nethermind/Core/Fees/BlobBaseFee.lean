@@ -60,19 +60,19 @@ theorem overflowLoop_partialSum (factor numerator denominator : Nat) :
   | fuel + 1, k, output, returned => by
     simp only [overflowLoop] at returned
     by_cases stopped : accum factor numerator denominator k = 0
-    · rw [if_pos stopped] at returned
+    · rw [ite_eq_left stopped] at returned
       exact ⟨k, stopped, (Option.some.inj returned).symm⟩
-    rw [if_neg stopped] at returned
+    rw [ite_eq_right stopped] at returned
     by_cases sum : WORD ≤ partialSum factor numerator denominator k + accum factor numerator denominator k
-    · rw [if_pos sum] at returned
+    · rw [ite_eq_left sum] at returned
       simp at returned
-    rw [if_neg sum] at returned
+    rw [ite_eq_right sum] at returned
     by_cases product : WORD ≤ accum factor numerator denominator k * numerator
-    · rw [if_pos product] at returned
+    · rw [ite_eq_left product] at returned
       simp at returned
-    rw [if_neg product] at returned
+    rw [ite_eq_right product] at returned
     by_cases divisor : WORD ≤ (k + 1) * denominator
-    · rw [if_pos divisor] at returned
+    · rw [ite_eq_left divisor] at returned
       simp at returned
     have nextAccum : accum factor numerator denominator (k + 1) =
         accum factor numerator denominator k * numerator / (denominator * (k + 1)) := by
@@ -80,7 +80,7 @@ theorem overflowLoop_partialSum (factor numerator denominator : Nat) :
     have nextSum : partialSum factor numerator denominator (k + 1) =
         partialSum factor numerator denominator k + accum factor numerator denominator k := by
       first | rfl | simp only [partialSum]
-    rw [if_neg divisor, guarded_div, Nat.mul_comm (k + 1) denominator, ← nextAccum, ← nextSum] at returned
+    rw [ite_eq_right divisor, guarded_div, Nat.mul_comm (k + 1) denominator, ← nextAccum, ← nextSum] at returned
     exact overflowLoop_partialSum factor numerator denominator fuel (k + 1) output returned
 
 /-- A fee per blob gas that `FakeExponentialOverflow` outputs without an overflow is EthLib's
@@ -90,9 +90,9 @@ theorem fakeExponentialOverflow_eq {factor numerator denominator fuel output : N
     output = fakeExponential factor numerator denominator := by
   unfold fakeExponentialOverflow at returned
   by_cases overflow : factor ≠ 1 ∧ WORD ≤ factor * denominator
-  · rw [if_pos overflow] at returned
+  · rw [ite_eq_left overflow] at returned
     simp at returned
-  rw [if_neg overflow] at returned
+  rw [ite_eq_right overflow] at returned
   have start : (if factor = 1 then denominator else factor * denominator) =
       accum factor numerator denominator 0 := by
     split
