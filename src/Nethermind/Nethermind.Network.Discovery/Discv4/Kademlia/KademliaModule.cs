@@ -5,6 +5,7 @@ using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
+using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Stats.Model;
 
@@ -20,6 +21,7 @@ namespace Nethermind.Network.Discovery.Discv4.Kademlia;
 public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNodes) : DiscoveryKademliaModuleBase(currentNode, bootNodes, DiscoveryStorageKeys.V4)
 {
     protected override void RegisterProtocolServices(ContainerBuilder builder) => builder
+            .AddSingleton<IDiscoveryEndpointSelector, Discv4DiscoveryEndpointSelector>()
             // This two class contains the actual `INodeSource` logic. As in finding nodes within the network.
             .AddSingleton<IKademliaNodeSource, NodeSource>()
 
@@ -28,5 +30,23 @@ public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNod
             .Bind<IDiscoveryMsgListener, IKademliaAdapter>()
             .Bind<IKademliaMessageSender<PublicKey, Node>, IKademliaAdapter>()
             .AddSingleton<DiscoveryHandler>()
+
+            // The limiter is built inline (not registered) so that `NodeSource` gets it only through the
+            // config; when filtering is disabled (`Network.FilterDiscoveryNodesByRecentIp`) the config keeps
+            // its default no-op limiter. When enabled it caps entries per subnet key (2/bucket, 10/table),
+            // filters peer candidates, and bypasses LAN addresses.
+            .AddSingleton<KademliaConfig<Node>>(ctx =>
+                {
+                    KademliaConfig<Node> config = CreateKademliaConfig(ctx.Resolve<IDiscoveryConfig>());
+                    INetworkConfig networkConfig = ctx.Resolve<INetworkConfig>();
+                    if (networkConfig.FilterDiscoveryNodesByRecentIp)
+                    {
+                        config.NodeLimiter = CreateNodeLimiter(
+                            networkConfig,
+                            ctx.Resolve<IDiscoveryNodeExemptions>());
+                    }
+
+                    return config;
+                })
             ;
 }

@@ -47,7 +47,11 @@ public sealed class NodeSourceToDiscV4Feeder(
                 continue;
             }
 
-            _discoveryApp.AddNodeToDiscovery(reachableNode);
+            if (!_discoveryApp.AddNodeToDiscovery(reachableNode))
+            {
+                continue;
+            }
+
             if (++addedNodes >= _maxNodes)
             {
                 return;

@@ -754,7 +754,10 @@ public sealed class BeaconDiscovery(
             Node currentNode = new(nodeKey.PublicKey, (externalIp ?? IPAddress.None).ToString(), config.P2PPort, config.Discv5Port, true);
 
             discv5Services = new ContainerBuilder()
-                .AddModule(new Discv5KademliaModule(currentNode, CreateBootNodes()))
+                .AddModule(new Discv5KademliaModule(
+                    currentNode,
+                    CreateBootNodes(),
+                    Discv5DiscoveryEndpointSelector.ShouldAcceptNonRoutableEnrs(externalIp ?? IPAddress.None)))
                 .AddSingleton<ILogManager>(logManager)
                 .AddSingleton<DiscoveryConnectionsPool, IDiscoveryConfig, NetworkListenerState>((discoveryConfig, listenerState) => new(new ILogger(new BindRetryLogger(_logger)), discoveryConfig, listenerState))
                 .AddSingleton<IDiscoveryConfig>(new DiscoveryConfig())

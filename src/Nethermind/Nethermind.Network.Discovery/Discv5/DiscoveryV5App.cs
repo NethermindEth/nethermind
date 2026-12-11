@@ -52,7 +52,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
     {
         IPAddress externalIp = enode.HostIp;
         _listenerState = listenerState;
-        _allowNonRoutableEnrs = ShouldAcceptNonRoutableEnrs(externalIp);
+        _allowNonRoutableEnrs = Discv5DiscoveryEndpointSelector.ShouldAcceptNonRoutableEnrs(externalIp);
 
         bool useDefaultBootnodes = ShouldUseDefaultDiscv5Bootnodes(externalIp, discoveryConfig);
         _bootNodes = CreateBootNodes(networkConfig, discoveryConfig, useDefaultBootnodes);
@@ -64,7 +64,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
             builder.RegisterInstance(timestamper).As<ITimestamper>();
             Node currentNode = new(nodeKey.PublicKey, externalIp.ToString(), networkConfig.P2PPort, networkConfig.DiscoveryPort, true);
             builder
-                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes))
+                .AddModule(new Discv5KademliaModule(currentNode, _bootNodes, _allowNonRoutableEnrs))
                 .AddSingleton<DiscV5Services>();
 
             configureDiscv5Services?.Invoke(builder);
@@ -128,11 +128,11 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         return bootNodes;
     }
 
-    public override void AddNodeToDiscovery(Node node)
+    public override bool AddNodeToDiscovery(Node node)
     {
         if (node.Enr is not { Signature: not null } record)
         {
-            return;
+            return false;
         }
 
         try
@@ -140,26 +140,27 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
             if (record.EnrSequence < node.HighestObservedEnrSequence)
             {
                 if (Logger.IsTrace) Logger.Trace($"Skipping stale discv5 discovery ENR for {node.ToString("s"):hide}.");
-                return;
+                return false;
             }
 
             if (!TryGetAcceptableNodeFromEnr(record, out Node? enrNode))
             {
-                return;
+                return false;
             }
 
             if (!enrNode.IdHash.Equals(node.IdHash))
             {
                 if (Logger.IsTrace) Logger.Trace($"Skipping discv5 discovery node {node.ToString("s"):hide} with mismatched ENR identity.");
-                return;
+                return false;
             }
 
             PreserveDiscoveryState(enrNode, node);
-            Kademlia.AddOrRefresh(enrNode);
+            return Kademlia.AddOrRefresh(enrNode) is not BucketAddResult.Rejected;
         }
         catch (Exception e)
         {
             if (Logger.IsTrace) Logger.Trace($"Unable to parse discv5 discovery ENR for {node:hide}: {e:hide}");
+            return false;
         }
     }
 
@@ -268,9 +269,6 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
 
     internal static bool ShouldUseDefaultDiscv5Bootnodes(IPAddress externalIp, IDiscoveryConfig discoveryConfig)
         => discoveryConfig.UseDefaultDiscv5Bootnodes && !IsKnownPrivateDiscoveryAddress(externalIp);
-
-    private static bool ShouldAcceptNonRoutableEnrs(IPAddress externalIp)
-        => IsKnownPrivateDiscoveryAddress(externalIp);
 
     private static bool IsKnownPrivateDiscoveryAddress(IPAddress externalIp)
         => !IPAddress.Any.Equals(externalIp)

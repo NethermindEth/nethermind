@@ -62,15 +62,15 @@ public class DiscoveryApp : KademliaDiscoveryApp
         UseKademliaServices(services.NodeSource, services.Kademlia);
     }
 
-    public override void AddNodeToDiscovery(Node node)
+    public override bool AddNodeToDiscovery(Node node)
     {
         if (!TryCreateReachableNode(node, LocalIp, out Node? reachableNode))
         {
             if (Logger.IsTrace) Logger.Trace($"Skipping discv4 node with no discovery endpoint reachable from the local listener: {node.ToString("s"):hide}.");
-            return;
+            return false;
         }
 
-        Kademlia.AddOrRefresh(reachableNode);
+        return Kademlia.AddOrRefresh(reachableNode) is not BucketAddResult.Rejected;
     }
 
     internal static bool TryCreateReachableNode(

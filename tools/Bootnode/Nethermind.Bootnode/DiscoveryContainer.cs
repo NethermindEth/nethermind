@@ -59,7 +59,8 @@ internal static class DiscoveryContainer
             ExternalIpV4 = options.ExternalIpV4,
             ExternalIpV6 = options.ExternalIpV6,
             Bootnodes = NetworkNode.ParseNodes(options.Bootnodes, logManager.GetLogger("Nethermind.Bootnode.DiscoveryContainer")),
-            MaxCandidatePeerCount = 10000
+            MaxCandidatePeerCount = 10000,
+            FilterDiscoveryNodesByRecentIp = options.FilterDiscoveryNodesByRecentIp
         };
 
         DiscoveryConfig discoveryConfig = new()
@@ -88,6 +89,8 @@ internal static class DiscoveryContainer
         builder
             .AddSingleton<ICryptoRandom, CryptoRandom>()
             .AddSingleton<IEthereumEcdsa>(_ => new EthereumEcdsa(1))
+            // The bootnode has no managed static/trusted nodes, so the subnet limiter runs without exemptions.
+            .AddSingleton<IDiscoveryNodeExemptions>(_ => NullDiscoveryNodeExemptions.Instance)
             .Bind<IEcdsa, IEthereumEcdsa>()
             .AddKeyedSingleton<IPrivateKeyGenerator>(IProtectedPrivateKey.NodeKey, context =>
                 new SameKeyGenerator(context.ResolveKeyed<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey).Unprotect()))

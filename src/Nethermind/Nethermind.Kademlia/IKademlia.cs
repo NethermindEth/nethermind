@@ -14,7 +14,8 @@ public interface IKademlia<TKey, TNode>
     /// Adds a node to the routing table or refreshes its position when it is already present.
     /// </summary>
     /// <param name="node">Node to add or refresh.</param>
-    void AddOrRefresh(TNode node);
+    /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
+    BucketAddResult AddOrRefresh(TNode node);
 
     /// <summary>
     /// Removes a node from the routing table.
