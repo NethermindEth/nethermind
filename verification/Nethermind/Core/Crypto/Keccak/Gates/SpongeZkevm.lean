@@ -74,7 +74,7 @@ theorem spongeLanes_getElem (view : ArgumentView) (m : Memory) (long : 8 ≤ vie
     rw [entry i lane]
     by_cases low : i < 17
     · rw [if_pos low]
-      exact (BitVec.xor_zero _).symm
+      exact BitVec.xor_zero.symm
     · rw [if_neg low, tail i (by omega)]
 
 /-- `spongeLanes` as the accelerator's input vector. -/
@@ -171,7 +171,10 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
   dsimp only at fixed valid apart endForm ⊢
   rcases fixed with rfl | rfl | rfl
   all_goals
-    cil_contract_steps [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
+    first
+    | cil_contract_steps [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
+      apart, endForm]
+    | cil_contract_step [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
       apart, endForm]
     done
 #print axioms sponge_fixed_holds
