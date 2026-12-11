@@ -5,6 +5,7 @@ using System.IO;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.Core.Extensions;
 using Nethermind.Libp2p.Core;
+using Snappier;
 
 namespace Nethermind.BeaconChain.Test.P2P;
 
@@ -302,7 +303,9 @@ public class ReqRespFramingTests
     [Test]
     public async Task Oversized_snappy_frames_are_rejected_before_payload_allocation([Values] bool compressedLength)
     {
-        byte[] frame = compressedLength ? [0, 255, 255, 255] : [0, 8, 0, 0, 0, 0, 0, 0, 0x80, 0x80, 0x80, 5];
+        byte[] block = Snappy.CompressToArray(new byte[65_537]);
+        int dataLength = 4 + block.Length;
+        byte[] frame = compressedLength ? [0, 255, 255, 255] : [0, (byte)dataLength, (byte)(dataLength >> 8), (byte)(dataLength >> 16), 0, 0, 0, 0, .. block];
         using MemoryStream stream = new([0x80, 0x80, 0x80, 5, 255, 6, 0, 0, .. "sNaPpY"u8, .. frame]);
         Eth2ReqRespException error = (await Assert.ThrowsAsync<Eth2ReqRespException>(() =>
             ReqRespFraming.ReadRequestAsync(stream, ReqRespFraming.MaxPayloadSize, default)))!;

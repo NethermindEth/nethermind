@@ -20,6 +20,8 @@ public readonly record struct TransactionForRpcContext
     public Hash256? BlockHash { get; }
     public ulong? BlockNumber { get; }
     public ulong? BlockTimestamp { get; }
+    public ulong? BlockTimestampMs { get; }
+
     public int? TxIndex { get; }
     public UInt256? BaseFee { get; }
     public TxReceipt? Receipt { get; }
@@ -38,6 +40,7 @@ public readonly record struct TransactionForRpcContext
         BlockHash = null;
         BlockNumber = null;
         BlockTimestamp = null;
+        BlockTimestampMs = null;
         TxIndex = null;
         BaseFee = null;
         Receipt = null;
@@ -59,12 +62,14 @@ public readonly record struct TransactionForRpcContext
         UInt256 baseFee,
         IReleaseSpec spec,
         TxReceipt? receipt = null,
-        ulong? excessBlobGas = null)
+        ulong? excessBlobGas = null,
+        ulong? blockTimestampMs = null)
     {
         ChainId = chainId;
         BlockHash = blockHash;
         BlockNumber = blockNumber;
         BlockTimestamp = blockTimestamp;
+        BlockTimestampMs = blockTimestampMs;
         TxIndex = txIndex;
         BaseFee = baseFee;
         Receipt = receipt;

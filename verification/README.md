@@ -67,6 +67,8 @@ refinement, lemma or imported EthLib proof that no gate uses must still use only
 CI runs [verification-gates.yml](../.github/workflows/verification-gates.yml) on every pull request and
 master push, and weekly on master. It runs `lake build` when a file under `verification/` changes, and
 only the gates whose inputs changed, as `leancil gates --changed` selects them; a shared input (the
-LeanCIL or EthLib pin, the toolchain, a spec, the workflow) runs everything. The `Verification gates`
+LeanCIL or EthLib pin, the toolchain, a spec, the workflow) runs everything. A `lakefile.toml` or
+`gates.json` change that only adds modules or gates is not shared: the added files select their own
+gates. The `Verification gates`
 job passes when nothing was selected. The certified LeanCIL library is cached per pin and toolchain and
 kernel-replayed before each use.
