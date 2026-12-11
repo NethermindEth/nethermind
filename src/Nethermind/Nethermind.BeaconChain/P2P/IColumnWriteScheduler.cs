@@ -4,11 +4,11 @@
 namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Runs the data column sidecar store writes one after another, in the order they are posted.</summary>
-public interface IColumnWriteQueue
+public interface IColumnWriteScheduler
 {
     /// <summary>Queues <paramref name="write"/> behind every earlier one.</summary>
     void Post(Action write);
 
     /// <summary>Completes once every write posted before this call has run.</summary>
-    Task WhenWritten();
+    Task WaitDrain();
 }

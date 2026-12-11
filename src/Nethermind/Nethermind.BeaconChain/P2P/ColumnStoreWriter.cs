@@ -10,7 +10,7 @@ namespace Nethermind.BeaconChain.P2P;
 /// <remarks>
 /// Store writes and pruning run independently of gossip validation so disk latency does not stall the delivering peer's read loop.
 /// </remarks>
-public sealed class ColumnStoreWriter : IColumnWriteQueue, IDisposable
+public sealed class ColumnStoreWriter : IColumnWriteScheduler, IDisposable
 {
     /// <summary>The most writes queued; a write past it waits on the caller for room, so a backlog slows its producer instead of growing.</summary>
     internal const int MaxQueued = 4096;
@@ -46,7 +46,7 @@ public sealed class ColumnStoreWriter : IColumnWriteQueue, IDisposable
 
     /// <summary>Completes once every write posted before this call has run; after <see cref="Dispose"/> has started, once the writer has drained the queue.</summary>
     /// <remarks>Waits on the caller for room when the queue is full, as <see cref="Post"/> does.</remarks>
-    public Task WhenWritten()
+    public Task WaitDrain()
     {
         TaskCompletionSource written = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try

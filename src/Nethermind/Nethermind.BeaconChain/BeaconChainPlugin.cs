@@ -83,7 +83,7 @@ public class BeaconChainModule : Module
             .AddSingleton<LocalMetadataSource>()
             .AddSingleton<SlotClock>()
             .AddSingleton<ColumnStoreWriter>()
-            .Bind<IColumnWriteQueue, ColumnStoreWriter>()
+            .Bind<IColumnWriteScheduler, ColumnStoreWriter>()
             .AddSingleton<StoredDataColumnSidecars>()
             .Bind<IDataColumnSidecarPersistence, StoredDataColumnSidecars>()
             .AddSingleton<DataColumnSidecarPool>()

@@ -328,7 +328,7 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
 
     /// <summary>Completes once every sidecar added before this call is in the store, or its write failed.</summary>
     /// <remarks>A reader of the store itself, such as a check of the columns it holds, must wait for this first.</remarks>
-    internal Task WhenStored() => persistence.WhenStored();
+    internal Task WaitDrain() => persistence.WaitDrain();
 
     /// <summary>
     /// Parks an unverified Gloas sidecar whose block is not yet known as a candidate for its own

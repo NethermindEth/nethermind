@@ -155,7 +155,7 @@ public class BeaconApiBlobsTests : BeaconApiFixture
         finally
         {
             release.Set();
-            await writer.WhenWritten().WaitAsync(TimeSpan.FromSeconds(30));
+            await writer.WaitDrain().WaitAsync(TimeSpan.FromSeconds(30));
         }
 
         DataColumnSidecarGloas GloasColumn(int column) => new()

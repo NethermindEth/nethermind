@@ -18,7 +18,7 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Persists the pool's sidecars in the store, which serves what the pool's memory no longer holds.</summary>
 /// <remarks>
-/// Writes run on <paramref name="writeQueue"/> after the sidecar is tracked as unwritten, and pruning runs once per wall-clock epoch.
+/// Writes run on <paramref name="writeScheduler"/> after the sidecar is tracked as unwritten, and pruning runs once per wall-clock epoch.
 /// Memory eviction loses nothing, so the held floor is the one the store recorded when the first sidecar was given, raised by pruning
 /// and by a failed write, and it survives a restart. Store retention must satisfy Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests.
 /// </remarks>
@@ -26,10 +26,10 @@ namespace Nethermind.BeaconChain.P2P;
 /// <param name="clock">Retention clock.</param>
 /// <param name="status">Finalized epoch for pruning noncanonical sidecars.</param>
 /// <param name="logManager">Reports store faults.</param>
-/// <param name="writeQueue">Runs writes and prunes in order.</param>
+/// <param name="writeScheduler">Runs writes and prunes in order.</param>
 /// <param name="config">The maximum sidecars per memory map, and the custody group count used to identify persisted sampled columns.</param>
 public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock clock, IBeaconChainStatusSource status, ILogManager logManager,
-    IColumnWriteQueue writeQueue, IBeaconChainConfig config) : IDataColumnSidecarPersistence
+    IColumnWriteScheduler writeScheduler, IBeaconChainConfig config) : IDataColumnSidecarPersistence
 {
     /// <summary>The most sidecars each memory map holds in front of the store.</summary>
     private const int MaxMemoryCapacity = 512;
@@ -328,7 +328,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
     {
         object sidecar = (object?)fulu ?? gloas!;
         _unwritten[(blockRoot, column)] = sidecar;
-        writeQueue.Post(() =>
+        writeScheduler.Post(() =>
         {
             try
             {
@@ -343,7 +343,7 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
     }
 
     /// <remarks>A reader of the store itself, such as a check of the columns it holds, must wait for this first.</remarks>
-    public Task WhenStored() => writeQueue.WhenWritten();
+    public Task WaitDrain() => writeScheduler.WaitDrain();
 
     /// <remarks>Failed writes raise the persisted floor where possible, so eviction or restart cannot claim the slot servable.</remarks>
     private void Persist(ulong slot, Hash256 blockRoot, ulong column, DataColumnSidecar? fulu, DataColumnSidecarGloas? gloas)

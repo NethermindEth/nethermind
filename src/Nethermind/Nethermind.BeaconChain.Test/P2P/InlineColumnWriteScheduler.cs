@@ -6,11 +6,11 @@ using Nethermind.BeaconChain.P2P;
 namespace Nethermind.BeaconChain.Test.P2P;
 
 /// <summary>Runs each store write on the caller, so it is done when the addition returns.</summary>
-public sealed class InlineColumnWriteQueue : IColumnWriteQueue
+public sealed class InlineColumnWriteScheduler : IColumnWriteScheduler
 {
-    public static readonly InlineColumnWriteQueue Instance = new();
+    public static readonly InlineColumnWriteScheduler Instance = new();
 
     public void Post(Action write) => write();
 
-    public Task WhenWritten() => Task.CompletedTask;
+    public Task WaitDrain() => Task.CompletedTask;
 }

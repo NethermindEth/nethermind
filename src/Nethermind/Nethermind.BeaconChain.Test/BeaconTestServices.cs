@@ -24,14 +24,14 @@ internal static class BeaconTestServices
 
     /// <summary>A pool held in memory only, or, given a <paramref name="store"/>, one persisting there whose writes run on the caller by default.</summary>
     public static DataColumnSidecarPool CreateDataColumnSidecarPool(int? capacity = null, BeaconChainStore? store = null, SlotClock? clock = null,
-        IBeaconChainStatusSource? status = null, ILogManager? logManager = null, IColumnWriteQueue? storeWriter = null, IBeaconChainConfig? config = null)
+        IBeaconChainStatusSource? status = null, ILogManager? logManager = null, IColumnWriteScheduler? storeWriter = null, IBeaconChainConfig? config = null)
     {
         config ??= new BeaconChainConfig();
         if (capacity is not null) config.DataColumnSidecarPoolCapacity = capacity.Value;
         IDataColumnSidecarPersistence persistence = store is null
             ? new MemoryOnlyDataColumnSidecars(config)
             : new StoredDataColumnSidecars(store, clock ?? GenesisClock(FuluSpec), status ?? new BeaconChainStatusHolder(FuluSpec, Timestamper.Default),
-                logManager ?? LimboLogs.Instance, storeWriter ?? InlineColumnWriteQueue.Instance, config);
+                logManager ?? LimboLogs.Instance, storeWriter ?? InlineColumnWriteScheduler.Instance, config);
         return new(persistence, config);
     }
 

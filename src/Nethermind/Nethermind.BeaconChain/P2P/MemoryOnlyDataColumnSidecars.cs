@@ -46,7 +46,7 @@ public sealed class MemoryOnlyDataColumnSidecars(IBeaconChainConfig config) : ID
 
     public void AddGloas(Hash256 blockRoot, DataColumnSidecarGloas sidecar) { }
 
-    public Task WhenStored() => Task.CompletedTask;
+    public Task WaitDrain() => Task.CompletedTask;
 
     public bool Holds(Hash256 blockRoot, ulong column) => false;
 

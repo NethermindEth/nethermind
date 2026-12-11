@@ -48,9 +48,9 @@ public class ColumnStoreWriterTests
         Assert.That(running.Wait(TimeSpan.FromSeconds(30), token), Is.True, "fixture");
 
         Task disposed = Task.Run(writer.Dispose, token);
-        Task previous = writer.WhenWritten();
+        Task previous = writer.WaitDrain();
         Task barrier;
-        while (!ReferenceEquals(barrier = writer.WhenWritten(), previous))
+        while (!ReferenceEquals(barrier = writer.WaitDrain(), previous))
         {
             token.ThrowIfCancellationRequested();
             previous = barrier;

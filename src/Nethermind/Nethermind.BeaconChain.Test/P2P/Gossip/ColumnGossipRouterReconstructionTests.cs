@@ -34,7 +34,7 @@ public class ColumnGossipRouterReconstructionTests
         (ColumnGossipRouter router, _, _) = Create(DataColumnReconstruction.TryReconstruct, pool);
         Hash256 root = Seed(pool, CurrentSlot);
         pool.Add(root, CurrentSlot, DataColumnSidecarTestFixture.BuildValidSidecar(Required - 1, CurrentSlot));
-        await writer.WhenWritten().WaitAsync(Timeout);
+        await writer.WaitDrain().WaitAsync(Timeout);
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim release = new();
         writer.Post(() => { entered.Set(); release.Wait(Timeout); });
