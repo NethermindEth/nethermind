@@ -36,7 +36,7 @@ public class PacketSender : ChannelHandlerAdapter, IPacketSender
     {
     }
 
-    /// <summary>Test overload: inject a delay clock without changing the public constructor metadata.</summary>
+    /// <summary>Lets tests supply the send delay.</summary>
     internal PacketSender(
         IMessageSerializationService messageSerializationService,
         ILogManager logManager,
@@ -157,7 +157,6 @@ public class PacketSender : ChannelHandlerAdapter, IPacketSender
                 lock (_sendOrderLock)
                 {
                     Task previous = _sendOrder;
-                    // Start the delay at enqueue time; the async chain only serializes writes.
                     Task delayTask = _delayAsync(_sendLatency, _cts.Token);
                     _sendOrder = DelayThenSubmit(previous, delayTask, buffer);
                 }
@@ -188,17 +187,8 @@ public class PacketSender : ChannelHandlerAdapter, IPacketSender
             return;
         }
 
-        try
-        {
-            // Prior send failure must not drop this packet once its own delay elapsed.
-            await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            StartWrite(buffer);
-        }
-        catch (Exception exception)
-        {
-            buffer.Release();
-            HandleSendFailure(exception);
-        }
+        await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        StartWrite(buffer);
     }
 
     private void StartWrite(IByteBuffer buffer)
