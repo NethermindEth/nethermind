@@ -123,6 +123,27 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             Assert.That(test.Metrics, Is.EqualTo(2));
         }
 
+        [Test]
+        public void compact_reaches_current_db([Values] bool afterPruning)
+        {
+            IDb initialDb = Substitute.For<IDb>();
+            IDb clonedDb = Substitute.For<IDb>();
+            IDbFactory dbFactory = Substitute.For<IDbFactory>();
+            dbFactory.CreateDb(Arg.Any<DbSettings>()).Returns(initialDb, clonedDb);
+            FullPruningDb fullPruningDb = new(new DbSettings("name", "path"), dbFactory);
+            if (afterPruning)
+            {
+                fullPruningDb.TryStartPruning(out IPruningContext context);
+                context.Commit();
+                context.Dispose();
+            }
+
+            fullPruningDb.Compact();
+
+            (afterPruning ? clonedDb : initialDb).Received(1).Compact();
+            (afterPruning ? initialDb : clonedDb).DidNotReceive().Compact();
+        }
+
         private class TestContext
         {
             public MemDb CurrentMirrorDb { get; private set; }
