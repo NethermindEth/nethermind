@@ -59,7 +59,9 @@ internal sealed partial class LowPriorityThreadPool : IDisposable
     }
 
     /// <summary>Opens a worker scope whose runners, and the runners of the scopes nested in it, run on these threads.</summary>
-    public ParallelUnbalancedWork.WorkerScope BeginWorkerScope(int maxDegreeOfParallelism) => new(maxDegreeOfParallelism, _queue);
+    /// <remarks>The scope has its own scheduler, so it leaves the worker budget of a scope or group that is already current.</remarks>
+    public ParallelUnbalancedWork.WorkerScope BeginWorkerScope(int maxDegreeOfParallelism) =>
+        new(new ParallelUnbalancedWork.WorkerScheduler(maxDegreeOfParallelism, _queue));
 
     /// <summary>Lets the threads end once the queued work is done.</summary>
     public void Dispose() => _work.CompleteAdding();
@@ -77,9 +79,15 @@ internal sealed partial class LowPriorityThreadPool : IDisposable
         {
             if (OperatingSystem.IsLinux())
             {
-                // On Linux the nice value is per thread, and who = 0 is the calling thread.
-                if (setpriority(PrioProcess, 0, _nice) == 0) return;
-                if (_logger.IsWarn) _logger.Warn($"Could not set nice {_nice} on thread {Thread.CurrentThread.Name} (errno {Marshal.GetLastPInvokeError()}); lowering its priority instead.");
+                // On Linux the nice value is per thread, and who = 0 is the calling thread. The value is absolute, so a
+                // thread of a process that is already niced above it keeps the process's value instead of raising its priority.
+                // getpriority can return -1 as a valid value; the import clears errno before the call, so errno tells them apart.
+                int current = getpriority(PrioProcess, 0);
+                if (current == -1 && Marshal.GetLastPInvokeError() != 0) current = 0;
+                if (current >= _nice || setpriority(PrioProcess, 0, _nice) == 0) return;
+                // ThreadPriority does not change the nice value on Linux.
+                if (_logger.IsWarn) _logger.Warn($"Could not set nice {_nice} on thread {Thread.CurrentThread.Name} (errno {Marshal.GetLastPInvokeError()}), so it keeps the priority of the process.");
+                return;
             }
 
             Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
@@ -92,4 +100,7 @@ internal sealed partial class LowPriorityThreadPool : IDisposable
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int setpriority(int which, int who, int prio);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int getpriority(int which, int who);
 }

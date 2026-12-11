@@ -42,23 +42,22 @@ public class TrieWarmerTests
     public async Task PushAddressJob_CallsWarmUpStateTrie([Values(0, 5)] int threadNice)
     {
         _config.TrieWarmerThreadNice = threadNice;
-        TrieWarmer warmer = new(_logManager, _config);
+        await using TrieWarmer warmer = new(_logManager, _config);
 
-        string? threadName = null;
+        TaskCompletionSource<string?> threadName = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ITrieWarmer.IAddressWarmer addressWarmer = Substitute.For<ITrieWarmer.IAddressWarmer>();
         addressWarmer.WarmUpStateTrie(Arg.Any<Address>(), Arg.Any<int>()).Returns(_ =>
         {
-            threadName = Thread.CurrentThread.Name;
+            threadName.TrySetResult(Thread.CurrentThread.Name);
             return true;
         });
         Address address = new("0x1234567890123456789012345678901234567890");
 
         warmer.PushAddressJob(addressWarmer, address, sequenceId: 1);
 
-        await Eventually.AssertAsync<ReceivedCallsException>(() => addressWarmer.Received().WarmUpStateTrie(address, 1));
-        Assert.That(threadName, threadNice > 0 ? Is.EqualTo("Trie warmer") : Is.Not.EqualTo("Trie warmer"));
-
-        await warmer.DisposeAsync();
+        string? warmedOn = await threadName.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        addressWarmer.Received().WarmUpStateTrie(address, 1);
+        Assert.That(warmedOn, threadNice > 0 ? Is.EqualTo("Trie warmer") : Is.Not.EqualTo("Trie warmer"));
     }
 
     [TestCaseSource(nameof(SlotJobCases))]
