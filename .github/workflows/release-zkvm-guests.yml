@@ -86,15 +86,15 @@ jobs:
           pattern: nethermind-*
           path: ${{ env.PACKAGE_DIR }}
 
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
       - name: Detect version
         id: version
-        working-directory: src/Nethermind
         run: |
-          version_prefix=$(sed -n 's|.*<VersionPrefix>\(.*\)</VersionPrefix>.*|\1|p' Directory.Build.props)
-          version_suffix=$(sed -n 's|.*<VersionSuffix>\(.*\)</VersionSuffix>.*|\1|p' Directory.Build.props)
-          version=$version_prefix${version_suffix:+-$version_suffix}
+          version=$(dotnet run --file scripts/version.cs)
           echo "Detected version $version"
-          echo "version=$version" >> $GITHUB_OUTPUT
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Generate verification keys and sign
         id: sign
