@@ -175,12 +175,12 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     cil_unfold_contracts
     apply CIL.Safety.WP.adequate.mpr
     refine CIL.Safety.invoke_exists_of_mixed_entry found ?checked valid.wellFormed ?len ?fits
-      ?params ?opaque ?_
+      ?params ?vectors ?_
     case checked => cil_checked_side [valid, apart, endForm]
     case len => simp [cil_code, CIL.Method.localKinds, CIL.Method.locals]
     case fits => simp [cil_code, CIL.Method.localKinds, CIL.Method.locals, CIL.Safety.InitializerFits]
     case params => simp [cil_code, CIL.Method.parameterHomes]
-    case opaque => simp [cil_code, CIL.Method.opaqueVectorLocals]
+    case vectors => simp [cil_code, CIL.Method.opaqueVectorLocals]
     done
 #print axioms sponge_fixed_holds
 
