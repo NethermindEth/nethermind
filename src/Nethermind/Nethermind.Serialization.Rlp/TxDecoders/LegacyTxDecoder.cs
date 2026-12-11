@@ -152,19 +152,15 @@ public sealed class LegacyTxDecoder(Func<Transaction>? transactionFactory = null
     /// <see cref="SignatureBuilder"/>.
     /// </remarks>
     /// <param name="encoded">The transaction sequence, as the transaction trie stores it.</param>
-    /// <param name="chainId">The id of the chain the transaction is in.</param>
-    /// <param name="isOfChain">Whether the <c>v</c> is <c>35 + 2 * chainId + parity</c>, the EIP-155 <c>v</c> of <paramref name="chainId"/>.</param>
-    internal static bool IsCanonicalWithVTooWide(Memory<byte> encoded, ulong chainId, out bool isOfChain)
+    internal static bool IsCanonicalWithVTooWide(Memory<byte> encoded)
     {
-        isOfChain = false;
         Transaction fields = TxDecoder.TxObjectPool.Get();
         try
         {
             RlpReader reader = new(encoded.Span);
             RlpReader items = reader.EnterSequence<OnFlag>(out int itemLength);
             DecodeLegacyFields<OnFlag>(fields, ref items, encoded, hasMaxFeePerGas: false);
-            UInt256 v = items.DecodeUInt256<OnFlag>();
-            if (v <= ulong.MaxValue
+            if (items.DecodeUInt256<OnFlag>() <= ulong.MaxValue
                 || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>())
                 || !IsSignatureScalar(items.ReadIntegerBytes<OnFlag>()))
             {
@@ -172,11 +168,7 @@ public sealed class LegacyTxDecoder(Func<Transaction>? transactionFactory = null
             }
 
             reader.ExitSequence(in items, itemLength);
-            if (reader.HasNext) return false;
-
-            UInt256 chainV = (UInt256)chainId * 2 + 35;
-            isOfChain = v == chainV || v == chainV + 1;
-            return true;
+            return !reader.HasNext;
         }
         catch (RlpReaderException)
         {
