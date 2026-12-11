@@ -73,7 +73,7 @@ theorem spongeLanes_getElem (view : ArgumentView) (m : Memory) (long : 8 ≤ vie
       BitVec.xor_zero]
     rw [entry i lane]
     by_cases low : i < 17
-    · rw [if_pos low]
+    · rw [if_pos low, BitVec.xor_zero]
     · rw [if_neg low, tail i (by omega)]
 
 /-- `spongeLanes` as the accelerator's input vector. -/
@@ -111,8 +111,8 @@ theorem keccakF1600_spongeVector (view : ArgumentView) (m : Memory) (long : 8 �
       Nat.mul_zero, List.drop_zero, KeccakProof.SpongeZkevm.padBlock_word _
         (by rw [ArgumentView.bytes_length]; exact short) i low] at last
     rw [← last]
-    simp only [padBits, messageOf]
-  · simp only [low, ↓reduceIte]
+    simp [padBits, messageOf]
+  · simp [low]
 
 /-- Input: state, data, length. `Sponge` for the lengths it hands to `AbsorbShortFixed`. -/
 def spongeFixedContract : MethodContract (Reference × Reference × Nat) where
@@ -163,10 +163,13 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     imported
   have shortHolds := absorbShortFixed_holds.extend ⟨rest, rfl⟩
   have airbenderHolds := airbender_holds.extend ⟨rest, rfl⟩
+  have found : (Extracted.program ++ rest)[sponge]? = some spongeBody := by
+    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp sponge.found).1]
+    exact sponge.found
   dsimp only at fixed valid apart endForm ⊢
   rcases fixed with rfl | rfl | rfl
   all_goals
-    cil_contract_steps [airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
+    cil_contract_steps [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
       apart, endForm]
     done
 #print axioms sponge_fixed_holds
@@ -193,37 +196,42 @@ def sample (length : Nat) : Memory := {
   views := [⟨0, 0, 200 + length, true, true⟩]
   nextIdentity := 1 }
 
-theorem sample_formed (length : Nat) : (sample length).WellFormed := by
-  refine {
-    allocations := fun id allocation found => ?_
-    views := fun view member => ?_
-    slots := fun _ _ _ held => nomatch held
-    pools := fun _ member => False.elim (List.not_mem_nil member) }
-  · by_cases zero : id = 0
-    · subst zero
-      simp only [sample, ite_true, Option.some.injEq] at found
-      subst found
-      exact ⟨Nat.zero_lt_one, (allocation_valid_iff _).mp rfl⟩
-    · simp [sample, zero] at found
-  · simp only [sample, List.mem_singleton] at member
-    subst member
-    exact ⟨_, rfl, by decide⟩
+theorem sample_formed (length : Nat) (fixed : length = 20 ∨ length = 32 ∨ length = 64) :
+    (sample length).WellFormed := by
+  rcases fixed with rfl | rfl | rfl
+  all_goals
+    refine {
+      allocations := fun id allocation found => ?_
+      views := fun view member => ?_
+      slots := fun _ _ _ held => nomatch held
+      pools := fun _ member => False.elim (List.not_mem_nil member) }
+    · by_cases zero : id = 0
+      · subst zero
+        simp only [sample, ite_true, Option.some.injEq] at found
+        subst found
+        exact ⟨Nat.zero_lt_one, (allocation_valid_iff _).mp (by decide)⟩
+      · simp [sample, zero] at found
+    · simp only [sample, List.mem_singleton] at member
+      subst member
+      exact ⟨_, rfl, by decide⟩
 
 /-- Each of the three lengths meets the precondition. -/
 theorem sample_pre (length : Nat) (fixed : length = 20 ∨ length = 32 ∨ length = 64) :
     spongeFixedContract.pre (⟨0, 0⟩, ⟨0, 200⟩, length) (sample length) := by
-  refine ⟨fixed, ⟨sample_formed length, fun input member => ?_, fun output member => ?_⟩,
-    fun entry member => ?_, ?_⟩
-  · simp only [List.mem_singleton] at member
-    subst member
-    rcases fixed with rfl | rfl | rfl <;> exact ⟨_, rfl⟩
-  · simp only [List.mem_singleton] at member
-    subst member
-    rcases fixed with rfl | rfl | rfl <;> rfl
-  · simp only [List.mem_singleton] at member
-    subst member
-    exact Or.inr (Or.inr (by decide))
-  · rcases fixed with rfl | rfl | rfl <;> rfl
+  rcases fixed with rfl | rfl | rfl
+  all_goals
+    refine ⟨by decide, ⟨sample_formed _ (by decide), fun input member => ?_,
+      fun output member => ?_⟩, fun entry member => ?_, ?_⟩
+    · simp only [List.mem_singleton] at member
+      subst member
+      exact ⟨_, rfl⟩
+    · simp only [List.mem_singleton] at member
+      subst member
+      rfl
+    · simp only [List.mem_singleton] at member
+      subst member
+      exact Or.inr (Or.inr (by decide))
+    · rfl
 
 /-- The lanes a guest that forgot lane 16's `0x80` would permute, for a short message `bytes`. -/
 def unpaddedVector (bytes : List (BitVec 8)) : Vector UInt64 25 :=
