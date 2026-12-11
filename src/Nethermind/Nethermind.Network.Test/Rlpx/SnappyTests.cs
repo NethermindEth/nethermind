@@ -24,6 +24,7 @@ public class SnappyTests
 
     [TestCase(P2PMessageCode.Disconnect, new byte[] { 0xc1, 0x04 }, ExpectedResult = true)]
     [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x04 }, ExpectedResult = true)]
+    [TestCase(P2PMessageCode.Disconnect, new byte[0], ExpectedResult = true)]
     [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x02, 0x04, 0xc1, 0x04 }, ExpectedResult = false)]
     [TestCase(P2PMessageCode.Hello, new byte[] { 0xc1, 0x04 }, ExpectedResult = false)]
     [TestCase(P2PMessageCode.Disconnect, new byte[] { 0x00 }, ExpectedResult = false)]
