@@ -66,6 +66,10 @@ def fork_module(name):
     return _modules[name]
 
 
+# Errors that mean the EELS API changed under the script, not that EELS rejects the transaction.
+PROGRAMMING_ERRORS = (AttributeError, ImportError, NameError, TypeError)
+
+
 def decode(module, data):
     """The transaction that EELS decodes from `data` at the fork, or None."""
     if len(data) == 0:
@@ -79,6 +83,8 @@ def decode(module, data):
         if hasattr(module, "decode_transaction"):
             return module.decode_transaction(Bytes(data))
         return None
+    except PROGRAMMING_ERRORS:
+        raise
     except Exception:
         return None
 
@@ -116,6 +122,8 @@ def signature_ok(module, tx):
             module.chain_id(tx)
         module.recover_sender(tx)
         return True
+    except PROGRAMMING_ERRORS:
+        raise
     except Exception:
         return False
     finally:
@@ -127,6 +135,8 @@ def real_sender(module, tx):
         if hasattr(module, "chain_id"):
             module.chain_id(tx)
         return bytes(module.recover_sender(tx))
+    except PROGRAMMING_ERRORS:
+        raise
     except Exception:
         return None
 

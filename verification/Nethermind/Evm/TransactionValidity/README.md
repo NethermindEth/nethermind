@@ -15,9 +15,12 @@ at `16898000911c1e3caa57be08509536c10ae92d3e`, not from EthLib. They complement 
 which at `c30c67f` run the ethereum/tests `TransactionTests` (`c67e485`) results from Frontier to
 Prague:
 
-- the same `TransactionTests` at Osaka and Amsterdam, from EELS alone. The generator still checks
-  that EELS reproduces every fixture result from Frontier to Prague, and stops if it does not. The
-  four tests above 4096 bytes are left out.
+- the same `TransactionTests` at Osaka and Amsterdam, from EELS alone. Wherever a fixture from
+  Frontier to Prague accepts a transaction, the generator checks that EELS accepts it with the
+  fixture's intrinsic gas, and stops if not. A fixture that rejects a transaction may do so for a
+  rule beyond these outcomes, such as the gas limit, so those are not cross-checked. The four tests
+  above 4096 bytes are left out to keep the file small; two of them, `ttEIP3860/DataTestInitCodeLimit`
+  and `DataTestInitCodeTooBig`, sit on the init code limit, and EthLib runs them only up to Prague.
 - the four `TransactionTests` with an integer of `2^256` or more, at every fork. EELS decodes `gas`
   and the fee fields as unbounded integers and rejects such a transaction later, in
   `check_transaction`. EthLib rejects it when decoding, and so do the vectors. The fixtures reject
@@ -44,13 +47,18 @@ theorems relate to EthLib:
 
 - `recoveryId_legacy`: for every legacy `v` that EthLib's `legacyRecovery` accepts at any fork,
   `GetRecoveryId(v)` is EthLib's recovery id. `recoveryId_parity` proves the same for typed
-  transactions, whose `yParity` the decoder stores as `v = yParity + 27`.
+  transactions, whose `yParity` the decoder stores as `v = yParity + 27`. Neither covers a `v` that
+  EthLib rejects (a legacy `v` from 29 to 34, or `yParity` of 2 or more), for which
+  `GetRecoveryId` still returns 0 or 1: rejecting those is left to the validators, which are not
+  verified.
 - `div32Ceiling_eq`: `Div32Ceiling` returns EthLib's `wordCount` and clears `outOfGas` exactly when
   the count fits a `uint`. Otherwise it returns 0 and sets the flag. `initCodeCost_div32Ceiling`
   derives EIP-3860's init code charge from it.
 - The `EthereumIntrinsicGas` constructor stores both counts and sets `MinimalGas` to their maximum.
-  `minimumGas_pectra` states the EIP-7623 rule this implements: from Pectra the least gas limit is
-  the larger of the intrinsic gas and the calldata floor.
+  `minimumGas_pectra` restates EthLib's EIP-7623 rule in the same shape: from Pectra the least gas
+  limit is the larger of the intrinsic gas and the calldata floor. No theorem joins the two: that
+  `MinimalGas` equals EthLib's `minimumGas` also needs the callers' counts, a floor of 0 before
+  Prague and, from Amsterdam, the state gas added to `Standard`, none of which is proved here.
 
 The by-reference gates assume `ValidCall`: the caller's `outOfGas` byte is writable, and the 24
 bytes of the struct are readable and writable. Each `satisfiable` theorem gives a witness, and no
