@@ -37,57 +37,16 @@ permissions:
   contents: read
 
 jobs:
-  # A dedicated on-demand VM per run: the shared benchmark runners queue for hours and hold several machine
-  # types. STANDARD provisioning, so a spot reclaim cannot cut a run short.
-  create_runner:
-    name: Create the measurement runner
-    if: inputs.machine_type != 'reproducible-benchmarks'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    timeout-minutes: 15
-    outputs:
-      runner_label: ${{ steps.label.outputs.value }}
-    steps:
-      - name: Derive runner label
-        id: label
-        run: echo "value=frame-tx-measurements-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
-
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      - name: Create a runner
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: create
-          runner_label: ${{ steps.label.outputs.value }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          machine_type: ${{ inputs.machine_type }}
-          local_ssd_count: 1
-          provisioning_model: STANDARD
-          # Suite timeout plus boot, checkout and build.
-          max_run_duration: ${{ fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m"}')[inputs.suite] }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
   measure:
     name: Measure the frame-transaction validation prefix
-    needs: [create_runner]
-    # The bare-metal runner skips creation, so run on a created VM or on that runner, never after a failed create.
-    if: ${{ !cancelled() && (needs.create_runner.result == 'success' || needs.create_runner.result == 'skipped') }}
-    runs-on: ${{ inputs.machine_type == 'reproducible-benchmarks' && 'reproducible-benchmarks' || needs.create_runner.outputs.runner_label }}
+    # A dedicated on-demand VM per run: the shared benchmark runners queue for hours and hold several machine
+    # types. STANDARD provisioning, so a spot reclaim cannot cut a run short. The VM's duration is the suite
+    # timeout plus boot, checkout and build.
+    runs-on: >-
+      ${{ inputs.machine_type == 'reproducible-benchmarks' && fromJSON('["reproducible-benchmarks"]') || fromJSON(format(
+      '["gcp-broker","id=frame-tx-measurements-{0}-{1}","machine={2}","lssd=1","model=STANDARD","duration={3}","zones=listed"]',
+      github.run_id, github.run_attempt, inputs.machine_type,
+      fromJSON('{"cost":"50m","producer":"70m","import":"70m","import-tails":"160m","honest":"50m"}')[inputs.suite])) }}
     # Suite budget plus build and setup; see the campaign SPEC.
     timeout-minutes: ${{ fromJSON('{"cost":30,"producer":50,"import":50,"import-tails":140,"honest":30}')[inputs.suite] }}
     steps:
@@ -390,11 +349,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  destroy_runner:
-    name: Destroy the measurement runner
-    needs: [create_runner, measure]
-    # A failed create still needs teardown: creation may have got part way before giving up.
-    if: always() && needs.create_runner.result != 'skipped'
+  report:
+    name: Report the measurement runner
+    needs: [measure]
+    if: always() && inputs.machine_type != 'reproducible-benchmarks'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -404,31 +362,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
+      - name: Read the broker record
+        id: report
+        uses: ./.github/actions/gcp-broker-report
         with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      - name: Destroy runner
-        id: destroy
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: destroy
-          runner_label: ${{ needs.create_runner.outputs.runner_label }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          expect_instance: ${{ needs.create_runner.result == 'success' }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
+          id: frame-tx-measurements-${{ github.run_id }}-${{ github.run_attempt }}
+          bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+          service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Report teardown
         if: always()
         env:
-          TERMINATED_BY: ${{ steps.destroy.outputs.terminated_by }}
-          PREEMPTED: ${{ steps.destroy.outputs.preempted }}
+          TERMINATED_BY: ${{ steps.report.outputs.terminated_by }}
+          PREEMPTED: ${{ steps.report.outputs.preempted }}
         run: echo "terminated_by=${TERMINATED_BY} preempted=${PREEMPTED}"

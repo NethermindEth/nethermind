@@ -1,7 +1,7 @@
 name: Sync PR Gate (Hoodi entry)
 
-# One matrix entry of sync-pr-gate.yml: its own runner, sync and teardown, so an entry neither
-# waits on nor fails with its siblings, and each VM is deleted as soon as its own sync ends.
+# One matrix entry of sync-pr-gate.yml: its own runner and sync, so an entry neither waits on
+# nor fails with its siblings, and each VM is deleted as soon as its own sync ends.
 on:
   workflow_call:
     inputs:
@@ -12,8 +12,6 @@ on:
         type: string
         required: true
     secrets:
-      ADMIN_APP_PRIVATE_KEY:
-        required: true
       APP_PRIVATE_KEY:
         required: true
 
@@ -25,59 +23,13 @@ permissions:
   contents: read
 
 jobs:
-  create-runner:
-    name: Create runner
-    # Checkout runs the caller's revision with the admin token and cloud credentials, so only master's gate may call this.
-    if: github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    timeout-minutes: 15
-    outputs:
-      attempt: ${{ github.run_attempt }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      # This gate exists to cover arm64. 8 vCPUs match the GitHub arm64 runner it replaced, which synced
-      # about a third faster than 4; C4A has no highcpu -lssd shape and only boots from Hyperdisk.
-      - name: Create a runner
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: create
-          runner_label: prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          machine_type: c4a-standard-8-lssd
-          local_ssd_count: 2
-          boot_disk_type: hyperdisk-balanced
-          image_family: ubuntu-2404-lts-arm64
-          provisioning_model: SPOT
-          max_run_duration: 4h
-          zones: ${{ vars.GCP_ZONES }}
-          zone_order: rotate
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
   sync-hoodi:
     name: Sync
-    needs: create-runner
-    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
-    # so the sync would wait for a runner that never registers. Skip it and let teardown explain.
-    if: needs.create-runner.outputs.attempt == github.run_attempt
-    runs-on: prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
+    # The job runs PR code with secrets, so only master's gate may call this.
+    if: github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
+    # This gate exists to cover arm64. 8 vCPUs match the GitHub arm64 runner it replaced, which synced
+    # about a third faster than 4; C4A has no highcpu -lssd shape.
+    runs-on: [gcp-broker, "id=prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}", machine=c4a-standard-8-lssd, lssd=2, model=SPOT, duration=4h]
     timeout-minutes: 180
     steps:
       - name: Authenticate App
@@ -224,11 +176,10 @@ jobs:
         if: always()
         run: du -h $GITHUB_WORKSPACE/sedge
 
-  # always() also runs this when a newer push cancels the run, so the VM is not left until max_run_duration.
-  destroy-runner:
-    name: Destroy runner
-    needs: [create-runner, sync-hoodi]
-    if: always() && github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
+  report:
+    name: Report runner
+    needs: [sync-hoodi]
+    if: always() && needs.sync-hoodi.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -240,35 +191,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Authenticate Admin App
-        id: gh-admin-app
-        uses: actions/create-github-app-token@v3
+      - name: Read the broker record
+        id: report
+        uses: ./.github/actions/gcp-broker-report
         with:
-          app-id: ${{ vars.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
-          repositories: "nethermind"
-
-      - name: Destroy runner
-        id: destroy
-        uses: ./.github/actions/gcp-runner
-        with:
-          action: destroy
-          runner_label: prg-${{ github.run_id }}-${{ needs.create-runner.outputs.attempt || github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
-          run_attempt: ${{ needs.create-runner.outputs.attempt || github.run_attempt }}
-          github_token: ${{ steps.gh-admin-app.outputs.token }}
-          expect_instance: ${{ needs.create-runner.result == 'success' }}
-          zones: ${{ vars.GCP_ZONES }}
-          project_id: ${{ vars.GCP_PROJECT_ID }}
+          id: prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
+          bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
-          runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
-
-      - name: Reject a partial re-run
-        if: always() && needs.sync-hoodi.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
-        run: |
-          echo "::error title=Sync PR Gate::Re-run failed jobs cannot recreate the deleted runner. Re-run this entry's 'Create runner' job instead, which also re-runs its sync and teardown."
-          exit 1
+          service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Explain a preemption
-        if: always() && steps.destroy.outputs.preempted == 'true' && needs.sync-hoodi.result != 'success'
-        run: echo "::notice title=Sync PR Gate::GCE reclaimed the SPOT VM during this entry. If the sync failed because of it, re-run this entry's 'Create runner' job to retry on a new VM."
+        if: always() && steps.report.outputs.preempted == 'true' && needs.sync-hoodi.result != 'success'
+        run: echo "::notice title=Sync PR Gate::GCE reclaimed the SPOT VM during this entry. If the sync failed because of it, re-run the failed jobs to retry on a new VM."
