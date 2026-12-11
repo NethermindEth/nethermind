@@ -123,31 +123,33 @@ theorem correctness : contract.Holds Extracted.program 0 := by
         show decide (64 ≤ 32) = false from rfl, Bool.or_false, Bool.false_eq_true, ite_false,
         ite_true]
        cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remaining_holds, remainingContract, consume_holds, consumeContract]))))
-  -- Without locals, stepping past the first call needs the called memory's `WellFormed`.
+  -- Without locals, stepping past the first call needs its empty footprint and the called memory
+  -- stated outright.
   all_goals (try have calledFormed := lastCall.wellFormed (by first | assumption | exact valid.wellFormed))
-  all_goals (try (
-    first
-      | cil_contract_steps (snapshots := frame.snapshots)
-          [calledFormed, remaining_holds, remainingContract, consume_holds, consumeContract]
-      | cil_contract_steps (snapshots := LocalSnapshots.empty _ _)
-          [calledFormed, remaining_holds, remainingContract, consume_holds, consumeContract]))
-  all_goals
-    try (obtain ⟨-, -, remainingValue⟩ := ‹CallResult remainingContract _ _ _ _ _ _›; subst remainingValue)
-  all_goals have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>
-    Policy.of_below h ⟨r, policyBytes⟩ old
-  all_goals have wb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) o =>
-    (⟨r, policyBytes⟩ : ArgumentView).word_below h old o
+  all_goals obtain ⟨-, remainingFramed, remainingValue⟩ := ‹CallResult remainingContract _ _ _ _ _ _›
+  all_goals subst remainingValue
+  all_goals have calledFramed : Confined [] memory _ := remainingFramed
+  all_goals (try have calledValid := valid.after_confined calledFramed calledFormed (by simp))
+  all_goals (try (first
+    | cil_contract_steps (snapshots := frame.snapshots) [calledFormed, calledFramed, calledValid,
+        consume_holds, consumeContract]
+    | cil_contract_steps (snapshots := LocalSnapshots.empty _ _) [calledFormed, calledFramed,
+        calledValid, consume_holds, consumeContract]))
+  all_goals have unchanged := Policy.of_after_confined_nil calledFramed (view := ⟨r, policyBytes⟩) old
+  all_goals have kept := fun o (inside : o + 8 ≤ policyBytes) =>
+    word_after_confined calledFramed (view := ⟨r, policyBytes⟩) old o inside (fun _ _ => by simp)
   all_goals first
     -- `Value` is short of the cost: `UnspentGasBeforeHalt` takes `Value`, then `Value` is cleared.
     | (refine ⟨?_, false, rfl, ?_⟩
        · first
            | exact frameConfined
-           | exact (Confined.write_offset written (by simp [numberBytes])).trans
-               (Confined.write_offset written_1 (by simp [numberBytes]))
+           | exact (calledFramed.widen (by simp)).trans
+               ((Confined.write_offset written (by simp [numberBytes])).trans
+                 (Confined.write_offset written_1 (by simp [numberBytes])))
        have w0 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written
        have w1 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written_1
        simp only [word_zero, word_drop, offset4, offset5, offset6] at *
-       try simp (disch := assumption) only [wb] at *
+       try simp (disch := omega) only [kept] at *
        try rw [Policy.of_below frameLeaveBelow _ old]
        unfold Policy.charge
        rw [if_pos (by
@@ -157,13 +159,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
            | (simp_all only [Policy.of, BitVec.lt_def, BitVec.le_def]; omega))]
        simp only [Policy.of, Prod.mk.injEq, Policy.mk.injEq, true_and]
        simp only [w0, w1, ite_true, ite_false, Nat.reduceEqDiff]
-       try simp (disch := assumption) only [wb]
+       try simp (disch := omega) only [kept]
        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl)
     -- `Value` covers the cost: `ConsumeRaw` takes it.
-    | (obtain ⟨-, -, -, callPost⟩ := ‹CallResult consumeContract _ _ _ _ _ _›
-       refine ⟨frameConfined, true, rfl, ?_⟩
-       rw [Policy.of_below frameLeaveBelow _ old, callPost]
-       try simp (disch := assumption) only [pb] at *
+    | (obtain ⟨-, consumeFramed, -, callPost⟩ := ‹CallResult consumeContract _ _ _ _ _ _›
+       refine ⟨?_, true, rfl, ?_⟩
+       · exact (calledFramed.widen (by simp)).trans consumeFramed
+       rw [callPost, unchanged]
        unfold Policy.charge
        rw [if_neg (by
          first

@@ -179,6 +179,16 @@ theorem Policy.of_after_write_apart {memory after : Memory} {view : ArgumentView
     word_after_write_apart written apart 40 (by omega),
     word_after_write_apart written apart 48 (by omega)]
 
+/-- A call confined to an empty footprint leaves each field unchanged. -/
+theorem Policy.of_after_confined_nil {before after : Memory} (framed : Confined [] before after)
+    {view : ArgumentView} (old : view.reference.allocation < before.nextIdentity)
+    (wide : policyBytes ≤ view.width := by first | exact Nat.le_refl _ | simp) :
+    Policy.of view after = Policy.of view before := by
+  have kept := fun o (inside : o + 8 ≤ view.width) =>
+    word_after_confined framed old o inside (fun _ _ => by simp)
+  simp only [Policy.of, kept 0 (by omega), kept 8 (by omega), kept 16 (by omega), kept 24 (by omega),
+    kept 32 (by omega), kept 40 (by omega), kept 48 (by omega)]
+
 /-- The stepper names the fields at 32 and 40 by their index among the seven words. -/
 theorem offset4 : 8 * ((4 : Fin 7) : Nat) = 32 := rfl
 theorem offset5 : 8 * ((5 : Fin 7) : Nat) = 40 := rfl
