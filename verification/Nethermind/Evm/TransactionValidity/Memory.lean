@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: LGPL-3.0-only
 
 import CIL.Safety.CallingFields
+import CIL.Safety.CallingTransport
 import CIL.Safety.WriteEffects
 import CIL.Safety.TupleDivision
 
@@ -21,6 +22,16 @@ theorem bytes_after_write {memory after : Memory} {reference : Reference}
     simp only [ArgumentView.bytes, List.getElem_map, List.getElem_range]
     rw [write_cells_eq written]
     simp [List.getElem?_eq_getElem h2]
+
+/-- A caller's one-byte output stays writable in any later memory that keeps the caller's
+    storage, so a store of one byte into it succeeds. -/
+theorem write_out_byte {memory current : Memory} {r : Reference}
+    (valid : ValidCall memory [] [⟨r, 1⟩]) (below : MemoryBelow memory.nextIdentity memory current)
+    (formed : current.WellFormed) (value : Nat) :
+    ∃ after, write current r (numberBytes value 1) 1 = .ok after :=
+  write_succeeds (by
+    rw [numberBytes_length]
+    exact (valid.after_memoryBelow below formed).writable ⟨r, 1⟩ (by simp))
 
 theorem bytes_window (view : ArgumentView) (memory : Memory) (offset : Nat)
     (inside : offset + 8 ≤ view.width) :

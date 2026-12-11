@@ -61,7 +61,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have w2 := word_after_write (view := ⟨r, 24⟩) (at' := 16) written_2
   have w1 := word_after_write (view := ⟨r, 24⟩) (at' := 8) written_1
   have w0 := word_after_write (view := ⟨r, 24⟩) (at' := 0) written
-  simp only [ArgumentView.word_below frameLeaveBelow _ old]
+  try simp only [ArgumentView.word_below frameLeaveBelow _ old]
   refine ⟨?_, ?_, ?_⟩
   · rw [w2 0 (by simp) (by omega), w1 0 (by simp) (by omega), w0 0 (by simp) (by omega)]
     first | rfl | simp
