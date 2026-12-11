@@ -56,6 +56,49 @@ public class OverlayNodeRecordBufferTests
         global.Dispose();
     }
 
+    [Test]
+    public void Reads_the_global_buffer_without_writes_and_refuses_pins_after_dispose()
+    {
+        using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
+        ulong beforePin = Append(global, BeforePinLeaf);
+        using OverlayNodeRecordBuffer overlay = new(global);
+        ulong afterPin = Append(global, AfterPinLeaf);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(overlay.TryLocate(beforePin, out NodeRecord record) && record.Rlp.SequenceEqual(BeforePinLeaf), Is.True);
+            Assert.That(overlay.TryLocate(afterPin, out _), Is.False, "pointers past the pin are the overlay's own, and it wrote none");
+            Assert.That(overlay.FindRoot(null, ValueKeccak.Compute(BeforePinLeaf), ulong.MaxValue), Is.EqualTo(beforePin));
+            Assert.That(overlay.FindRoot(null, ValueKeccak.Compute(AfterPinLeaf), ulong.MaxValue), Is.Zero);
+        }
+
+        overlay.Dispose();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(global.OutstandingPins, Is.Zero);
+            Assert.That(() => overlay.PinHead(), Throws.TypeOf<ObjectDisposedException>());
+            Assert.That(() => overlay.StartWriteBatch(8), Throws.TypeOf<ObjectDisposedException>());
+        }
+    }
+
+    [Test]
+    public void A_pin_taken_before_the_first_write_keeps_later_writes_past_dispose()
+    {
+        using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
+        using OverlayNodeRecordBuffer overlay = new(global);
+        using INodeRecordBufferPin pin = overlay.PinHead();
+        ulong written = Append(overlay, OverlayLeaf);
+
+        overlay.Dispose();
+        Assert.That(overlay.TryLocate(written, out NodeRecord record) && record.Rlp.SequenceEqual(OverlayLeaf), Is.True);
+        pin.Dispose();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(overlay.TryLocate(written, out _), Is.False, "the last pin frees the private records");
+            Assert.That(global.OutstandingPins, Is.Zero);
+        }
+    }
+
     private static ulong Append(INodeRecordBuffer buffer, byte[] leaf)
     {
         ValueHash256 hash = ValueKeccak.Compute(leaf);
