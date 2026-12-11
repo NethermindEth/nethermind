@@ -13,6 +13,11 @@ open KeccakProof.SpongeZkevm (tailWord lastWord wordAt lastPad padBits padBlockB
 namespace KeccakProof.SpongeZkevm.Gate
 
 set_option maxRecDepth 100000
+-- `bind_entry` and `cil_contract_steps` elaborate pretty-printed terms; elided ones would not
+-- round-trip.
+set_option pp.deepTerms true
+set_option pp.maxSteps 100000000
+set_option pp.proofs true
 
 /-- The accelerator's permutation is leanVM's, restated verbatim in the interface module. -/
 theorem accelerator_keccakF1600 :
@@ -150,6 +155,34 @@ bind_method sponge spongeBody :=
 
 @[cil_code] def keccakF : Nat := importIndex Extracted.program 0
 
+/-- `data` is reassigned in the long-message loop, so it has a parameter home: a by-reference home
+    holds the formed argument and allocates nothing. -/
+theorem makeParameterHomes_cons_reference {activation paramIndex : Nat}
+    {rest : List (Nat × CIL.LocalKind)} {args : List Value} {m : Memory}
+    {reference : ManagedReference}
+    (argAt : args[paramIndex]? = some (.reference reference))
+    (formed : formValue m reference = .ok (.reference reference)) :
+    makeParameterHomes activation ((paramIndex, .reference) :: rest) args m =
+      (do
+        let (homes, other, memory) ← makeParameterHomes activation rest args m
+        return ((paramIndex, .root (some reference)) :: homes, other, memory)) := by
+  simp only [makeParameterHomes, argAt, makeLocal, storeLocal_root m none reference formed,
+    Bind.bind, Except.bind, Pure.pure, Except.pure, List.nil_append]
+
+theorem formValue_of_form {m : Memory} {r : Reference} (formed : form m r = .ok r) :
+    formValue m (.address r) = .ok (.reference (.address r)) := by
+  rw [formValue_address, formed]
+  rfl
+
+bind_entry spongeEntry (memory : Memory) (state data : Reference) (length : Nat)
+    (dataForm : form memory data = .ok data) :=
+  spongeBody with [.reference (.address state), .reference (.address data),
+    .scalar (.i64 (BitVec.ofNat 64 length))]
+  from memory
+  simplifying [makeParameterHomes_cons_reference (activation := memory.nextIdentity)
+    (paramIndex := 1) (args := [.reference (.address state), .reference (.address data),
+      .scalar (.i64 (BitVec.ofNat 64 length))]) rfl (formValue_of_form dataForm)]
+
 /-- **`Sponge` computes Keccak-256 for 20, 32 and 64-byte messages.** For a message of one of
     those lengths at `data`, apart from the 200-byte state and followed by a formable end
     reference, `Sponge(ref state, data, length)` returns without fault, writes only the state, and
@@ -178,9 +211,9 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     cil_unfold_contracts
     apply CIL.Safety.WP.adequate.mpr
     cil_strict refine CIL.Safety.invoke_exists_of_run found
-      (by cil_checked_side [stateForm, dataForm]) (by cil_checked_side [stateForm, dataForm]) ?_
+      (by cil_checked_side [stateForm, dataForm]) (spongeEntry.checked memory state data _ dataForm) ?_
     try cil_normalize_frame
-    cil_contract_step [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
+    cil_contract_steps [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
       absorbShortFixedContract, valid, apart, endForm]
     done
 #print axioms sponge_fixed_holds
