@@ -27,7 +27,7 @@ public partial class EngineModuleTests
     public async Task GetPayloadV6_returns_pq_registration_requests_from_the_predeploys()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Eip8483Prototype.Instance);
-        byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 32)];
+        byte[] validatorPqData = [.. PqValidatorXmssPubkey, .. Enumerable.Repeat((byte)0x11, 36)];
         // The genesis predeploys hold the runtime code without the constructor's pre-fork excess, so the fee is the
         // 1 wei minimum, as in the execution-specs pre-allocation.
         Transaction[] registrations =
