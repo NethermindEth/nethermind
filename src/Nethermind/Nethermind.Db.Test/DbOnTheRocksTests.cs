@@ -1243,8 +1243,11 @@ namespace Nethermind.Db.Test
             RocksDbInstance.HandleFatalDbError(new RocksDbException("IO error: No space left on device"), "test", "/db/test",
                 Substitute.For<IFileSystem>(), () => didShutDown = true, new ILogger(logger));
 
-            Assert.That(didShutDown, Is.True);
-            Assert.That(logger.LogList, Has.Some.Contains("IO error on DB path /db/test: IO error: No space left on device."));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(didShutDown, Is.True);
+                Assert.That(logger.LogList, Has.Some.Contains("IO error on DB path /db/test: IO error: No space left on device."));
+            }
         }
 
         [TestCase(false, TestName = "Repair_does_not_write_repaired_marker_unless_it_persists_until_acknowledge")]
