@@ -17,7 +17,7 @@ public unsafe partial class ModExpPrecompile
     /// The largest operand, in bytes, computed with the per-thread GMP scratch. Larger operands use
     /// short-lived integers, so that a single large input does not keep a large buffer alive on the thread.
     /// </summary>
-    private const uint ScratchMaxOperandBytes = 1024;
+    private const uint ScratchMaxOperandBytes = 128;
 
     [ThreadStatic]
     private static GmpScratch? _scratch;

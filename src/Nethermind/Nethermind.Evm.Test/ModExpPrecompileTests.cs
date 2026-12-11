@@ -57,15 +57,17 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
     [Test]
     public void Reused_thread_scratch_gives_same_results_after_large_and_empty_operands()
     {
-        // Operands above 1024 bytes skip the per-thread scratch; empty operands must not see values left by earlier calls
+        // Operands above 128 bytes skip the per-thread scratch; empty operands must not see values left by earlier calls
         (int BaseLength, int ExpLength, int ModulusLength)[] shapes =
         [
             (32, 32, 32),
-            (1100, 3, 1100),
+            (300, 3, 300),
             (32, 32, 32),
             (0, 32, 64),
             (64, 0, 64),
-            (1024, 2, 1024),
+            (128, 2, 128),
+            (129, 2, 129),
+            (16, 200, 16),
             (0, 0, 0),
             (16, 16, 16),
         ];
