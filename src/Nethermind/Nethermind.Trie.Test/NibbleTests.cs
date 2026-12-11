@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using NUnit.Framework;
 
 namespace Nethermind.Trie.Test;
@@ -35,8 +36,61 @@ public class NibbleTests
         for (int i = 0; i < _compactEncoding.Length; i++)
         {
             byte[]? encoded = _compactEncoding[i];
+            using IDisposable _ = Assert.EnterMultipleScope();
             Assert.That(Nibbles.CompactToHexEncode(encoded), Is.EqualTo(_hexEncoding[i]));
+            Assert.That(Nibbles.CompactToHexEncode(encoded, new byte[encoded.Length * 2 + 1]).ToArray(), Is.EqualTo(_hexEncoding[i]));
         }
+    }
+
+    [TestCase(127, (byte)0x00)]
+    [TestCase(127, (byte)0x1a)]
+    [TestCase(127, (byte)0x20)]
+    [TestCase(127, (byte)0x3b)]
+    [TestCase(128, (byte)0x00)]
+    [TestCase(128, (byte)0x1a)]
+    [TestCase(128, (byte)0x20)]
+    [TestCase(128, (byte)0x3b)]
+    public void CompactToHexEncode_PooledBuffer_SlicesToExactLength(int length, byte prefix)
+    {
+        byte[] compact = new byte[length];
+        compact[0] = prefix;
+        for (int i = 1; i < length; i++)
+        {
+            compact[i] = (byte)(((i & 0x0F) << 4) | ((i + 1) & 0x0F));
+        }
+
+        // Seed the shared pool bucket with non-zero bytes so an unsliced Rent() leaks stale data.
+        int nibblesCount = length * 2 + 1;
+        byte[] dirty = ArrayPool<byte>.Shared.Rent(nibblesCount);
+        dirty.AsSpan().Fill(0xAA);
+        ArrayPool<byte>.Shared.Return(dirty);
+
+        byte[] result = Nibbles.CompactToHexEncode(compact);
+
+        int highPrefix = prefix >> 4;
+        bool isLeaf = highPrefix >= 2;
+        bool isOdd = (highPrefix & 1) == 1;
+        int expectedLength = (length * 2) - (isOdd ? 1 : 2) + (isLeaf ? 1 : 0);
+
+        byte[] expected = new byte[expectedLength];
+        int offset = 0;
+        if (isOdd)
+        {
+            expected[offset++] = (byte)(prefix & 0x0F);
+        }
+
+        for (int i = 1; i < length; i++)
+        {
+            expected[offset++] = (byte)(compact[i] >> 4);
+            expected[offset++] = (byte)(compact[i] & 0x0F);
+        }
+
+        if (isLeaf)
+        {
+            expected[offset] = 16;
+        }
+
+        Assert.That(result, Is.EqualTo(expected));
     }
 
     [TestCase(new byte[] { 0x9C }, new byte[] { 0x09, 0x0C })]

@@ -52,7 +52,8 @@ public class ForkchoiceUpdatedHandler(
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
     BlockTreeMutationLock mutationLock,
-    IStateReader stateReader) : IForkchoiceUpdatedHandler
+    IStateReader stateReader,
+    TimeProvider? timeProvider = null) : IForkchoiceUpdatedHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -435,7 +436,7 @@ public class ForkchoiceUpdatedHandler(
         if (_blockTree.GetInfo(newHeadHeader.Number, hash).Info is not { } info
             || (info.WasProcessed && stateReader.HasStateForBlock(newHeadHeader))) return;
 
-        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait);
+        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait, timeProvider);
     }
 
     private BlockHeader? GetBlockHeader(Hash256 headBlockHash)
