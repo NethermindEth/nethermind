@@ -45,8 +45,8 @@ theorem charge_eq (g : Policy) (cost : BitVec 64) :
   by_cases short : g.value < cost
   · rw [if_pos short]
     rw [BitVec.lt_def] at short
-    exact ⟨⟨fun failed => absurd failed (by decide), fun _ => by omega⟩,
-      fun failed => absurd failed (by decide)⟩
+    exact ⟨⟨fun failed => absurd failed (by simp), fun _ => by omega⟩,
+      fun failed => absurd failed (by simp)⟩
   · rw [if_neg short]
     rw [BitVec.lt_def] at short
     exact ⟨⟨fun _ => by omega, fun _ => rfl⟩,
@@ -119,8 +119,8 @@ theorem tryReserveCallGas_eq (fork : Fork) (value requested : U256) (g : Policy)
         omega
     · rw [if_neg fits]
       dsimp only
-      refine ⟨⟨fun failed => absurd failed (by decide), fun pays => ?_⟩,
-        fun failed => absurd failed (by decide)⟩
+      refine ⟨⟨fun failed => absurd failed (by simp), fun pays => ?_⟩,
+        fun failed => absurd failed (by simp)⟩
       omega
 
 /-- `tryReserveCallGas_eq` holds for a frame with 100,000 gas left that paid 2,600 for the access

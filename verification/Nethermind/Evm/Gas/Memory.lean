@@ -56,7 +56,8 @@ theorem extendMemory_single {current : Nat} (whole : current % wordSize = 0) (st
       if ceil32 (start.toNat + size.toNat) ≤ current then ⟨0, 0⟩
       else ⟨memoryGasCost (ceil32 (start.toNat + size.toNat)) - memoryGasCost current,
         ceil32 (start.toNat + size.toNat) - current⟩ := by
-  simp [extendMemory, nonzero, ceil32_of_mod whole]
+  simp [extendMemory, ceil32_of_mod whole]
+  all_goals (try (intro zero; exact absurd zero nonzero))
 
 /-- When `CalculateMemoryCost` does not run out of gas, its cost is EthLib's price of the growth for
     the range, and `Size` after it is the size EthLib grows memory to. -/
@@ -78,7 +79,7 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
   by_cases violation : maxMemorySize < length.toNat ∨ 2 ^ 64 ≤ location.toNat ∨
       maxMemorySize - length.toNat < location.toNat
   · rw [if_pos violation] at fits
-    exact absurd fits (by decide)
+    exact absurd fits (by simp)
   rw [if_neg violation]
   unfold maxMemorySize at violation
   generalize ends : location.toNat + length.toNat = finish at *
@@ -115,7 +116,7 @@ theorem calculateMemoryCost_outOfGas (size : BitVec 64) (location length : U256)
   unfold calculateMemoryCost at halts
   by_cases empty : length = 0
   · rw [if_pos empty] at halts
-    exact absurd halts (by decide)
+    exact absurd halts (by simp)
   rw [if_neg empty] at halts
   refine ⟨empty, ?_⟩
   by_cases violation : maxMemorySize < length.toNat ∨ 2 ^ 64 ≤ location.toNat ∨
@@ -125,6 +126,6 @@ theorem calculateMemoryCost_outOfGas (size : BitVec 64) (location length : U256)
       omega
     exact Nat.le_trans (by first | decide | decide +kernel) (memoryGasCost_mono past)
   · rw [if_neg violation] at halts
-    split at halts <;> exact absurd halts (by decide)
+    split at halts <;> exact absurd halts (by simp)
 
 end EvmGasProof.Memory
