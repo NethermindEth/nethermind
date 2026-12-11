@@ -173,12 +173,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     dsimp only [reserveContract] at callFramed callPost
     have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>
       Policy.of_below h ⟨r, policyBytes⟩ old
-    have kept := word_after_confined (view := ⟨c, 8⟩) callFramed
-      (Nat.lt_of_lt_of_le oldOut lastCallGrown) 0 (by simp) apart.outside
-    have stored := word_after_store written
+    have kept := word_after_confined (view := ⟨c, 8⟩) callFramed (by omega) 0 (by simp)
+      apart.outside
+    have storedWord := word_after_store (target := c) written
     have unmoved := Policy.of_after_write_apart (view := ⟨r, policyBytes⟩) written apart.policy
     refine ⟨frameConfined, _, rfl, ?_, ?_⟩
-    · rw [(⟨c, 8⟩ : ArgumentView).word_below frameLeaveBelow oldOut 0, kept, stored]
+    · rw [(⟨c, 8⟩ : ArgumentView).word_below frameLeaveBelow oldOut 0, kept, storedWord]
       simp only [tryReserveChildGasCore, childGas, callGasCap_eq, ite_true, ite_false, Bool.false_eq_true]
       try simp (disch := assumption) only [pb] at *
       first

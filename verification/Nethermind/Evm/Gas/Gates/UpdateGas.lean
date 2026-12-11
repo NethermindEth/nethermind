@@ -116,12 +116,21 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   iterate 8 (all_goals (try (first
     | (split <;> first
         | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remaining_holds, remainingContract, consume_holds, consumeContract]
-        | cil_contract_steps (snapshots := frame.snapshots) [remaining_holds, remainingContract, consume_holds, consumeContract])
+        | cil_contract_steps (snapshots := frame.snapshots) [remaining_holds, remainingContract, consume_holds, consumeContract]
+        | cil_contract_steps (snapshots := LocalSnapshots.empty _ _) [remaining_holds, remainingContract, consume_holds, consumeContract])
     | (simp only [show (CIL.IntegerMath.max == CIL.IntegerMath.sign) = false from rfl,
         show (CIL.IntegerMath.min == CIL.IntegerMath.sign) = false from rfl,
         show decide (64 ≤ 32) = false from rfl, Bool.or_false, Bool.false_eq_true, ite_false,
         ite_true]
        cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remaining_holds, remainingContract, consume_holds, consumeContract]))))
+  -- Without locals, stepping past the first call needs the called memory's `WellFormed`.
+  all_goals (try (
+    have calledFormed := lastCall.wellFormed (by first | assumption | exact valid.wellFormed)
+    first
+      | cil_contract_steps (snapshots := frame.snapshots)
+          [calledFormed, remaining_holds, remainingContract, consume_holds, consumeContract]
+      | cil_contract_steps (snapshots := LocalSnapshots.empty _ _)
+          [calledFormed, remaining_holds, remainingContract, consume_holds, consumeContract]))
   all_goals
     try (obtain ⟨-, -, remainingValue⟩ := ‹CallResult remainingContract _ _ _ _ _ _›; subst remainingValue)
   all_goals have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>

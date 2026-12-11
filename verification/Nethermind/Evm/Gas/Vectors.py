@@ -142,7 +142,7 @@ def b(x: bool) -> str:
 
 
 def fork(rule: bool) -> str:
-    return ".osaka" if rule else ".frontier"
+    return ".fusaka" if rule else ".frontier"
 
 
 flagged_count = sum(1 for row in memory_rows if row[5])
