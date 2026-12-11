@@ -204,7 +204,13 @@ local macro "sponge_pad_call " n:num : tactic => `(tactic| (
   have validLanes := valid_state_input storedCall lanes (by simp)
   cil_contract_call keccakHolds (state, spongeVector ⟨data, $n⟩ memory) [validLanes, lanes] with called_2 output_2 call_2
   try exact ⟨validLanes, lanes⟩
-  cil_contract_steps []))
+  cil_contract_steps []
+  have framedPad := confined_state_write framedShort written rfl (by dsimp only; omega) (by simp only [numberBytes_length]; omega)
+  have permuted := call_2.post
+  rw [accelerator_keccakF1600, keccakF1600_spongeVector _ _ (by decide) (by decide)] at permuted
+  refine ⟨framedPad.trans call_2.framed, ?_⟩
+  dsimp only [MethodContract.Returns, spongeFixedContract]
+  exact ⟨(), rfl, rfl, permuted⟩))
 
 /-- **`Sponge` computes Keccak-256 for 20, 32 and 64-byte messages.** For a message of one of
     those lengths at `data`, apart from the 200-byte state and followed by a formable end
