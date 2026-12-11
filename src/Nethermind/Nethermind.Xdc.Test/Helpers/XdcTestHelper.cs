@@ -163,6 +163,13 @@ internal static class XdcTestHelper
     /// Both signatures recover to the same signer address, so they represent a single vote from
     /// one validator regardless of how many byte-distinct copies exist.
     /// </summary>
+    /// <summary>
+    /// Produces the same (r, s) with the recovery byte raised by 2, which <see cref="Signature.RecoveryId"/>
+    /// folds back to the original recovery id while XDPoSChain does not recover the signer from it.
+    /// </summary>
+    public static Signature CreateFoldedRecoveryIdSignature(Signature original) =>
+        new(original.Bytes, original.RecoveryId + 2);
+
     public static Signature CreateMalleableSignature(Signature original)
     {
         ReadOnlySpan<byte> bytes = original.Bytes; // 64 bytes: r (0..31), s (32..63)

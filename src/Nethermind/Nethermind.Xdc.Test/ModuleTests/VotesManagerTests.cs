@@ -183,6 +183,10 @@ public class VotesManagerTests
         yield return new TestCaseData(14UL, masternodes, malleableVote, false)
             .SetName("MalleableHighS");
 
+        Vote foldedRecoveryIdVote = new(blockInfo, 450) { Signature = XdcTestHelper.CreateFoldedRecoveryIdSignature(validVote.Signature!) };
+        yield return new TestCaseData(14UL, masternodes, foldedRecoveryIdVote, false)
+            .SetName("RecoveryIdAboveOne");
+
         // If snapshot missing should return false
         yield return new TestCaseData(14UL, masternodes, XdcTestHelper.BuildSignedVote(blockInfo, 1350, keys.First()), false)
             .SetName("SnapshotMissing");

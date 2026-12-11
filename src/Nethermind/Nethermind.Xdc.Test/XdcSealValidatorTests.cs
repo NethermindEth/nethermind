@@ -48,16 +48,21 @@ internal class XdcSealValidatorTests
     }
 
     [Test]
-    public void ValidateSeal_ValidSeal_ReturnsTrue()
+    public void ValidateSeal_ValidSeal_ReturnsTrue([Values] bool highS)
     {
         EthereumEcdsa ecdsa = new(0);
         XdcSealValidator validator = new(Substitute.For<IMasternodesCalculator>(), Substitute.For<IEpochSwitchManager>(), Substitute.For<ISpecProvider>());
         XdcBlockHeader header = Build.A.XdcBlockHeader()
         .TestObject;
         header.Beneficiary = TestItem.AddressA;
-        header.Validator = ecdsa.Sign(TestItem.PrivateKeyA, header).BytesWithRecovery;
+        Signature seal = ecdsa.Sign(TestItem.PrivateKeyA, header);
+        header.Validator = (highS ? XdcTestHelper.CreateMalleableSignature(seal) : seal).BytesWithRecovery;
 
-        Assert.That(validator.ValidateSeal(header), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validator.ValidateSeal(header), Is.True);
+            Assert.That(header.Author, Is.EqualTo(TestItem.AddressA));
+        }
     }
 
     public static IEnumerable<TestCaseData> InvalidSignatureCases()
@@ -93,10 +98,10 @@ internal class XdcSealValidatorTests
 
         header = Build.A.XdcBlockHeader().TestObject;
         header.Beneficiary = TestItem.AddressA;
-        Signature canonicalSig = new EthereumEcdsa(0).Sign(TestItem.PrivateKeyA, header);
-        byte[] malleableSig = XdcTestHelper.CreateMalleableSignature(canonicalSig).BytesWithRecovery;
-        yield return new TestCaseData(header, malleableSig)
-            .SetName("MalleableHighS");
+        byte[] foldedRecoveryIdSig = new EthereumEcdsa(0).Sign(TestItem.PrivateKeyA, header).BytesWithRecovery;
+        foldedRecoveryIdSig[64] += 2;
+        yield return new TestCaseData(header, foldedRecoveryIdSig)
+            .SetName("RecoveryIdAboveOne");
     }
 
     [TestCaseSource(nameof(InvalidSignatureCases))]

@@ -357,7 +357,7 @@ internal class VotesManager : IVotesManager, IDisposable
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
             return false;
         }
-        if (vote.Signature is null || !vote.Signature.HasLowS())
+        if (vote.Signature is null || !vote.Signature.IsCanonical())
         {
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
             return false;
@@ -410,7 +410,7 @@ internal class VotesManager : IVotesManager, IDisposable
         List<Signature> signatures = [];
         foreach (Vote vote in votes)
         {
-            if (vote.Signature is null || !vote.Signature.HasLowS())
+            if (vote.Signature is null || !vote.Signature.IsCanonical())
                 continue;
 
             vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
@@ -427,8 +427,12 @@ internal class VotesManager : IVotesManager, IDisposable
     /// Verifies each signature against <paramref name="allowedSigners"/>, deduplicates by
     /// recovered address, and returns the number of distinct valid signers.
     /// </summary>
+    /// <remarks>
+    /// A signer that appears more than once counts once and does not invalidate the certificate,
+    /// as in XDPoSChain's <c>RecoverUniqueSigners</c>. A high-S signature still invalidates it.
+    /// </remarks>
     /// <returns>
-    /// Signatures count if all are valid, or <c>null</c>
+    /// Distinct signers count if all signatures are valid, or <c>null</c>
     /// if there's any validation <paramref name="error"/>.
     /// </returns>
     public static int? CountValidSignatures(
@@ -446,7 +450,7 @@ internal class VotesManager : IVotesManager, IDisposable
         string? localError = null; // concurrent "overwrite" is ok, no need to synchronize
         Parallel.ForEach(signatures, (s, state) =>
         {
-            if (!s.HasLowS())
+            if (!s.IsCanonical())
             {
                 localError = "Certificate contains a malleable signature";
                 state.Stop();
@@ -464,14 +468,8 @@ internal class VotesManager : IVotesManager, IDisposable
                 return;
             }
 
-            if (Interlocked.Increment(ref signCount) != 1)
-            {
-                localError = $"Certificate contains a duplicate signature from {signer}";
-                state.Stop();
-                return;
-            }
-
-            Interlocked.Increment(ref count);
+            if (Interlocked.Increment(ref signCount) == 1)
+                Interlocked.Increment(ref count);
         });
 
         error = localError;

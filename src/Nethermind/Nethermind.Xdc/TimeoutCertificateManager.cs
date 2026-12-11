@@ -274,7 +274,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
-        if (timeout.Signature is null || !timeout.Signature.HasLowS())
+        if (timeout.Signature is null || !timeout.Signature.IsCanonical())
         {
             if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: missing or malleable signature.");
             return false;
