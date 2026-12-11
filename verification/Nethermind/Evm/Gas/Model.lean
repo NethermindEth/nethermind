@@ -3,6 +3,7 @@
 
 import EthLib.Execution.Proofs.Evm.Gas.Memory
 import EthLib.Execution.Evm.Call.Create
+import EthLib.Execution.Proofs.Evm.Gas.Prices
 
 /-!
 # Memory and call gas helpers, as words
