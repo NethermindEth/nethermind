@@ -36,6 +36,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, branch]
   all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
+    | exact Confined.refl _ _
     | exact frameConfined
     | exact .ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _) enter.entryMemory.grown
     | exact (Confined.ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _)

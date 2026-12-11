@@ -54,6 +54,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   refine ⟨?_, (), rfl, ?_⟩
   · first
       | exact frameConfined
+      | exact ((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
+          (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
+          (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))
       | exact (((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
           (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
           (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))).then_below
