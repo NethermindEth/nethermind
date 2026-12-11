@@ -324,8 +324,7 @@ theorem applyDigest_eq (entry : ByteArray) (bloom : BitVec 2048) :
     applyDigest (digestWord (digestOf (keccak256 entry))) (bloomBytesOf bloom) =
       bloomBytesOf (Bloom.ofEntry entry ||| bloom) := by
   rw [applyDigest_bloomBytesOf, ofEntry_eq, or_zero']
-  congr 1
-  ac_rfl
+  exact congrArg bloomBytesOf (by ac_rfl)
 
 /-- The step `Bloom.Add` takes for each address and topic: `ApplyDigestToSingleBloom` with the
     first `digestBytes` bytes of its Keccak-256 hash. -/
@@ -353,10 +352,11 @@ theorem addEntries_logsBloom (logs : List Log) :
     apply List.ext_getElem
     · rw [List.length_replicate, bloomBytesOf_length]
     · intro i _ h
-      have zero : (0 : BitVec 2048).toNat = 0 := rfl
+      have zero : (0 : BitVec 2048).toNat = 0 := BitVec.toNat_zero
       rw [bloomBytesOf_getElem _ h, List.getElem_replicate, zero, Nat.zero_div, Nat.zero_mod]
       rfl
   rw [empty, addEntries_eq, or_zero']
+  unfold bloomBytesOf logsBloom Bloom.ofLogs
   rfl
 
 end BloomProof
