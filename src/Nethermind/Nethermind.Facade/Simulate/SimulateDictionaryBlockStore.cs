@@ -87,6 +87,9 @@ public class SimulateDictionaryBlockStore(IBlockStore baseBlockStore) : IBlockSt
     public void Cache(Block block)
         => Insert(block);
 
+    public Block? GetCached(Hash256 blockHash) =>
+        _blockDict.TryGetValue(blockHash, out Block? block) ? block : baseBlockStore.GetCached(blockHash);
+
     public bool HasBlock(ulong blockNumber, Hash256 blockHash)
         => _blockNumDict.ContainsKey(blockNumber) || baseBlockStore.HasBlock(blockNumber, blockHash);
 

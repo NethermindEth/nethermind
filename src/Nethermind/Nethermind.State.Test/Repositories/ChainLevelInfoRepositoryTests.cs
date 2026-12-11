@@ -382,6 +382,32 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void LoadLevel_reads_a_missing_level_once_and_serves_it_once_persisted([Values] bool inBatch)
+    {
+        MemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo level = new(true, new BlockInfo(TestItem.KeccakA, 1));
+        Assert.That(repository.LoadLevel(1), Is.Null);
+
+        long readsBefore = db.ReadsCount;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.LoadLevel(1), Is.Null);
+            Assert.That(repository.LoadLevelWithoutCaching(1), Is.Null);
+            Assert.That(repository.TryGetMainChainBlockWithoutCaching(1, out _, out _), Is.False);
+            Assert.That(db.ReadsCount, Is.EqualTo(readsBefore));
+        }
+
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.PersistLevel(1, level, inBatch ? batch : null);
+        }
+
+        Assert.That(repository.LoadLevel(1), Is.SameAs(level));
+    }
+
+    [Test]
     public void PersistLevel_in_a_batch_replaces_the_cached_level()
     {
         using IContainer container = CreateContainer(new MemDb());

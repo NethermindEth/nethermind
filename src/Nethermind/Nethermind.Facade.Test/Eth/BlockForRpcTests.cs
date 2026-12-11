@@ -78,6 +78,6 @@ public class BlockForRpcTests
         blockInfoSkipList.GetTotalDifficulty(block.Header).Returns((UInt256?)17);
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
-        Assert.That(new BlockForRpcFactory(blockInfoSkipList).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
+        Assert.That(new BlockForRpcFactory(blockInfoSkipList, NullBlockTimestampMsProvider.Instance).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));
     }
 }

@@ -88,6 +88,9 @@ public interface IHeaderStore : IHeaderFinder
         }
     }
     void Cache(BlockHeader header);
+
+    /// <summary>Gets the header of <paramref name="blockHash"/> only if it is cached, without a database read.</summary>
+    BlockHeader? GetCached(Hash256 blockHash);
     void Delete(Hash256 blockHash);
     void InsertBlockNumber(Hash256 blockHash, ulong blockNumber);
     ulong? GetBlockNumber(Hash256 blockHash);

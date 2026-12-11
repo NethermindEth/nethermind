@@ -213,7 +213,8 @@ public class RpcAllocationMeasurement
         chain.FeeHistoryOracle!, chain.ProtocolsManager, chain.ForkInfo, new BlocksConfig().SecondsPerSlot, chain.HeadBlockSignal,
         new EthCapabilitiesProvider(chain.BlockTree.AsReadOnly(), chain.Container.Resolve<IStateBoundary>(), chain.Container.Resolve<ISyncConfig>(),
             Substitute.For<ISyncPointers>(), Substitute.For<IHistoryConfig>(), Substitute.For<IHistoryPruner>()),
-        chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(chain.BlockInfoSkipList),
+        chain.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(chain.BlockInfoSkipList, NullBlockTimestampMsProvider.Instance),
+        chain.Container.Resolve<IBlockTimestampMsProvider>(),
         chain.Container.ResolveOptional<HashesOnlyBlockReader>());
 
     /// <summary>Deploys a contract that writes storage, logs and calls a second contract, then fills <see cref="Blocks"/> blocks with calls to it.</summary>

@@ -63,7 +63,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>()),
+        new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance),
         Substitute.For<ICodeInfoRepository>(),
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),

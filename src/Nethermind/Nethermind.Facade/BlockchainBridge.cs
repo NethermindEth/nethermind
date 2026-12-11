@@ -64,6 +64,7 @@ namespace Nethermind.Facade
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
+        IBlockTimestampMsProvider blockTimestampMsProvider,
         ICallTransactionProcessorDecorator? callProcessorDecorator = null)
         : IBlockchainBridge
     {
@@ -176,17 +177,17 @@ namespace Nethermind.Facade
             }
         }
 
-        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) GetTxReceiptInfo(Hash256 txHash)
+        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash)
         {
             if (TryGetCanonicalTransaction(txHash, out Transaction? tx, out TxReceipt? txReceipt, out BlockHeader? header, out int blockLogIndexStart))
             {
                 IReleaseSpec spec = specProvider.GetSpec(header);
                 // EIP-8116: logIndex counts within the receipt.
                 int logIndexStart = spec.IsEip8116Enabled ? 0 : blockLogIndexStart;
-                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart);
+                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart, blockTimestampMsProvider.GetTimestampMs(header));
             }
 
-            return (null, 0, null, 0);
+            return (null, 0, null, 0, null);
         }
 
         public bool TryGetTransaction(Hash256 txHash, [NotNullWhen(true)] out TransactionLookupResult? result, bool checkTxnPool = true)
@@ -202,7 +203,8 @@ namespace Nethermind.Facade
                     baseFee: header.BaseFeePerGas,
                     receipt: txReceipt,
                     spec: specProvider.GetSpec(header),
-                    excessBlobGas: header.ExcessBlobGas);
+                    excessBlobGas: header.ExcessBlobGas,
+                    blockTimestampMs: blockTimestampMsProvider.GetTimestampMs(header));
 
 
                 result = new TransactionLookupResult(tx, extraData, null);

@@ -67,6 +67,9 @@ public interface IBlockStore
     ReceiptRecoveryBlock? GetReceiptRecoveryBlock(ulong blockNumber, Hash256 blockHash);
     void Cache(Block block);
 
+    /// <summary>Gets the block of <paramref name="blockHash"/> only if it is cached, without a database read.</summary>
+    Block? GetCached(Hash256 blockHash);
+
     /// <summary>Whether the block is stored, or queued for a write that will store it.</summary>
     /// <remarks>Answers about durability, not readability: a block an implementation can merely serve right now -
     /// one held only in an evictable cache - must report <c>false</c>. Callers decide from this whether a body

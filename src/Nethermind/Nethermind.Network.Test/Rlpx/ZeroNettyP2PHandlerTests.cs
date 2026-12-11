@@ -919,7 +919,7 @@ public class ZeroNettyP2PHandlerTests
         int delivered = 0;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
-            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content.Span;
+            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(content.Length, Is.EqualTo(length));

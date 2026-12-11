@@ -20,10 +20,10 @@ public interface IBlockForRpcFactory
 }
 
 /// <summary>Default factory producing the seal-agnostic <see cref="BlockForRpc"/> / <see cref="BlockHeaderForRpc"/>.</summary>
-public class BlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList) : IBlockForRpcFactory
+public class BlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList, IBlockTimestampMsProvider blockTimestampMsProvider) : IBlockForRpcFactory
 {
     public virtual BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
-        new(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs);
+        new(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header));
 
     /// <summary>Returns the total difficulty that the RPC model of <paramref name="block"/> reports, or <c>null</c> to omit it.</summary>
     /// <remarks>
@@ -37,5 +37,7 @@ public class BlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList) : IBlockFo
             : null;
 
     public virtual BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>
-        new(header, specProvider);
+        new(header, specProvider) { TimestampMs = GetTimestampMs(header) };
+
+    protected ulong? GetTimestampMs(BlockHeader header) => blockTimestampMsProvider.GetTimestampMs(header);
 }

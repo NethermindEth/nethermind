@@ -31,7 +31,7 @@ public class XdcBlockForRpcTests
     private static readonly Address[] Penalised = [TestItem.AddressD];
 
     private readonly EthereumJsonSerializer _serializer = new();
-    private readonly XdcBlockForRpcFactory _factory = new(Substitute.For<IBlockInfoSkipList>());
+    private readonly XdcBlockForRpcFactory _factory = new(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance);
 
     [Test]
     public void Mainnet_header_packs_validators_and_penalties_into_byte_strings()
@@ -113,6 +113,31 @@ public class XdcBlockForRpcTests
         {
             Assert.That(_factory.Create(block, false, SpecProvider()), Is.TypeOf<BlockForRpc>());
             Assert.That(_factory.CreateHeader(header), Is.TypeOf<BlockHeaderForRpc>());
+        }
+    }
+
+    [Test]
+    public void Xdc_block_and_header_report_the_providers_millisecond_timestamp([Values] bool subnet)
+    {
+        const ulong timestampMs = 1_700_000_000_600;
+        XdcBlockHeader header = subnet ? Build.A.XdcSubnetBlockHeader().TestObject : Build.A.XdcBlockHeader().TestObject;
+        Block block = Build.A.Block.WithHeader(header).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+        IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
+        provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(timestampMs);
+        XdcBlockForRpcFactory factory = new(Substitute.For<IBlockInfoSkipList>(), provider);
+
+        BlockForRpc blockForRpc = factory.Create(block, true, SpecProvider());
+        BlockHeaderForRpc headerForRpc = factory.CreateHeader(header, SpecProvider());
+
+        JsonElement blockJson = Parse(blockForRpc);
+        string expected = timestampMs.ToHexString(true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockForRpc, Is.TypeOf(subnet ? typeof(XdcSubnetBlockForRpc) : typeof(XdcBlockForRpc)));
+            Assert.That(headerForRpc, Is.TypeOf(subnet ? typeof(XdcSubnetBlockHeaderForRpc) : typeof(XdcBlockHeaderForRpc)));
+            Assert.That(blockJson.GetProperty("timestampMs").GetString(), Is.EqualTo(expected), "block");
+            Assert.That(blockJson.GetProperty("transactions")[0].GetProperty("blockTimestampMs").GetString(), Is.EqualTo(expected), "transaction");
+            Assert.That(Parse(headerForRpc).GetProperty("timestampMs").GetString(), Is.EqualTo(expected), "header");
         }
     }
 

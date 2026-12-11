@@ -90,7 +90,7 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         Block block = Build.A.Block.WithNumber(1).TestObject;
         IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
         blockInfoSkipList.GetTotalDifficulty(block.Header).Returns(UInt256.One);
-        BlockForRpc blockForRpc = new BlockForRpcFactory(blockInfoSkipList).Create(block, false, provider);
+        BlockForRpc blockForRpc = new BlockForRpcFactory(blockInfoSkipList, NullBlockTimestampMsProvider.Instance).Create(block, false, provider);
 
         using (Assert.EnterMultipleScope())
         {

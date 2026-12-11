@@ -103,7 +103,7 @@ public class NewHeadPayloadCacheTests
 
     private static IBlockForRpcFactory CountingFactory(TimeSpan buildTime = default)
     {
-        BlockForRpcFactory inner = new(Substitute.For<IBlockInfoSkipList>());
+        BlockForRpcFactory inner = new(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance);
         IBlockForRpcFactory factory = Substitute.For<IBlockForRpcFactory>();
         factory.Create(Arg.Any<Block>(), Arg.Any<bool>(), Arg.Any<ISpecProvider>(), Arg.Any<bool>())
             .Returns(call =>
