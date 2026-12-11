@@ -251,6 +251,34 @@ jobs:
   # The certified LeanCIL library, which `leancil gates` and `leancil audit-library` read instead of building
   # their own. It is restored from the ref-scoped cache for the same pin and toolchain and checked and
   # kernel-replayed before use; on a miss, or when the check fails, it is built.
+  # Temporary: the parallel BAL validation extraction survey. Removed before review.
+  bal-parallel-blockers:
+    name: Survey parallel BAL extraction blockers
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Build the surveyed assemblies
+        run: dotnet build src/Nethermind/Nethermind.Consensus/Nethermind.Consensus.csproj -c release -p:NuGetAudit=false
+
+      - *install-leancil
+
+      - name: Run leancil blockers
+        run: scripts/verification/bal-parallel-blockers.sh "$RUNNER_TEMP/leancil-tool/leancil" "$GITHUB_WORKSPACE/src/Nethermind/artifacts/bin" "$RUNNER_TEMP/bal-parallel-blockers"
+
+      - name: Upload the survey
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bal-parallel-blockers
+          path: ${{ runner.temp }}/bal-parallel-blockers
+
   library:
     name: Prepare the certified LeanCIL library
     needs: [changes, prepare]
