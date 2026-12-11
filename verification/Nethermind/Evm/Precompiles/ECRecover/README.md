@@ -24,6 +24,8 @@ Lean, line by line, with the secp256k1 recovery and the Keccak-256 hash as param
   - an `r` or `s` outside `[1, n)`, or a failed recovery, gives the empty output: the result is
     never an error;
   - otherwise the output is the 20-byte address left-padded with 12 zero bytes to 32.
+- `run_normalize`: `run` on `NormalizeInput` of an input, the key of the precompile result cache,
+  is `run` on the input, so the cache cannot give one input the result of another.
 - `ecrecover_eq_run`: EthLib's `ecrecover` fails out of gas exactly below `ecrecoverGas` (3000,
   `GAS_ECRECOVER`) and otherwise returns `run`. Nethermind charges `BaseGasCost` = 3000 and
   `DataGasCost` = 0 at every fork; `Vectors.cs` checks both on the compiled precompile.
@@ -47,11 +49,17 @@ assumption.
 
 | C# | Lean |
 | --- | --- |
-| `Run(input, spec)`; its per-thread cache returns an earlier result for the same 128 bytes, so it is not part of the function | `run` |
+| `Run(input, spec)`; its per-thread cache returns an earlier result for the same 128 bytes, so it is not part of the function, given that no caller writes to the returned array | `run` |
 | `RunInternal(ReadOnlyMemory<byte>)`: copies a short input into 128 zeroed bytes | `bytesAt` |
 | `RunInternal(ReadOnlySpan<byte>)` | `runWords` |
+| `publicKey[(RecoveredPublicKeyLength - PublicKeyLength)..]`, with `RecoveredPublicKeyLength` 65 in `ECRecoverPrecompile.std.cs` (`0x04 ‖ x ‖ y`) and 64 in `ECRecoverPrecompile.zkevm.cs` (`x ‖ y`) | folded into `Recovery`, which returns the 64 bytes `x ‖ y`: correct only if each build's native writes the key in that layout |
+| `NormalizeInput`, the key of the precompile result cache | `normalize`; `run_normalize`: `run` on the key is `run` on the input |
 | `InputLength`, `BaseGasCost` | `inputLength`, `ecrecoverGas` |
 | `Signature.GetRecoveryId` | `getRecoveryId`, gated |
+
+The transcription is bound to the C# by reading and by `Vectors.cs`, which CI does not run: a later
+change to `ECRecoverPrecompile` leaves the proofs green until the precompile is extracted or
+`Vectors.cs` is rerun.
 
 ## Vectors
 
@@ -68,7 +76,8 @@ python Vectors.py <execution-specs checkout> --nethermind # also runs Vectors.cs
 
 `Vectors.lean` checks EthLib's `compute` and `run` against 78 of them with `#guard`, and three
 negative controls that must fail. `Vectors.cs` runs all 121 through the compiled precompile twice
-(the second run hits its cache) and checks the gas; changing one expected output fails it.
+(the second run hits its cache), then on their `NormalizeInput` keys, and checks the gas; changing
+one expected output fails it.
 
 ## Not covered
 

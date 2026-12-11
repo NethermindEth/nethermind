@@ -3,6 +3,7 @@
 
 import EthLib.Execution.Evm.Precompiles.Ecrecover
 import EthLib.Base.Proofs.ByteOrder
+import EthLib.Base.Proofs.Bytes
 import EthLib.Execution.Evm.Words
 import Nethermind.Evm.Precompiles.ECRecover.RecoveryId
 
@@ -120,10 +121,73 @@ def runWords (recover : Recovery) (hash : Hashing) (message vWord r s : Vector U
   else ByteArray.empty
 
 /-- `ECRecoverPrecompile.Run(input, spec)`. Its per-thread cache returns the result computed before
-    for the same 128 bytes, so it is not part of the function. -/
+    for the same 128 bytes, so it is not part of the function, given that no caller writes to the
+    returned array, which a hit returns again. -/
 def run (recover : Recovery) (hash : Hashing) (input : ByteArray) : ByteArray :=
   runWords recover hash (bytesAt input 0 wordBytes) (bytesAt input wordBytes wordBytes)
     (bytesAt input (2 * wordBytes) wordBytes) (bytesAt input (3 * wordBytes) wordBytes)
+
+/-- The bytes without their trailing zeros: `span[..(span.LastIndexOfAnyExcept(0) + 1)]`, or none
+    when all are zero. -/
+def stripZeros (bytes : List UInt8) : List UInt8 := (bytes.reverse.dropWhile (· == 0)).reverse
+
+/-- `ECRecoverPrecompile.NormalizeInput`, the key of the precompile result cache: the first
+    `inputLength` bytes, without their trailing zeros. -/
+def normalize (input : ByteArray) : ByteArray :=
+  ⟨(stripZeros (input.data.toList.take inputLength)).toArray⟩
+
+/-! ## The cache key -/
+
+/-- Zeros after a list do not change its bytes, read with zero past the end. -/
+theorem getD_append_zeros (bytes zeros : List UInt8) (allZero : ∀ x ∈ zeros, x = 0) (i : Nat) :
+    (bytes ++ zeros).getD i 0 = bytes.getD i 0 := by
+  induction bytes generalizing i with
+  | nil =>
+    simp only [List.nil_append, List.getD_eq_getElem?_getD, List.getElem?_nil, Option.getD_none]
+    cases found : zeros[i]? with
+    | none => rfl
+    | some x => exact allZero x (List.mem_of_getElem? found)
+  | cons b bytes ih =>
+    cases i with
+    | zero => rfl
+    | succ i => simpa only [List.cons_append, List.getD_cons_succ] using ih i
+
+/-- Dropping trailing zeros does not change the bytes, read with zero past the end. -/
+theorem getD_stripZeros (bytes : List UInt8) (i : Nat) :
+    (stripZeros bytes).getD i 0 = bytes.getD i 0 := by
+  have split : bytes = stripZeros bytes ++ (bytes.reverse.takeWhile (· == 0)).reverse := by
+    conv_lhs => rw [← List.reverse_reverse bytes,
+      ← List.takeWhile_append_dropWhile (p := (· == 0)) (l := bytes.reverse)]
+    rw [List.reverse_append]
+    rfl
+  have allZero : ∀ x ∈ (bytes.reverse.takeWhile (· == 0)).reverse, x = 0 := by
+    intro x mem
+    rw [List.mem_reverse] at mem
+    simpa using List.all_eq_true.mp List.all_takeWhile x mem
+  conv_rhs => rw [split]
+  exact (getD_append_zeros _ _ allZero i).symm
+
+/-- The cache key reads as the input on the bytes `Run` reads. -/
+theorem byteAtOrZero_normalize (input : ByteArray) {i : Nat} (inside : i < inputLength) :
+    byteAtOrZero (normalize input) i = byteAtOrZero input i := by
+  rw [normalize, byteAtOrZero_mk, getD_stripZeros, byteAtOrZero_eq_getD]
+  simp [List.getD_eq_getElem?_getD, List.getElem?_take, inside, Array.getD_eq_getD_getElem?]
+
+/-- `Run` on the cache key of an input is `Run` on the input, so the result cache keyed on
+    `NormalizeInput` returns the result of the input it is asked about. -/
+theorem run_normalize (recover : Recovery) (hash : Hashing) (input : ByteArray) :
+    run recover hash (normalize input) = run recover hash input := by
+  have same : ∀ start, start + wordBytes ≤ inputLength →
+      bytesAt (normalize input) start wordBytes = bytesAt input start wordBytes := by
+    intro start fits
+    unfold bytesAt
+    congr 1
+    funext i
+    have := i.isLt
+    exact byteAtOrZero_normalize input (by omega)
+  unfold run
+  rw [same 0 (by decide), same wordBytes (by decide), same (2 * wordBytes) (by decide),
+    same (3 * wordBytes) (by decide)]
 
 /-! ## `v` -/
 

@@ -3,7 +3,8 @@
 
 // Runs the compiled ECRECOVER precompile on the vectors in Vectors.txt and exits with 1 on any
 // difference from EELS. Each input runs twice, so the second run of a 128-byte or longer input
-// takes the cached result. Run from this directory: dotnet run Vectors.cs
+// takes the cached result, then once more as its result-cache key, NormalizeInput.
+// Run from this directory: dotnet run Vectors.cs
 #:project ../../../../../src/Nethermind/Nethermind.Evm.Precompiles/Nethermind.Evm.Precompiles.csproj
 #:project ../../../../../src/Nethermind/Nethermind.Specs/Nethermind.Specs.csproj
 #:property NuGetAudit=false
@@ -29,9 +30,10 @@ foreach (string line in File.ReadLines("Vectors.txt"))
     string[] fields = line.Split(' ');
     byte[] input = Bytes(fields[1]);
     string expected = fields[2] == "-" ? "" : fields[2];
-    for (int run = 0; run < 2; run++)
+    for (int run = 0; run < 3; run++)
     {
-        Result<byte[]> result = precompile.Run(input, spec);
+        ReadOnlyMemory<byte> data = run < 2 ? input : precompile.NormalizeInput(input);
+        Result<byte[]> result = precompile.Run(data, spec);
         string actual = result.IsSuccess ? Convert.ToHexStringLower(result.Data!) : $"error {result.Error}";
         checkedCount++;
         if (actual != expected)
