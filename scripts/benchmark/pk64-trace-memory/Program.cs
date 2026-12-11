@@ -108,7 +108,7 @@ static void WriteEvent(StreamWriter output, TraceEvent data)
 static void WriteAllocationStacks(string trace, string output)
 {
     string index = Path.Combine(output, "allocation-index.etlx");
-    Dictionary<(int Pid, string Type, string Owner), (long Ticks, long Bytes, string[] ExampleStack)> sites = [];
+    Dictionary<(int Pid, string Type, string Owner), (long Ticks, long Bytes, string[] ExampleStack, DateTime FirstUtc, DateTime LastUtc)> sites = [];
     try
     {
         TraceLog.CreateFromEventPipeDataFile(trace, index, new TraceLogOptions { ContinueOnError = false });
@@ -127,17 +127,21 @@ static void WriteAllocationStacks(string trace, string output)
             var key = (data.ProcessID, data.TypeName ?? "<unknown>", owner);
             var previous = sites.GetValueOrDefault(key);
             long amount = data.AllocationAmount64 > 0 ? data.AllocationAmount64 : data.AllocationAmount;
-            sites[key] = (previous.Ticks + 1, checked(previous.Bytes + amount), previous.ExampleStack ?? frames.ToArray());
+            DateTime utc = data.TimeStamp.ToUniversalTime();
+            DateTime first = previous.Ticks == 0 || utc < previous.FirstUtc ? utc : previous.FirstUtc;
+            DateTime last = previous.Ticks == 0 || utc > previous.LastUtc ? utc : previous.LastUtc;
+            sites[key] = (previous.Ticks + 1, checked(previous.Bytes + amount), previous.ExampleStack ?? frames.ToArray(), first, last);
         };
         source.Process();
         object summary = new
         {
             log.EventsLost,
-            interpretation = "Sample-weighted allocation sites, preferring the nearest PackedHistory frame, otherwise the nearest Nethermind frame; NOT retained-object roots, exact exclusive allocation totals, or native allocations. Example stacks are capped at 64 resolved frames.",
+            interpretation = "Sample-weighted allocation sites, preferring the nearest PackedHistory frame, otherwise the nearest Nethermind frame; NOT retained-object roots, exact exclusive allocation totals, or native allocations. First/last UTC refer to SAMPLED allocations, not exact method invocation boundaries. Example stacks are capped at 64 resolved frames.",
             sites = sites.OrderByDescending(pair => pair.Value.Bytes).Select(pair => new
             {
                 processID = pair.Key.Pid, type = pair.Key.Type, owner = pair.Key.Owner,
-                sampledTicks = pair.Value.Ticks, sampledWeightedBytes = pair.Value.Bytes, exampleStack = pair.Value.ExampleStack
+                sampledTicks = pair.Value.Ticks, sampledWeightedBytes = pair.Value.Bytes, exampleStack = pair.Value.ExampleStack,
+                firstSampledAllocationUTC = pair.Value.FirstUtc, lastSampledAllocationUTC = pair.Value.LastUtc
             }).ToArray()
         };
         File.WriteAllText(Path.Combine(output, "allocation-stacks.json"), JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
