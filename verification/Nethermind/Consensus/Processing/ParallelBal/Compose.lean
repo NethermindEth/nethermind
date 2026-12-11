@@ -67,7 +67,7 @@ theorem traceRun_records {apply : σ → ρ → σ} {steps : Nat} {states : Nat 
 theorem traceRun_eq {steps : Nat} {states : Nat → σ} {rows : Nat → ρ} {k : Nat}
     (hk : k < steps) : traceRun steps states rows k (states k) = .ok (states (k + 1), rows k) := by
   unfold traceRun
-  exact if_pos ⟨hk, rfl⟩
+  exact ite_eq_left ⟨hk, rfl⟩
 
 theorem sequential_of_chain {ε : Type} :
     ∀ (count : Nat) (run : Nat → σ → Except ε (σ × ρ)) (states : Nat → σ) (rows : Nat → ρ),
@@ -418,11 +418,11 @@ def joinBodies (outs : Nat → BodyOutput fork) (n : Nat) (last : BodyState) (k 
 
 private theorem joinBodies_of_le {outs : Nat → BodyOutput fork} {n k : Nat} {last : BodyState}
     (h : k ≤ n) : joinBodies outs n last k = (outs k).body :=
-  if_pos h
+  ite_eq_left h
 
 private theorem joinBodies_succ {outs : Nat → BodyOutput fork} {n : Nat} {last : BodyState} :
     joinBodies outs n last (n + 1) = last :=
-  if_neg (by omega)
+  ite_eq_right (by omega)
 
 /-- A fold over a list with indices passes through one value per element. -/
 private theorem zipIdx_foldlM_chain {α β ε : Type} (f : β → α × Nat → Except ε β) :
