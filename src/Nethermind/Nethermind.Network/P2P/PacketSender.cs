@@ -16,20 +16,42 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.P2P;
 
-public class PacketSender(IMessageSerializationService messageSerializationService, ILogManager logManager,
-    TimeSpan sendLatency) : ChannelHandlerAdapter, IPacketSender
+public class PacketSender : ChannelHandlerAdapter, IPacketSender
 {
-    private readonly IMessageSerializationService _messageSerializationService = messageSerializationService ?? throw new ArgumentNullException(nameof(messageSerializationService));
-    private readonly ILogger _logger = logManager?.GetClassLogger<PacketSender>() ?? throw new ArgumentNullException(nameof(logManager));
-    private readonly TimeSpan _sendLatency = sendLatency;
+    private readonly IMessageSerializationService _messageSerializationService;
+    private readonly ILogger _logger;
+    private readonly TimeSpan _sendLatency;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _sendOrderLock = new();
+    private Task _sendOrder = Task.CompletedTask;
     private IChannelHandlerContext _context;
-    private Action<Task, object?> _delayThenWrite;
     private Action<Task, object?> _observeWriteCompletion;
 
+    public PacketSender(
+        IMessageSerializationService messageSerializationService,
+        ILogManager logManager,
+        TimeSpan sendLatency)
+        : this(messageSerializationService, logManager, sendLatency, delayAsync: null)
+    {
+    }
+
+    /// <summary>Lets tests supply the send delay.</summary>
+    internal PacketSender(
+        IMessageSerializationService messageSerializationService,
+        ILogManager logManager,
+        TimeSpan sendLatency,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync)
+    {
+        _messageSerializationService = messageSerializationService ?? throw new ArgumentNullException(nameof(messageSerializationService));
+        _logger = logManager?.GetClassLogger<PacketSender>() ?? throw new ArgumentNullException(nameof(logManager));
+        _sendLatency = sendLatency;
+        _delayAsync = delayAsync ?? Task.Delay;
+    }
+
     // Thread-safe: Netty guarantees single-threaded channel event delivery,
-    // so ??= is never racing on these fields.
-    private Action<Task, object?> DelayThenWriteAction => _delayThenWrite ??= DelayThenWrite;
+    // so ??= is never racing on this field. Enqueue can race across threads,
+    // so the latency chain is locked separately.
     private Action<Task, object?> ObserveWriteCompletionAction => _observeWriteCompletion ??= ObserveWriteCompletion;
 
     public int Enqueue<T>(T message) where T : P2PMessage
@@ -129,17 +151,16 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         {
             if (_sendLatency != TimeSpan.Zero)
             {
-                Task delayTask = Task.Delay(_sendLatency, _cts.Token);
-                if (!delayTask.IsCompletedSuccessfully)
+                // Each packet's delay starts at enqueue time (not after the previous
+                // send), so SimulateSendLatencyMs stays latency rather than pacing.
+                // Writes still wait on the prior submission so FIFO order is kept.
+                lock (_sendOrderLock)
                 {
-                    _ = delayTask.ContinueWith(
-                        DelayThenWriteAction,
-                        buffer,
-                        CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
-                    return;
+                    Task previous = _sendOrder;
+                    Task delayTask = _delayAsync(_sendLatency, _cts.Token);
+                    _sendOrder = DelayThenSubmit(previous, delayTask, buffer);
                 }
+                return;
             }
         }
         catch (Exception exception)
@@ -152,23 +173,22 @@ public class PacketSender(IMessageSerializationService messageSerializationServi
         StartWrite(buffer);
     }
 
-    private void DelayThenWrite(Task delayTask, object? state)
+    private async Task DelayThenSubmit(Task previous, Task delayTask, IByteBuffer buffer)
     {
-        if (delayTask.IsFaulted)
+        // Owns `buffer` until StartWrite hands it to the pipeline.
+        try
         {
-            ((IByteBuffer)state!).Release();
-            HandleSendFailure(delayTask.Exception?.GetBaseException() ?? delayTask.Exception!);
+            await delayTask.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            buffer.Release();
+            HandleSendFailure(exception);
             return;
         }
 
-        if (delayTask.IsCanceled)
-        {
-            ((IByteBuffer)state!).Release();
-            HandleSendFailure(new TaskCanceledException(delayTask));
-            return;
-        }
-
-        StartWrite((IByteBuffer)state!);
+        await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        StartWrite(buffer);
     }
 
     private void StartWrite(IByteBuffer buffer)
