@@ -20,13 +20,6 @@ theorem sub_eight {m : Memory} {r : Reference}
   simp only [add, formed, sum, Bind.bind, Except.bind]
   exact target
 
-/-- The shift `PaddedLastWord` computes from `p` keeps the top `p` bytes and the padding byte. -/
-theorem shiftAmount (p : Nat) (small : p < 8) :
-    (BitVec.setWidth 32 ((BitVec.ofNat 64 p ^^^ 7#64) <<< 3) &&& 63#32).toNat % 64 = 8 * (7 - p) := by
-  match p, small with
-  | 0, _ => decide | 1, _ => decide | 2, _ => decide | 3, _ => decide
-  | 4, _ => decide | 5, _ => decide | 6, _ => decide | 7, _ => decide
-
 /-- The value `PaddedLastWord` returns from the word `w` that ends at the input's end: its top
     `p` bytes, then the `0x01` padding byte. -/
 def lastWordOf (w : W64) (p : Nat) : W64 :=

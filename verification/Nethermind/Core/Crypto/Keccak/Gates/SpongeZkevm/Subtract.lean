@@ -1,4 +1,4 @@
-import Nethermind.Core.Crypto.Keccak.Gates.SpongeZkevm.Short
+import Nethermind.Core.Crypto.Keccak.Gates.SpongeZkevm.Shift
 
 open CIL.Safety
 open CIL (W32 W64)
