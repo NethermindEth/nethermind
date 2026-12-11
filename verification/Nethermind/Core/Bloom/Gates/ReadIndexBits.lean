@@ -25,7 +25,8 @@ def contract : MethodContract Reference (BitVec 64) where
   results v := [.scalar (.i64 v)]
   pre r memory := ValidCall memory [⟨r, digestBytes⟩] []
   footprint _ := []
-  post r initial _ v := v = readIndexBits (digestWord ((⟨r, digestBytes⟩ : ArgumentView).bytes initial))
+  post r initial _ v :=
+    v = readIndexBits (digestWord ((⟨r, digestBytes⟩ : ArgumentView).bytes initial))
 
 /-- The precondition is satisfiable: eight readable bytes. -/
 example : contract.pre (fixtureRef 0) (fixtureMemory digestBytes [[]]) :=

@@ -11,7 +11,8 @@ import EthLib.Execution.Proofs.Blocks.Bloom
 bit positions `2047 - m(x, i)` of EthLib's `Bloom.bits`, counted from the first byte.
 
 `applyDigest_eq` makes `ApplyDigestToSingleBloom` OR EthLib's `Bloom.ofEntry` into the 256 bytes of
-any filter, and `addEntries_logsBloom` makes one call per address and topic produce EthLib's `logsBloom`.
+any filter, and `addEntries_logsBloom` makes one call per address and topic produce EthLib's
+`logsBloom`.
 -/
 
 namespace BloomProof
@@ -39,7 +40,8 @@ theorem reversedPrefix_lt (x n : Nat) : reversedPrefix x n < 256 ^ n := by
 
 /-- The first `n ≤ 8` steps of `reverseBytes` on a word read its low `n` bytes back. -/
 theorem reverseBytes_fold (x : BitVec 64) (n : Nat) (within : n ≤ 8) :
-    ((List.range n).foldl (fun (result : BitVec 64) i => (result <<< 8) ||| ((x >>> (8 * i)) &&& 255))
+    ((List.range n).foldl
+      (fun (result : BitVec 64) i => (result <<< 8) ||| ((x >>> (8 * i)) &&& 255))
       (0 : BitVec 64)).toNat =
       reversedPrefix x.toNat n := by
   induction n with
@@ -259,7 +261,8 @@ theorem orAt_bloomBytesOf (bloom : BitVec 2048) {k : Nat} (below : k < 2048) :
       have bit : 2 ^ (k % 8) < 2 ^ 8 := Nat.pow_lt_pow_right (by decide) (Nat.mod_lt _ (by decide))
       apply BitVec.eq_of_toNat_eq
       rw [BitVec.toNat_or, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_twoPow,
-        Nat.mod_eq_of_lt digit, Nat.mod_eq_of_lt bit, Nat.mod_eq_of_lt (Nat.or_lt_two_pow digit bit)]
+        Nat.mod_eq_of_lt digit, Nat.mod_eq_of_lt bit,
+        Nat.mod_eq_of_lt (Nat.or_lt_two_pow digit bit)]
     · rw [if_neg same, if_neg (by omega), Nat.or_zero, bloomBytesOf_getElem]
 
 /-- `ApplyDigestToSingleBloom` sets bits `m(x, 0)`, `m(x, 2)` and `m(x, 4)` of a filter. -/
