@@ -173,9 +173,9 @@ public class SimulateBridgeHelperTests
         BlockOverride? overrides = overridden ? new BlockOverride { BaseFeePerGas = UInt256.One } : null;
 
         if (overridden)
-            Assert.That(GetCallHeader(specProvider, MainnetSlotLength, parent, overrides).BaseFeePerGas, Is.EqualTo(UInt256.One));
+            Assert.That(GetCallHeader(specProvider, MainnetSlotLength, parent, overrides, null).BaseFeePerGas, Is.EqualTo(UInt256.One));
         else
-            Assert.That(() => GetCallHeader(specProvider, MainnetSlotLength, parent, overrides),
+            Assert.That(() => GetCallHeader(specProvider, MainnetSlotLength, parent, overrides, null),
                 Throws.ArgumentException.With.Message.EqualTo(BlockErrorMessages.BaseFeePerGasOverflow));
     }
 
