@@ -397,6 +397,8 @@ namespace Nethermind.TxPool.Collections
                 return 0;
             }
 
+            // When every bucket fits, no head is replaced, so the heap is skipped and the sort below orders them.
+            bool allFit = capacity >= _buckets.Count;
             int count = 0;
             foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
             {
@@ -411,7 +413,11 @@ namespace Nethermind.TxPool.Collections
                     continue;
                 }
 
-                if (count < capacity)
+                if (allFit)
+                {
+                    destination[count++] = first;
+                }
+                else if (count < capacity)
                 {
                     destination[count] = first;
                     SiftUpMaxHeap(destination, count++);
