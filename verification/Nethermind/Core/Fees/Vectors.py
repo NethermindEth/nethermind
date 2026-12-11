@@ -5,8 +5,9 @@
 
 Usage: python3 Vectors.py <execution-specs src directory> [--nethermind]
 
-EELS must be importable with its dependencies (ethereum_types). With --nethermind, the expected
-values are also checked against the compiled C#, through `dotnet run Vectors.cs`.
+EELS must be importable with its dependencies (ethereum_types). The same vectors go to Vectors.txt,
+in the C#'s terms, for `dotnet run Vectors.cs` to check against the compiled code; --nethermind runs
+it after generating.
 """
 
 import random
@@ -75,20 +76,14 @@ base_rows = [(l, u, f, base_fee(l, u, f)) for l, u, f in base_cases]
 blob_rows = [(x, f, blob_fee(x, f)) for x, f in blob_cases]
 gas_limit_rows = [(c, p, gas_limit_ok(c, p)) for c, p in gas_limit_cases]
 
+here = Path(__file__).resolve().parent
+lines = [f"base {l} {u} {f} {int(e < WORD)}:{min(e, WORD - 1)}" for l, u, f, e in base_rows]
+lines += [f"blob {x} {f} 1:{e}" for x, f, e in blob_rows]
+lines += [f"limit {c} {p} {int(ok)}" for c, p, ok in gas_limit_rows]
+(here / "Vectors.txt").write_text("\n".join(lines) + "\n")
+
 if "--nethermind" in sys.argv:
-    here = Path(__file__).resolve().parent
-    lines = [f"base {l} {u} {f}" for l, u, f, _ in base_rows]
-    lines += [f"blob {x} {f}" for x, f, _ in blob_rows]
-    lines += [f"limit {c} {p}" for c, p, _ in gas_limit_rows]
-    out = subprocess.run(["dotnet", "run", "Vectors.cs"], cwd=here, input="\n".join(lines) + "\n",
-                         capture_output=True, text=True, check=True).stdout.split()
-    expected = [f"{int(e < WORD)}:{e if e < WORD else WORD - 1}" for *_, e in base_rows]
-    expected += [f"1:{e}" for *_, e in blob_rows]
-    expected += [str(int(ok)) for *_, ok in gas_limit_rows]
-    for line, got, want in zip(lines, out, expected):
-        if got != want:
-            sys.exit(f"Nethermind disagrees on `{line}`: {got}, EELS {want}")
-    print(f"Nethermind agrees on {len(expected)} vectors", file=sys.stderr)
+    subprocess.run(["dotnet", "run", "Vectors.cs"], cwd=here, check=True)
 
 
 def b(x: bool) -> str:
@@ -145,11 +140,13 @@ out += [f"#guard blobFeeAgrees {x} {f} {e}" for x, f, e in blob_rows]
 out.append("")
 out += [f"#guard gasLimitAgrees {c} {p} {b(ok)}" for c, p, ok in gas_limit_rows]
 l, u, f, e = base_rows[0]
+x, fr, be = blob_rows[0]
 c, p, ok = gas_limit_rows[0]
 out += [
     "",
     "-- Negative controls: one changed expected value makes the check fail.",
     f"#guard !baseFeeAgrees {l} {u} {f} {e + 1}",
+    f"#guard !blobFeeAgrees {x} {fr} {be + 1}",
     f"#guard !gasLimitAgrees {c} {p} {b(not ok)}",
     "",
     "end FeesProof.Vectors",

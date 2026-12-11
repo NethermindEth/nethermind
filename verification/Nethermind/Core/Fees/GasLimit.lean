@@ -61,8 +61,7 @@ theorem checkRange_eq {gasLimit adjusted : Nat} (header : gasLimit < 2 ^ 64) (pa
   omega
 
 /-- `ValidateGasLimitRange` is EthLib's `checkGasLimitAcross`, with the EIP-1559 transition block
-    the first London block. The parent's gas limit must be below 2^63 there, as every header
-    Nethermind accepts has (`HeaderValidator.ValidateFieldLimit`). -/
+    the first London block, where the parent's gas limit must be below 2^63. -/
 theorem validateGasLimitRange_eq (parentFork fork : Fork) {gasLimit parentGasLimit : Nat}
     (header : gasLimit < 2 ^ 64) (parent : parentGasLimit < 2 ^ 64)
     (limited : parentFork < .london ∧ .london ≤ fork → parentGasLimit < 2 ^ 63) :

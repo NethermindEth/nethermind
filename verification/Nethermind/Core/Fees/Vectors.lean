@@ -645,6 +645,7 @@ def gasLimitAgrees (gasLimit parentGasLimit : Nat) (expected : Bool) : Bool :=
 
 -- Negative controls: one changed expected value makes the check fail.
 #guard !baseFeeAgrees 14029433 7014716 30489708456422215260250595982886015035952279381260270805487758895685631228044 30489708456422215260250595982886015035952279381260270805487758895685631228045
+#guard !blobFeeAgrees 0 11684671 2
 #guard !gasLimitAgrees 5003 4999 true
 
 end FeesProof.Vectors

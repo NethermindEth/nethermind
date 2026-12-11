@@ -19,8 +19,11 @@ values worked by hand, so the vectors add:
 - 124 fees per blob gas at the update fractions of Dencun, Pectra, BPO1 and BPO2;
 - 230 gas limit checks, with parents up to 2^64 - 1, where `ulong` sums overflow.
 
-`Vectors.py --nethermind` also runs the compiled C# on every input (through `Vectors.cs`) and stops
-on any difference. Two negative controls at the end change one expected value each and check that the
+`Vectors.py` also writes the vectors to `Vectors.txt` in the C#'s terms, and `dotnet run Vectors.cs`
+(from this directory) runs the compiled C# on each and exits with 1 on any difference. The gas limit
+vectors call `HeaderValidator.ValidateGasLimitRange` itself, through a subclass.
+
+Three negative controls at the end change one expected value each and check that the
 outcome no longer matches.
 
 ### Nethermind's code
@@ -44,7 +47,15 @@ theorems relate to EthLib:
 
 The other fee methods are blocked (below), so their bodies are transcribed into Lean over `Nat`, with
 the 64- and 256-bit semantics of `ulong` and `UInt256`, and the transcriptions are proved of EthLib.
-A transcription is checked by reading it against the C# and by the vectors, not by LeanCIL.
+A transcription is checked by reading it against the C# and by the vectors, not by LeanCIL, and the
+gates do not select on these files. A change to one of them needs `dotnet run Vectors.cs` and a
+reread of its transcription:
+
+| C# | Transcription |
+| --- | --- |
+| `Nethermind.Core/BaseFeeCalculator.cs` (`DefaultBaseFeeCalculator`) | `BaseFee.lean` |
+| `Nethermind.Evm/BlobGasCalculator.cs` (`CalculateFeePerBlobGas`, `FakeExponentialOverflow`) | `BlobBaseFee.lean` |
+| `Nethermind.Consensus/Validators/HeaderValidator.cs` (`ValidateGasLimitRange`), `Nethermind.Consensus/Eip1559GasLimitAdjuster.cs`, `Nethermind.Consensus/TargetAdjustedGasLimitCalculator.cs` | `GasLimit.lean` |
 
 - `BaseFee.tryCalculate_eq`: `DefaultBaseFeeCalculator.TryCalculate` with the mainnet constants
   reports a fee that fits exactly when EthLib's `calculateBaseFeePerGas` is below 2^256, and then
@@ -55,8 +66,7 @@ A transcription is checked by reading it against the C# and by the vectors, not 
   C# returns, as its loop has no bound (witness: an excess of one Pectra update fraction gives 2).
 - `GasLimit.validateGasLimitRange_eq`: `HeaderValidator.ValidateGasLimitRange` with the mainnet
   divisor and minimum is EthLib's `checkGasLimitAcross`, an overflowing sum included, with the
-  EIP-1559 transition at the first London block. A parent there must be below 2^63 gas, as every
-  header Nethermind accepts is (`ValidateFieldLimit`).
+  EIP-1559 transition at the first London block, for a parent there below 2^63 gas.
 - `GasLimit.getGasLimit_eq`: `TargetAdjustedGasLimitCalculator.GetGasLimit` toward a target is
   EthLib's `gasLimitToward`, for a parent and target of at least 5000 and a parent below 2^63
   (witness: 36,000,000 toward 45,000,000). `validateGasLimitRange_getGasLimit`: the gas limit it
