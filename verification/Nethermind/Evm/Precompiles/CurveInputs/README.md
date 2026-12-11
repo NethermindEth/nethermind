@@ -26,7 +26,7 @@ the vectors, not by LeanCIL. A change to one of them needs `dotnet run Vectors.c
 | C# | Transcription |
 | --- | --- |
 | `BN254AddPrecompile`, `BN254MulPrecompile`, `BN254PairingCheckPrecompile` (`BaseGasCost`, `DataGasCost`, `Run`, `RunPaddedInput`, `ValidateInputLength`); `BN254` (`Add`, `Mul`, `CheckPairing`, `DeserializeG1`, `IsZero64`) | `Bn254.lean` |
-| `KzgPointEvaluationPrecompile` (`BaseGasCost`, `RunInternal`, `_successResult`); `KzgPolynomialCommitments` (`TryComputeCommitmentHashV1`, `VerifyProof` once the setup's lines are loaded, `IsCanonicalFieldElement`) | `PointEvaluation.lean` |
+| `KzgPointEvaluationPrecompile` (`BaseGasCost`, `RunInternal`, `_successResult`); `KzgPolynomialCommitments` (`TryComputeCommitmentHashV1`, `VerifyProof` once the setup's lines are loaded, `IsCanonicalFieldElement`) | `PointEvaluation.lean`, `PointEvaluationCall.lean` |
 | `SecP256r1Precompile` (`BaseGasCost`, `Run`); `SecP256r1.VerifySignature` (package `Nethermind.Crypto.SecP256r1` 1.2.1) | `P256Verify.lean` |
 
 BN254 (EIP-196, EIP-197, EIP-1108):
@@ -52,7 +52,7 @@ Point evaluation (EIP-4844):
 - `isCanonical_iff`: `IsCanonicalFieldElement`, a `SequenceCompareTo` against `BlsModulusBigEndian`,
   holds exactly for `z` and `y` below `BLS_MODULUS`; this rests on `lexLt_iff` in `Bytes.lean`.
 - `successResult_eq`: `_successResult` is EthLib's `output`, `FIELD_ELEMENTS_PER_BLOB ‖ BLS_MODULUS`.
-- `verifyProof_iff`, `run_eq`: with the price paid, `RunInternal` returns EthLib's output exactly
+- `pointEvaluation_ok_iff`: when EthLib's call succeeds. `verifyProof_iff`, `run_eq`: with the price paid, `RunInternal` returns EthLib's output exactly
   when EthLib's call succeeds, for every input length.
 
 P256VERIFY (EIP-7951):

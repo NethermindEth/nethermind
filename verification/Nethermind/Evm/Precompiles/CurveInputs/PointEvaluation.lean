@@ -18,8 +18,6 @@ namespace PointEvaluationProof
 open EthLib.Base EthLib.Execution.Evm.Precompiles.PointEvaluation EthLib.Cryptography.Kzg
 open EthLib.Cryptography.Bls CurveInputsProof KzgProof.BlsModulus
 
-set_option maxHeartbeats 50000
-
 /-! ## Constants -/
 
 /-- `RequiredInputLength`. -/
