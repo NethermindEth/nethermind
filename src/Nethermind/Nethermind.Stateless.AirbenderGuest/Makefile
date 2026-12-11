@@ -15,8 +15,8 @@ GUEST_ARCH := riscv32
 # manifest, so the download is checked against AIRBENDER_SHA256 instead.
 # AIRBENDER_LIB_DIR names another libairbender build.
 BFLAT_IMAGE := nethermindeth/bflat-riscv64-11-riscv32:144e9282c2c08c98b2897b6a0ce1c5bf26d3bcaf@sha256:0bb62ef781f4a9a3a43cc6cc742e01af99ff6d25b3ff9852184eb383f4257a4c
-AIRBENDER_VERSION := v1.0.9
-AIRBENDER_SHA256 := f5e7de3ed52ee666d6786a963df9939e01bffca4a544b1475cdf8f8e406133c6
+AIRBENDER_VERSION := v1.0.11
+AIRBENDER_SHA256 := 814bc1e8fa8daad120c91e8b1e5aaca799289fae15e637ff5ffbf31cfb5ed434
 AIRBENDER_LIB_DIR ?= $(GUEST_DIR)/obj/libairbender-$(AIRBENDER_VERSION)
 BFLAT_DOCKER_ARGS = --mount type=bind,source="$(AIRBENDER_LIB_DIR)",target=/airbender,readonly
 GUEST_EXTLIB := /airbender/libairbender.bflat.manifest
