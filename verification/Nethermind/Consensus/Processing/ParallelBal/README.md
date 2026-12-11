@@ -80,10 +80,8 @@ A step is a function from a state to the state it leaves and the row it generate
 Hypotheses:
 
 - `Records run apply`: applying the row a step generated to the state it ran on gives the state it
-  left, where a state is what the list describes (balances, nonces, code, storage). This is an open
-  assumption: it is not proved of EthLib's steps, whose full state also carries accessed sets and
-  wipe bookkeeping. EthLib proves only the whole-block consequence, under its own assumptions
-  (below).
+  left, where a state is what the list describes (balances, nonces, code, storage). `Compose.lean`
+  proves it of EthLib's steps (below).
 - `Refines work run`: a worker's step fails or agrees with the specification's. That is the
   undeclared-access check above; `parallel_iff_sequential` takes `work = run`, a list that names
   every access.
@@ -101,9 +99,36 @@ after it. It is EthLib's `stateTransition_rebuild` with the list named by the eq
 path establishes, and it carries that theorem's assumptions on the calls of the body
 (`KeepsFollowable`, the wipes).
 
-The two parts are not composed by a theorem: `Model.lean` is not instantiated with EthLib's steps.
-Informally, `parallel_sound` gives the hypothesis of `applyBal_eq_stateTransition` (the suggested
-list is the one execution builds) when per-step `Records` holds of EthLib's steps.
+### The model on EthLib's steps (`Compose.lean`)
+
+The model's state is a `View` (each balance, nonce, code hash and storage word) and its row a `Row`
+(the new value of each field an index changed). `Trace` names the body of EthLib's `applyBody` run at
+the end of each position: the system calls at 0, transaction `i` at `i + 1`, the withdrawals and
+requests at `n + 1`. Each of its fields is an equation of an EthLib step function, so it is the run,
+not a free choice. A position's row is what EthLib's `AccessListBuilder` recorded at its index.
+
+- `Trace.records`: `Records` holds for each position. The row, applied to the view of the block
+  state the position began from, gives the view of the state it left.
+- `parallel_eq_stateTransition`: from Glamsterdam, for a block that `stateTransition` accepts, the
+  parallel path, each step run on the parent with the rows before it applied, accepts the rows
+  EthLib's run records. Any rows it accepts are those rows, and laying them over the parent gives the
+  state `stateTransition` returns. It is `parallel_sound` (through `parallel_iff_sequential`) on
+  EthLib's steps.
+
+`Records` does not hold of every call. It needs the hypothesis `stateTransition_rebuild` needs: each
+call of the body keeps a property `P` and is `Followable` where a predicate `W` allows its storage
+wipes (`KeepsFollowable`), the state before the block has `P`, and `W` allows every wipe of the body.
+`Followable` asks three things of a call. It ran on the block state, and each code it wrote has its
+account's code hash. A storage key it did not write keeps its word. The last excludes a call that
+wipes storage the list cannot show: deleting an empty account that holds storage, or creating at an
+address with nonce 0 and no code but with storage. EIP-7610 makes such a creation fail, but EthLib
+does not prove that, so it stays a hypothesis. `followable_ofBlock` is a witness: a call that writes
+nothing is `Followable`.
+
+Two more limits. A `View` reads a missing account as the empty account, so the composition says
+nothing about whether an account exists. A worker's step is EthLib's step at the state EthLib's run
+reaches. That it computes the same row from a different state with the same view is EthLib's
+`AccessListAgrees` and is not composed here.
 
 `#print axioms` for every theorem: `propext`, `Classical.choice`, `Quot.sound`, as the CI audit
 checks.
@@ -113,7 +138,6 @@ checks.
 - The model's step is abstract. That each step of Nethermind's EVM, run on a
   `BlockAccessListBasedWorldState`, computes EthLib's step belongs to the interpreter, transaction
   processor and block processing proofs.
-- Per-step `Records` for EthLib's steps, and an instantiation of the model with them.
 - The model compares rows as values. That the comparison code compares every lane needs the
   validation methods extracted, and `leancil blockers` at the LeanCIL pin admits none of them.
 

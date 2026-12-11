@@ -27,7 +27,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
-| Parallel BAL execution (model only) | `Nethermind.Consensus.Processing.BlockAccessListManager` | [Nethermind/Consensus/Processing/ParallelBal](Nethermind/Consensus/Processing/ParallelBal/README.md) |
+| Parallel BAL execution (model on EthLib's steps) | `Nethermind.Consensus.Processing.BlockAccessListManager` | [Nethermind/Consensus/Processing/ParallelBal](Nethermind/Consensus/Processing/ParallelBal/README.md) |
 
 ## Pins
 

@@ -16,9 +16,8 @@ that its body builds over the state before the block gives `stateTransition`'s s
 EthLib's `stateTransition_rebuild`, with the list named by a hypothesis, and with the same
 assumptions on the calls of the body.
 
-`Model.lean` is not instantiated with EthLib's steps, so this file does not compose with it: the
-hypothesis that the suggested list equals the one the body builds is what the model's acceptance
-gives under its per-step `Records` assumption, which is not proved of EthLib's steps.
+It states the result over EthLib's list format. `Compose.lean` composes the model with EthLib's
+steps over per-index rows instead.
 -/
 
 namespace BalParallelProof

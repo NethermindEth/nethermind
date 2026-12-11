@@ -23,8 +23,8 @@ differently (`Refines`).
 
 The theorems assume one property of each step, `Records`: applying the row a step generated to the
 state it ran on gives the state it left. Here a state is what a list describes (balances, nonces,
-code and storage), not a step's whole bookkeeping. The model does not prove `Records` of EthLib's
-steps; `Rebuild.lean` proves the whole-block consequence that EthLib gives.
+code and storage), not a step's whole bookkeeping. `Compose.lean` proves `Records` of EthLib's
+steps and instantiates the model with them.
 -/
 
 namespace BalParallelProof
