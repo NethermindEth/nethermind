@@ -598,6 +598,7 @@ jobs:
   sidecar:
     name: Check the accelerator sidecar
     needs: prepare
+    if: contains(needs.prepare.outputs.gates, '"KeccakSponge-zkevm"')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -648,10 +649,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # The whole file is compared, and must be tracked: a sidecar missing from the commit is otherwise
+      # recreated by the export and checked as if committed. gates.json must pin the same digests.
       - name: Compare with the committed sidecar
         run: |
           committed=verification/Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts
           exported="$RUNNER_TEMP/sidecar/Nethermind.Zkvm.Abstractions.leancil.contracts"
+          if ! git ls-files --error-unmatch "$committed" > /dev/null; then
+            echo "::error::$committed is not committed"
+            exit 1
+          fi
           for field in implementationSha256 interfaceDigest; do
             expected=$(jq -r ".$field" "$committed")
             actual=$(jq -r ".$field" "$exported")
@@ -660,11 +667,23 @@ jobs:
               exit 1
             fi
           done
+          if ! cmp "$committed" "$exported"; then
+            echo "::error file=$committed::The committed sidecar differs from the export. Commit the uploaded sidecar."
+            exit 1
+          fi
+          pins=$(jq -c '.gates[] | select(.name == "KeccakSponge-zkevm") |
+            [.importSha256["Nethermind.Zkvm.Abstractions"], .importInterfaceSha256["Nethermind.Zkvm.Abstractions"]]' \
+            verification/gates.json)
+          sidecar=$(jq -c '[.implementationSha256, .interfaceDigest]' "$committed")
+          if [[ $pins != "$sidecar" ]]; then
+            echo "::error file=verification/gates.json::KeccakSponge-zkevm pins $pins, the sidecar holds $sidecar"
+            exit 1
+          fi
 
   # The check to require: it passes when every selected job passed, including when none was selected.
   verification:
     name: Verification gates
-    needs: [changes, prepare, library, lean-build, gates]
+    needs: [changes, prepare, library, lean-build, gates, sidecar]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -679,6 +698,7 @@ jobs:
           LIBRARY: ${{ needs.library.result }}
           LEAN_BUILD: ${{ needs.lean-build.result }}
           GATES: ${{ needs.gates.result }}
+          SIDECAR: ${{ needs.sidecar.result }}
         run: |
           failed=false
           require() { if [[ $2 != success ]]; then echo "::error::$1: $2"; failed=true; fi; }
@@ -688,6 +708,7 @@ jobs:
             require "Certified library" "$LIBRARY"
             require "Gates $SELECTED_GATES" "$GATES"
           fi
+          if [[ $SELECTED_GATES == *'"KeccakSponge-zkevm"'* ]]; then require "Accelerator sidecar" "$SIDECAR"; fi
           if [[ $LEAN == true ]]; then
             require "Certified library" "$LIBRARY"
             require "Lean project build and audit" "$LEAN_BUILD"

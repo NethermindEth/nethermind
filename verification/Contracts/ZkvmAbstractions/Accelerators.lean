@@ -1,3 +1,11 @@
+-- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+-- SPDX-FileCopyrightText: 2026 leanEthereum
+-- SPDX-License-Identifier: LGPL-3.0-only AND (MIT OR Apache-2.0)
+
+-- `keccakRC` to `keccakF1600` are leanVM's (https://github.com/leanEthereum/leanVM,
+-- `formal/Statement/Keccak.lean` at 7ae421fbc928e4e561daef4afee31d809a3e180d), used under its
+-- MIT or Apache-2.0 licence: see `verification/Specs/LeanVm/LICENSE-MIT` and `LICENSE-APACHE`.
+
 import CIL.Safety.MethodContract
 import CIL.Safety.Calling
 import CIL.Safety.BufferContents

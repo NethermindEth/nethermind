@@ -58,7 +58,7 @@
         "Nethermind.Zkvm.Abstractions": "089220e1acbbdd101e5a18ef85767b06757a0fd1a3406a4afd1a6eb20a9d9b36"
       },
       "importInterfaceSha256": {
-        "Nethermind.Zkvm.Abstractions": "716651867beaeb77b2d4ebfd598ad7cb9ae2e602490e18f206a0b0bc3b82a094"
+        "Nethermind.Zkvm.Abstractions": "2c047a1db42befdcdf060c38aba3a6bcc78fa5891f43590f9bd148b45efa7a8e"
       },
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm.lean",
       "theorem": "KeccakProof.SpongeZkevm.Gate.sponge_fixed_holds"

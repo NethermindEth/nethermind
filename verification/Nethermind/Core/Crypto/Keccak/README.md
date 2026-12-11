@@ -121,17 +121,21 @@ Airbender's native sponge, and aligned partial reads.
 the call permutes the 25 little-endian lanes at the reference in place with `keccakF1600`, writes
 nothing else and does not fault. The interface module restates leanVM's `keccakF1600` verbatim.
 An interface may import only LeanCIL and other interface modules, and must lie outside this
-package's source roots. To regenerate the sidecar after the accelerators or LeanCIL change:
+package's source roots. Its header credits leanVM, whose definitions it copies under leanVM's MIT
+or Apache-2.0 licence. The sidecar pins the zkEVM build's implementation hash, which changes with
+the SDK (11.0.101, see `verification/README.md`), the assembly version (`VersionPrefix`) and any
+change to `Nethermind.Zkvm.Abstractions`. To regenerate the sidecar after any of those, or the
+interface or LeanCIL, change:
 
-1. `dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:EnableZkEvm=true -p:ArtifactsPath=$PWD/src/Nethermind/artifacts-zkevm -p:ContinuousIntegrationBuild=true -p:SourceDateEpoch=0 -p:IncludeSourceRevisionInInformationalVersion=false -p:EnableSourceLink=false`
+1. With .NET SDK 11.0.101: `dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release -p:EnableZkEvm=true -p:ArtifactsPath=$PWD/src/Nethermind/artifacts-zkevm -p:ContinuousIntegrationBuild=true -p:SourceDateEpoch=0 -p:IncludeSourceRevisionInInformationalVersion=false -p:EnableSourceLink=false`
 2. In `verification/Contracts`:
    `leancil export-contracts accelerators.export.json --output Nethermind.Zkvm.Abstractions.leancil.contracts`
 3. Copy the sidecar's `implementationSha256` and its interface digest into the gate's
    `importSha256` and `importInterfaceSha256` in `gates.json`.
 
 The verification-gates workflow re-exports the sidecar from its own zkEVM build (job "Check the
-accelerator sidecar") and fails if the committed sidecar's `implementationSha256` or interface
-digest differs. The fresh sidecar is uploaded as the `verification-sidecar-*` artifact, ready to
+accelerator sidecar", required whenever the gate runs) and fails unless the committed sidecar is
+tracked, equals the export byte for byte, and carries the digests `gates.json` pins. The fresh sidecar is uploaded as the `verification-sidecar-*` artifact, ready to
 commit.
 
 **Pins.** `lakefile.toml` and `Contracts/lakefile.toml` pin LeanCIL `244bba01`, branch
