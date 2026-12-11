@@ -5,9 +5,9 @@ import EthLib.Execution.Blocks.BlockAccessList
 import EthLib.Execution.Evm.Gas.StateGas
 import EthLib.Execution.Evm.Precompiles.Blake2f
 import EthLib.Execution.Evm.Precompiles.Bls12381.Encoding
+import EthLib.Execution.Evm.Precompiles.Ecrecover
 import EthLib.Execution.Evm.Precompiles.Modexp.Core
 import EthLib.Execution.Proofs.Blocks.BlockAccessList
-import EthLib.Execution.Proofs.Evm.Precompiles.Ecrecover
 import EthLib.Execution.Transactions.Inclusion
 import EthLib.Execution.Transactions.Settlement
 import EthLib.Serialization.Proofs.Rlp.Item

@@ -41,7 +41,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at *
   -- Each branch of the IL meets the branch of `getRecoveryId` with the same test; the other is
   -- contradictory.
-  all_goals (try split) <;> first | rfl | omega | bv_omega | (simp_all; done)
+  -- The IL's return narrows to a byte again (`NarrowKind.unsigned8.extend`), which changes nothing.
+  all_goals (try split) <;> (try simp only [CIL.NarrowKind.extend]) <;> first
+    | rfl
+    | omega
+    | bv_omega
+    | (apply BitVec.eq_of_toNat_eq; simp; omega)
+    | (simp_all; done)
 #print axioms correctness
 
 end ECRecoverProof.GetRecoveryId

@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 -- SPDX-License-Identifier: LGPL-3.0-only
 
-import EthLib.Execution.Proofs.Evm.Precompiles.Ecrecover
+import EthLib.Execution.Evm.Precompiles.Ecrecover
 import EthLib.Base.Proofs.ByteOrder
 import EthLib.Execution.Evm.Words
 import Nethermind.Evm.Precompiles.ECRecover.RecoveryId
@@ -176,6 +176,12 @@ theorem address_toList (x y : Fp) :
   · simp [Hash.Keccak.DIGEST_LEN_256]
   · intro i _ _
     simp [address]
+
+/-- A `v` other than 27 or 28 gives the empty output. EthLib proves this as `output_of_bad_v`, in a
+    module whose imports need Mathlib, which the pinned EthLib does not require. -/
+theorem output_of_bad_v (message : Vector UInt8 32) {v : Nat} (r s : Nat)
+    (bad : ¬(v = 27 ∨ v = 28)) : output message v r s = ByteArray.empty := by
+  rw [output, dite_eq_right bad]
 
 /-- The recovery id `RunInternal` passes for a `v` of 27 or 28 is `v - 27`. -/
 theorem recoveryId_eq {v : UInt8} (accepted : v.toNat = 27 ∨ v.toNat = 28) :
