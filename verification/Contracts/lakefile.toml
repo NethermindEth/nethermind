@@ -1,6 +1,6 @@
 name = "contracts"
 version = "0.1.0"
-defaultTargets = ["Nethermind"]
+defaultTargets = ["ZkvmAbstractions"]
 
 [[require]]
 name = "leancil"
@@ -9,7 +9,9 @@ rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 
 # Interfaces of trusted (assumed) contracts, published in sidecars next to the gates that import
 # them. They live outside the verification package: a consumer rejects an imported interface module
-# that shadows one of its own sources.
+# that shadows one of its own sources. Their root is not `Nethermind`: Lean finds a module under the
+# first search-path entry holding its root directory, so the gate's kernel replay would look for the
+# proof's `Nethermind.*` modules beside the staged interface.
 [[lean_lib]]
-name = "Nethermind"
-globs = ["Nethermind.Zkvm.Abstractions.Accelerators"]
+name = "ZkvmAbstractions"
+globs = ["ZkvmAbstractions.Accelerators"]
