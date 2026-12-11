@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Cpu;
@@ -37,6 +39,7 @@ internal static class NodeRecordBulkSet
     private const int MaxKeyNibbles = BulkSetWorkingState.MaxKeyNibbles;
     private const int BranchChildCount = BulkSetWorkingState.BranchChildCount;
     private const int MaxWorkers = 16;
+    private const int LevelEndsLength = MaxKeyNibbles + 2;
 
     /// <summary>Sets every entry's key to its value, deleting it when the value is null or empty, and returns the new root.</summary>
     /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
@@ -87,6 +90,173 @@ internal static class NodeRecordBulkSet
         finally
         {
             BulkSetWorkingState.Return(workingState);
+        }
+    }
+
+    /// <summary>The most tries <see cref="BulkSetMany"/> takes in one call.</summary>
+    public const int MaxManyTries = 16;
+
+    /// <summary>The most entries of one trie that <see cref="BulkSetMany"/> takes.</summary>
+    public const int MaxManyEntries = InPlaceSortThreshold - 1;
+
+    /// <summary>One trie of <see cref="BulkSetMany"/>.</summary>
+    /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
+    /// <param name="root">The root before the set.</param>
+    /// <param name="entries">The entries, reordered in place; keys must be unique.</param>
+    /// <param name="count">The number of entries, at most <see cref="MaxManyEntries"/>.</param>
+    internal struct ManySet(INodeRecordStore store, Hash256? address, (ValueHash256 Hash, ulong Pointer) root, BulkSetEntry[] entries, int count)
+    {
+        public readonly INodeRecordStore Store = store;
+        public readonly Hash256? Address = address;
+        public readonly BulkSetEntry[] Entries = entries;
+        public readonly int Count = count;
+
+        /// <summary>The root before the set, and the new root after it.</summary>
+        public (ValueHash256 Hash, ulong Pointer) Root = root;
+    }
+
+    /// <summary>Applies the entries of each of <paramref name="sets"/> to its trie, as <see cref="BulkSet"/> does without parallelism, and replaces its root with the new one.</summary>
+    /// <remarks>
+    /// A trie with few changed keys has one or two new nodes per level, too few to fill the lanes of the Keccak batch kernels.
+    /// The tries commit in rounds, each round taking the deepest level not yet committed of every trie, and one hash call takes all the nodes of a round.
+    /// </remarks>
+    /// <param name="sets">At most <see cref="MaxManyTries"/> sets.</param>
+    /// <exception cref="MissingTrieNodeException">A store has no node on a changed path.</exception>
+    /// <exception cref="InvalidOperationException">Two entries of a set have the same key.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">There are more than <see cref="MaxManyTries"/> sets, or a set has more than <see cref="MaxManyEntries"/> entries.</exception>
+    [SkipLocalsInit]
+    public static void BulkSetMany(Span<ManySet> sets)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(sets.Length, MaxManyTries);
+        int count = sets.Length;
+        Span<int> tops = stackalloc int[MaxManyTries];
+        Span<int> levels = stackalloc int[MaxManyTries];
+        Span<int> hashedCounts = stackalloc int[MaxManyTries];
+        Span<int> levelEnds = stackalloc int[MaxManyTries * LevelEndsLength];
+        Span<ChildRef> topReferences = stackalloc ChildRef[MaxManyTries];
+        levels.Clear();
+        topReferences.Clear();
+        Context[] contexts = ArrayPool<Context>.Shared.Rent(count);
+        BulkSetWorkingState?[] workingStates = ArrayPool<BulkSetWorkingState?>.Shared.Rent(count);
+        INodeRecordWriteBatch?[] batches = ArrayPool<INodeRecordWriteBatch?>.Shared.Rent(count);
+        workingStates.AsSpan(0, count).Clear();
+        batches.AsSpan(0, count).Clear();
+        byte[] messageBytes = [];
+        (int Start, int Length)[] messages = [];
+        ValueHash256[] hashes = [];
+        try
+        {
+            int maxLevels = 0;
+            for (int i = 0; i < count; i++)
+            {
+                ref ManySet set = ref sets[i];
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(set.Count, MaxManyEntries);
+                if (set.Count == 0)
+                {
+                    set.Root = (set.Root.Hash, NodeRecordCodec.PersistentPointer(set.Root.Pointer));
+                    continue;
+                }
+
+                BulkSetWorkingState workingState = workingStates[i] = BulkSetWorkingState.Rent();
+                // The in-place sorts of so few entries need no separate buffer.
+                Context context = contexts[i] = new(set.Store, set.Address, workingState, null, set.Entries, set.Entries, PatriciaTree.MinEntriesToParallelizeThreshold);
+                Span<BulkSetEntry> entries = set.Entries.AsSpan(0, set.Count);
+                TreePath path = TreePath.Empty;
+                Updated updated = context.Update(entries, entries, flipped: false, ref path, context.LoadRoot(set.Root));
+                if (!updated.Changed)
+                {
+                    set.Root = (set.Root.Hash, NodeRecordCodec.PersistentPointer(set.Root.Pointer));
+                    continue;
+                }
+
+                if (updated.PendingIndex < 0)
+                {
+                    set.Root = (ValueKeccak.EmptyTreeHash, 0);
+                    continue;
+                }
+
+                tops[i] = updated.PendingIndex;
+                levels[i] = context.CollectPendingLevels(tops[i], TreePath.Empty, levelEnds.Slice(i * LevelEndsLength, LevelEndsLength));
+                maxLevels = Math.Max(maxLevels, levels[i]);
+            }
+
+            for (int round = 0; round < maxLevels; round++)
+            {
+                int messageCount = 0;
+                int byteCount = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    int level = levels[i] - round;
+                    if (level < 1) continue;
+
+                    batches[i] = contexts[i].WriteLevel(levelEnds.Slice(i * LevelEndsLength, LevelEndsLength), level, tops[i], isRoot: true, ref topReferences[i], out hashedCounts[i]);
+                    if (batches[i] is null) continue;
+
+                    messageCount += hashedCounts[i];
+                    foreach ((int _, int length) in workingStates[i]!.Messages[..hashedCounts[i]]) byteCount += length;
+                }
+
+                if (messageCount == 0) continue;
+
+                Grow(ref messageBytes, byteCount);
+                Grow(ref messages, messageCount);
+                Grow(ref hashes, messageCount);
+                int messageIndex = 0;
+                int offset = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (batches[i] is not { } batch) continue;
+
+                    Span<byte> bytes = batch.Bytes;
+                    foreach ((int start, int length) in workingStates[i]!.Messages[..hashedCounts[i]])
+                    {
+                        bytes.Slice(start, length).CopyTo(messageBytes.AsSpan(offset));
+                        messages[messageIndex++] = (offset, length);
+                        offset += length;
+                    }
+                }
+
+                KeccakBatch.Hash(messageBytes, messages.AsSpan(0, messageCount), hashes.AsSpan(0, messageCount));
+                messageIndex = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (batches[i] is not { } batch) continue;
+
+                    hashes.AsSpan(messageIndex, hashedCounts[i]).CopyTo(workingStates[i]!.Hashes);
+                    messageIndex += hashedCounts[i];
+                    contexts[i].LinkLevel(batch, hashedCounts[i], tops[i], ref topReferences[i]);
+                    batch.Dispose();
+                    batches[i] = null;
+                }
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (levels[i] > 0) sets[i].Root = (topReferences[i].Data, topReferences[i].Pointer);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < count; i++)
+            {
+                batches[i]?.Dispose();
+                if (workingStates[i] is { } workingState) BulkSetWorkingState.Return(workingState);
+            }
+
+            ArrayPool<Context>.Shared.Return(contexts, clearArray: true);
+            ArrayPool<BulkSetWorkingState?>.Shared.Return(workingStates, clearArray: true);
+            ArrayPool<INodeRecordWriteBatch?>.Shared.Return(batches, clearArray: true);
+            if (messageBytes.Length > 0) ArrayPool<byte>.Shared.Return(messageBytes);
+            if (messages.Length > 0) ArrayPool<(int Start, int Length)>.Shared.Return(messages);
+            if (hashes.Length > 0) ArrayPool<ValueHash256>.Shared.Return(hashes);
+        }
+
+        static void Grow<T>(ref T[] array, int length)
+        {
+            if (array.Length >= length) return;
+
+            if (array.Length > 0) ArrayPool<T>.Shared.Return(array);
+            array = ArrayPool<T>.Shared.Rent(length);
         }
     }
 
@@ -643,20 +813,25 @@ internal static class NodeRecordBulkSet
         /// <returns>The reference to the top node.</returns>
         public ChildRef Commit(int top, in TreePath path, bool isRoot)
         {
-            Span<int> levelEnds = stackalloc int[MaxKeyNibbles + 2];
+            Span<int> levelEnds = stackalloc int[LevelEndsLength];
             int levels = CollectPendingLevels(top, path, levelEnds);
-            Span<int> collected = _workingState.Collected;
             ChildRef topReference = default;
             for (int level = levels; level > 0; level--)
             {
-                CommitLevel(collected[levelEnds[level - 1]..levelEnds[level]], top, isRoot, ref topReference);
+                using INodeRecordWriteBatch? batch = WriteLevel(levelEnds, level, top, isRoot, ref topReference, out int hashedCount);
+                if (batch is null) continue;
+
+                KeccakBatch.Hash(batch.Bytes, _workingState.Messages[..hashedCount], _workingState.Hashes[..hashedCount]);
+                LinkLevel(batch, hashedCount, top, ref topReference);
             }
 
             return topReference;
         }
 
         /// <summary>Lists pending nodes breadth first and records the end of each level so children can be hashed before their parents.</summary>
-        private int CollectPendingLevels(int top, in TreePath path, Span<int> levelEnds)
+        /// <param name="levelEnds">Receives the end of each level in the collected nodes, at least <see cref="LevelEndsLength"/> long.</param>
+        /// <returns>The number of levels.</returns>
+        public int CollectPendingLevels(int top, in TreePath path, Span<int> levelEnds)
         {
             _workingState.EnsureCommitCapacity(_workingState.NodeCount);
             Span<int> collected = _workingState.Collected;
@@ -701,15 +876,20 @@ internal static class NodeRecordBulkSet
             return index;
         }
 
-        private void CommitLevel(ReadOnlySpan<int> level, int top, bool isRoot, ref ChildRef topReference)
+        /// <summary>Links each node of <paramref name="level"/> embedded in its parent and writes the record of each other one, all but its hash.</summary>
+        /// <remarks>The working state's messages then locate the RLP of each written record in the batch, for <see cref="LinkLevel"/>.</remarks>
+        /// <param name="levelEnds">The level ends <see cref="CollectPendingLevels"/> gave.</param>
+        /// <param name="hashedCount">The number of records written.</param>
+        /// <returns>The batch holding the records, for the caller to dispose, or null when the level has no node referenced by hash.</returns>
+        public INodeRecordWriteBatch? WriteLevel(ReadOnlySpan<int> levelEnds, int level, int top, bool isRoot, ref ChildRef topReference, out int hashedCount)
         {
             Span<int> hashed = _workingState.Hashed;
             Span<int> recordStarts = _workingState.RecordStarts;
             Span<(int Start, int Length)> messages = _workingState.Messages;
             Span<byte> inlineRlp = stackalloc byte[ValueHash256.MemorySize];
-            int hashedCount = 0;
+            hashedCount = 0;
             int totalLength = 0;
-            foreach (int index in level)
+            foreach (int index in _workingState.Collected[levelEnds[level - 1]..levelEnds[level]])
             {
                 ref PendingNode node = ref _workingState.Nodes[index];
                 int rlpLength = RlpLength(ref node);
@@ -727,11 +907,10 @@ internal static class NodeRecordBulkSet
                 hashedCount++;
             }
 
-            if (hashedCount == 0) return;
+            if (hashedCount == 0) return null;
 
-            using INodeRecordWriteBatch batch = _store.StartWriteBatch(totalLength);
+            INodeRecordWriteBatch batch = _store.StartWriteBatch(totalLength);
             Span<byte> buffer = batch.Bytes;
-            ulong basePointer = batch.BasePointer;
             for (int i = 0; i < hashedCount; i++)
             {
                 ref PendingNode node = ref _workingState.Nodes[hashed[i]];
@@ -739,8 +918,17 @@ internal static class NodeRecordBulkSet
                 messages[i] = (recordStarts[i] + rlpOffset, messages[i].Length);
             }
 
+            return batch;
+        }
+
+        /// <summary>Puts the working state's hashes into the records <see cref="WriteLevel"/> wrote in <paramref name="batch"/> and links each record to its parent.</summary>
+        public void LinkLevel(INodeRecordWriteBatch batch, int hashedCount, int top, ref ChildRef topReference)
+        {
+            Span<byte> buffer = batch.Bytes;
+            ulong basePointer = batch.BasePointer;
+            Span<int> hashed = _workingState.Hashed;
+            Span<int> recordStarts = _workingState.RecordStarts;
             Span<ValueHash256> hashes = _workingState.Hashes[..hashedCount];
-            KeccakBatch.Hash(buffer, messages[..hashedCount], hashes);
             for (int i = 0; i < hashedCount; i++)
             {
                 hashes[i].Bytes.CopyTo(buffer[(recordStarts[i] + NodeRecordCodec.HashOffset)..]);

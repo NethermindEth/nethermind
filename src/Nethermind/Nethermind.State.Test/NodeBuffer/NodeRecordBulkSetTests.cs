@@ -819,6 +819,107 @@ internal class NodeRecordBulkSetTests
         Assert.That(() => borrowed.Rlp.ToArray(), Throws.InstanceOf<ObjectDisposedException>());
     }
 
+    public enum ManyShape
+    {
+        /// <summary>One to three updates, inserts or deletes in each of tries of 256 or 4096 slots.</summary>
+        FewChangesToBigTries,
+        /// <summary>One to five inserts into each of empty tries.</summary>
+        NewTries,
+        /// <summary>Both of the above, and also sets with no entries, a delete of the only slot and a set of the same value.</summary>
+        Mixed,
+    }
+
+    [Test]
+    public void Bulk_set_many_writes_the_same_roots_and_nodes_as_bulk_set_per_trie([Values] ManyShape shape, [Values(1, 4, NodeRecordBulkSet.MaxManyTries)] int tries)
+    {
+        Random random = new(tries * 3 + (int)shape);
+        List<(Hash256 key, byte[] value)>[] bases = [[], .. new[] { 1, 8, 256, 4096 }.Select(size => RandomItems(size))];
+        (int Base, List<(Hash256 key, byte[] value)> Changes)[] sets = new (int, List<(Hash256 key, byte[] value)>)[tries];
+        for (int i = 0; i < tries; i++)
+        {
+            sets[i] = shape switch
+            {
+                ManyShape.FewChangesToBigTries => Changes(3 + random.Next(2), 1 + random.Next(3)),
+                ManyShape.NewTries => Changes(0, 1 + random.Next(5)),
+                _ => (i % 5) switch
+                {
+                    0 => Changes(0, 1 + random.Next(5)),
+                    1 => Changes(3 + random.Next(2), 1 + random.Next(3)),
+                    2 => (2, []),
+                    3 => (1, [(bases[1][0].key, null)]),
+                    _ => (3, [bases[3][0]]),
+                },
+            };
+        }
+
+        (ValueHash256 Hash, ulong Pointer)[] expectedRoots = Run(many: false, out KeyValuePair<TreePath, byte[]>[][] expectedWritten, out _);
+        (ValueHash256 Hash, ulong Pointer)[] roots = Run(many: true, out KeyValuePair<TreePath, byte[]>[][] written, out string[] invalid);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(roots.Select(root => root.Hash), Is.EqualTo(expectedRoots.Select(root => root.Hash)), "roots");
+            Assert.That(roots.Select(root => NodeRecordCodec.IsTransient(root.Pointer)), Has.None.True, "returned roots");
+            Assert.That(written, Is.EqualTo(expectedWritten), "written nodes");
+            Assert.That(invalid, Is.Empty, "reachable records hash to their hash and parse");
+        }
+
+        (ValueHash256 Hash, ulong Pointer)[] Run(bool many, out KeyValuePair<TreePath, byte[]>[][] writtenNodes, out string[] invalidRecords)
+        {
+            using NodeRecordBuffer buffer = new(0, NodeRecordBuffer.DefaultGenerationBytes);
+            using NodeRecordBufferPin retain = buffer.PinHead();
+            DictionaryNodeSource source = new(new Dictionary<TreePath, byte[]>(), NewWarmedNodeBuffer(1), null);
+            (ValueHash256 Hash, ulong Pointer)[] baseRoots = [.. bases.Select(items => BulkSet(buffer, source, null, (ValueKeccak.EmptyTreeHash, 0), items, canParallelize: false))];
+            using NodeRecordBufferPin writes = buffer.PinHead();
+            (ValueHash256 Hash, ulong Pointer)[] newRoots;
+            if (many)
+            {
+                NodeRecordBulkSet.ManySet[] manySets = [.. sets.Select(set => new NodeRecordBulkSet.ManySet(source.Over(buffer), null, baseRoots[set.Base],
+                    [.. set.Changes.Select(change => new PatriciaTree.BulkSetEntry(change.key.ValueHash256, change.value))], set.Changes.Count))];
+                NodeRecordBulkSet.BulkSetMany(manySets);
+                newRoots = [.. manySets.Select(set => set.Root)];
+            }
+            else
+            {
+                newRoots = [.. sets.Select(set => BulkSet(buffer, source, null, baseRoots[set.Base], set.Changes, canParallelize: false))];
+            }
+
+            writtenNodes = [.. newRoots.Select(root => buffer.EnumerateNodes(root.Pointer, writes.WriteBoundary)
+                .Select(node => KeyValuePair.Create(node.Path, node.Record.Rlp.ToArray())).OrderBy(node => node.Key).ToArray())];
+            invalidRecords = [.. newRoots.SelectMany(root => InvalidRecords(buffer, root))];
+            return newRoots;
+        }
+
+        (int Base, List<(Hash256 key, byte[] value)> Changes) Changes(int baseIndex, int count)
+        {
+            List<(Hash256 key, byte[] value)> existing = bases[baseIndex];
+            Dictionary<Hash256, byte[]> changes = [];
+            while (changes.Count < count)
+            {
+                if (existing.Count == 0 || random.Next(2) == 0) changes[RandomKey()] = RandomValue();
+                else changes[existing[random.Next(existing.Count)].key] = random.Next(3) == 0 ? null : RandomValue();
+            }
+
+            return (baseIndex, [.. changes.Select(change => (change.Key, change.Value))]);
+        }
+
+        List<(Hash256 key, byte[] value)> RandomItems(int count) => [.. Enumerable.Range(0, count).Select(_ => (RandomKey(), RandomValue()))];
+
+        Hash256 RandomKey()
+        {
+            byte[] key = new byte[Hash256.Size];
+            random.NextBytes(key);
+            return new Hash256(key);
+        }
+
+        byte[] RandomValue()
+        {
+            byte[] value = new byte[random.Next(2) == 0 ? 1 + random.Next(8) : 32];
+            random.NextBytes(value);
+            value[0] |= 1;
+            return value;
+        }
+    }
+
     /// <summary>The buffered node at exactly <paramref name="path"/> below <paramref name="rootPointer"/>, reached by record pointers.</summary>
     private static bool TryGetNode(INodeRecordBuffer buffer, ulong rootPointer, TreePath path, [NotNullWhen(true)] out TrieNode node)
     {
