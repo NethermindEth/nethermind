@@ -491,7 +491,7 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task NewPayloadV5_rejects_more_transactions_than_the_parent_gas_limit_allows_and_names_an_ancestor_only_for_a_correct_block_hash([Values] bool matchingHash, [Values] bool posParent)
+    public async Task NewPayloadV5_rejects_more_transactions_than_the_parent_gas_limit_allows_and_names_an_ancestor_only_for_a_correct_block_hash([Values] bool matchingHash, [Values] bool posParent, [Values] bool malformedAccessList)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
         if (posParent) await ImportPayloadOnHead(chain);
@@ -499,6 +499,7 @@ public partial class EngineModuleTests
         // Undecodable entries: had they been decoded, the error would name transaction 0.
         payload.Transactions = Enumerable.Repeat(new byte[] { 0xC0 }, (int)(chain.BlockTree.Head!.GasLimit / 5_000)).ToArray();
         payload.GasLimit = ulong.MaxValue;
+        if (malformedAccessList) payload.BlockAccessList = [0xC1, 0x80];
         payload.BlockHash = matchingHash ? payload.CalculateHashWithoutDecoding()! : TestItem.KeccakF;
 
         ResultWrapper<PayloadStatusV1> response = await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, []);
@@ -506,8 +507,8 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(response.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash ? posParent ? payload.ParentHash : Keccak.Zero : null));
-            Assert.That(response.Data.ValidationError, Does.StartWith("Transaction count"));
+            Assert.That(response.Data.LatestValidHash, Is.EqualTo(matchingHash && !malformedAccessList ? posParent ? payload.ParentHash : Keccak.Zero : null));
+            Assert.That(response.Data.ValidationError, Does.StartWith(malformedAccessList ? "Error decoding block access list" : "Transaction count"));
         }
     }
 

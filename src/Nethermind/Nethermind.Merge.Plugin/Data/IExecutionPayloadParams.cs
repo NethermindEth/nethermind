@@ -162,6 +162,16 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
         ulong boundedGasLimit = executionPayload.GasLimit;
         if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out latestValidHash, out isParentUnknown, out boundedGasLimit))
         {
+            // execution-apis amsterdam.md: a malformed access list gets a null latest valid hash.
+            if (latestValidHash is not null && spec.BlockLevelAccessListsEnabled &&
+                executionPayload.BlockAccessList is { } encodedAccessList &&
+                !ExecutionPayloadV4.IsWellFormed(encodedAccessList, out _, out string? accessListError))
+            {
+                error = accessListError;
+                latestValidHash = null;
+                return ValidationResult.Invalid;
+            }
+
             executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
             latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, latestValidHash);
             return ValidationResult.Invalid;
