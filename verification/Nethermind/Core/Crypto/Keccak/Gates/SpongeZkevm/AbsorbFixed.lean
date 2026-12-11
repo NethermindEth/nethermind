@@ -101,7 +101,13 @@ theorem absorbShortFixed_holds :
       store_lane written_7 7
       store_lane written_8 8
     · refine ⟨framedZero, _, rfl, rfl, validZero, ?_⟩
-      exact zeroed
+      refine Eq.mp (congrArg (Contents _ _ 8) ?_) zeroed
+      apply List.ext_getElem (by simp [shortState])
+      intro i _ _
+      simp only [shortState, List.getElem_map, List.getElem_range, List.getElem_set,
+        List.getElem_replicate]
+      repeat' split
+      all_goals first | rfl | omega | (subst_vars; rfl)
     all_goals
       dsimp only [shortMessageLaneContract]
       exact ⟨by decide, by decide, by decide,
