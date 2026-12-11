@@ -14,10 +14,11 @@ same name here; the theorems below relate these functions to EthLib.
 namespace TxValidityProof
 open EthLib.Base EthLib.Execution.Evm EthLib.Execution.Evm.GasCosts EthLib.Execution.Transactions
 
-/-- `Signature.GetRecoveryId(ulong)`: `v - 27` for `v ≤ 28`, otherwise `1 - v % 2`, as a byte. -/
+/-- `Signature.GetRecoveryId(ulong)`: `v - 27` for `v ≤ 28`, otherwise `1 - v % 2`, as a byte
+    zero-extended to the evaluation stack's 32 bits. -/
 def recoveryId (v : BitVec 64) : BitVec 32 :=
   if v ≤ 28#64 then ((v - 27#64).setWidth 8).zeroExtend 32
-  else ((1#64 - v % 2#64).setWidth 8).zeroExtend 32
+  else ((1#64 - BitVec.ofNat 64 (v.toNat % 2)).setWidth 8).zeroExtend 32
 
 /-- `EvmCalculations.Div32Ceiling(ulong, out bool)` before its bound: the bytes rounded up to words. -/
 def div32CeilingWords (x : BitVec 64) : BitVec 64 :=
@@ -57,7 +58,7 @@ theorem recoveryId_legacy (fork : Fork) (v : BitVec 64) {chain : Option U256} {i
       obtain ⟨-, rfl⟩ := recovered
       rw [if_neg (by bv_omega)]
       simp only [Fin.val_ofNat]
-      simp only [BitVec.toNat_setWidth, BitVec.toNat_sub, BitVec.toNat_umod, BitVec.toNat_ofNat,
+      simp only [BitVec.toNat_setWidth, BitVec.toNat_sub, BitVec.toNat_ofNat,
         Nat.reducePow, Nat.reduceMod]
       have parity : v.toNat % 2 < 2 := Nat.mod_lt _ (by decide)
       have := range.1

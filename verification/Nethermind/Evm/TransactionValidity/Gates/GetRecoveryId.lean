@@ -34,7 +34,18 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have frame := enter.frame []
   by_cases branch : v ≤ 28#64 <;>
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, branch]
-  all_goals exact ⟨frameConfined, _, rfl, by simp [recoveryId, branch]⟩
+  all_goals refine ⟨?_, _, rfl, ?_⟩
+  all_goals first
+    | exact frameConfined
+    | exact .ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _) enter.entryMemory.grown
+    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]; done)
+    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]
+       apply BitVec.eq_of_toNat_eq
+       simp only [BitVec.toNat_setWidth]
+       omega)
+    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]
+       apply BitVec.eq_of_toNat_eq
+       simp)
 #print axioms correctness
 
 end TxValidityProof.GetRecoveryId

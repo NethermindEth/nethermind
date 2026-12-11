@@ -46,6 +46,11 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have frame := enter.frame [(r, 24)]
   have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 24⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
+  -- `Math.Max` returns its `ulong` result through a width test the stepper leaves unreduced.
+  simp (config := { decide := true }) only [Bool.false_eq_true, ↓reduceIte]
+  first
+    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
+    | cil_contract_steps (snapshots := frame.snapshots) []
   refine ⟨frameConfined, (), rfl, ?_⟩
   have w2 := word_after_write (view := ⟨r, 24⟩) (at' := 16) written_2
   have w1 := word_after_write (view := ⟨r, 24⟩) (at' := 8) written_1

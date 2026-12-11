@@ -46,7 +46,11 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   by_cases fits : div32CeilingWords x ≤ 0xFFFFFFFF#64 <;>
   ( simp only [div32CeilingWords, low, ↓reduceIte] at fits
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, low, fits]
-    refine ⟨frameConfined, _, rfl, ?_, ?_⟩
+    refine ⟨?_, _, rfl, ?_, ?_⟩
+    · first
+        | exact frameConfined
+        | exact (Confined.write_prefix ‹write _ r _ _ = .ok _› (by simp [numberBytes_length])).after_leaveFrame
+            (by assumption)
     · simp [div32Ceiling, div32CeilingWords, low, fits]
     · have stored := bytes_after_write ‹write _ r _ _ = .ok _›
       try simp only [numberBytes_length] at stored
