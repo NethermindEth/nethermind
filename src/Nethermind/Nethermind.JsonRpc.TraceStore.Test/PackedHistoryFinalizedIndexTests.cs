@@ -102,7 +102,8 @@ public class PackedHistoryFinalizedIndexTests
         long before = GC.GetAllocatedBytesForCurrentThread();
         index.Append(second, appended, CancellationToken.None);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.That(allocated, Is.LessThan(3 * 1024 * 1024), "Decoded owned outputs remain; temporary tail copies/growth must not");
+        TestContext.Progress.WriteLine($"Finalized append: addresses={addressCount}, allocated bytes={allocated}");
+        Assert.That(allocated, Is.LessThan(256 * 1024), "Writer-only decode and merge scratch must not allocate owned posting arrays");
 
         int chunks = 0;
         foreach (KeyValuePair<byte[], byte[]> pair in packed.GetAll())

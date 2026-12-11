@@ -59,6 +59,26 @@ public class PackedHistoryReaderTests
         Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode(encoded[..^1]));
         Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode([.. encoded, 0]));
         Assert.That(PackedHistoryReader.Decode(encoded), Is.EqualTo(ids));
+        ulong[] destination = new ulong[count + 8];
+        Array.Fill(destination, ulong.MaxValue);
+        int written = PackedHistoryReader.Decode(encoded, destination);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(written, Is.EqualTo(count));
+            Assert.That(destination[..count], Is.EqualTo(ids));
+            Assert.That(destination[count..], Is.All.EqualTo(ulong.MaxValue));
+        }
+        Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode(encoded, new ulong[count - 1]));
+        Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode(encoded[..^1], destination));
+        Assert.Throws<InvalidDataException>(() => PackedHistoryReader.Decode([.. encoded, 0], destination));
+        int shortCount = PackedHistoryReader.Decode(PackedHistoryFixture.Encode([otherIds[0]]), destination);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(shortCount, Is.EqualTo(1));
+            Assert.That(destination[0], Is.EqualTo(otherIds[0]));
+            Assert.That(decoded, Is.EqualTo(ids), "Caller scratch reuse must not alias owned reader outputs");
+            Assert.That(otherDecoded, Is.EqualTo(otherIds));
+        }
     }
 
     [Test]

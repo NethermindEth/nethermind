@@ -119,11 +119,25 @@ internal sealed class PackedHistoryReader : IDisposable
 
     internal static int CompressionCapacity(int count) => checked(5 * count + (count + 127) / 128 + 1 + LogIndexStorage.CompressionAlgorithm.CompressedDataOverwrite);
 
-    internal static ulong[] Decode(byte[] value)
+    private static int DecodeCount(byte[] value)
     {
         Require(value.Length > 12, "Packed chunk header");
         int count = BinaryPrimitives.ReadInt32LittleEndian(value.AsSpan(8));
         Require(count is > 0 and <= ChunkCount && value.Length - 12 <= CompressionCapacity(count), "Packed chunk count/length");
+        return count;
+    }
+
+    internal static ulong[] Decode(byte[] value)
+    {
+        ulong[] result = new ulong[DecodeCount(value)];
+        Decode(value, result);
+        return result;
+    }
+
+    internal static int Decode(byte[] value, Span<ulong> result)
+    {
+        int count = DecodeCount(value);
+        Require(result.Length >= count, "Packed decode destination capacity");
         // Reserve the codec's full worst-case input, not just its overread, before decoding a potentially truncated payload.
         int capacity = CompressionCapacity(count) + LogIndexStorage.CompressionAlgorithm.CompressedDataOverread;
         using ArrayPoolListRef<byte> padded = new(capacity, capacity);
@@ -133,13 +147,12 @@ internal sealed class PackedHistoryReader : IDisposable
         nuint consumed = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Decompress(padded.AsSpan(), (nuint)count, residuals.AsSpan());
         Require(consumed == (nuint)(value.Length - 12), "Packed codec trailing/truncated data");
         ulong first = BinaryPrimitives.ReadUInt64LittleEndian(value);
-        ulong[] result = new ulong[count];
         for (int i = 0; i < count; i++)
         {
             Require(residuals[i] >= 0 && (i != 0 || residuals[i] == 0) && (i == 0 || residuals[i] > residuals[i - 1]), "Packed decoded residual order");
             result[i] = checked(first + (uint)residuals[i]);
         }
-        return result;
+        return count;
     }
 
     internal static (int Block, int[] Positions)[] SelectBlocks(IEnumerable<ulong[]> chunks, ulong lower, ulong upper, bool backwards,

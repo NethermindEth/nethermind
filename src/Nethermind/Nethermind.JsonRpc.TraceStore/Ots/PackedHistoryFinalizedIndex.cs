@@ -146,15 +146,16 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
             next = new(_anchor.From, (int)block.Number, _anchor.Genesis, block.Hash);
         }
         using ArrayPoolListRef<ulong> tail = new(PackedHistoryReader.ChunkCount);
+        using ArrayPoolListRef<ulong> decoded = new(PackedHistoryReader.ChunkCount, PackedHistoryReader.ChunkCount);
         foreach ((Address address, List<ulong> ids) in postings)
         {
             ct.ThrowIfCancellationRequested();
             List<ulong> manifest = Manifest(address);
             tail.Clear();
-            if (manifest.Count != 0) tail.AddRange(ReadChunk(address, manifest[^1]));
+            if (manifest.Count != 0) tail.AddRange(ReadChunk(address, manifest[^1], decoded.AsSpan()));
             if (manifest.Count > 1)
             {
-                ulong[] previous = ReadChunk(address, manifest[^2]);
+                ReadOnlySpan<ulong> previous = ReadChunk(address, manifest[^2], decoded.AsSpan());
                 Require(previous[^1] < tail[0] && (previous.Length == PackedHistoryReader.ChunkCount || tail[0] - previous[0] > int.MaxValue),
                     "Finalized overlapping/nonmaximal tail chunks");
             }
@@ -247,6 +248,14 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
     private ulong[] ReadChunk(Address address, ulong first)
     {
         ulong[] ids = PackedHistoryReader.Decode(Required(_packed, PackedKey(address, first)));
+        Require(ids[0] == first && ids[^1] >> 16 <= (ulong)_current.To, "Finalized chunk base/coverage");
+        return ids;
+    }
+
+    private ReadOnlySpan<ulong> ReadChunk(Address address, ulong first, Span<ulong> destination)
+    {
+        int count = PackedHistoryReader.Decode(Required(_packed, PackedKey(address, first)), destination);
+        ReadOnlySpan<ulong> ids = destination[..count];
         Require(ids[0] == first && ids[^1] >> 16 <= (ulong)_current.To, "Finalized chunk base/coverage");
         return ids;
     }
