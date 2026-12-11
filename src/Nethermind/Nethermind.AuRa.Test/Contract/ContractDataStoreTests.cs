@@ -79,7 +79,7 @@ public abstract class ContractDataStoreTests
     }
 
     [Test]
-    public void returns_data_from_getAll_on_non_consecutive_receipts_with_incremental_changes()
+    public async Task returns_data_from_getAll_on_non_consecutive_receipts_with_incremental_changes()
     {
         TestCase<Address> testCase = BuildTestCase<Address>();
         BlockHeader blockHeader = Build.A.BlockHeader.WithNumber(1).WithHash(TestItem.KeccakA).TestObject;
@@ -90,6 +90,7 @@ public abstract class ContractDataStoreTests
 
         testCase.ContractDataStore.GetItemsFromContractAtBlock(blockHeader);
         testCase.BlockTree.NewHeadBlock += Raise.EventWith(new BlockEventArgs(secondBlock));
+        await ((ContractDataStore<Address>)testCase.ContractDataStore).LatestRefreshTask;
 
         Assert.That(testCase.ContractDataStore.GetItemsFromContractAtBlock(secondBlock.Header), Is.EquivalentTo(expected.Cast<object>()));
     }

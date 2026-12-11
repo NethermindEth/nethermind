@@ -372,6 +372,93 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         }
 
         [Test]
+        public void Punishes_two_peers_that_take_turns_failing_across_pivot_updates([Values] bool usefulRangeAfterSecondStreak)
+        {
+            PeerInfo peerA = CreatePeer(TestItem.PublicKeyA);
+            PeerInfo peerB = CreatePeer(TestItem.PublicKeyB);
+            PeerInfo peerC = CreatePeer(TestItem.PublicKeyC);
+            ISnapProvider snapProvider = Substitute.For<ISnapProvider>();
+            Synchronization.SnapSync.SnapSyncFeed feed = new(snapProvider, LimboLogs.Instance);
+
+            // A streak ends when the peer that opened it fails for the (AllowedInvalidResponses + 1)th time, so the
+            // streaks are opened by A and B in turn.
+            const int streakLength = 2 * AllowedInvalidResponses + 1;
+            List<PeerInfo> punished = [];
+            for (int i = 0; i < 6 * streakLength; i++)
+            {
+                if (usefulRangeAfterSecondStreak && i == 2 * streakLength)
+                {
+                    feed.AnalyzeResponsePerPeer(AddRangeResult.OK, peerC);
+                }
+
+                PeerInfo peer = i % 2 == 0 ? peerA : peerB;
+                if (feed.AnalyzeResponsePerPeer(AddRangeResult.DifferentRootHash, peer) == SyncResponseHandlingResult.LesserQuality)
+                {
+                    punished.Add(peer);
+                }
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                // The first streak of each peer reads as a stale pivot and every later one is the peer's fault,
+                // until a useful range from anyone clears every mark.
+                Assert.That(punished, Is.EqualTo(usefulRangeAfterSecondStreak
+                    ? new[] { peerA, peerB }
+                    : new[] { peerA, peerB, peerA, peerB }));
+                snapProvider.Received(6).UpdatePivot();
+            }
+        }
+
+        [Test]
+        public void Does_not_update_the_pivot_while_another_peer_still_returns_ranges()
+        {
+            PeerInfo peerA = CreatePeer(TestItem.PublicKeyA);
+            PeerInfo peerB = CreatePeer(TestItem.PublicKeyB);
+            PeerInfo peerC = CreatePeer(TestItem.PublicKeyC);
+            ISnapProvider snapProvider = Substitute.For<ISnapProvider>();
+            Synchronization.SnapSync.SnapSyncFeed feed = new(snapProvider, LimboLogs.Instance);
+
+            for (int i = 0; i < 60; i++)
+            {
+                PeerInfo peer = (i % 3) switch { 0 => peerA, 1 => peerB, _ => peerC };
+                feed.AnalyzeResponsePerPeer(peer == peerB ? AddRangeResult.OK : AddRangeResult.DifferentRootHash, peer);
+            }
+
+            snapProvider.DidNotReceive().UpdatePivot();
+        }
+
+        [Test]
+        public void Forgets_the_oldest_stale_pivot_update_trigger_at_capacity()
+        {
+            ISnapProvider snapProvider = Substitute.For<ISnapProvider>();
+            Synchronization.SnapSync.SnapSyncFeed feed = new(snapProvider, LimboLogs.Instance);
+
+            SyncResponseHandlingResult FailStreak(PublicKey nodeId)
+            {
+                PeerInfo peer = CreatePeer(nodeId);
+                SyncResponseHandlingResult result = SyncResponseHandlingResult.OK;
+                for (int i = 0; i <= AllowedInvalidResponses; i++)
+                {
+                    result = feed.AnalyzeResponsePerPeer(AddRangeResult.EmptyRange, peer);
+                }
+
+                return result;
+            }
+
+            for (int i = 0; i <= MaxStalePivotUpdateTriggers; i++)
+            {
+                FailStreak(TestItem.PublicKeys[i]);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(FailStreak(TestItem.PublicKeys[0]), Is.EqualTo(SyncResponseHandlingResult.OK),
+                    "the oldest mark was evicted, so the node is a first offender again");
+                Assert.That(FailStreak(TestItem.PublicKeys[MaxStalePivotUpdateTriggers]), Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            }
+        }
+
+        [Test]
         public void Code_response_does_not_clear_the_repeat_offender_guard()
         {
             PeerInfo peer = CreatePeer(TestItem.PublicKeyA);
@@ -428,6 +515,7 @@ namespace Nethermind.Synchronization.Test.SnapSync.SnapSyncFeed
         }
 
         private const int AllowedInvalidResponses = Synchronization.SnapSync.SnapSyncFeed.AllowedInvalidResponses;
+        private const int MaxStalePivotUpdateTriggers = Synchronization.SnapSync.SnapSyncFeed.MaxStalePivotUpdateTriggers;
 
         private static PeerInfo CreatePeer(PublicKey nodeId)
         {
