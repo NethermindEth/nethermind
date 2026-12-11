@@ -1895,7 +1895,8 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     internal async Task HandleHealthFailureAsync(IBeaconSyncPeer failedPeer, Exception e, long startedAt, CancellationToken token)
     {
-        if (e is OperationCanceledException && token.IsCancellationRequested) return;
+        // A peer we have used up its rate limit on is busy serving us, not failing.
+        if (e is OperationCanceledException && token.IsCancellationRequested || e is PeerRequestBudgetExhaustedException) return;
         ManagedPeer peer = (ManagedPeer)failedPeer;
         // A closed session removes the peer (see RemoveClosedSession) and is never a failure of it; a bad reply sent before it closed still counts.
         if (peer.IsSessionClosed)
@@ -2747,7 +2748,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
         /// <summary>Runs one request to this peer once it holds one of the peer's slots for <paramref name="protocol"/>, and logs its timing at Debug when it ends.</summary>
         /// <remarks>Networking req/resp requesting side limits each protocol to two concurrent requests; a cancelled dial retains its permit until the protocol ends.
-        /// The request then waits until it fits the peer's request budget and <paramref name="objectBudget"/> (see <see cref="MaxRequestsPerWindow"/>).
+        /// The request then fails with <see cref="PeerRequestBudgetExhaustedException"/> unless it fits the peer's request budget and <paramref name="objectBudget"/> (see <see cref="MaxRequestsPerWindow"/>).
         /// A timeout with no other answer is excused for at most eight consecutive attempts, so a wedged peer can still be reconnected.</remarks>
         /// <param name="objects">The objects the request asks for, charged to <paramref name="objectBudget"/>.</param>
         private async Task<T> ExchangeAsync<T>(string protocol, PeerRequestBudget? objectBudget, long objects, Func<RequestTiming, Task<T>> request, CancellationToken token)
@@ -2766,14 +2767,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                     throw new OperationCanceledException(waiting.Token);
                 }
 
-                try
-                {
-                    await WaitForBudgetAsync(objectBudget, objects, waiting.Token);
-                }
-                catch
+                if (!_requestBudget.TryReserve(1, Environment.TickCount64 * TimeSpan.TicksPerMillisecond, objectBudget, objects))
                 {
                     slots.Release();
-                    throw;
+                    throw new PeerRequestBudgetExhaustedException($"{protocol} to {Id} would exceed its rate limit");
                 }
             }
             catch (Exception e)
@@ -2829,14 +2826,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                     _ = settled.ContinueWith(_ => FreeSlot(slots), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 }
             }
-        }
-
-        /// <remarks>The request budget is charged last, so the time it records is when the request leaves.</remarks>
-        private Task WaitForBudgetAsync(PeerRequestBudget? objectBudget, long objects, CancellationToken token)
-        {
-            long now = Environment.TickCount64 * TimeSpan.TicksPerMillisecond;
-            long at = _requestBudget.Reserve(1, objectBudget?.Reserve(objects, now) ?? now);
-            return at > now ? Task.Delay(TimeSpan.FromTicks(at - now), token) : Task.CompletedTask;
         }
 
         private void FreeSlot(SemaphoreSlim slots)

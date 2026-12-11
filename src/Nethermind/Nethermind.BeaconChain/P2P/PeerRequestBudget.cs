@@ -4,41 +4,57 @@
 namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>A sliding-window budget of the requests or requested objects this node sends one peer.</summary>
-/// <remarks>Grants are made in order, each no earlier than the one before, so a cheap request never overtakes a costly one.</remarks>
 /// <param name="limit">The most cost granted within any <paramref name="window"/>.</param>
 internal sealed class PeerRequestBudget(long limit, TimeSpan window)
 {
+    private readonly Lock _lock = new();
     private readonly Queue<(long At, long Cost)> _granted = new();
     private long _grantedCost;
-    private long _lastAt;
 
-    /// <summary>Grants <paramref name="cost"/>, capped at the limit, at the earliest time from <paramref name="earliest"/> on that keeps every window within the limit.</summary>
-    /// <param name="earliest">The time, in ticks, the request could be sent at the earliest.</param>
-    /// <returns>The granted time, in ticks.</returns>
-    public long Reserve(long cost, long earliest)
+    /// <summary>Grants <paramref name="cost"/>, capped at the limit, at <paramref name="now"/> if the window ending then has room for it.</summary>
+    /// <param name="now">The current time, in ticks; never earlier than in a previous call.</param>
+    public bool TryReserve(long cost, long now) => TryReserve(cost, now, null, 0);
+
+    /// <summary>Grants <paramref name="cost"/> here and <paramref name="otherCost"/> on <paramref name="other"/> at <paramref name="now"/> if both have room, and neither otherwise.</summary>
+    public bool TryReserve(long cost, long now, PeerRequestBudget? other, long otherCost)
     {
-        cost = Math.Min(cost, limit);
-        lock (_granted)
+        cost = Capped(cost);
+        lock (_lock)
         {
-            while (_granted.TryPeek(out (long At, long Cost) oldest) && oldest.At + window.Ticks <= earliest)
+            if (!Fits(cost, now)) return false;
+            if (other is null)
             {
-                _granted.Dequeue();
-                _grantedCost -= oldest.Cost;
+                Grant(cost, now);
+                return true;
             }
 
-            long at = Math.Max(earliest, _lastAt);
-            long inWindow = _grantedCost;
-            foreach ((long grantedAt, long grantedCost) in _granted)
+            otherCost = other.Capped(otherCost);
+            lock (other._lock)
             {
-                if (inWindow + cost <= limit) break;
-                inWindow -= grantedCost;
-                at = Math.Max(at, grantedAt + window.Ticks);
+                if (!other.Fits(otherCost, now)) return false;
+                other.Grant(otherCost, now);
+                Grant(cost, now);
+                return true;
             }
-
-            _granted.Enqueue((at, cost));
-            _grantedCost += cost;
-            _lastAt = at;
-            return at;
         }
+    }
+
+    private long Capped(long cost) => Math.Min(cost, limit);
+
+    private bool Fits(long cost, long now)
+    {
+        while (_granted.TryPeek(out (long At, long Cost) oldest) && oldest.At + window.Ticks <= now)
+        {
+            _granted.Dequeue();
+            _grantedCost -= oldest.Cost;
+        }
+
+        return _grantedCost + cost <= limit;
+    }
+
+    private void Grant(long cost, long now)
+    {
+        _granted.Enqueue((now, cost));
+        _grantedCost += cost;
     }
 }
