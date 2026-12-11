@@ -10,6 +10,8 @@ import CIL.Safety.CallingFields
 import CIL.Safety.CallingTransport
 import CIL.Safety.LocalSnapshotSteps
 import CIL.Safety.BufferContents
+import CIL.Safety.WordMemory
+import CIL.Safety.ByteRoundTrip
 import CIL.Safety.SpanContents
 import CIL.Safety.FixtureMemory
 import Nethermind.Serialization.Ssz.Spec
@@ -61,10 +63,20 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     rwa [sized] at h
   have bound := byteNumber_lt bytes
   rw [sized] at bound
+  have fits : byteNumber bytes < 2 ^ (8 * uint32Bytes) := Nat.lt_of_lt_of_le bound (by decide)
+  have encoded : numberBytes (byteNumber bytes) uint32Bytes = bytes := by
+    have back := numberBytes_byteNumber bytes
+    rwa [sized] at back
+  have field : read entered base uint32Bytes 1 =
+      .ok (numberBytes (BitVec.ofNat (8 * uint32Bytes) (byteNumber bytes)).toNat uint32Bytes) := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, encoded]
+    exact readField
+  have loadedField := load_scalar_of_read (by decide : ScalarWidth uint32Bytes) field
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
   first
     | cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered,
-        readEntered, readField, sized, small]
-    | cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, sized, small]
+        readEntered, readField, sized, small, loadedField]
+    | cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, sized, small, loadedField]
   all_goals refine ⟨.ofMemoryBelow kept (Nat.le_refl _) enter.entryMemory.grown, _, rfl, ?_⟩
   all_goals first
     | rfl
