@@ -123,7 +123,7 @@ public sealed class DataColumnSidecarPool(IDataColumnSidecarPersistence persiste
                 }
 
                 // Serialize seeding with arrivals so a write followed by memory eviction cannot fall between the two snapshots.
-                bool complete = persistence.TryGetColumns(slot, blockRoot, out UInt128 kept);
+                bool complete = persistence.TryGetColumns(slot, blockRoot, columns, out UInt128 kept);
                 columns |= kept;
                 if (complete)
                 {

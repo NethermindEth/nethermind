@@ -53,7 +53,7 @@ public class ColumnStoreWriterTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(async () => await drain, Throws.InstanceOf<OperationCanceledException>(), "waiting for the queued writes");
-            Assert.That(() => writer.WaitDrain(roomWait.Token), Throws.InstanceOf<OperationCanceledException>(), "waiting for room in a full queue");
+            Assert.That(() => { _ = writer.WaitDrain(roomWait.Token); }, Throws.InstanceOf<OperationCanceledException>(), "waiting for room in a full queue");
         }
 
         release.Set();

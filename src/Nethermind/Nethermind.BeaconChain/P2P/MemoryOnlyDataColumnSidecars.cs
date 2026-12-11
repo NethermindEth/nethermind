@@ -60,9 +60,15 @@ public sealed class MemoryOnlyDataColumnSidecars(IBeaconChainConfig config) : ID
     public bool TryGetGloas(Hash256 blockRoot, ulong column, [NotNullWhen(true)] out DataColumnSidecarGloas? sidecar) =>
         _recentGloas.TryGet((blockRoot, column), out sidecar!) && sidecar is not null;
 
-    public bool TryGetColumns(ulong slot, Hash256 blockRoot, out UInt128 columns)
+    public bool TryGetColumns(ulong slot, Hash256 blockRoot, UInt128 known, out UInt128 columns)
     {
         columns = UInt128.Zero;
+        for (ulong column = 0; column < Eip7594DasConstants.NumberOfColumns; column++)
+        {
+            if ((known & (UInt128.One << (int)column)) == UInt128.Zero && _recent.Contains((blockRoot, column)))
+                columns |= UInt128.One << (int)column;
+        }
+
         return true;
     }
 

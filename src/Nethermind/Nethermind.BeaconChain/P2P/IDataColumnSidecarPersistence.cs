@@ -54,8 +54,9 @@ public interface IDataColumnSidecarPersistence
     bool TryGetGloas(Hash256 blockRoot, ulong column, [NotNullWhen(true)] out DataColumnSidecarGloas? sidecar);
 
     /// <summary>The Fulu columns kept for <paramref name="blockRoot"/> at <paramref name="slot"/>, bit <c>i</c> for column <c>i</c>.</summary>
+    /// <param name="known">Columns the pool's memory already holds; they need not be looked for, and may be left out of <paramref name="columns"/>.</param>
     /// <returns><c>false</c> when they could not all be read; <paramref name="columns"/> then holds only those found.</returns>
-    bool TryGetColumns(ulong slot, Hash256 blockRoot, out UInt128 columns);
+    bool TryGetColumns(ulong slot, Hash256 blockRoot, UInt128 known, out UInt128 columns);
 
     /// <summary>The cells of a sidecar that is accepted but not yet kept, or <c>null</c> when there is none.</summary>
     SszBlobCell[]? GetUnwrittenCells(Hash256 blockRoot, ulong column, bool gloas);

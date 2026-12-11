@@ -104,6 +104,7 @@ public class DataColumnSidecarPoolRetentionTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(Enumerable.Range(0, Capacity).Select(c => Holds(pool, gloas, 50, (ulong)c)), Is.All.True, "the refused columns are held for import");
+        if (!gloas) Assert.That(pool.TryGetHeldColumns(RootFor(50), 50, Capacity, out _), Is.True, "and count toward reconstruction");
         Assert.That(held.Select(slot => Holds(pool, gloas, slot)), Is.All.True, "and still displace no higher slot");
         Assert.That(pool.EarliestCompletelyServableSlot, Is.EqualTo(100UL), "a column held only for import is not counted as retained");
     }

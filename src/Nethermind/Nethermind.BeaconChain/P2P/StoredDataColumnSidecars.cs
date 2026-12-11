@@ -170,11 +170,12 @@ public sealed class StoredDataColumnSidecars(BeaconChainStore store, SlotClock c
         }
     }
 
-    public bool TryGetColumns(ulong slot, Hash256 blockRoot, out UInt128 columns)
+    public bool TryGetColumns(ulong slot, Hash256 blockRoot, UInt128 known, out UInt128 columns)
     {
         columns = UInt128.Zero;
         for (ulong column = 0; column < Eip7594DasConstants.NumberOfColumns; column++)
         {
+            if ((known & (UInt128.One << (int)column)) != UInt128.Zero) continue;
             if (_unwritten.TryGetValue((blockRoot, column), out object? unwritten) && unwritten is DataColumnSidecar)
                 columns |= UInt128.One << (int)column;
         }
