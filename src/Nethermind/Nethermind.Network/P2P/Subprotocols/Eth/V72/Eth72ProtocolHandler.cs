@@ -187,7 +187,7 @@ public class Eth72ProtocolHandler(
             case Eth66MessageCode.PooledTransactions:
                 if (CanReceiveTransactions)
                 {
-                    if (!Eth66RequestId.TryPeek(message.Content.Span, out long requestId))
+                    if (!Eth66RequestId.TryPeek(message.Content, out long requestId))
                     {
                         throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage66)}.");
                     }
@@ -226,7 +226,7 @@ public class Eth72ProtocolHandler(
             case Eth72MessageCode.Cells:
                 if (CanReceiveTransactions)
                 {
-                    if (!Eth66RequestId.TryPeek(message.Content.Span, out long requestId))
+                    if (!Eth66RequestId.TryPeek(message.Content, out long requestId))
                     {
                         throw new SubprotocolException($"Could not read request ID from {nameof(CellsMessage72)}.");
                     }
