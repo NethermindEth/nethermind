@@ -786,9 +786,10 @@ public static partial class EvmInstructions
             // only authorization-list delegations.
             if (TSpec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
                 goto OutOfGas;
+
+            vmState.AccessTracker.RecordPendingDelegation(authority, indicator);
         }
 
-        vmState.AccessTracker.RecordPendingDelegation(authority, indicator);
         return EvmExceptionType.Stop;
         // Jump forward to be unpredicted by the branch predictor.
     OutOfGas:
