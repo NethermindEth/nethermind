@@ -29,7 +29,6 @@ using Nethermind.Crypto;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Db.Rpc;
-using Nethermind.Init;
 using Nethermind.Init.Modules;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Client;
@@ -37,7 +36,6 @@ using Nethermind.Logging;
 using Nethermind.RocksDbBindings;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Flat;
-using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -2078,7 +2076,7 @@ namespace Nethermind.Db.Test
             [Values(DiagnosticMode.None, DiagnosticMode.ReadOnlyDb, DiagnosticMode.RpcDb)] DiagnosticMode diagnosticMode)
         {
             IDbConfig config = new DbConfig { ReceiptsBlocksDbAdditionalRocksDbOptions = SmallBaseLevelOptions };
-            RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+            RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
             using ColumnsDb<ReceiptsColumns> receiptsDb = TestRocksDbFactory.OpenColumnsDb<ReceiptsColumns>(DbPath, GetRocksDbSettings(DbPath, "Receipts"), config, configFactory);
             ColumnDb blocks = (ColumnDb)receiptsDb.GetColumnDb(ReceiptsColumns.Blocks);
 
@@ -2106,13 +2104,13 @@ namespace Nethermind.Db.Test
         // A resync wipe drops each flat column with a range tombstone and gives back only the files it can, so the
         // files it could not give back may lie below that tombstone once compaction moves it out of L0.
         [Test]
-        public void Flat_activation_reads_the_columns_over_a_wipe_tombstone_compacted_above_their_data()
+        public void Flat_ordered_read_handles_a_wipe_tombstone_compacted_above_the_data()
         {
             DbSettings settings = GetRocksDbSettings(DbPath, nameof(DbNames.Flat));
             ColumnsDb<FlatDbColumns> OpenFlat(string accountOptions)
             {
                 IDbConfig config = new DbConfig { FlatAccountDbAdditionalRocksDbOptions = accountOptions };
-                RocksDbConfigFactory configFactory = new(config, new PruningConfig(), new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
+                RocksDbConfigFactory configFactory = new(config, new TestHardwareInfo(1.GiB), LimboLogs.Instance, validateConfig: false);
                 return TestRocksDbFactory.OpenColumnsDb<FlatDbColumns>(DbPath, settings, config, configFactory);
             }
 
@@ -2135,18 +2133,10 @@ namespace Nethermind.Db.Test
             ColumnDb accounts = (ColumnDb)flatDb.GetColumnDb(FlatDbColumns.Account);
             CompactRemovedRangeIntoL1(accounts, () => accounts.RemoveRange([], Enumerable.Repeat((byte)0xFF, 64).ToArray()));
 
-            MemDb patriciaState = new();
-            patriciaState.Set([1], [1]);
-            FlatStateActivationPolicy policy = new(new FlatDbConfig { MigrateFromPruningTrieState = true }, new TestHardwareInfo(32.GiB),
-                new Lazy<IColumnsDb<FlatDbColumns>>(flatDb), new Lazy<IDb>(patriciaState), new SyncConfig(), new InitConfig { BaseDbPath = DbPath },
-                new RealFileSystem(), LimboLogs.Instance);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(policy.ShouldTurnOnFlatDb(), Is.True);
-                Assert.That(BasePersistence.ReadMigrationCursor(flatDb.GetColumnDb(FlatDbColumns.Metadata)), Is.EqualTo(MigrationCursor.Start),
-                    "a flat DB whose data was all removed holds no leftover data to refuse the migration over");
-            }
+            Assert.That(
+                accounts.GetAllKeys(ordered: true).FirstOrDefault(),
+                Is.Null,
+                "an ordered first-key read must ignore data covered by the wipe tombstone");
         }
 
         // A base level far smaller than the data pushes it below L1, so the tombstone's own L0 file compacts into L1

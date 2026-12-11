@@ -1094,8 +1094,6 @@ public class FlatTrieVerifierTests(FlatLayout layout)
                 ? this
                 : new StaleNodeTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(storageAddress), storageAddress, staleAddress, stalePath, staleRlp, servedFromCache);
 
-        public INodeStorage.KeyScheme Scheme => inner.Scheme;
-
         public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => inner.BeginCommit(root, writeFlags);
     }
 }
