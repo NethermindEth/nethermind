@@ -17,7 +17,7 @@ rev = "2310d949ab9dd76a0ae4c6500843a1a6d90c4624"
 # External specifications: vendored verbatim, or imported from a pinned dependency (see README.md).
 [[lean_lib]]
 name = "Specs"
-globs = ["Specs.LeanVm.Keccak", "Specs.EthLib"]
+globs = ["Specs.LeanVm.Keccak", "Specs.EthLib", "Specs.Eip7928.IndexBounds"]
 
 # Shared definitions and lemmas, mirroring the C# namespaces. Gate proofs under `Gates/` import the
 # extracted program and are checked by `leancil gates`, not built here.
@@ -26,6 +26,8 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Core.BlockAccessLists.ItemLimit",
+  "Nethermind.Core.BlockAccessLists.BalVectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
