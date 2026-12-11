@@ -1523,9 +1523,9 @@ public class FrameTxStructuralAdmissionTests
     private static ulong FrameExecutionHeadroom(ulong cap)
     {
         Transaction probe = OnChain(SelfVerify(0));
-        Assert.That(FrameTxValidation.TryCalculateBlockGasReservations(probe, Eip8141Prototype.Instance, out ulong intrinsicOnly, out _),
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(probe, Eip8141Prototype.Instance, out ulong intrinsicGas, out _, out _),
             Is.True, "an unpriced probe would silently hand back the whole cap as headroom");
-        return cap - intrinsicOnly;
+        return cap - intrinsicGas;
     }
 
     /// <summary>A frame transaction on the validator's own chain, so the chain-id gate cannot claim the case first.</summary>

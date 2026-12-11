@@ -679,7 +679,7 @@ public static class FrameTxValidation
         }
 
         ulong tokens = 0;
-        ulong dataLength = 0;
+        ulong contentBytes = 0;
         ulong totalFrameGas = 0;
         ulong totalStateGas = 0;
         ulong valueTransferCost = 0;
@@ -691,7 +691,7 @@ public static class FrameTxValidation
                 ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
                   + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            dataLength += (ulong)frame.Data.Length;
+            contentBytes += (ulong)frame.EncodedLength;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
@@ -714,17 +714,16 @@ public static class FrameTxValidation
         {
             (int zeroBytes, int nonZeroBytes) = transaction.FrameCalldataStats;
             tokens += (ulong)zeroBytes + (ulong)nonZeroBytes * spec.GasCosts.TxDataNonZeroMultiplier;
-            dataLength += (ulong)(zeroBytes + nonZeroBytes);
+            contentBytes += (ulong)(zeroBytes + nonZeroBytes);
             keyedNonceAccessCost = (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost;
         }
 
-        ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost
-                             + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
-                             + valueTransferCost
-                             + keyedNonceAccessCost;
-        ulong floorTokens = spec.IsEip7976Enabled ? dataLength * spec.GasCosts.TxDataNonZeroMultiplier : tokens;
-        floorGas = spec.IsEip7623Enabled ? mandatoryGas + floorTokens * spec.GasCosts.TotalCostFloorPerToken : 0;
-        intrinsicGas = mandatoryGas + tokens * GasCostOf.TxDataZero;
+        ulong baseGas = (ulong)Eip8141Constants.IntrinsicGasCost + keyedNonceAccessCost;
+        floorGas = spec.IsEip7623Enabled ? baseGas + contentBytes * Eip8141Constants.FloorGasPerByte : 0;
+        intrinsicGas = baseGas
+                       + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
+                       + valueTransferCost
+                       + tokens * GasCostOf.TxDataZero;
 
         ulong standardGas = intrinsicGas.SaturatingAdd(totalFrameGas);
         ulong floorReservation = floorGas.SaturatingAdd(totalStateGas);
