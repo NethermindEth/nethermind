@@ -53,12 +53,16 @@ theorem shortMessageLane_holds :
       rw [BitVec.lt_def]; simp only [BitVec.toNat_ofNat]
       rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]; exact whole
     cil_contract_steps [readLane_holds, readLaneContract, valid, shifted, below, formed]
-    exact ⟨Confined.refl _ _, _, rfl, rfl, by simp [shortLane, whole]⟩
+    · exact ⟨Confined.refl _ _, _, rfl, rfl, by simp [shortLane, whole]⟩
+    · show 8 * k + 8 ≤ length
+      omega
   · have notBelow : ¬ BitVec.ofNat 64 k < BitVec.ofNat 64 (length / 8) := by
       rw [BitVec.lt_def]; simp only [BitVec.toNat_ofNat]
       rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]; exact whole
     cil_contract_steps [paddedLastWord_holds, paddedLastWordContract, valid, shifted, notBelow,
       masked, added, endForm, formed]
-    exact ⟨Confined.refl _ _, _, rfl, rfl, by simp [shortLane, whole]⟩
+    · exact ⟨Confined.refl _ _, _, rfl, rfl, by simp [shortLane, whole]⟩
+    · dsimp only [paddedLastWordContract]
+      exact ⟨Nat.mod_lt _ (by decide), long, valid, endForm⟩
 
 end KeccakProof.SpongeZkevm.Gate
