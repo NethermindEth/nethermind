@@ -43,11 +43,8 @@ public class AggregatorApiTests
         Attestation aggregate = await node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None);
         BeaconNodeApiError? otherHeadAggregate = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, SszRoots.HashTreeRoot(otherHead), 0, CancellationToken.None).AsTask());
         BeaconNodeApiError? otherCommittee = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 1, CancellationToken.None).AsTask());
-        node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with
-        {
-            ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, [.. Nodes.Select(static block => block.Root == HeadRoot ? block with { ExecutionStatus = ExecutionStatus.Optimistic } : block)]),
-        };
-        BeaconNodeApiError? optimistic = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None).AsTask());
+        BeaconNodeApiError?[] votedBlockNotValid = [await RefusalWhileVotedBlockIs(ExecutionStatus.Optimistic), await RefusalWhileVotedBlockIs(ExecutionStatus.Invalid), await RefusalWhileVotedBlockIs(null)];
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         node.Clock.Add(TimeSpan.FromSeconds(2 * node.Spec.SecondsPerSlot));
         BeaconNodeApiError? pruned = await Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None).AsTask());
 
@@ -60,9 +57,19 @@ public class AggregatorApiTests
         Assert.That(aggregate.Signature, Is.EqualTo(GloasTestFixtures.AggregateSignature(signingRoot, [committee[1], committee[0]])));
         Assert.That((otherHeadAggregate, otherCommittee, pruned), Is.EqualTo(((BeaconNodeApiError?)BeaconNodeApiError.NotFound, (BeaconNodeApiError?)BeaconNodeApiError.NotFound, (BeaconNodeApiError?)BeaconNodeApiError.NotFound)),
             "an attester's second vote for an accepted target epoch is not taken, so its head has no aggregate");
-        Assert.That(optimistic, Is.EqualTo(BeaconNodeApiError.NotReady), "beacon-APIs: 503 while the block voted for is optimistic");
+        Assert.That(votedBlockNotValid, Is.EqualTo(new BeaconNodeApiError?[] { BeaconNodeApiError.NotReady, BeaconNodeApiError.NotFound, BeaconNodeApiError.NotFound }),
+            "beacon-APIs: 503 while the block voted for is optimistic; no aggregate once its payload is invalid or fork choice pruned it");
 
         SingleAttestation Vote(int validator, AttestationData voted) => new() { CommitteeIndex = 0, AttesterIndex = (ulong)validator, Data = voted, Signature = Sign(state, validator, voted) };
+
+        // A null status: fork choice no longer holds the block.
+        Task<BeaconNodeApiError?> RefusalWhileVotedBlockIs(ExecutionStatus? status)
+        {
+            List<ForkChoiceSnapshotNode> nodes = [.. Nodes.Where(static block => block.Root != HeadRoot)];
+            if (status is { } executionStatus) nodes.Add(Nodes.Single(static block => block.Root == HeadRoot) with { ExecutionStatus = executionStatus });
+            node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with { ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero, nodes) };
+            return Refusal(() => node.Aggregator.GetAggregateAttestation(HeadSlot, dataRoot, 0, CancellationToken.None).AsTask());
+        }
     }
 
     [Test]

@@ -75,8 +75,10 @@ public sealed class AggregatorApi(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote. beacon-APIs
-    /// <c>getAggregatedAttestationV2</c> answers 503 while the block voted for is optimistic, as fork choice holds it in the head snapshot.
+    /// Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote, while fork choice
+    /// in the head snapshot holds the block voted for with a payload that is valid or has none. beacon-APIs <c>getAggregatedAttestationV2</c>
+    /// answers 503 while that block is optimistic. A vote was pooled for a block fork choice held, so a block it no longer holds was pruned
+    /// off the finalized chain, and is answered 404 like a block whose payload became invalid.
     /// </remarks>
     public ValueTask<Attestation> GetAggregateAttestation(ulong slot, Hash256 attestationDataRoot, ulong committeeIndex, CancellationToken cancellationToken)
     {
@@ -84,9 +86,12 @@ public sealed class AggregatorApi(
         Attestation aggregate = attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
             ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held.");
         Hash256 blockRoot = aggregate.Data!.BeaconBlockRoot!;
-        if (headSnapshots.Current?.ForkChoice?.Nodes.FirstOrDefault(node => node.Root == blockRoot) is { ExecutionStatus: ExecutionStatus.Optimistic })
-            throw ValidatorApiHead.NotReady($"Block {blockRoot} is optimistic: its execution payload is not verified yet.");
-        return new(aggregate);
+        return headSnapshots.Current?.ForkChoice?.Nodes.FirstOrDefault(node => node.Root == blockRoot)?.ExecutionStatus switch
+        {
+            ExecutionStatus.Valid or ExecutionStatus.Irrelevant => new(aggregate),
+            ExecutionStatus.Optimistic => throw ValidatorApiHead.NotReady($"Block {blockRoot} is optimistic: its execution payload is not verified yet."),
+            _ => throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"Block {blockRoot} has an invalid execution payload or is no longer held by fork choice."),
+        };
     }
 
     /// <inheritdoc/>
