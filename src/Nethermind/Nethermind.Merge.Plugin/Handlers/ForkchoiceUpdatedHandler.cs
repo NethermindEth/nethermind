@@ -13,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -51,7 +52,8 @@ public class ForkchoiceUpdatedHandler(
     ILogManager logManager,
     IBlockProcessingPauseControl pauseControl,
     BlockTreeMutationLock mutationLock,
-    IStateReader stateReader) : IForkchoiceUpdatedHandler
+    IStateReader stateReader,
+    TimeProvider? timeProvider = null) : IForkchoiceUpdatedHandler
 {
     /// <summary>How long a forkchoice update gives the head block's commit after its verdict before answering SYNCING.</summary>
     /// <remarks>
@@ -136,7 +138,7 @@ public class ForkchoiceUpdatedHandler(
         if (invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out Hash256? lastValidHash))
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
-            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
             {
                 return ForkchoiceUpdatedV1Result.Syncing;
             }
@@ -434,7 +436,7 @@ public class ForkchoiceUpdatedHandler(
         if (_blockTree.GetInfo(newHeadHeader.Number, hash).Info is not { } info
             || (info.WasProcessed && stateReader.HasStateForBlock(newHeadHeader))) return;
 
-        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait);
+        await processingQueue.WaitForExecutedCopyAsync(hash, _commitWait, timeProvider);
     }
 
     private BlockHeader? GetBlockHeader(Hash256 headBlockHash)

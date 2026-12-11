@@ -842,6 +842,19 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         ResetContractState(address);
     }
 
+    /// <summary>
+    /// Clears the storage of each account the state commit just removed, since the storage goes with the account, so
+    /// later reads in the block see empty storage and a later re-creation starts from it.
+    /// </summary>
+    internal void ClearStorageOfRemovedAccounts()
+    {
+        List<AddressAsKey>? removed = _stateProvider.RemovedSinceCommit;
+        if (removed is null || removed.Count == 0) return;
+
+        foreach (AddressAsKey address in removed) ResetContractState(address);
+        removed.Clear();
+    }
+
     private void ResetContractState(Address address)
     {
         EnsureOriginalsIndexed();
