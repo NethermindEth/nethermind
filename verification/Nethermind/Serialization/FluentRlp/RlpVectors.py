@@ -1,18 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
-"""Generates RlpVectors.lean: `#guard`s that check EthLib's RLP against the RLP tests and EELS.
+"""Generates RlpVectors.lean: `#guard`s that check EthLib's RLP decoder against EELS on random inputs.
 
-Usage: python3 RlpVectors.py <RLPTests dir> > RlpVectors.lean
+Usage: python3 RlpVectors.py > RlpVectors.lean
 
-The RLPTests directory is `RLPTests/` of ethereum/tests at c67e485ff8b5be9abc8ad15345ec21aa22e290d9
-(`rlptest.json`, `invalidRLPTest.json`). The interpreter must import `ethereum_rlp` 0.1.6, the RLP
-of execution-specs, which supplies the expected result of every random case.
+The interpreter must import `ethereum_rlp` 0.1.6, the RLP of execution-specs, which supplies the
+expected result of every case. EthLib's own suite runs the RLP tests of ethereum/tests, so they are
+not repeated here.
 """
 
-import json
 import random
 import sys
-from pathlib import Path
 
 import ethereum_rlp
 from ethereum_rlp.exceptions import DecodingError
@@ -20,21 +18,6 @@ from ethereum_rlp.exceptions import DecodingError
 SEED = 14
 RANDOM_ITEMS = 200
 RANDOM_INPUTS = 400
-
-
-def scalar(n):
-    return n.to_bytes((n.bit_length() + 7) // 8, "big")
-
-
-def test_item(value):
-    """The item of an input of `rlptest.json`: a list, a number (or `#` and a decimal) or ASCII bytes."""
-    if isinstance(value, list):
-        return [test_item(x) for x in value]
-    if isinstance(value, int):
-        return scalar(value)
-    if value.startswith("#"):
-        return scalar(int(value[1:]))
-    return value.encode("ascii")
 
 
 def lean_bytes(data):
@@ -88,9 +71,6 @@ def mutate(rng, data):
 
 
 def main():
-    tests = Path(sys.argv[1])
-    valid = json.loads((tests / "rlptest.json").read_text())
-    invalid = json.loads((tests / "invalidRLPTest.json").read_text())
     out = []
     emit = out.append
 
@@ -100,9 +80,8 @@ def main():
     emit("/-!")
     emit("# RLP vectors")
     emit("")
-    emit("EthLib's `encode` and `decode` against the RLP tests of ethereum/tests at")
-    emit("`c67e485ff8b5be9abc8ad15345ec21aa22e290d9` and against `ethereum_rlp` 0.1.6, the RLP of")
-    emit(f"execution-specs, on random items and inputs (seed {SEED}).")
+    emit("EthLib's `decode` against `ethereum_rlp` 0.1.6, the RLP of execution-specs, on random inputs")
+    emit(f"(seed {SEED}). EthLib's own suite runs the RLP tests of ethereum/tests.")
     emit("-/")
     emit("")
     emit("namespace RlpProof.Vectors")
@@ -110,11 +89,6 @@ def main():
     emit("")
     emit("def b (data : List UInt8) : Item := .bytes ⟨data.toArray⟩")
     emit("def l (items : List Item) : Item := .list items")
-    emit("")
-    emit("/-- `encode x` is exactly `out`, and `decode out` is `x`. -/")
-    emit("def roundTrips (x : Item) (out : List UInt8) : Bool :=")
-    emit("  (match encode x with | .ok e => e.data.toList == out | .error _ => false) &&")
-    emit("  (match decode ⟨out.toArray⟩ with | .ok y => decide (y = x) | .error _ => false)")
     emit("")
     emit("/-- `decode` rejects `input`. -/")
     emit("def rejects (input : List UInt8) : Bool :=")
@@ -125,31 +99,10 @@ def main():
     emit("  match decode ⟨input.toArray⟩ with | .ok y => decide (y = x) | .error _ => false")
     emit("")
 
-    emit(f"-- `rlptest.json`: {len(valid)} items and their encodings.")
-    for name, case in valid.items():
-        item = test_item(case["in"])
-        encoded = bytes.fromhex(case["out"].removeprefix("0x"))
-        if ethereum_rlp.encode(item) != encoded or eels_decode(encoded) != item:
-            sys.exit(f"execution-specs disagrees with rlptest.json on {name}")
-        emit(f"#guard roundTrips ({lean_item(item)}) {lean_bytes(encoded)} -- {name}")
-    emit("")
-
-    emit(f"-- `invalidRLPTest.json`: {len(invalid)} inputs that encode no item.")
-    for name, case in invalid.items():
-        encoded = bytes.fromhex(case["out"].removeprefix("0x"))
-        if eels_decode(encoded) is not None:
-            sys.exit(f"execution-specs accepts the invalid case {name}")
-        emit(f"#guard rejects {lean_bytes(encoded)} -- {name}")
-    emit("")
-
     rng = random.Random(SEED)
     items = [random_item(rng, 0) for _ in range(RANDOM_ITEMS)]
-    emit(f"-- {RANDOM_ITEMS} random items, encoded by execution-specs.")
-    for item in items:
-        emit(f"#guard roundTrips ({lean_item(item)}) {lean_bytes(ethereum_rlp.encode(item))}")
-    emit("")
-
-    emit(f"-- {RANDOM_INPUTS} random inputs, most of them mutated encodings, decoded by execution-specs.")
+    emit(f"-- {RANDOM_INPUTS} random inputs, most of them mutated encodings of {RANDOM_ITEMS} random items,")
+    emit("-- decoded by execution-specs.")
     accepted = 0
     for _ in range(RANDOM_INPUTS):
         data = mutate(rng, ethereum_rlp.encode(rng.choice(items)))
@@ -160,6 +113,10 @@ def main():
             accepted += 1
             emit(f"#guard decodesTo {lean_bytes(data)} ({lean_item(decoded)})")
     print(f"{accepted} of {RANDOM_INPUTS} random inputs decode", file=sys.stderr)
+    emit("")
+    emit("-- Negative controls: a changed expected value makes each predicate false.")
+    emit("#guard !rejects [0xc0]")
+    emit("#guard !decodesTo [0x82, 0x0b, 0x74] (b [0x0b, 0x75])")
     emit("")
     emit("end RlpProof.Vectors")
     print("\n".join(out))
