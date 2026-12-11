@@ -1,16 +1,15 @@
 """Emit `#guard` vectors that check EthLib's MODEXP spec against execution-specs and EEST.
 
-Three sources, each checked at Byzantium (EIP-198), Berlin and Prague (EIP-2565), and Osaka and
+Two sources, each checked at Byzantium (EIP-198), Berlin and Prague (EIP-2565), and Osaka and
 Amsterdam (EIP-7823 and EIP-7883):
 
-- the EIP-7883 vectors of execution-specs (`tests/osaka/eip7883_modexp_gas_increase/vector`), with
-  their recorded Berlin and Osaka prices and outputs;
-- the legacy vectors in the same folder, with their outputs;
+- the legacy vectors of execution-specs (`tests/osaka/eip7883_modexp_gas_increase/vector`), with
+  their outputs;
 - random inputs, mostly at the edges of the formulas, priced by the `gas_cost` of each fork's
   `modexp.py` in execution-specs.
 
-Every expected price is computed by execution-specs; a recorded price that disagrees with it stops
-the script. Usage:
+Every expected price is computed by execution-specs. EthLib's own suite checks the EIP-7883 vectors
+of the same folder (`vectors.json`), so they are not repeated here. Usage:
 
     python3 ModExpVectors.py <execution-specs dir> > ModExpVectors.lean
 """
@@ -91,22 +90,18 @@ def main():
     p("")
     vector_dir = ROOT + "/tests/osaka/eip7883_modexp_gas_increase/vector/"
     count = 0
-    for name in ("vectors.json", "legacy.json"):
-        for v in json.load(open(vector_dir + name)):
-            # One legacy input carries a `0x` marker.
-            data = bytes.fromhex(v["Input"].removeprefix("0x"))
-            expected = bytes.fromhex(v["Expected"].removeprefix("0x"))
-            prices = {f: eels_gas(f, data) for f in FORKS}
-            if "GasOld" in v and (prices["berlin"] != v["GasOld"] or prices["osaka"] != v["GasNew"]):
-                sys.exit(f"{v['Name']}: execution-specs prices {prices}, vector records "
-                         f"{v['GasOld']}/{v['GasNew']}")
-            p(f"-- {name} {v['Name']}")
-            for fork, g in prices.items():
-                p(f"#guard gas .{FORKS[fork]} \"{data.hex()}\" == {lean_gas(g)}")
-                count += 1
-            # The output once the price is paid; the EIP-7823 bound rejects none of these inputs.
-            p(f"#guard output .fusaka \"{data.hex()}\" == some \"{expected.hex()}\"")
+    legacy = json.load(open(vector_dir + "legacy.json"))
+    for v in legacy:
+        # One legacy input carries a `0x` marker.
+        data = bytes.fromhex(v["Input"].removeprefix("0x"))
+        expected = bytes.fromhex(v["Expected"].removeprefix("0x"))
+        p(f"-- legacy.json {v['Name']}")
+        for fork in FORKS:
+            p(f"#guard gas .{FORKS[fork]} \"{data.hex()}\" == {lean_gas(eels_gas(fork, data))}")
             count += 1
+        # The output once the price is paid; the EIP-7823 bound rejects none of these inputs.
+        p(f"#guard output .fusaka \"{data.hex()}\" == some \"{expected.hex()}\"")
+        count += 1
     rng = random.Random(SEED)
     p("")
     p(f"-- {CASES} random inputs, seed {SEED}")
@@ -115,6 +110,14 @@ def main():
         for fork in FORKS:
             p(f"#guard gas .{FORKS[fork]} \"{data.hex()}\" == {lean_gas(eels_gas(fork, data))}")
             count += 1
+    # Negative controls: the first legacy vector with its Berlin price or its output changed must not match.
+    data = bytes.fromhex(legacy[0]["Input"].removeprefix("0x"))
+    expected = bytes.fromhex(legacy[0]["Expected"].removeprefix("0x"))
+    altered = expected[:-1] + bytes([expected[-1] ^ 1])
+    p("")
+    p("-- Negative controls: the first legacy vector with its Berlin price or its output changed.")
+    p(f"#guard gas .berlin \"{data.hex()}\" != {lean_gas(eels_gas('berlin', data) + 1)}")
+    p(f"#guard output .fusaka \"{data.hex()}\" != some \"{altered.hex()}\"")
     p("")
     p("end ModExpProof.Vectors")
     print("\n".join(out))
