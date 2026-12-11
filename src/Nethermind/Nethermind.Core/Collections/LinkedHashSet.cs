@@ -63,15 +63,17 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            T[] ts = new T[Count];
-            CopyTo(ts, 0);
-            HashSet<T> set = other.ToHashSet();
-            foreach (T t in ts)
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            LinkedListNode<T>? node = _list.First;
+            while (node is not null)
             {
-                if (!set.Contains(t))
+                LinkedListNode<T>? next = node.Next;
+                if (!set.Contains(node.Value))
                 {
-                    Remove(t);
+                    RemoveNode(node);
                 }
+
+                node = next;
             }
         }
 
@@ -79,57 +81,24 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            int contains = 0;
-            int noContains = 0;
-            foreach (T t in other)
-            {
-                if (Contains(t))
-                {
-                    contains++;
-                }
-                else
-                {
-                    noContains++;
-                }
-            }
-
-            return contains == Count && noContains > 0;
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return Count < set.Count && set.IsSupersetOf(this);
         }
 
         public bool IsProperSupersetOf(IEnumerable<T>? other)
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
-            int otherCount = set.Count;
-            if (Count > otherCount)
-            {
-                int contains = 0;
-                int noContains = 0;
-                foreach (T t in this)
-                {
-                    if (set.Contains(t))
-                    {
-                        contains++;
-                    }
-                    else
-                    {
-                        noContains++;
-                    }
-                }
-
-                return contains == otherCount && noContains > 0;
-            }
-
-            return false;
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return Count > set.Count && IsSupersetOf(set);
         }
 
         public bool IsSubsetOf(IEnumerable<T>? other)
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
-            return this.All(t => set.Contains(t));
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
+            return set.IsSupersetOf(this);
         }
 
         public bool IsSupersetOf(IEnumerable<T>? other)
@@ -150,7 +119,7 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            HashSet<T> set = other.ToHashSet();
+            HashSet<T> set = other.ToHashSet(_dict.Comparer);
             return Count == set.Count && IsSupersetOf(set);
         }
 
@@ -158,17 +127,18 @@ namespace Nethermind.Core.Collections
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            T[] ts = new T[Count];
-            CopyTo(ts, 0);
-
-            HashSet<T> set = other.ToHashSet();
-            for (int index = 0; index < ts.Length; index++)
+            // Enumerates other instead of copying a HashSet's entries, so the order of the added elements follows other.
+            HashSet<T> set = [with(_dict.Comparer), .. other];
+            LinkedListNode<T>? node = _list.First;
+            while (node is not null)
             {
-                T t = ts[index];
-                if (set.Remove(t))
+                LinkedListNode<T>? next = node.Next;
+                if (set.Remove(node.Value))
                 {
-                    Remove(t);
+                    RemoveNode(node);
                 }
+
+                node = next;
             }
 
             foreach (T t in set)
@@ -217,6 +187,12 @@ namespace Nethermind.Core.Collections
             }
 
             return false;
+        }
+
+        private void RemoveNode(LinkedListNode<T> node)
+        {
+            _dict.Remove(node.Value);
+            _list.Remove(node);
         }
 
         #endregion

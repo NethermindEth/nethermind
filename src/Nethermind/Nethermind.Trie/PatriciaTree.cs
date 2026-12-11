@@ -392,8 +392,11 @@ namespace Nethermind.Trie
         }
 
         [DebuggerStepThrough]
-        public byte[]? GetNodeByPath(byte[] nibbles, Hash256? rootHash = null)
+        public byte[]? GetNodeByPath(Span<byte> nibbles, Hash256? rootHash = null)
         {
+            // A node lies at most 64 nibbles deep, and its path holds only nibbles 0-15.
+            if (nibbles.Length > 64 || nibbles.IndexOfAnyInRange((byte)16, byte.MaxValue) >= 0) return null;
+
             try
             {
                 TreePath emptyPath = TreePath.Empty;
