@@ -27,7 +27,7 @@ namespace Nethermind.Trie.NodeBuffer;
 /// added to the buffer. Entries are bucketed by nibble one level at a time; a leaf or extension the entries split is walked in place, less
 /// the key nibbles the split dropped, and copied out only when it changes. New nodes stay pending in a <see cref="BulkSetWorkingState"/> until
 /// the commit encodes them straight into the buffer one tree level at a time, children before parents, hashing each level together.
-/// A branch level with at least two children and enough entries may update its children in parallel, each task committing its subtree in its own working state.
+/// The first branch level with at least two children and enough entries may update its children in parallel, each task updating and committing its subtree serially in its own working state.
 /// Nodes that become unreachable are not removed from the buffer.
 /// </remarks>
 internal static class NodeRecordBulkSet
@@ -41,8 +41,8 @@ internal static class NodeRecordBulkSet
     /// <summary>Sets every entry's key to its value, deleting it when the value is null or empty, and returns the new root.</summary>
     /// <param name="address">The storage trie's address hash, or null for the state trie.</param>
     /// <param name="entries">Reordered in place; keys must be unique.</param>
-    /// <param name="canParallelize">Whether the children of a branch level with at least two children and enough entries may be updated in parallel.</param>
-    /// <param name="firstParallelThreshold">Minimum entries for the first parallel split. Nested splits use the regular bulk-set threshold.</param>
+    /// <param name="canParallelize">Whether the children of the first branch level with at least two children and enough entries may be updated in parallel.</param>
+    /// <param name="firstParallelThreshold">Minimum entries for the parallel split.</param>
     /// <exception cref="MissingTrieNodeException">The store has no node on a changed path.</exception>
     /// <exception cref="InvalidOperationException">Two entries have the same key.</exception>
     public static (ValueHash256 Hash, ulong Pointer) BulkSet(INodeRecordStore store, Hash256? address, (ValueHash256 Hash, ulong Pointer) root,
@@ -381,14 +381,15 @@ internal static class NodeRecordBulkSet
                 });
         }
 
-        /// <summary>Updates child <paramref name="nibble"/> of <paramref name="level"/> in a working state of its own, committing it when it changed.</summary>
+        /// <summary>Updates child <paramref name="nibble"/> of <paramref name="level"/> serially in a working state of its own, committing it when it changed.</summary>
+        /// <remarks>The child does not split again: nested splits cost more in task scheduling and working states than they save.</remarks>
         private void UpdateChild(ParallelChildren level, int nibble)
         {
             SpareWorkingStates spares = _spares!;
             BulkSetWorkingState workingState = spares.Rent();
             try
             {
-                Context context = new(_store, _address, workingState, spares, _entries, _sortBuffer, PatriciaTree.MinEntriesToParallelizeThreshold);
+                Context context = new(_store, _address, workingState, spares: null, _entries, _sortBuffer, _parallelThreshold);
                 (int start, int count) = level.Ranges[nibble];
                 Span<BulkSetEntry> entries = (level.Flipped ? _sortBuffer : _entries).AsSpan(start, count);
                 Span<BulkSetEntry> sortBuffer = (level.Flipped ? _entries : _sortBuffer).AsSpan(start, count);

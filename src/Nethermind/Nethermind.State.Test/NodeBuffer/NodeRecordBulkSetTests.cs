@@ -239,6 +239,8 @@ internal class NodeRecordBulkSetTests
             Assert.That(parallelRoot, Is.EqualTo(expectedRoot.ValueHash256), "parallel root");
             // Each child updated in parallel commits its subtree in write batches of its own.
             Assert.That(parallelBatches, Is.GreaterThan(serialBatches), "write batches");
+            // Only the root splits, so each of its 15 children commits its subtree in at most one batch per level below the root.
+            Assert.That(parallelBatches, Is.LessThanOrEqualTo(1 + 15 * (serialBatches - 1)), "no nested split");
         }
 
         (ValueHash256 Root, int Batches) BulkSetCountingBatches(bool canParallelize)
