@@ -130,6 +130,16 @@ public class ModExpPrecompilePreEip2565Tests : PrecompileTests<ModExpPrecompileP
         14411569931107457UL,
         TestName = "pre2565: exponent offset just past int.MaxValue in a short input")]
     [TestCase(
+        "000000000000000000000000000000000000000000000000000000007fffffa0"
+        + "0000000000000000000000000000000000000000000000000000000000000020",
+        14411569058690691UL,
+        TestName = "pre2565: exponent offset at int.MaxValue, the last that slices")]
+    [TestCase(
+        "000000000000000000000000000000000000000000000000000000007fffffa1"
+        + "0000000000000000000000000000000000000000000000000000000000000020",
+        14411569072112487UL,
+        TestName = "pre2565: exponent offset one past int.MaxValue, the first read as zero")]
+    [TestCase(
         "000000000000000000000000000000000000000000000000000000007fffffff00",
         14411570333761358UL,
         TestName = "pre2565: exponent offset past int.MaxValue with the exponent length truncated")]
