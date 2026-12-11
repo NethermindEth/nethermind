@@ -107,6 +107,33 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void TryGet_borrowed_value_stays_intact_while_its_key_is_rewritten_in_the_callback([Values] bool flush)
+        {
+            using DbOnTheRocks db = CreateFreshDb("Blocks");
+            byte[] key = [1];
+            byte[] original = new byte[200_000];
+            byte[] rewritten = new byte[210_000];
+            new Random(42).NextBytes(original);
+            new Random(43).NextBytes(rewritten);
+            db.PutSpan(key, original, WriteFlags.None);
+            if (flush) db.Flush();
+
+            byte[]? borrowedAfterWrite = null;
+            bool found = ((IReadOnlyKeyValueStore)db).TryGet(key, ReadFlags.HintCacheMiss, (borrowed, _) =>
+            {
+                db.PutSpan(key, rewritten, WriteFlags.None);
+                borrowedAfterWrite = borrowed.ToArray();
+            }, 0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found, Is.True);
+                Assert.That(borrowedAfterWrite, Is.EqualTo(original));
+                Assert.That(((IReadOnlyKeyValueStore)db).Get(key), Is.EqualTo(rewritten));
+            }
+        }
+
+        [Test]
         public void GetMany_WithCacheMissHint_DoesNotFillBlockCache([Values(ReadFlags.None, ReadFlags.HintCacheMiss)] ReadFlags flags)
         {
             const int keyCount = 4096;

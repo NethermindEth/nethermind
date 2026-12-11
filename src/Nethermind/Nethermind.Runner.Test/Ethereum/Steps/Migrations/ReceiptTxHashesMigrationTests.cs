@@ -301,7 +301,8 @@ public class ReceiptTxHashesMigrationTests
         observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
         observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
 
-        await chain.RunMigration(new ReceiptConfig(), LimboLogs.Instance, receiptsDb: observed);
+        TestLogger logger = new();
+        await chain.RunMigration(new ReceiptConfig(), new OneLoggerLogManager(new(logger)), receiptsDb: observed);
 
         using (Assert.EnterMultipleScope())
         {
@@ -311,6 +312,7 @@ public class ReceiptTxHashesMigrationTests
             Assert.That(blocks.ArrayReads, Is.Zero);
             Assert.That(blocks.SpanWrites, Is.EqualTo(3));
             Assert.That(blocks.ArrayWrites, Is.Zero);
+            Assert.That(logger.LogList, Has.Some.Contains("of 3 blocks, 198 bytes added"));
             Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
         }
     }
