@@ -175,10 +175,10 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     first
     | cil_contract_steps [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
       apart, endForm]
-    | (dsimp only [spongeFixedContract, MethodContract.Returns]
-       cil_contract_steps [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
+    | (cil_contract_prepare [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
+      apart, endForm]
+       cil_contract_step [found, airbenderHolds, flagOff, shortHolds, absorbShortFixedContract, valid,
       apart, endForm])
-    | done
     done
 #print axioms sponge_fixed_holds
 
