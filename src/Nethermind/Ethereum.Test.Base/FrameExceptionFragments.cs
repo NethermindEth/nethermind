@@ -54,7 +54,6 @@ public static class FrameExceptionFragments
         FrameTxValidation.ProofFrameNotLeading,
         FrameTxValidation.ProofFrameWithStateGas,
         FrameTxValidation.ProofFrameWithoutClaim,
-        FrameTxValidation.ProofFrameWithoutTarget,
         FrameTxValidation.ProofFrameZeroKey,
         FrameTxValidation.KeyedNoncesNotEnabled,
         FrameTxValidation.LegacyNonceNotAllowed,

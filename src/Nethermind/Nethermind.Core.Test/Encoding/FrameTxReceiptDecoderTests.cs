@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Core.Crypto;
@@ -849,10 +848,17 @@ public class FrameTxReceiptDecoderTests
     {
         RlpReader reader = new(encoded);
         ReadOnlySpan<byte> envelope = reader.ReadBytes();
-        int payloadStart = reader.BytesRead - envelope.Length + 1;
-        int framesStart = payloadStart + 1 + sizeof(ulong) + Address.Size + sizeof(uint);
-        int firstFrameOffset = (int)BinaryPrimitives.ReadUInt32LittleEndian(encoded.AsSpan(framesStart));
-        return framesStart + firstFrameOffset + 1;
+        int offset = reader.BytesRead - envelope.Length + 1;
+        RlpReader payload = new(envelope[1..]);
+        RlpReader fields = payload.EnterSequence(out int fieldsLength);
+        offset += fieldsLength - fields.Remaining;
+        fields.SkipItem();
+        fields.SkipItem();
+        offset += fields.BytesRead;
+        RlpReader frames = fields.EnterSequence(out int framesLength);
+        offset += framesLength - frames.Remaining;
+        RlpReader frame = frames.EnterSequence(out int frameLength);
+        return offset + frameLength - frame.Remaining;
     }
 
     private static TxReceipt DecodeMessage(TxReceipt receipt) => DecodeMessage(EncodeMessage(receipt));

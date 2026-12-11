@@ -30,7 +30,7 @@ public sealed class ReceiptMessageDecoder69(bool skipStateAndStatus = false) : R
 
         if (txReceipt.TxType == TxType.FrameTx)
         {
-            FrameReceiptSszCodec.Read(txReceipt, ctx.DecodeByteArraySpan());
+            FrameReceiptRlp.DecodePayload(ref ctx, txReceipt, rlpBehaviors);
             reader.ExitSequence(in ctx, receiptLength, rlpBehaviors);
             return txReceipt;
         }
@@ -85,7 +85,7 @@ public sealed class ReceiptMessageDecoder69(bool skipStateAndStatus = false) : R
 
         if (item.TxType == TxType.FrameTx)
         {
-            return (Rlp.LengthOf((byte)item.TxType) + Rlp.LengthOfByteString(FrameReceiptSszCodec.GetLength(item), 0), 0);
+            return (Rlp.LengthOf((byte)item.TxType) + FrameReceiptRlp.GetPayloadLength(item, out int framesLength), framesLength);
         }
 
         int contentLength = 0;
@@ -144,7 +144,7 @@ public sealed class ReceiptMessageDecoder69(bool skipStateAndStatus = false) : R
 
         if (item.TxType == TxType.FrameTx)
         {
-            writer.Encode(FrameReceiptSszCodec.Write(item));
+            FrameReceiptRlp.EncodePayload(ref writer, item, innerLength);
             writer.EndSequence(sequence);
             return;
         }

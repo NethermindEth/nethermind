@@ -54,7 +54,7 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
         foreach (object key in _transactions.Keys)
         {
             if (_transactions.TryGetValue(key, out Entry? entry) && entry is { IsAnnounced: true, Transaction: { } tx } && tx.SenderAddress == address
-                && tx.NonceKeys is not { Length: > 0 } && tx.Nonce >= nonce && ExecutionData.TryGetSenderCost(tx, out UInt256 cost))
+                && tx.NonceKeys is null && tx.Nonce >= nonce && ExecutionData.TryGetSenderCost(tx, out UInt256 cost))
             {
                 local ??= [];
                 if (!local.TryGetValue(tx.Nonce, out UInt256 existing) || cost < existing) local[tx.Nonce] = cost;

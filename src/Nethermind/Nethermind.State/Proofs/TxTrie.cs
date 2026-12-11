@@ -30,9 +30,7 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         foreach (Transaction transaction in list)
         {
             ref readonly Memory<byte> rlp = ref transaction.PreHash;
-            CappedArray<byte> buffer = transaction.Type == TxType.FrameTx ?
-                CopyExistingRlp(FrameTrieValue.Of(transaction), _bufferPool) :
-                (rlp.Length > 0) ?
+            CappedArray<byte> buffer = (rlp.Length > 0) ?
                 CopyExistingRlp(rlp.Span, _bufferPool) :
                 _txDecoder.EncodeToCappedArray(transaction, rlpBehaviors: RlpBehaviors.SkipTypedWrapping, bufferPool: _bufferPool);
             CappedArray<byte> keyBuffer = Rlp.EncodeToCappedArray(key, _bufferPool);
@@ -50,59 +48,18 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
     }
 
     public static Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions) =>
-        HasFrameTx(transactions) ? CalculateTrieRoot(TrieValues(transactions)) : CalculateRoot(transactions, canBeParallel: true);
-
-    private static bool HasFrameTx(ReadOnlySpan<Transaction> transactions)
-    {
-        foreach (Transaction transaction in transactions)
-        {
-            if (transaction.Type == TxType.FrameTx) return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>The trie value of each transaction: <see cref="FrameTrieValue"/> for a frame transaction, its EIP-2718 encoding otherwise.</summary>
-    private static byte[][] TrieValues(ReadOnlySpan<Transaction> transactions)
-    {
-        byte[][] values = new byte[transactions.Length][];
-        for (int i = 0; i < transactions.Length; i++)
-        {
-            Transaction transaction = transactions[i];
-            values[i] = transaction.Type == TxType.FrameTx ? FrameTrieValue.Of(transaction)
-                : transaction.PreHash.Length > 0 ? transaction.PreHash.ToArray()
-                : _txDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
-        }
-
-        return values;
-    }
-
-    /// <summary>The trie values of EIP-2718 encoded transactions, a frame transaction's encoding replaced by its <see cref="FrameTrieValue"/>.</summary>
-    private static ReadOnlySpan<byte[]> TrieValues(ReadOnlySpan<byte[]> encodedTransactions)
-    {
-        byte[][]? values = null;
-        for (int i = 0; i < encodedTransactions.Length; i++)
-        {
-            if (!FrameTrieValue.IsFrameTx(encodedTransactions[i])) continue;
-            values ??= encodedTransactions.ToArray();
-            values[i] = FrameTrieValue.OfTypedEncoding(encodedTransactions[i]);
-        }
-
-        return values ?? encodedTransactions;
-    }
+        CalculateRoot(transactions, canBeParallel: true);
 
     internal static partial Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel);
 
-    public static Hash256 CalculateRoot(ReadOnlySpan<byte[]> encodedTransactions) => CalculateTrieRoot(TrieValues(encodedTransactions));
-
-    private static Hash256 CalculateTrieRoot(ReadOnlySpan<byte[]> trieValues)
+    public static Hash256 CalculateRoot(ReadOnlySpan<byte[]> encodedTransactions)
     {
-        foreach (byte[] value in trieValues)
+        foreach (byte[] value in encodedTransactions)
         {
             // Empty values delete keys in PatriciaTree.Set, so they cannot use the dense indexed trie.
-            if (value is null || value.Length == 0) return CalculateSparseRoot<byte[], EncodedTransactionEncoder>(trieValues, default);
+            if (value is null || value.Length == 0) return CalculateSparseRoot<byte[], EncodedTransactionEncoder>(encodedTransactions, default);
         }
-        return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(trieValues, default).Calculate();
+        return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(encodedTransactions, default).Calculate();
     }
 
     private static Hash256 CalculateSparseRoot<T, TEncoder>(ReadOnlySpan<T> values, TEncoder encoder)

@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 
 namespace Nethermind.Core;
@@ -84,14 +85,8 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
-    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry: none.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.None;
-
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
-
-    /// <summary>The length of a proof frame's SSZ <c>data</c>: its claim and the 4-byte big-endian length of its proof.</summary>
-    public const int SszProofFrameDataLength = ClaimLength + sizeof(uint);
 
     /// <summary>Constructs a frame whose entire budget is execution gas, with <c>limits.state == 0</c>.</summary>
     public TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong gasLimit, UInt256 value, ReadOnlyMemory<byte> data)
@@ -143,12 +138,29 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
 
-    /// <summary>Whether the frame has an entry in the SSZ <c>tx.proofs</c>: a proof frame long enough to hold its claim.</summary>
-    /// <remarks>A shorter proof frame, which validation rejects, keeps its data as is.</remarks>
-    public bool HasSszProof => IsProof && Data.Length >= ClaimLength;
-
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
+
+    /// <summary><c>len(rlp(frame))</c>: the length of the frame as encoded in the transaction payload, proof included.</summary>
+    public int EncodedLength => RlpSequenceLength(
+        RlpIntegerLength((ulong)Mode)
+        + RlpIntegerLength((ulong)Flags)
+        + (Target is null ? 1 : 1 + Address.Size)
+        + RlpSequenceLength(RlpIntegerLength(ExecutionGasLimit) + RlpIntegerLength(StateGasLimit))
+        + RlpIntegerLength(Value)
+        + RlpByteStringLength(Data.Span));
+
+    private static int RlpIntegerLength(ulong value) => value < 0x80 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes(value);
+
+    private static int RlpIntegerLength(in UInt256 value) => value.IsUint64 ? RlpIntegerLength(value.u0) : 1 + (value.BitLen + 7) / 8;
+
+    private static int RlpByteStringLength(ReadOnlySpan<byte> data) =>
+        data.Length == 1 && data[0] < 0x80 ? 1 : RlpPrefixLength(data.Length) + data.Length;
+
+    private static int RlpSequenceLength(int contentLength) => RlpPrefixLength(contentLength) + contentLength;
+
+    private static int RlpPrefixLength(int contentLength) =>
+        contentLength < 56 ? 1 : 1 + sizeof(ulong) - Bytes.LeadingZeroBytes((ulong)contentLength);
 
     private Secp256k1Recovery? _secp256k1Recovery;
 
