@@ -27,9 +27,9 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
     private readonly IReleaseSpec _spec;
     private readonly GethTraceOptions _options;
     private readonly JsonConfig _config;
-    private readonly Hash256? _blockHash;
+    private readonly string? _blockHash;
     private readonly ulong _blockNumber;
-    private readonly Hash256? _txHash;
+    private readonly string? _txHash;
     private readonly int _position;
     private GethLikeTxTrace? _result;
     private int _activeActions;
@@ -42,9 +42,9 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         _options = options;
         if (!options.IsTraceCall)
         {
-            _blockHash = block.Hash;
+            _blockHash = block.Hash?.ToString();
             _blockNumber = block.Number;
-            _txHash = tx.Hash;
+            _txHash = tx.Hash?.ToString();
             _position = PositionOf(block.Transactions, tx);
         }
         _inner = new NativeCallTracer(tx, spec, options with { Tracer = NativeCallTracer.CallTracer, TracerConfig = null });
@@ -154,30 +154,33 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         {
             writer.WriteStartArray();
             WriteFrame(writer, root, [], root.CallsSpan.Length);
-            // Preorder walk: path holds the trace address of the current frame, parents its ancestors.
-            List<NativeCallTracerCallFrame> parents = [];
-            List<int> path = [];
-            NativeCallTracerCallFrame parent = root;
-            int next = 0;
-            while (true)
+            if (!root.CallsSpan.IsEmpty)
             {
-                ReadOnlySpan<NativeCallTracerCallFrame> calls = parent.CallsSpan;
-                if (next < calls.Length)
+                // Preorder walk: path holds the trace address of the current frame, parents its ancestors.
+                List<NativeCallTracerCallFrame> parents = [];
+                List<int> path = [];
+                NativeCallTracerCallFrame parent = root;
+                int next = 0;
+                while (true)
                 {
-                    NativeCallTracerCallFrame child = calls[next];
-                    path.Add(next);
-                    WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
-                    parents.Add(parent);
-                    parent = child;
-                    next = 0;
-                }
-                else
-                {
-                    if (parents.Count == 0) break;
-                    parent = parents[^1];
-                    parents.RemoveAt(parents.Count - 1);
-                    next = path[^1] + 1;
-                    path.RemoveAt(path.Count - 1);
+                    ReadOnlySpan<NativeCallTracerCallFrame> calls = parent.CallsSpan;
+                    if (next < calls.Length)
+                    {
+                        NativeCallTracerCallFrame child = calls[next];
+                        path.Add(next);
+                        WriteFrame(writer, child, CollectionsMarshal.AsSpan(path), child.CallsSpan.Length);
+                        parents.Add(parent);
+                        parent = child;
+                        next = 0;
+                    }
+                    else
+                    {
+                        if (parents.Count == 0) break;
+                        parent = parents[^1];
+                        parents.RemoveAt(parents.Count - 1);
+                        next = path[^1] + 1;
+                        path.RemoveAt(path.Count - 1);
+                    }
                 }
             }
             writer.WriteEndArray();
@@ -217,7 +220,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
             if ((frame.Value ?? (path.IsEmpty ? null : UInt256.Zero)) is { } value) writer.WriteString("value", Quantity(value));
         }
         writer.WriteEndObject();
-        writer.WriteString("blockHash", _blockHash?.ToString());
+        writer.WriteString("blockHash", _blockHash);
         writer.WriteNumber("blockNumber", _blockNumber);
         if (!string.IsNullOrEmpty(frame.Error))
             writer.WriteString("error", _config.ConvertParityErrors == true ? ConvertError(frame.Error) : frame.Error);
@@ -235,15 +238,18 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         writer.WriteStartArray();
         foreach (int part in path) writer.WriteNumberValue(part);
         writer.WriteEndArray();
-        writer.WriteString("transactionHash", _txHash?.ToString());
+        writer.WriteString("transactionHash", _txHash);
         writer.WriteNumber("transactionPosition", _position);
         writer.WriteString("type", suicide ? "suicide" : create ? "create" : "call");
         writer.WriteEndObject();
     }
 
     private static string Quantity(UInt256 value) => value.ToHexString(skipLeadingZeros: true);
-    private static void WriteBytes(Utf8JsonWriter writer, string name, ReadOnlyMemory<byte> value) =>
-        writer.WriteString(name, "0x" + Convert.ToHexStringLower(value.Span));
+    private static void WriteBytes(Utf8JsonWriter writer, string name, ReadOnlyMemory<byte> value)
+    {
+        writer.WritePropertyName(name);
+        HexWriter.WriteHexStringValue(writer, value.Span);
+    }
 
     /// <remarks>Geth native/call_flat.go maps the call tracer's error text, not the EVM exception categories.</remarks>
     private static string ConvertError(string error) => error switch

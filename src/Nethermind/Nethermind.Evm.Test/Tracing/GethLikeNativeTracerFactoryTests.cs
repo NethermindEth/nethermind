@@ -98,6 +98,61 @@ public class GethLikeNativeTracerFactoryTests
     }
 
     [Test]
+    public void FlatCallTracer_writes_prefixed_lowercase_byte_payloads(
+        [Values(0, 3, 4096)] int length, [Values(ExecutionType.CALL, ExecutionType.CREATE)] ExecutionType callType)
+    {
+        byte[] payload = new byte[length];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 127 % 256);
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, payload, callType);
+        if (callType == ExecutionType.CREATE) tracer.ReportActionEnd(50, TestItem.AddressB, payload);
+        else tracer.ReportActionEnd(50, payload);
+        tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), payload, []);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        string expected = $"\"0x{Convert.ToHexStringLower(payload)}\"";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+            Assert.That(rows[0].GetProperty("action").GetProperty(callType == ExecutionType.CREATE ? "init" : "input").GetRawText(), Is.EqualTo(expected));
+            Assert.That(rows[0].GetProperty("result").GetProperty(callType == ExecutionType.CREATE ? "code" : "output").GetRawText(), Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_preserves_metadata_snapshot_and_synthetic_nulls([Values] bool isTraceCall, [Values] bool missingHashes)
+    {
+        Transaction tx = Build.A.Transaction.TestObject;
+        tx.Hash = missingHashes ? null : TestItem.KeccakA;
+        Block block = Build.A.Block.WithNumber(7).WithTransactions(tx).TestObject;
+        block.Header.Hash = missingHashes ? null : TestItem.KeccakB;
+        using NativeFlatCallTracer tracer = new(tx, block, Cancun.Instance, new() { IsTraceCall = isTraceCall });
+        block.Header.Hash = TestItem.KeccakC;
+        tx.Hash = TestItem.KeccakD;
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(80, 0, TestItem.AddressB, TestItem.AddressC, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(40, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.BuildResult(), Is.SameAs(result));
+            Assert.That(result.TxHash, Is.EqualTo(missingHashes ? null : TestItem.KeccakA));
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(2));
+            foreach (JsonElement row in rows.EnumerateArray())
+            {
+                Assert.That(row.GetProperty("blockHash").GetString(), Is.EqualTo(isTraceCall || missingHashes ? null : TestItem.KeccakB.ToString()));
+                Assert.That(row.GetProperty("transactionHash").GetString(), Is.EqualTo(isTraceCall || missingHashes ? null : TestItem.KeccakA.ToString()));
+                Assert.That(row.GetProperty("blockNumber").GetUInt64(), Is.EqualTo(isTraceCall ? 0UL : 7UL));
+                Assert.That(row.GetProperty("transactionPosition").GetInt32(), Is.Zero);
+            }
+        }
+    }
+
+    [Test]
     public void FlatCallTracer_root_only_materialization_observes_cancellation([Values] bool cancelled, [Values] bool useDeadline)
     {
         using CancellationTokenSource cancellation = new();
