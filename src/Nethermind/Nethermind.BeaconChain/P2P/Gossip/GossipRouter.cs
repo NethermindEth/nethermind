@@ -863,7 +863,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             return Verdict.Ignore(GossipDropReason.BeforeFinalized);
         }
 
-        if (SignedBeaconBlockCodec.IsGloasSlot(slot, spec) != gloasTopic)
+        if (spec.IsGloasSlot(slot) != gloasTopic)
         {
             return Verdict.Ignore(GossipDropReason.InvalidField);
         }
@@ -1123,7 +1123,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             // [IGNORE] the block is unseen (MAY queue): the envelope still imports, but is never accepted as its block rules did not run. A pre-Gloas
             // payload slot is dropped instead; a held Gloas block reaches the slot-match REJECT.
             case EnvelopeBlockLookup.NotHeld:
-                return SignedBeaconBlockCodec.IsGloasSlot(payload.SlotNumber, spec)
+                return spec.IsGloasSlot(payload.SlotNumber)
                     && payload.SlotNumber >= slotClock.CurrentSlot && payload.SlotNumber - slotClock.CurrentSlot <= 1
                     ? Verdict.Settle(MessageValidity.Ignored) with { UnseenBlock = true } : Verdict.Ignore(GossipDropReason.InvalidField);
             case EnvelopeBlockLookup.BudgetSpent:
@@ -1171,7 +1171,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private Verdict? ValidatePayloadAttestation(PayloadAttestationMessage vote, PeerId? source)
     {
         PayloadAttestationData data = vote.Data!;
-        if (spec.GetEpoch(data.Slot) < spec.GloasForkEpoch)
+        if (!spec.IsGloasSlot(data.Slot))
         {
             return Verdict.Reject(GossipDropReason.InvalidField);
         }
