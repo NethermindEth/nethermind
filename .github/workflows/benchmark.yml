@@ -240,6 +240,9 @@ jobs:
           assert len(archives) == 1, 'Exactly one profiling archive required'
           with zipfile.ZipFile(archives[0]) as archive:
               traces = [item for item in archive.infolist() if item.filename.endswith('.nettrace')]
+              (output / 'PROFILE-INPUT-METADATA.json').write_text(json.dumps(dict(
+                  archiveBytes=archives[0].stat().st_size, freeDiskBytes=shutil.disk_usage(root).free,
+                  traces=[dict(member=item.filename, bytes=item.file_size, compressedBytes=item.compress_size, crc32=item.CRC) for item in traces])) + '\n')
               assert len(traces) == 1 and 0 < traces[0].file_size <= 4 * 1024**3, 'Expected one hosted trace bounded to 4 GiB'
               assert shutil.disk_usage(root).free >= 3 * traces[0].file_size + 4 * 1024**3, 'Insufficient hosted extraction/index disk budget'
               with archive.open(traces[0]) as source, (root / 'runtime.nettrace').open('xb') as target:
