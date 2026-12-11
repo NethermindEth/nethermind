@@ -31,8 +31,7 @@ open EthLib.Execution.Blocks
 
 /-- **The state `ApplyBal` writes is the state after the block.** From Glamsterdam, take a block
 that EthLib's transition accepts, and a suggested list `bal` equal to the list its body builds.
-Each field of each account after the block is the
-field before it with `bal` laid over it.
+Each field of each account after the block is the field before it with `bal` laid over it.
 
 The hypotheses on the calls of the body and on the wipes are those of `stateTransition_rebuild`. -/
 theorem applyBal_eq_stateTransition {fork : Fork} {chain : BlockChain}
