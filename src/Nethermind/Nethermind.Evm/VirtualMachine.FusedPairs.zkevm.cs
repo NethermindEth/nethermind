@@ -1485,7 +1485,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 SetWord(ref Unsafe.Add(ref end, source), pushed);
             }
 
-            /// <remarks>On Airbender the slot above the top, which every stack has, is the exchange's scratch word.</remarks>
+            /// <remarks>
+            /// On Airbender and ZisK the slot above the top, which every stack has, is the exchange's scratch word: there a
+            /// word copy is a single instruction, against the eight loads and stores of a swap one limb pair at a time.
+            /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Apply(ref ulong end, ref byte opcode)
             {
@@ -1495,6 +1498,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -LimbsPerWord)),
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord)),
                         Unsafe.AsPointer(ref end));
+                    return;
+                }
+
+                if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, -LimbsPerWord), ref end);
+                    CopyWord(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord), ref Unsafe.Add(ref end, -LimbsPerWord));
+                    CopyWord(ref end, ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord));
                     return;
                 }
 
