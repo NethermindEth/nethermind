@@ -168,6 +168,7 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp sponge.found).1]
     exact sponge.found
   generalize Extracted.program ++ rest = program at keccakHolds shortHolds airbenderHolds found ⊢
+  generalize sponge = index at found ⊢
   dsimp only at fixed valid apart endForm ⊢
   rcases fixed with rfl | rfl | rfl
   all_goals
