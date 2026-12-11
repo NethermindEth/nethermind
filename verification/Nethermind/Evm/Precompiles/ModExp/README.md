@@ -16,8 +16,9 @@ memory, the method returns `multComplexity` (`Model.lean`) without fault and wit
 that word is EthLib's `complexity`. No `ulong` operation wraps for lengths below 2^32.
 
 `HighLengthBytes`: for any read-only span of fewer than 2^31 bytes and any `start` with
-`start + 28 ≤ length`, the method returns `highLengthBytes` (`LengthBytes.lean`) without fault and
-without writing memory. `highLengthBytes_eq_zero` proves it is zero exactly when the 28 bytes from
+`start + highLengthBytesCount ≤ length` (28, `32 - 4`), the method returns `highLengthBytes`
+(`LengthBytes.lean`) without fault and without writing memory. `highLengthBytes_eq_zero` proves it
+is zero exactly when the `highLengthBytesCount` bytes from
 `start` are, that is, when the 32-byte big-endian length at `start` fits a `uint`. `GetInputLengths`
 calls it at `start` 0, 32 and 64 of a 96-byte input, all inside the hypothesis. It is the fallback
 used when neither `Vector256` nor `Vector128` is hardware accelerated.

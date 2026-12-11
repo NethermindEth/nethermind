@@ -11,10 +11,17 @@ namespace ModExpProof
 
 open CIL.Safety
 
-/-- `HighLengthBytes`: the 28 bytes from `start` read as three little-endian `ulong`s and one
-    `uint`, ORed together. -/
+/-- The bytes of an EIP-198 32-byte length above its low 32 bits, which `HighLengthBytes` reads
+    (`LengthSize - sizeof(uint)` in the C#). A macro rather than a definition, so the terms the
+    gate tactics see keep the literal. -/
+macro "highLengthBytesCount" : term => `(28)
+
+theorem highLengthBytesCount_eq : (highLengthBytesCount : Nat) = 32 - 4 := rfl
+
+/-- `HighLengthBytes`: the `highLengthBytesCount` bytes from `start` read as three little-endian
+    `ulong`s and one `uint`, ORed together. -/
 def highLengthBytes (bytes : List (BitVec 8)) (start : Nat) : BitVec 64 :=
-  let high := (bytes.drop start).take 28
+  let high := (bytes.drop start).take highLengthBytesCount
   BitVec.ofNat 64 (byteNumber (high.take 8)) ||| BitVec.ofNat 64 (byteNumber ((high.drop 8).take 8)) |||
     BitVec.ofNat 64 (byteNumber ((high.drop 16).take 8)) |||
     (BitVec.ofNat 32 (byteNumber ((high.drop 24).take 4))).setWidth 64
@@ -36,13 +43,13 @@ theorem ofNat_byteNumber_take_eq_zero (k w : Nat) (fits : 256 ^ k ≤ 2 ^ w) (by
     Nat.mod_eq_of_lt bound]
 
 theorem highLengthBytes_eq_zero {bytes : List (BitVec 8)} {start : Nat}
-    (inRange : start + 28 ≤ bytes.length) :
-    highLengthBytes bytes start = 0 ↔ ∀ i < 28, bytes[start + i]? = some 0 := by
+    (inRange : start + highLengthBytesCount ≤ bytes.length) :
+    highLengthBytes bytes start = 0 ↔ ∀ i < highLengthBytesCount, bytes[start + i]? = some 0 := by
   have widen (x : BitVec 32) : x.setWidth 64 = 0#64 ↔ x = 0#32 := by
     simp only [BitVec.toNat_eq, BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.zero_mod,
       Nat.mod_eq_of_lt (Nat.lt_trans x.isLt (by decide : 2 ^ 32 < 2 ^ 64))]
-  generalize highDef : (bytes.drop start).take 28 = high
-  have length : high.length = 28 := by rw [← highDef]; simp; omega
+  generalize highDef : (bytes.drop start).take highLengthBytesCount = high
+  have length : high.length = highLengthBytesCount := by rw [← highDef]; simp; omega
   have split : high = high.take 8 ++ (high.drop 8).take 8 ++ (high.drop 16).take 8 ++
       (high.drop 24).take 4 := by
     rw [List.take_of_length_le (l := high.drop 24) (by simp [length]), List.append_assoc,
@@ -53,7 +60,7 @@ theorem highLengthBytes_eq_zero {bytes : List (BitVec 8)} {start : Nat}
     simp only [highLengthBytes, highDef, BitVec.ofNat_eq_ofNat, BitVec.or_eq_zero_iff, widen,
       ofNat_byteNumber_take_eq_zero 8 64 (by decide), ofNat_byteNumber_take_eq_zero 4 32 (by decide),
       List.mem_append, or_imp, forall_and, and_assoc]
-  have spelled (i : Nat) (bound : i < 28) : high[i]? = bytes[start + i]? := by
+  have spelled (i : Nat) (bound : i < highLengthBytesCount) : high[i]? = bytes[start + i]? := by
     rw [← highDef, List.getElem?_take, ite_eq_left bound, List.getElem?_drop]
   rw [zeros]
   constructor
@@ -62,14 +69,14 @@ theorem highLengthBytes_eq_zero {bytes : List (BitVec 8)} {start : Nat}
     rw [← spelled i bound, found, allZero b (List.mem_iff_getElem?.mpr ⟨i, found⟩)]
   · intro allZero b mem
     obtain ⟨i, found⟩ := List.mem_iff_getElem?.mp mem
-    have bound : i < 28 := length ▸ (List.getElem?_eq_some_iff.mp found).1
+    have bound : i < highLengthBytesCount := length ▸ (List.getElem?_eq_some_iff.mp found).1
     rw [spelled i bound, allZero i bound] at found
     exact (Option.some.inj found).symm
 
 #print axioms highLengthBytes_eq_zero
 
--- The hypothesis `start + 28 ≤ bytes.length` holds for the three length headers of any input of
--- at least 96 bytes (`start` 0, 32, 64), and the word reads the expected bytes.
+-- The hypothesis `start + highLengthBytesCount ≤ bytes.length` holds for the three length headers
+-- of any input of at least 96 bytes (`start` 0, 32, 64), and the word reads the expected bytes.
 #guard highLengthBytes (List.replicate 96 0) 64 == 0
 #guard highLengthBytes ((List.replicate 64 0) ++ [1] ++ List.replicate 31 0) 64 == 1
 #guard highLengthBytes ((List.replicate 91 0) ++ [1] ++ List.replicate 4 0) 64 == 1 <<< 24

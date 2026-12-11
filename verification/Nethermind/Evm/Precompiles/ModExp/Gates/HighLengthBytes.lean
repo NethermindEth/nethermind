@@ -29,12 +29,12 @@ def contract : MethodContract (Reference × List (BitVec 8) × BitVec 32) (BitVe
   args x := [.bufferSpan (view x.1 x.2.1), .scalar (.i32 x.2.2)]
   results r := [.scalar (.i64 r)]
   pre x memory := memory.WellFormed ∧ read memory x.1 x.2.1.length 1 = .ok x.2.1 ∧
-    x.2.2.toNat + 28 ≤ x.2.1.length ∧ x.2.1.length < 2 ^ 31
+    x.2.2.toNat + highLengthBytesCount ≤ x.2.1.length ∧ x.2.1.length < 2 ^ 31
   footprint _ := []
   post x _ _ r := r = highLengthBytes x.2.1 x.2.2.toNat
 
-/-- `HighLengthBytes` returns `highLengthBytes`, which is zero exactly when the 28 bytes from
-    `start` are (`highLengthBytes_eq_zero`). -/
+/-- `HighLengthBytes` returns `highLengthBytes`, which is zero exactly when the
+    `highLengthBytesCount` bytes from `start` are (`highLengthBytes_eq_zero`). -/
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨base, bytes, start⟩ memory ⟨wellFormed, loaded, inRange, small⟩
   dsimp only [contract, view] at loaded inRange small ⊢
@@ -45,21 +45,21 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have old := SpanView.allocation_below valid wellFormed rfl
   have kept := enter.entryMemory.kept
   let sub : Reference := { base with offset := base.offset + start.toNat }
-  have subRead : read memory sub 28 1 = .ok ((bytes.drop start.toNat).take 28) :=
-    read_slice_bytes wellFormed loaded start.toNat 28 (by decide) inRange
-  have subValid : SpanView.validate ⟨.address sub, 28, 1, false⟩ memory = .ok () :=
+  have subRead : read memory sub highLengthBytesCount 1 = .ok ((bytes.drop start.toNat).take highLengthBytesCount) :=
+    read_slice_bytes wellFormed loaded start.toNat highLengthBytesCount (by decide) inRange
+  have subValid : SpanView.validate ⟨.address sub, highLengthBytesCount, 1, false⟩ memory = .ok () :=
     SpanView.validate_of_read wellFormed (by simpa using subRead) (by decide) (by decide)
   have validEntered : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ entered = .ok () := by
     rw [kept.spanView_validate old]; exact valid
-  have subValidEntered : SpanView.validate ⟨.address sub, 28, 1, false⟩ entered = .ok () := by
+  have subValidEntered : SpanView.validate ⟨.address sub, highLengthBytesCount, 1, false⟩ entered = .ok () := by
     rw [kept.spanView_validate (base := sub) old]; exact subValid
-  have bounds : (decide (start.toNat ≤ bytes.length) && decide (28 ≤ bytes.length - start.toNat)) =
+  have bounds : (decide (start.toNat ≤ bytes.length) && decide (highLengthBytesCount ≤ bytes.length - start.toNat)) =
       true := by simp only [Bool.and_eq_true, decide_eq_true_eq]; omega
-  have slicedHere : SpanView.slice ⟨.address base, bytes.length, 1, false⟩ entered start.toNat 28 =
-      .ok ⟨.address sub, 28, 1, false⟩ := by
+  have slicedHere : SpanView.slice ⟨.address base, bytes.length, 1, false⟩ entered start.toNat highLengthBytesCount =
+      .ok ⟨.address sub, highLengthBytesCount, 1, false⟩ := by
     simp only [SpanView.slice, validEntered, bounds]
     simp [subValidEntered, sub, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  have subReadEntered : read entered sub 28 1 = .ok ((bytes.drop start.toNat).take 28) := by
+  have subReadEntered : read entered sub highLengthBytesCount 1 = .ok ((bytes.drop start.toNat).take highLengthBytesCount) := by
     rw [kept.read sub old]; exact subRead
   have loadSpan := entry.load1 entered _ validEntered rfl rfl
   have slot : (entry.frame memory ⟨.address base, bytes.length, 1, false⟩).locals[1]? =
