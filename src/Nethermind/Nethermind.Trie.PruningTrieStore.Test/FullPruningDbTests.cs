@@ -123,25 +123,28 @@ namespace Nethermind.Trie.PruningTrieStore.Test
             Assert.That(test.Metrics, Is.EqualTo(2));
         }
 
-        [Test]
-        public void compact_reaches_current_db([Values] bool afterPruning)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void compact_reaches_current_db(bool startPruning, bool commit)
         {
             IDb initialDb = Substitute.For<IDb>();
             IDb clonedDb = Substitute.For<IDb>();
             IDbFactory dbFactory = Substitute.For<IDbFactory>();
             dbFactory.CreateDb(Arg.Any<DbSettings>()).Returns(initialDb, clonedDb);
             FullPruningDb fullPruningDb = new(new DbSettings("name", "path"), dbFactory);
-            if (afterPruning)
+            IPruningContext? context = null;
+            if (startPruning) fullPruningDb.TryStartPruning(out context);
+            if (commit)
             {
-                fullPruningDb.TryStartPruning(out IPruningContext context);
-                context.Commit();
+                context!.Commit();
                 context.Dispose();
             }
 
             fullPruningDb.Compact();
 
-            (afterPruning ? clonedDb : initialDb).Received(1).Compact();
-            (afterPruning ? initialDb : clonedDb).DidNotReceive().Compact();
+            (commit ? clonedDb : initialDb).Received(1).Compact();
+            (commit ? initialDb : clonedDb).DidNotReceive().Compact();
         }
 
         private class TestContext
