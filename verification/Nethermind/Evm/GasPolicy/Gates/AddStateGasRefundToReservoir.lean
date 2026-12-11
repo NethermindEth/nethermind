@@ -31,9 +31,9 @@ bind_entry spillEntry (initial : Memory) (r : Reference) (formed : initial.WellF
 def spillContract : MethodContract Reference (BitVec 64) where
   args r := [.reference (.address r)]
   results v := [.scalar (.i64 v)]
-  pre r memory := ValidCall memory [⟨r, policySize⟩] []
+  pre r memory := ValidCall memory [⟨r, policyBytes⟩] []
   footprint _ := []
-  post r initial _ v := v = (Gas.of ⟨r, policySize⟩ initial).netSpill
+  post r initial _ v := v = (Gas.of ⟨r, policyBytes⟩ initial).netSpill
 
 theorem spill_holds : spillContract.Holds Extracted.program 2 := by
   rintro r memory valid
@@ -48,20 +48,20 @@ theorem spill_holds : spillContract.Holds Extracted.program 2 := by
 def trackContract : MethodContract (Reference × BitVec 64) (BitVec 64) where
   args x := [.reference (.address x.1), .scalar (.i64 x.2)]
   results v := [.scalar (.i64 v)]
-  pre x memory := ValidCall memory [⟨x.1, policySize⟩] [⟨x.1, policySize⟩]
-  footprint x := [(x.1, policySize)]
+  pre x memory := ValidCall memory [⟨x.1, policyBytes⟩] [⟨x.1, policyBytes⟩]
+  footprint x := [(x.1, policyBytes)]
   post x initial final v :=
-    ValidCall final [⟨x.1, policySize⟩] [⟨x.1, policySize⟩] ∧ v = smin x.2 (Gas.of ⟨x.1, policySize⟩ initial).netSpill ∧
-      Gas.of ⟨x.1, policySize⟩ final = { Gas.of ⟨x.1, policySize⟩ initial with
-        spillRefunded := (Gas.of ⟨x.1, policySize⟩ initial).spillRefunded + v }
+    ValidCall final [⟨x.1, policyBytes⟩] [⟨x.1, policyBytes⟩] ∧ v = smin x.2 (Gas.of ⟨x.1, policyBytes⟩ initial).netSpill ∧
+      Gas.of ⟨x.1, policyBytes⟩ final = { Gas.of ⟨x.1, policyBytes⟩ initial with
+        spillRefunded := (Gas.of ⟨x.1, policyBytes⟩ initial).spillRefunded + v }
 
 set_option maxHeartbeats 0 in
 theorem track_holds : trackContract.Holds Extracted.program 1 := by
   rintro ⟨r, amount⟩ memory valid
   dsimp only [trackContract] at valid
   obtain ⟨h0, entered, enter⟩ := trackEntry.checked memory r amount valid.wellFormed
-  have frame := enter.frame [(r, policySize)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
+  have frame := enter.frame [(r, policyBytes)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policyBytes⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, spill_holds, spillContract]
   refine ⟨frameConfined, _, rfl, ?_, ?_⟩
   · exact valid.after_below (((‹MemoryBelow memory.nextIdentity memory storedLocal›.accessBelow).trans
@@ -71,8 +71,8 @@ theorem track_holds : trackContract.Holds Extracted.program 1 := by
   refine ⟨rfl, ?_⟩
   rw [Gas.of_below frameLeaveBelow _ old]
   have wb := fun {X : Memory} (h : MemoryBelow memory.nextIdentity memory X) o =>
-    (⟨r, policySize⟩ : ArgumentView).word_below h old o
-  have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
+    (⟨r, policyBytes⟩ : ArgumentView).word_below h old o
+  have wp0 := Gas.words_after_write (view := ⟨r, policyBytes⟩) written
   simp only [word_zero, word_drop, offset4, offset5, offset6] at *
   simp only [Gas.of, Gas.mk.injEq]
   simp only [wp0, ite_true, ite_false, Nat.reduceEqDiff]
@@ -82,18 +82,18 @@ theorem track_holds : trackContract.Holds Extracted.program 1 := by
 def contract : MethodContract (Reference × BitVec 64 × Bool) Unit where
   args x := [.reference (.address x.1), .scalar (.i64 x.2.1), .scalar (.i32 (if x.2.2 then 1 else 0))]
   results _ := []
-  pre x memory := ValidCall memory [⟨x.1, policySize⟩] [⟨x.1, policySize⟩]
-  footprint x := [(x.1, policySize)]
+  pre x memory := ValidCall memory [⟨x.1, policyBytes⟩] [⟨x.1, policyBytes⟩]
+  footprint x := [(x.1, policyBytes)]
   post x initial final _ :=
-    Gas.of ⟨x.1, policySize⟩ final = (Gas.of ⟨x.1, policySize⟩ initial).addRefundToReservoir x.2.1 x.2.2
+    Gas.of ⟨x.1, policyBytes⟩ final = (Gas.of ⟨x.1, policyBytes⟩ initial).addRefundToReservoir x.2.1 x.2.2
 
 set_option maxHeartbeats 0 in
 theorem holds : contract.Holds Extracted.program 0 := by
   rintro ⟨r, amount, track⟩ memory valid
   dsimp only [contract] at valid
   obtain ⟨h0, entered, enter⟩ := entry.checked memory r amount track valid.wellFormed
-  have frame := enter.frame [(r, policySize)]
-  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policySize⟩) (by simp)
+  have frame := enter.frame [(r, policyBytes)]
+  have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, policyBytes⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, track_holds, trackContract]
   iterate 4 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [track_holds, trackContract]
@@ -106,14 +106,14 @@ theorem holds : contract.Holds Extracted.program 0 := by
   all_goals dsimp only [contract]
   all_goals rw [Gas.of_below frameLeaveBelow _ old]
   all_goals have wb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) o =>
-    (⟨r, policySize⟩ : ArgumentView).word_below h old o
+    (⟨r, policyBytes⟩ : ArgumentView).word_below h old o
   · subst ‹track = true›
     dsimp only at callGas callOut
     simp only [Gas.of, Gas.mk.injEq] at callGas
     obtain ⟨c0, c8, c16, c24, c32, c40⟩ := callGas
     subst callOut
-    have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
-    have wp1 := Gas.words_after_write (view := ⟨r, policySize⟩) written_1
+    have wp0 := Gas.words_after_write (view := ⟨r, policyBytes⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, policyBytes⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     try simp (disch := assumption) only [wb] at *
     simp only [Gas.addRefundToReservoir, Gas.mk.injEq]
@@ -124,8 +124,8 @@ theorem holds : contract.Holds Extracted.program 0 := by
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
   · simp only [Bool.not_eq_true] at ‹¬track = true›
     subst ‹track = false›
-    have wp0 := Gas.words_after_write (view := ⟨r, policySize⟩) written
-    have wp1 := Gas.words_after_write (view := ⟨r, policySize⟩) written_1
+    have wp0 := Gas.words_after_write (view := ⟨r, policyBytes⟩) written
+    have wp1 := Gas.words_after_write (view := ⟨r, policyBytes⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6, Gas.of] at *
     try simp (disch := assumption) only [wb] at *
     simp only [Gas.addRefundToReservoir, Gas.mk.injEq]

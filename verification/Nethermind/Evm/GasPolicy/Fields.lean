@@ -10,12 +10,12 @@ open CIL.Safety
 /-- The size of an `EthereumGasPolicy` in bytes: the six 64-bit counters at offsets 0 to 40, the
     `OutOfGas` and `IndependentStatePool` flags at 48 and 49, and padding to 8-byte alignment. A
     macro rather than a definition, so the terms the gate tactics see keep the literal. -/
-macro "policySize" : term => `(56)
+macro "policyBytes" : term => `(56)
 
 /-- The offset of the `IndependentStatePool` flag in an `EthereumGasPolicy`. -/
 macro "independentStatePoolOffset" : term => `(49)
 
-theorem policySize_eq : (policySize : Nat) = 6 * 8 + 8 := rfl
+theorem policyBytes_eq : (policyBytes : Nat) = 6 * 8 + 8 := rfl
 
 theorem independentStatePoolOffset_eq : (independentStatePoolOffset : Nat) = 6 * 8 + 1 := rfl
 
@@ -76,27 +76,27 @@ theorem offset6 : 8 * ((6 : Fin 7) : Nat) = 48 := rfl
 
 /-- Two `EthereumGasPolicy` references that share no byte. -/
 def Disjoint56 (p c : CIL.Safety.Reference) : Prop :=
-  p.allocation ≠ c.allocation ∨ p.offset + policySize ≤ c.offset ∨ c.offset + policySize ≤ p.offset
+  p.allocation ≠ c.allocation ∨ p.offset + policyBytes ≤ c.offset ∨ c.offset + policyBytes ≤ p.offset
 
 /-- A caller memory holding two zeroed 56-byte policies, as separate allocations. -/
-def policies : Memory := fixtureMemory policySize [[], []]
+def policies : Memory := fixtureMemory policyBytes [[], []]
 
 /-- The gates' one-policy precondition is satisfiable with the shared state pool:
     `IndependentStatePool` (byte 49) clear. -/
 theorem sharedPool_satisfiable :
-    ValidCall policies [⟨fixtureRef 0, policySize⟩] [⟨fixtureRef 0, policySize⟩] ∧
-      List.take 1 (List.drop independentStatePoolOffset ((⟨fixtureRef 0, policySize⟩ : ArgumentView).bytes policies)) = [0] :=
-  ⟨fixtureMemory_validCall policySize _ _ _, rfl⟩
+    ValidCall policies [⟨fixtureRef 0, policyBytes⟩] [⟨fixtureRef 0, policyBytes⟩] ∧
+      List.take 1 (List.drop independentStatePoolOffset ((⟨fixtureRef 0, policyBytes⟩ : ArgumentView).bytes policies)) = [0] :=
+  ⟨fixtureMemory_validCall policyBytes _ _ _, rfl⟩
 
 /-- The gates' two-policy precondition is satisfiable: a parent and a child in separate frames. -/
 theorem disjoint_satisfiable :
-    ValidCall policies [⟨fixtureRef 0, policySize⟩, ⟨fixtureRef 1, policySize⟩] [⟨fixtureRef 0, policySize⟩] ∧
+    ValidCall policies [⟨fixtureRef 0, policyBytes⟩, ⟨fixtureRef 1, policyBytes⟩] [⟨fixtureRef 0, policyBytes⟩] ∧
       Disjoint56 (fixtureRef 0) (fixtureRef 1) :=
-  ⟨fixtureMemory_validCall policySize _ _ _, .inl (by decide)⟩
+  ⟨fixtureMemory_validCall policyBytes _ _ _, .inl (by decide)⟩
 
 /-- A child policy disjoint from its parent lies apart from each of the parent's words. -/
 theorem Disjoint56.apartAt {p c : CIL.Safety.Reference} (apart : Disjoint56 p c) (k : Nat)
-    (_ : k + 8 ≤ policySize) : c.allocation ≠ p.allocation ∨ c.offset + policySize ≤ p.offset + k ∨
+    (_ : k + 8 ≤ policyBytes) : c.allocation ≠ p.allocation ∨ c.offset + policyBytes ≤ p.offset + k ∨
       p.offset + k + 8 ≤ c.offset := by
   rcases apart with h | h | h
   · exact Or.inl (Ne.symm h)

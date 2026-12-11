@@ -26,7 +26,7 @@ The proof has three layers:
 | `Eip8037BlockGasInclusionCheckValidate-scalar` | `Eip8037BlockGasInclusionCheck::Validate(ulong ×5)` | `inclusionOutcome` |
 
 Each gate's theorem is `GasPolicyProof.<Gate>.correctness`. Given a valid call with the policy in a
-`policySize` (56-byte) buffer, the method:
+`policyBytes` (56-byte) buffer, the method:
 
 - returns without fault;
 - writes nothing outside the policy it takes by `ref`;
