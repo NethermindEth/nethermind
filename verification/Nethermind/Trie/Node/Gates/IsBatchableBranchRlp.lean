@@ -49,7 +49,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     | exact frameConfined
     | rfl
     | (simp only [batchable, small, ↓reduceIte]; done)
-    | (unfold batchable; rw [if_pos small])
+    | (unfold batchable; rw [if_pos small]; decide)
     | (simp only [batchable, small, ↓reduceIte, low, low', high, high', zero]; done)
     | (simp [batchable, small, low, low', high, high', zero]; done)
     | (rw [batchable_eq]

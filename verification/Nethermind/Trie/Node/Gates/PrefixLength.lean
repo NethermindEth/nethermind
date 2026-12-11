@@ -40,10 +40,12 @@ theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have referenceFormed := binding.reference_valid
   cil_contract_steps [dataIndex.found, resolved, spanned, spanned', referenceFormed]
-  refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
-      (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
-    staticReference_preserves_wellFormed _ _ _ _ formed resolved, nextWorld, ?_⟩
-  exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel)
+  first
+    | (refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
+          (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
+        staticReference_preserves_wellFormed _ _ _ _ formed resolved, nextWorld, ?_⟩
+       exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel))
+    | done
 #print axioms data_holds
 
 /-- `NodeRlpReader.GetPrefixLength(int)`: for a prefix byte, the entry `prefix_tables` makes the size
@@ -78,9 +80,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals try dsimp only [contract]
   all_goals first
     | rfl
+    | exact lastCall.framed
     | exact frameConfined
     | exact Confined.refl _ _
-    | exact Confined.ofMemoryBelow walkBelow (Nat.le_refl _) (by omega)
 #print axioms correctness
 
 end TrieNodeProof.PrefixLength
