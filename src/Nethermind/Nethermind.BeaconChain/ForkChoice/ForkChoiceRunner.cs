@@ -3,6 +3,7 @@
 
 using System.Buffers.Binary;
 using System.Collections;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -1376,6 +1377,14 @@ public sealed class ForkChoiceRunner
     /// </remarks>
     /// <exception cref="ForkChoiceException">The justified block has an invalid execution payload.</exception>
     public ForkChoiceNode GetHeadNode()
+    {
+        long started = Stopwatch.GetTimestamp();
+        ForkChoiceNode node = FindHeadNode();
+        Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceGetHeadMicros, started);
+        return node;
+    }
+
+    private ForkChoiceNode FindHeadNode()
     {
         // specs/bellatrix/optimistic-sync.md: an INVALIDATED justified checkpoint leaves no valid head; a node MAY exit.
         if (_protoArray.GetBlockExecutionStatus(_store.JustifiedCheckpoint.Root) == ExecutionStatus.Invalid)

@@ -671,8 +671,8 @@
   },
   {
     "pname": "Snappier",
-    "version": "1.3.2",
-    "hash": "sha256-83wS8pZBYx9jKUtcPtxUT5tgC/rVAC57ZdprJDyRahg="
+    "version": "1.3.3",
+    "hash": "sha256-UK4jOevxAJ7j8S6edq5UbBZ0vyAA/2NzlVmfgn7Y5lc="
   },
   {
     "pname": "System.Buffers",
