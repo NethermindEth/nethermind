@@ -359,7 +359,7 @@ internal class VotesManager : IVotesManager, IDisposable
         }
         if (vote.Signature is null || !vote.Signature.IsCanonical())
         {
-            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or non-canonical signature.");
             return false;
         }
 
@@ -452,7 +452,7 @@ internal class VotesManager : IVotesManager, IDisposable
         {
             if (!s.IsCanonical())
             {
-                localError = "Certificate contains a malleable signature";
+                localError = "Certificate contains a non-canonical signature";
                 state.Stop();
                 return;
             }

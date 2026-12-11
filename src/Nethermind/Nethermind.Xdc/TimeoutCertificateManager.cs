@@ -276,7 +276,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
         if (timeout.Signature is null || !timeout.Signature.IsCanonical())
         {
-            if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: missing or malleable signature.");
+            if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: missing or non-canonical signature.");
             return false;
         }
 
