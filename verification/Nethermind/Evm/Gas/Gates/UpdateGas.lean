@@ -143,6 +143,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     obtain ⟨-, consumeFramed, -, callPost⟩ := ‹CallResult consumeContract _ _ _ _ _ _›
     dsimp only [consumeContract] at consumeFramed callPost
     refine ⟨(calledFramed.widen (by simp)).trans consumeFramed, true, rfl, ?_⟩
+    dsimp only [contract]
     rw [callPost, unchanged]
     unfold Policy.charge
     rw [if_neg (BitVec.not_lt.mpr ‹_›)]
