@@ -1639,6 +1639,7 @@ namespace Nethermind.Evm.TransactionProcessing
                     goto CompleteWithoutFrame;
                 }
 
+                state.MarkTopLevelStackEphemeral(VirtualMachine);
                 substate = !DispatchFlags.Tracing(TTracingInst.IsActive)
                     ? VirtualMachine.ExecuteTransaction(state, WorldState, tracer) // no GVM trick for ZK
                     : VirtualMachine.ExecuteTransaction<OnFlag>(state, WorldState, tracer);

@@ -29,6 +29,7 @@ using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
+using Nethermind.Specs.Forks;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -486,6 +487,46 @@ public class FlatWorldStateScopeProviderTests
         storageTree.ClearStorage();
 
         Assert.That(storageTree.RootHash, Is.EqualTo(Keccak.EmptyTreeHash));
+    }
+
+    [Test]
+    public void Storage_of_an_account_removed_on_a_trieless_scope_reads_zero_although_its_root_is_empty()
+    {
+        Address address = TestItem.AddressA;
+        StorageCell cell = new(address, 1);
+        SubstitutablePersistenceReader persistenceReader = Substitute.For<SubstitutablePersistenceReader>();
+        persistenceReader.GetAccount(address).Returns(new Account(0, 0));
+        persistenceReader.TryGetSlot(address, cell.Index, ref Arg.Any<UInt256>())
+            .Returns(x =>
+            {
+                x[2] = (UInt256)7;
+                return true;
+            });
+
+        using TestContext ctx = new();
+        ctx.FlatDbManager.GatherSnapshotBundle(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>(), Arg.Any<bool>())
+            .Returns(_ => new SnapshotBundle(
+                new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistenceReader, false, PersistedSnapshotStack.Empty(), bufferPin: null, isHistorical: true),
+                ctx.NodeRecordBuffer,
+                ctx.ResourcePool,
+                ResourcePool.Usage.ReadOnlyProcessingEnv));
+        WorldState worldState = new(ctx.WorldStateManager.GlobalWorldState, LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(1).TestObject;
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.Get(cell, out UInt256 valueBeforeRemoval);
+            Assert.That(valueBeforeRemoval, Is.EqualTo((UInt256)7));
+        }
+
+        using (worldState.BeginScope(parent))
+        {
+            worldState.AddToBalance(address, UInt256.Zero, London.Instance);
+            worldState.Commit(London.Instance, commitRoots: false);
+            worldState.Get(cell, out UInt256 valueAfterRemoval);
+
+            Assert.That(valueAfterRemoval, Is.EqualTo(UInt256.Zero));
+        }
     }
 
     [Test]

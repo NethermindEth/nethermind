@@ -504,6 +504,7 @@ namespace Nethermind.State
             _transientStorageProvider.Commit(tracer);
             _persistentStorageProvider.Commit(tracer);
             _stateProvider.Commit(releaseSpec, tracer, commitRoots, isGenesis);
+            _persistentStorageProvider.ClearStorageOfRemovedAccounts();
 
             if (commitRoots && (_persistentStorageProvider.HasRootsToUpdate || _stateProvider.ChangedAccountCount > 0))
             {

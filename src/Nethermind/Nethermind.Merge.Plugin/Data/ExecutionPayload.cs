@@ -225,6 +225,11 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     /// <returns>The decoded execution block or a decoding error.</returns>
     public virtual Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
     {
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is { } withdrawalsCountError)
+        {
+            return withdrawalsCountError;
+        }
+
         byte[][] encodedTransactions = Transactions;
 
         Result<Transaction[]> transactions = TryGetTransactions();
@@ -328,7 +333,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
 
     protected virtual int GetExecutionPayloadVersion() => this switch
     {
-        { BlockAccessList: not null } => 4,
+        { BlockAccessList: not null } or { SlotNumber: not null } => 4,
         { BlobGasUsed: not null } or { ExcessBlobGas: not null } or { ParentBeaconBlockRoot: not null } => 3,
         { Withdrawals: not null } => 2,
         _ => 1

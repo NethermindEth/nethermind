@@ -13,6 +13,25 @@ Everything ships as two Autofac-based consensus plugins, selected by `sealEngine
 `XdcSubnetModule` derives from `XdcModule` and only overrides what differs, so the two share nearly the whole
 stack (see [Subnets](#subnets)).
 
+> [!IMPORTANT]
+> **XDPoS 2.0 (V2/HotStuff) only.** V1 consensus is not supported and pre-V2 state is not available. `switchBlock`
+> (80,370,000 on mainnet, 56,828,700 on Apothem) is the last V1 block; V2 starts at `switchBlock + 1`.
+>
+> - V1 blocks cannot be executed, so the bundled mainnet and Apothem profiles skip V1 execution by fast-syncing from
+>   a pivot above `switchBlock` (`xdc_archive.json` pins `PivotNumber` 80,370,001). A subnet with `switchBlock = 0`
+>   has no V1 blocks to skip. See [Synchronisation](#synchronisation).
+> - Below `switchBlock` a synced node holds headers from genesis, bodies, receipts and logs only from
+>   `AncientBodiesBarrier`/`AncientReceiptsBarrier` (80,368,000 on mainnet, 56,828,700 on Apothem), and state only
+>   from the sync pivot.
+> - V1-era consensus RPCs fail explicitly. `XDPoS_calculateBlockInfoByV1EpochNum` always fails with
+>   `V1 epoch is not supported`, and so do `XDPoS_getBlockInfoByEpochNum`, `eth_getCandidates` and
+>   `eth_getCandidateStatus` for an epoch below `switchEpoch`. `XDPoS_getSnapshot*`, `XDPoS_getSigners*`,
+>   `eth_getBlockSignersBy*` and `eth_getBlockFinalityBy*` fail with `Unsupported block version : V1` below
+>   `switchBlock`, except at genesis, where `eth_getBlockSignersBy*` returns `[]` and `eth_getBlockFinalityBy*`
+>   returns `0`. See [JSON-RPC](#json-rpc).
+>
+> Route V1-era consensus and history queries to an XDPoSChain node.
+
 ## Table of contents
 
 1. [Module layout](#module-layout)
@@ -321,8 +340,8 @@ a node catching up does not flood the pool replaying old ones.
 | `IsSelfMined` | Local flag used as the last fork-choice tie-break |
 
 `ExtraData` for a V2 block is a consensus-version byte followed by RLP-encoded
-[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers below `SwitchBlock` keep the
-V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
+[`ExtraFieldsV2`](Types/ExtraFieldsV2.cs) — `{ BlockRound, QuorumCert }`. Headers up to and including `SwitchBlock`
+keep the V1 clique-style layout: 32-byte vanity, packed signer list, 65-byte seal.
 
 Other header invariants: uncles must be empty ([`MustBeEmptyUnclesValidator`](MustBeEmptyUnclesValidator.cs)),
 difficulty is always 1, `MixHash` is zero, and on epoch-switch blocks the vote nonce must be zero.
@@ -383,7 +402,8 @@ those blocks. XDC therefore rebuilds them as part of state sync:
 - [`XdcStateSyncPivot`](XdcStateSyncPivot.cs) walks those gap blocks as intermediate sync targets, storing each
   snapshot as its state becomes available, before finalising on the real pivot.
 - [`XdcBeaconSyncStrategy`](XdcBeaconSyncStrategy.cs) neutralises the merge/beacon code paths and reports the
-  configured pivot as the sync target.
+  configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
+  sync has stored the bodies below the pivot that the first epoch rewards read.
 
 ---
 
@@ -486,8 +506,8 @@ The methods are named `XDPoS_*`, but the module is registered as `Xdc` — that 
 | `XDPoS_getRewardByAccount(account, begin, end)` | Rewards paid to an account across a block range |
 | `XDPoS_getEpochNumbersBetween(begin, end)` | Epoch numbers spanned by a block range |
 | `XDPoS_getBlockInfoByV2EpochNum(epoch)` | Epoch-switch block for a V2 epoch |
-| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Epoch-switch block for a V1 epoch |
-| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block, V1 or V2 |
+| `XDPoS_calculateBlockInfoByV1EpochNum(epoch)` | Always fails: V1 epochs are not supported |
+| `XDPoS_getBlockInfoByEpochNum(epoch)` | Epoch-switch block (V2 epochs only) |
 
 On XDC chains a block number argument given as a plain string also accepts the `committed` tag, an alias for
 `finalized`: the latest block committed by the three-chain rule. Of the methods above, `XDPoS_getMasternodesByNumber`,
@@ -522,7 +542,7 @@ on the block number *and* the consensus round.
 | --- | --- | --- |
 | `epoch` | blocks | Epoch length; also the modulus for leader rotation. `900` on mainnet and Apothem |
 | `gap` | blocks | Distance before an epoch start at which the candidate snapshot is taken. `450` |
-| `switchBlock` | block | First V2 block; below it, V1 (clique-style) rules apply |
+| `switchBlock` | block | Last V1 block; up to it, V1 (clique-style) rules apply, and V2 starts at `switchBlock + 1` |
 | `switchEpoch` | epoch | Epoch number corresponding to `switchBlock`, used to number V2 epochs |
 | `reward` | XDC | Per-epoch reward pool used before `TIPUpgradeReward` |
 | `foundationWalletAddr` | address | Receives 10% of every signer reward |
