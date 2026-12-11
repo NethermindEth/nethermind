@@ -259,7 +259,7 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     done
   · sponge_pad_call 64
     done
-/-- info: placeholder -/
+/-- info: 'KeccakProof.SpongeZkevm.Gate.sponge_fixed_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms sponge_fixed_holds
 
