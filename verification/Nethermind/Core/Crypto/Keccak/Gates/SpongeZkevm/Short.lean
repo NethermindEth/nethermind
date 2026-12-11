@@ -15,8 +15,12 @@ theorem sub_eight {m : Memory} {r : Reference}
   have fits := form_offset_lt formed
   have sum : (BitVec.ofNat 64 r.offset + BitVec.ofNat 64 1 * 0xFFFFFFFFFFFFFFF8#64).toNat =
       r.offset - 8 := by
-    simp only [BitVec.toNat_add, BitVec.toNat_mul, BitVec.toNat_ofNat]
-    omega
+    have unit : BitVec.ofNat 64 1 * 0xFFFFFFFFFFFFFFF8#64 = 0xFFFFFFFFFFFFFFF8#64 := by decide
+    have low : r.offset - 8 < 2 ^ 64 := by omega
+    rw [unit, BitVec.toNat_add, show (0xFFFFFFFFFFFFFFF8#64).toNat = 2 ^ 64 - 8 from rfl,
+      BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits,
+      show r.offset + (2 ^ 64 - 8) = r.offset - 8 + 2 ^ 64 by omega, Nat.add_mod_right,
+      Nat.mod_eq_of_lt low]
   simp only [add, formed, sum, Bind.bind, Except.bind]
   exact target
 
