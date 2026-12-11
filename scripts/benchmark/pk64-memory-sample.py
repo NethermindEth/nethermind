@@ -2,8 +2,11 @@
 """Bounded read-only process/cgroup sampling for an exact owned diagnostic client."""
 import argparse
 import datetime as dt
+import hashlib
 import json
+import os
 from pathlib import Path
+from typing import Any
 import subprocess
 import time
 
@@ -61,6 +64,23 @@ def memory_pressure(value, max_rss, min_available):
     return None
 
 
+def write_smaps_snapshot(value, output, proc=Path('/proc'), limit=16 * 1024**2):
+    base = proc / str(value['pid'])
+    begin = dt.datetime.now(dt.timezone.utc).isoformat()
+    ticks = lambda: (base / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+    assert ticks() == value['processStartTicks'], 'SMAPS target identity changed'
+    with (base / 'smaps').open('rb') as source:
+        raw = source.read(limit + 1)
+    assert len(raw) <= limit, 'SMAPS snapshot exceeds bounded output'
+    assert ticks() == value['processStartTicks'], 'SMAPS target identity changed during read'
+    end = dt.datetime.now(dt.timezone.utc).isoformat()
+    with (output / 'smaps-snapshot.txt').open('xb') as destination:
+        destination.write(raw)
+    with (output / 'SMAPS-SNAPSHOT.json').open('x') as destination:
+        json.dump(dict(beginUTC=begin, endUTC=end, observation=value, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+                       scope='Read-only NON-ATOMIC proc smaps snapshot. Identity pinned before/after. No suspension/inducedGC/permissionchanges; region residency needs separate time-bracketed attribution.'), destination)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--container', required=True)
@@ -73,6 +93,9 @@ def main():
     parser.add_argument('--min-available-bytes', type=int, default=12 * 1024**3)
     args = parser.parse_args()
     assert 1 <= args.max_seconds <= 5400
+    smaps_min_rss = int(os.environ.get('EXPB_PK64_SMAPS_MIN_RSS_BYTES', '0'))
+    assert 0 <= smaps_min_rss < args.max_rss_bytes, 'SMAPS threshold must be below RSS ceiling'
+    smaps_attempted = False
     marker = dt.datetime.fromisoformat(args.created_after.replace('Z', '+00:00'))
     start = time.monotonic()
     pinned = None
@@ -95,7 +118,7 @@ def main():
                 time.sleep(1)
                 continue
             try:
-                value = sample(pid)
+                value: dict[str, Any] = sample(pid)
             except (FileNotFoundError, ProcessLookupError):
                 break
             identity = (container['Id'], pid, value['processStartTicks'])
@@ -109,6 +132,12 @@ def main():
             if reason and args.abort_file:
                 args.abort_file.write_text(json.dumps({'reason': reason, 'observation': value}) + '\n')
                 break
+            if smaps_min_rss and not smaps_attempted and value['statusBytes'].get('VmRSS', 0) >= smaps_min_rss:
+                smaps_attempted = True
+                try:
+                    write_smaps_snapshot(value, args.output.parent)
+                except Exception as error:
+                    (args.output.parent / 'SMAPS-FAILED.json').write_text(json.dumps({'error': str(error)[:4096], 'observation': value}))
             time.sleep(1)
     assert pinned is not None, 'No qualified memory samples collected'
 
