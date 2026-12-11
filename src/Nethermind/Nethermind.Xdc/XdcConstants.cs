@@ -36,6 +36,9 @@ internal static class XdcConstants
 
     public const byte ConsensusVersion = 0x02;
 
+    // The reference client caps V2 extra data (version byte included) at 20000 bytes, raised to 20 * 1024 in later releases.
+    public const int MaxExtraDataSize = 20 * 1024;
+
     public const int GasLimitBoundDivisor = 1024; // The bound divisor of gas limit adjustment per block
 
     // --- Compile-time constants ---
