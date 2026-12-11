@@ -39,9 +39,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly ValueHash256 _initialStateRoot;
     private Hash256? _initialStateRootHash;
     // The state root warm-ups walk from; default in a trie-less scope.
-    private readonly (ValueHash256 Hash, ulong Pointer) _initialTrieRoot;
-    // Null in a trie-less scope.
-    private readonly NodeRecordTrie? _stateTrie;
+    private (ValueHash256 Hash, ulong Pointer) _initialTrieRoot;
+    // Null in a trie-less scope, and in a deferred one until its first write batch or commit.
+    private NodeRecordTrie? _stateTrie;
     private readonly Dictionary<AddressAsKey, FlatStorageTree> _storages = [];
     private ConcurrentDictionary<AddressAsKey, FlatStorageTree?>? _hintWarmStorages;
     private bool _isDisposed = false;
@@ -107,13 +107,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _warmer.OnEnterScope();
         _isReadOnly = isReadOnly;
         _trieless = snapshotBundle.IsHistorical;
-        if (!_trieless)
-        {
-            INodeRecordBuffer buffer = snapshotBundle.NodeRecordBuffer!;
-            _bufferPin = buffer.PinHead();
-            _initialTrieRoot = buffer.ResolveRoot(null, _initialStateRoot);
-            _stateTrie = new NodeRecordTrie(snapshotBundle, null, _initialTrieRoot);
-        }
+        // A read-only env scope (calls, simulations, traces) that neither warms nor verifies the trie reads flat state
+        // only until it writes, so the head pin and root lookup wait for its first write batch or commit.
+        bool deferStateTrie = snapshotBundle._usage == ResourcePool.Usage.ReadOnlyProcessingEnv && !_warmsTries && !configuration.VerifyWithTrie;
+        if (!_trieless && !deferStateTrie) CreateStateTrie();
 
         if (configuration.ApplyStorageWritesOnIdleThread && !isReadOnly && !_trieless && !configuration.VerifyWithTrie
             && snapshotBundle._usage == ResourcePool.Usage.MainBlockProcessing)
@@ -225,6 +222,16 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     }
 
     public Hash256 RootHash => _stateTrie?.RootHash ?? (_initialStateRootHash ??= _initialStateRoot.ToCommitment());
+
+    private NodeRecordTrie StateTrie => _stateTrie ?? CreateStateTrie();
+
+    private NodeRecordTrie CreateStateTrie()
+    {
+        INodeRecordBuffer buffer = _snapshotBundle.NodeRecordBuffer!;
+        _bufferPin = buffer.PinHead();
+        _initialTrieRoot = buffer.ResolveRoot(null, _initialStateRoot);
+        return _stateTrie = new NodeRecordTrie(_snapshotBundle, null, _initialTrieRoot);
+    }
 
     /// <summary>A trie-less scope never rehashes storage, so an account it wrote storage to keeps its old root.</summary>
     public bool StorageRootsAreAuthoritative => !_trieless;
@@ -765,6 +772,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
+        // Pinned before the batch writes any storage trie node.
+        if (!_trieless) _ = StateTrie;
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
     }
 
@@ -780,8 +789,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         // bundle before CollectAndApplySnapshot takes the block's changes. No tree means nothing was written.
         if (!_trieless)
         {
+            NodeRecordTrie stateTrie = StateTrie;
             CommitStorageTrees();
-            _stateTrie!.Publish();
+            stateTrie.Publish();
         }
 
         ReleaseStorageTrees();
