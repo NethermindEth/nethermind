@@ -2748,7 +2748,10 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(result.ErrorCode, Is.EqualTo(expectedCode), result.Result.Error);
     }
 
-    /// <summary>A frame call's wrong account nonce comes before its fee order, unless the call uses EIP-8250 nonce keys.</summary>
+    /// <summary>
+    /// A frame call's wrong account nonce comes before its fee order, unless the call uses EIP-8250 nonce keys. The fee order
+    /// reports the requested fee cap, not the one the frame transaction derives from its budget.
+    /// </summary>
     [Test]
     public async Task eth_simulateV1_checks_the_fee_order_of_a_frame_call_after_its_account_nonce([Values] bool nonceKeys)
     {
@@ -2759,8 +2762,8 @@ public class EthSimulateTestsBlocksAndTransactions
             To = TestItem.AddressA,
             Nonce = 0,
             NonceKeys = nonceKeys ? [1] : null,
-            MaxFeePerGas = 1,
-            MaxPriorityFeePerGas = 2,
+            MaxFeePerGas = 1_000_000,
+            MaxPriorityFeePerGas = 1_000_001,
             Frames =
             [
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
@@ -2784,7 +2787,13 @@ public class EthSimulateTestsBlocksAndTransactions
         ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
             chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
 
-        Assert.That(result.ErrorCode, Is.EqualTo(nonceKeys ? ErrorCodes.InvalidParams : ErrorCodes.NonceTooLow), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(nonceKeys ? ErrorCodes.InvalidParams : ErrorCodes.NonceTooLow), result.Result.Error);
+            Assert.That(result.Result.Error, nonceKeys
+                ? Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1_000_000, 1_000_001))
+                : Does.StartWith("nonce too low"));
+        }
     }
 
     /// <summary>

@@ -69,11 +69,15 @@ public class SimulateTxExecutor<TTrace>(
                         bool hadNonceInRequest = asLegacy?.Nonce is not null;
 
                         // After London geth's preCheck compares the fees before the fork of a blob or set-code call, so a
-                        // call with a fee cap below its priority fee converts without the fork check and fails on the fee
-                        // order when it runs.
-                        string? feeOrderError = spec.IsEip1559Enabled ? GetExplicitFeeOrderError(callTransactionModel) : null;
+                        // call with an explicit fee cap below its priority fee converts without the fork check and fails
+                        // on the fee order when it runs.
+                        RequestedFees? tipAboveFeeCap = spec.IsEip1559Enabled
+                            && callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee }
+                            && feeCap < priorityFee
+                                ? new RequestedFees(feeCap, priorityFee)
+                                : null;
                         Result<Transaction> txResult = callTransactionModel.ToCallTransaction(spec, _rpcConfig.GasCap,
-                            validateUserInput: call.Validation, validateFeeCapOrder: false, checksFork: feeOrderError is null);
+                            validateUserInput: call.Validation, validateFeeCapOrder: false, checksFork: tipAboveFeeCap is null);
                         if (!txResult.Success(out Transaction? tx, out string? error))
                         {
                             return error;
@@ -83,6 +87,11 @@ public class SimulateTxExecutor<TTrace>(
                         tx.ChainId = tx.Type == TxType.Legacy ? null : _simulateBridge.GetChainId();
                         // As in geth's call defaults, an omitted blob fee cap is zero.
                         if (tx.SupportsBlobs) tx.MaxFeePerBlobGas ??= UInt256.Zero;
+                        // As in geth's call defaults, a fee cap omitted with no gasPrice to stand in for it is zero.
+                        if (callTransactionModel is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.IsTipAboveFeeCap(spec))
+                        {
+                            tipAboveFeeCap = new RequestedFees(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas);
+                        }
 
                         calls[i] = new TransactionWithSourceDetails
                         {
@@ -90,7 +99,7 @@ public class SimulateTxExecutor<TTrace>(
                             // The block checks the gas as requested, before the conversion clamped it to the RPC gas cap.
                             GasLimitToFitBlock = !callSemantics && hadGasLimitInRequest ? asLegacy!.Gas : null,
                             HadNonceInRequest = hadNonceInRequest,
-                            TipAboveFeeCapError = feeOrderError ?? GetOmittedFeeCapError(callTransactionModel, tx, spec),
+                            TipAboveFeeCap = tipAboveFeeCap,
                             Transaction = tx
                         };
                     }
@@ -119,22 +128,6 @@ public class SimulateTxExecutor<TTrace>(
     /// as eth_call fails them.
     /// </summary>
     private int FeeOrderErrorCode => callSemantics ? ErrorCodes.InvalidInput : ErrorCodes.InvalidParams;
-
-    /// <summary>The rejection of a call whose fee cap is below its priority fee, or <see langword="null"/>.</summary>
-    private static string? GetExplicitFeeOrderError(TransactionForRpc request) =>
-        request is EIP1559TransactionForRpc { MaxFeePerGas: { } feeCap, MaxPriorityFeePerGas: { } priorityFee } && feeCap < priorityFee
-            ? RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap, priorityFee)
-            : null;
-
-    /// <summary>The rejection of a call that sets a priority fee but omits the fee cap, or <see langword="null"/>.</summary>
-    /// <remarks>
-    /// As in geth's call defaults, a fee cap omitted with no <c>gasPrice</c> to stand in for it is zero. A frame
-    /// transaction is exempt, as its <c>max_fee</c> budget caps its tip.
-    /// </remarks>
-    private static string? GetOmittedFeeCapError(TransactionForRpc request, Transaction tx, IReleaseSpec spec) =>
-        request is EIP1559TransactionForRpc { MaxFeePerGas: null, GasPrice: null } && tx.IsTipAboveFeeCap(spec)
-            ? RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas)
-            : null;
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<TTrace>>> Execute(
         SimulatePayload<TransactionForRpc> call,

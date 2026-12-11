@@ -14,6 +14,7 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade.Eth.RpcTransaction;
 
 namespace Nethermind.Facade.Simulate;
 
@@ -42,9 +43,10 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
 
         // As in geth, a priority fee above the fee cap fails the call when it runs, after its block gas and nonce checks.
         // The nonce is checked here only because the call fails either way; other calls keep the processor's nonce rules.
-        if (simulateRequestState.Calls[_currentTxIndex].TipAboveFeeCapError is { } tipAboveFeeCap)
+        if (simulateRequestState.Calls[_currentTxIndex].TipAboveFeeCap is { } fees)
         {
-            TransactionResult rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(tipAboveFeeCap);
+            TransactionResult rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(
+                RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(fees.FeeCap, fees.PriorityFee));
             // A keyed nonce (EIP-8250) is not the account nonce.
             if (!KeyedNonceManager.UsesKeyedNonce(transaction))
             {
