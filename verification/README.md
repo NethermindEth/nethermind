@@ -17,6 +17,9 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
   `leancil gates` checks them and `lake build` does not.
 - A gate proof split into modules keeps them in a folder named after the gate, listed in the
   `GateSupport` library of `lakefile.toml` (not a default target, for the same reason).
+- A Python script in a `Gates/` folder generates support modules from no inputs and its output is
+  committed. CI reruns every such script and fails if `verification/` then differs from the commit,
+  including a generated file that is missing or not tracked.
 - External specifications are vendored verbatim under `Specs/<Source>/`, with their licences beside
   them, or required as a pinned Lake dependency (EthLib). `Specs/EthLib.lean` imports the EthLib
   modules the proofs use; a proof that needs another one adds its import there.
@@ -31,8 +34,11 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 
 ## Pins
 
-- LeanCIL `244bba01d9490a05c71732f3bd94f7793bacf60b` (Lean 4.35.0, .NET SDK 11.0.100): the `integration/nethermind-proofs` branch,
+- LeanCIL `244bba01d9490a05c71732f3bd94f7793bacf60b` (Lean 4.35.0): the `integration/nethermind-proofs` branch,
   LeanCIL main with the open LeanCIL pull requests the proofs need merged in.
+- .NET SDK 11.0.101 compiles the assemblies the gates extract (`VERIFICATION_DOTNET_SDK` in the
+  workflow). CI selects it exactly, with no roll-forward, because another SDK can emit different IL;
+  build with it locally too (for example a `global.json` with `"rollForward": "disable"`).
 - [EthLib](https://github.com/ethereum/EthLib) (CC0), a Lake dependency pinned in `lakefile.toml`
   and `lake-manifest.json` to
   [`2310d949ab9dd76a0ae4c6500843a1a6d90c4624`](https://github.com/NethermindEth/EthLib/commit/2310d949ab9dd76a0ae4c6500843a1a6d90c4624)
@@ -45,7 +51,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 
 ## Run
 
-Install elan, .NET SDK 11.0.100 and the `leancil` tool built from the pinned revision.
+Install elan, .NET SDK 11.0.101 and the `leancil` tool built from the pinned revision.
 
 ```bash
 dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
@@ -68,8 +74,11 @@ refinement, lemma or imported EthLib proof that no gate uses must still use only
 CI runs [verification-gates.yml](../.github/workflows/verification-gates.yml) on every pull request and
 master push, and weekly on master. It runs `lake build` when a file under `verification/` changes, and
 only the gates whose inputs changed, as `leancil gates --changed` selects them; a shared input (the
-LeanCIL or EthLib pin, the toolchain, a spec, the workflow) runs everything. A `lakefile.toml` or
-`gates.json` change that only adds modules or gates is not shared: the added files select their own
-gates. The `Verification gates`
+LeanCIL or EthLib pin, the toolchain, a spec, the workflow, the SDK or build properties) runs
+everything. A change to any file of an extracted C# project runs every gate that extracts from that
+project, since a constant inlined from another file changes a method's IL without touching its own
+sources. A change in the folder of a contract sidecar a gate imports runs that gate. A `lakefile.toml` or
+`gates.json` change that only adds modules or gates is not shared: each added gate is selected by
+name, and the added files select the gates that import them. The `Verification gates`
 job passes when nothing was selected. The certified LeanCIL library is cached per pin and toolchain and
 kernel-replayed before each use.
