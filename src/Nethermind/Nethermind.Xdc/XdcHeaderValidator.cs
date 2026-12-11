@@ -135,6 +135,21 @@ public class XdcHeaderValidator(
         return true;
     }
 
+    /// <remarks>
+    /// Before EIP-1559 the reference client requires the base fee to be absent. A non-zero value is rejected here;
+    /// an explicit zero is not re-encoded by <see cref="RLP.XdcHeaderDecoder"/>, so it fails the header hash check.
+    /// </remarks>
+    protected override bool Validate1559(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
+    {
+        if (!spec.IsEip1559Enabled && !header.BaseFeePerGas.IsZero)
+        {
+            error = $"Base fee {header.BaseFeePerGas} is not allowed before EIP-1559.";
+            return false;
+        }
+
+        return base.Validate1559(header, parent, spec, ref error);
+    }
+
     protected override bool ValidateTotalDifficulty(BlockHeader header, BlockHeader parent, ref string? error)
     {
         if (header.Difficulty != 1)

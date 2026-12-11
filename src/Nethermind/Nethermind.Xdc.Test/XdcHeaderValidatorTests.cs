@@ -8,7 +8,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using NSubstitute;
@@ -167,6 +169,50 @@ public class XdcHeaderValidatorTests
         bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
 
         Assert.That(valid, Is.EqualTo(expected), error);
+    }
+
+    [TestCase(0UL, true)]
+    [TestCase(1UL, false)]
+    public void Validate_BaseFeeBeforeEip1559_ReturnsExpected(ulong baseFee, bool expected)
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithBaseFee(baseFee)
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .TestObject;
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        Assert.That(valid, Is.EqualTo(expected), error);
+    }
+
+    [Test]
+    public void Validate_ExplicitZeroBaseFeeBeforeEip1559_FailsHashCheck()
+    {
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).TestObject;
+        BlockHeader withBaseFee = Build.A.XdcBlockHeader()
+            .WithBaseFee(1)
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .TestObject;
+        XdcHeaderDecoder decoder = new();
+        byte[] encoded = decoder.Encode(withBaseFee);
+        Assume.That(encoded[^1], Is.EqualTo(0x01));
+        encoded[^1] = 0x80;
+        RlpReader reader = new(encoded);
+        BlockHeader header = decoder.Decode(ref reader)!;
+        Assume.That(header.BaseFeePerGas.IsZero);
+
+        bool valid = CreateValidator(false, false).Validate(header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Does.StartWith("InvalidHeaderHash"));
+        }
     }
 
     private static byte[] RlpList(params byte[][] items)
