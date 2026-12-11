@@ -94,11 +94,11 @@ jobs:
           selective=()
           while read -r path; do
             [[ -z $path ]] && continue
-            # A lakefile change that only adds modules cannot affect an existing gate: the added files
-            # select their own gates.
-            if [[ $path == verification/lakefile.toml && -n $base ]] &&
-              git show "$base:$path" > "$RUNNER_TEMP/lakefile.base.toml" &&
-              python3 scripts/verification/lakefile-local.py "$RUNNER_TEMP/lakefile.base.toml" "$path"; then
+            # A lakefile or gates.json change that only adds modules or gates cannot affect an existing
+            # gate: the added files select their own gates.
+            if [[ $path =~ ^verification/(lakefile\.toml|gates\.json)$ && -n $base ]] &&
+              git show "$base:$path" > "$RUNNER_TEMP/base-${path##*/}" &&
+              python3 scripts/verification/additive-change.py "$RUNNER_TEMP/base-${path##*/}" "$path"; then
               lean=true
             elif [[ $path =~ $shared ]]; then
               all_gates=true
