@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Diagnostics;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.Core.Attributes;
@@ -142,4 +143,87 @@ public class Metrics
     [CounterMetric]
     [Description("Signing requests the remote signer refused or did not answer.")]
     public static ulong BeaconChainValidatorSignerFailures { get => Volatile.Read(ref ValidatorSignerFailuresCount); set => Volatile.Write(ref ValidatorSignerFailuresCount, value); }
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["topic"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds the synchronous gossip validation of a message took on the delivering peer's read loop, by topic kind.")]
+    public static IMetricObserver BeaconChainGossipValidationMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["topic"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds from a gossip message's validation start until its verdict was given, including checks deferred to the import pipeline, by topic kind.")]
+    public static IMetricObserver BeaconChainGossipVerdictMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["protocol"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds an outbound eth2 req/resp exchange took, by protocol.")]
+    public static IMetricObserver BeaconChainReqRespOutboundMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["protocol"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds serving an inbound eth2 req/resp request took, by protocol.")]
+    public static IMetricObserver BeaconChainReqRespInboundMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["operation"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds a BLS signature verification took, by operation: single, batch or find_invalid.")]
+    public static IMetricObserver BeaconChainBlsVerifyMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 1, Factor = 2, Count = 16)]
+    [Description("Signature sets per BLS batch verification.")]
+    public static IMetricObserver BeaconChainBlsBatchSize { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["result"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds the beacon_attestation_{subnet_id} checks of one SingleAttestation took, by result.")]
+    public static IMetricObserver BeaconChainSingleAttestationCheckMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds the signature check of one SingleAttestation took, key lookup and signing root included.")]
+    public static IMetricObserver BeaconChainSingleAttestationSignatureMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(LabelNames = ["origin"], Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds importing a beacon block took, import-thread queueing included, by origin.")]
+    public static IMetricObserver BeaconChainBlockImportMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds work waited on the beacon block import thread before it ran.")]
+    public static IMetricObserver BeaconChainImportQueueWaitMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds the state transition of an imported block took, engine_newPayload included.")]
+    public static IMetricObserver BeaconChainStateTransitionMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds one epoch transition (process_epoch) took.")]
+    public static IMetricObserver BeaconChainEpochProcessingMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds fork choice on_block took for an imported block.")]
+    public static IMetricObserver BeaconChainForkChoiceOnBlockMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds fork choice get_head took.")]
+    public static IMetricObserver BeaconChainForkChoiceGetHeadMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds an in-process engine_newPayload call took.")]
+    public static IMetricObserver BeaconChainNewPayloadMicros { get; set; } = new NoopMetricObserver();
+
+    [DetailedMetric]
+    [ExponentialPowerHistogramMetric(Start = 10, Factor = 1.5, Count = 35)]
+    [Description("Microseconds an in-process engine_forkchoiceUpdated call took.")]
+    public static IMetricObserver BeaconChainForkchoiceUpdatedMicros { get; set; } = new NoopMetricObserver();
+
+    internal static void ObserveMicros(IMetricObserver observer, long startTimestamp, IMetricLabels? labels = null) =>
+        observer.Observe(Stopwatch.GetElapsedTime(startTimestamp).TotalMicroseconds, labels);
 }

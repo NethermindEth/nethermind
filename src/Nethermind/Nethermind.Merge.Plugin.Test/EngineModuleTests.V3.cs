@@ -1209,7 +1209,7 @@ public partial class EngineModuleTests
         await rpcModuleC.engine_forkchoiceUpdatedV3(new(payloadResultB3.BlockHash, chainC.BlockTree.GenesisHash!, chainC.BlockTree.GenesisHash!), null);
 
         BlockHeader[]? heads = new ChainLevelHelper(chainC.BlockTree, chainC.BeaconPivot!, new SyncConfig(), chainC.LogManager)
-            .GetNextHeaders(10, 3);
+            .GetNextHeaders(10);
 
         using (Assert.EnterMultipleScope())
         {

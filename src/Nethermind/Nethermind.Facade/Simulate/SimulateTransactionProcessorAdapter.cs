@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -31,6 +32,7 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
     private int _currentTxIndex = 0;
     private BlockHeader? _header;
     private IReleaseSpec? _spec;
+    private ulong _txGasLimitCap = ulong.MaxValue;
     public TransactionResult Execute(Transaction transaction, ITxTracer txTracer)
     {
         // The non-BAL / validation:false paths never run the block executor's pre-check, so resolve the gas
@@ -98,6 +100,8 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         _currentTxIndex = 0;
         _header = blockExecutionContext.Header;
         _spec = blockExecutionContext.Spec;
+        // EIP-7825 caps the whole gas limit until EIP-8037; with validation a call above the cap fits no block.
+        _txGasLimitCap = simulateRequestState.Validate && !_spec.IsEip8037Enabled ? _spec.GetTxGasLimitCap() : ulong.MaxValue;
         transactionProcessor.SetBlockExecutionContext(in blockExecutionContext);
     }
 
@@ -110,7 +114,13 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         ulong blockGasAvailable = GetBlockGasAvailable(stateGasAvailable);
         if (!simulateRequestState.Calls[_currentTxIndex].HadGasLimitInRequest)
         {
-            transaction.GasLimit = Math.Min(blockGasAvailable, simulateRequestState.TotalGasLeft);
+            transaction.GasLimit = Math.Min(Math.Min(blockGasAvailable, _txGasLimitCap), simulateRequestState.TotalGasLeft);
+        }
+        else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock > _txGasLimitCap)
+        {
+            TransactionResult result = TransactionResult.ErrorType.GasLimitExceedsCap.WithDetail(
+                TxErrorMessages.TxGasLimitCapExceeded(simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock!.Value, _txGasLimitCap));
+            throw new InvalidTransactionException(_header!, result.ErrorDescription, result);
         }
         else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock is { } requestedGas
             && !FitsBlock(transaction, requestedGas, blockGasAvailable, stateGasAvailable, out ulong remaining, out ulong required))
