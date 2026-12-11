@@ -76,11 +76,16 @@ theorem referenceSsl_valid : referenceSsl.Valid := by
   congr 1
   have last : (input.drop keyYOffset).take p256WordBytes = input.drop keyYOffset :=
     List.take_of_length_le (by simp; omega)
-  simp only [slice, List.drop_zero, last]
-  conv_rhs => rw [← List.take_append_drop p256WordBytes input,
-    ← List.take_append_drop (2 * p256WordBytes) (input.drop p256WordBytes),
-    ← List.take_append_drop p256WordBytes ((input.drop p256WordBytes).drop (2 * p256WordBytes))]
-  simp only [List.drop_drop, List.append_assoc]
+  simp only [slice, List.drop_zero, last, List.append_assoc]
+  have tail : (input.drop keyXOffset).take p256WordBytes ++ input.drop keyYOffset =
+      input.drop keyXOffset := by
+    rw [show input.drop keyYOffset = (input.drop keyXOffset).drop p256WordBytes by simp [List.drop_drop],
+      List.take_append_drop]
+  have middle : (input.drop signatureOffset).take (2 * p256WordBytes) ++ input.drop keyXOffset =
+      input.drop signatureOffset := by
+    rw [show input.drop keyXOffset = (input.drop signatureOffset).drop (2 * p256WordBytes) by
+      simp [List.drop_drop], List.take_append_drop]
+  rw [tail, middle, List.take_append_drop]
 
 /-- `VerifySignature`: 160 bytes, or false. -/
 def verifySignature (ssl : BoringSsl) (input : List UInt8) : Bool :=
@@ -104,14 +109,14 @@ theorem run_eq {ssl : BoringSsl} (valid : ssl.Valid) (input : List UInt8) {gasLe
     (enough : GAS_P256VERIFY ≤ gasLeft) :
     some (run ssl input) = ((p256Verify ⟨input.toArray⟩ gasLeft).toOption).map (·.data.toList) := by
   unfold run verifySignature p256Verify
-  rw [if_neg (Nat.not_lt.mpr enough), size_mk]
+  rw [ite_eq_right (Nat.not_lt.mpr enough), size_mk]
   by_cases length : input.length = p256InputBytes
-  · rw [if_pos length, valid input length,
-      if_neg (fun differ : input.length ≠ INPUT_BYTES => differ length)]
+  · rw [ite_eq_left length, valid input length,
+      ite_eq_right (fun differ : input.length ≠ INPUT_BYTES => differ length)]
     have bytes : (⟨input.toArray⟩ : ByteArray).data.toList = input := by simp
     rw [bytes]
     cases isValid input <;> rfl
-  · rw [if_neg length, if_pos (show input.length ≠ INPUT_BYTES from length)]
+  · rw [ite_eq_right length, ite_eq_left (show input.length ≠ INPUT_BYTES from length)]
     rfl
 
 end P256VerifyProof

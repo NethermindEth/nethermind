@@ -201,7 +201,7 @@ theorem Mcl.Valid.fp_eq {mcl : Mcl} (valid : mcl.Valid) {bytes : List UInt8}
   | some x =>
     have same : x.val = ByteOrder.ofBE bytes := (valid.fp_eq_some bytes x length).mp found
     have lt : ByteOrder.ofBE bytes < Fp.modulus := by rw [← same]; exact x.isLt
-    rw [dif_pos lt]
+    rw [dite_eq_left lt]
     exact congrArg some (Fin.ext same)
 
 /-- `BN254.DeserializeG1` on 64 bytes: all zero is the point at infinity (`IsZero64`); otherwise each
@@ -239,16 +239,16 @@ theorem deserializeG1_eq {mcl : Mcl} (valid : mcl.Valid) {raw : List UInt8}
     simp [zero, bytesToG1, zeroX, zeroY, pos, Except.toOption, pure, Except.pure]
   · have nonzero : ¬(ByteOrder.ofBE (raw.take coordinateBytes) = 0 ∧
         ByteOrder.ofBE (raw.drop coordinateBytes) = 0) := fun both => zero ((all_isZeroByte_g1 raw).mpr both)
-    rw [if_neg zero]
+    rw [ite_eq_right zero]
     unfold bytesToG1
     by_cases hx : ByteOrder.ofBE (raw.take coordinateBytes) < Fp.modulus
     · by_cases hy : ByteOrder.ofBE (raw.drop coordinateBytes) < Fp.modulus
-      · simp only [dif_pos hx, dif_pos hy, if_neg nonzero, valid.g1IsValid_eq]
+      · simp only [dite_eq_left hx, dite_eq_left hy, ite_eq_right nonzero, valid.g1IsValid_eq]
         by_cases curve : (Point.affine (⟨ByteOrder.ofBE (raw.take coordinateBytes), hx⟩ : Fp)
             ⟨ByteOrder.ofBE (raw.drop coordinateBytes), hy⟩).isOnCurve = true <;>
           simp [curve, Except.toOption, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
-      · simp [dif_pos hx, dif_neg hy, Except.toOption, throw, throwThe, MonadExceptOf.throw]
-    · simp [dif_neg hx, Except.toOption, throw, throwThe, MonadExceptOf.throw]
+      · simp [dite_eq_left hx, dite_eq_right hy, Except.toOption, throw, throwThe, MonadExceptOf.throw]
+    · simp [dite_eq_right hx, Except.toOption, throw, throwThe, MonadExceptOf.throw]
 
 /-! ## ECADD and ECMUL -/
 

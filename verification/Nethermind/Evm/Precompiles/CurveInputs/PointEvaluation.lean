@@ -108,11 +108,8 @@ def asVector (n : Nat) (bytes : List UInt8) : Option (Vector UInt8 n) :=
 
 theorem asVector_toList {n : Nat} (v : Vector UInt8 n) : asVector n v.toList = some v := by
   unfold asVector
-  rw [dif_pos (by simp)]
+  rw [dite_eq_left (by simp)]
   congr 1
-  apply Vector.ext
-  intro i _
-  simp
 
 /-- A model of the native code that meets the contract: EthLib's SHA-256 and `verifyKzgProof`. -/
 def referenceNative : Native where
@@ -200,6 +197,7 @@ theorem verifyProof_iff {native : Native} (valid : native.Valid) (rejects : Reje
     · intro holds
       exact absurd holds (rejects commitment proof z y both)
 
+open Classical in
 /-- EthLib's call, with the gas paid, on 192 bytes. -/
 theorem pointEvaluation_toOption {data : ByteArray} {gas : Nat} (size : data.size = INPUT_BYTES)
     (enough : GAS_POINT_EVALUATION ≤ gas) :
@@ -212,7 +210,7 @@ theorem pointEvaluation_toOption {data : ByteArray} {gas : Nat} (size : data.siz
           (readBytes data 144 48 (by simp [size, INPUT_BYTES])) = .ok true
       then some output else none := by
   unfold pointEvaluation
-  rw [dif_pos size]
+  rw [dite_eq_left size]
   simp only [Nat.not_lt.mpr enough, ↓reduceIte]
   by_cases hash : kzgCommitmentToVersionedHash ⟨readBytes data 96 48 (by simp [size, INPUT_BYTES])⟩ =
       ⟨readBytes data 0 32 (by simp [size, INPUT_BYTES])⟩
@@ -237,7 +235,7 @@ theorem run_eq {native : Native} (valid : native.Valid) (rejects : RejectsNoncan
     have inside : ∀ offset length, offset + length ≤ kzgInputBytes →
         offset + length ≤ (⟨input.toArray⟩ : ByteArray).size := fun _ _ h => by rw [size_mk, fits]; exact h
     rw [pointEvaluation_toOption size enough]
-    simp only [run, if_pos fits]
+    simp only [run, ite_eq_left fits]
     rw [slice_eq_readBytes (inside 0 32 (by decide)), slice_eq_readBytes (inside 32 32 (by decide)),
       slice_eq_readBytes (inside 64 32 (by decide)), slice_eq_readBytes (inside 96 48 (by decide)),
       slice_eq_readBytes (inside 144 48 (by decide)), versionedHash_eq valid]
@@ -247,27 +245,27 @@ theorem run_eq {native : Native} (valid : native.Valid) (rejects : RejectsNoncan
             ⟨readBytes ⟨input.toArray⟩ 96 48 (inside 96 48 (by decide))⟩).bytes.toList =
           (readBytes ⟨input.toArray⟩ 0 32 (inside 0 32 (by decide))).toList := by
         rw [hash]
-      rw [if_pos bytes]
+      rw [ite_eq_left bytes]
       by_cases verified : verifyKzgProof (readBytes ⟨input.toArray⟩ 96 48 (inside 96 48 (by decide)))
           (readBytes ⟨input.toArray⟩ 32 32 (inside 32 32 (by decide)))
           (readBytes ⟨input.toArray⟩ 64 32 (inside 64 32 (by decide)))
           (readBytes ⟨input.toArray⟩ 144 48 (inside 144 48 (by decide))) = .ok true
-      · rw [if_pos ((verifyProof_iff valid rejects _ _ _ _).mpr verified), if_pos ⟨hash, verified⟩,
+      · rw [ite_eq_left ((verifyProof_iff valid rejects _ _ _ _).mpr verified), ite_eq_left (And.intro hash verified),
           successResult_eq]
         all_goals rfl
-      · rw [if_neg (mt (verifyProof_iff valid rejects _ _ _ _).mp verified),
-          if_neg (fun both => verified both.2)]
+      · rw [ite_eq_right (mt (verifyProof_iff valid rejects _ _ _ _).mp verified),
+          ite_eq_right (not_and_of_not_right _ verified)]
         all_goals rfl
     · have bytes : (kzgCommitmentToVersionedHash
             ⟨readBytes ⟨input.toArray⟩ 96 48 (inside 96 48 (by decide))⟩).bytes.toList ≠
           (readBytes ⟨input.toArray⟩ 0 32 (inside 0 32 (by decide))).toList := fun same =>
         hash (congrArg VersionedHash.mk (Vector.toList_inj.mp same))
-      rw [if_neg bytes, if_neg (fun both => hash both.1)]
+      rw [ite_eq_right bytes, ite_eq_right (not_and_of_not_left _ hash)]
       all_goals rfl
   · have size : (⟨input.toArray⟩ : ByteArray).size ≠ INPUT_BYTES := by rw [size_mk]; exact fits
-    simp only [run, if_neg fits]
+    simp only [run, ite_eq_right fits]
     unfold pointEvaluation
-    rw [dif_neg size]
+    rw [dite_eq_right size]
     rfl
 
 end PointEvaluationProof
