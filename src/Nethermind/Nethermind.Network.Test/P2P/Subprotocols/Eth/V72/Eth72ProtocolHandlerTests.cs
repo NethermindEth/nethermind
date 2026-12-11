@@ -87,6 +87,14 @@ public class Eth72ProtocolHandlerTests
 
         _syncManager = Substitute.For<ISyncServer>();
         _transactionPool = Substitute.For<ITxPool>();
+        _transactionPool.NotifyAboutTx(
+            Arg.Any<ValueHash256>(),
+            Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+            out Arg.Any<long>()).Returns(callInfo =>
+            {
+                callInfo[2] = 1L;
+                return AnnounceResult.RequestRequired;
+            });
         _transactionPool.MergeBlobCells(Arg.Any<Hash256>(), Arg.Any<BlobCellMask>(), Arg.Any<byte[][]>())
             .Returns(BlobCellMergeResult.TransactionUnavailable);
         _gossipPolicy = Substitute.For<IGossipPolicy>();
@@ -815,7 +823,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(message, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(rejectedHash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         using (Assert.EnterMultipleScope())
         {
             Assert.That(WasPooledTransactionRequested(rejectedHash), Is.False);
@@ -1322,7 +1330,7 @@ public class Eth72ProtocolHandlerTests
         HandleIncomingStatusMessage();
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
 
-        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        _transactionPool.DidNotReceive().NotifyAboutTx(hash, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(), out Arg.Any<long>());
         Assert.That(WasPooledTransactionRequested(hash), Is.False);
     }
 

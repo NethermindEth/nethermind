@@ -147,7 +147,8 @@ public class Eth68ProtocolHandler(ISession session,
         IOwnedReadOnlyList<ValueHash256> hashes,
         IOwnedReadOnlyList<int> sizes,
         IOwnedReadOnlyList<byte> types,
-        bool registerForRetry = true)
+        bool registerForRetry = true,
+        ReadOnlySpan<long> requestGenerations = default)
     {
         ReadOnlySpan<int> sizesSpan = sizes.AsSpan();
         ReadOnlySpan<byte> typesSpan = types.AsSpan();
@@ -159,7 +160,8 @@ public class Eth68ProtocolHandler(ISession session,
                 hashes, start,
                 sizesSpan.Slice(start, count),
                 typesSpan.Slice(start, count),
-                registerForRetry);
+                registerForRetry,
+                requestGenerations.IsEmpty ? default : requestGenerations.Slice(start, count));
         }
     }
 
@@ -168,63 +170,93 @@ public class Eth68ProtocolHandler(ISession session,
         int start,
         ReadOnlySpan<int> sizes,
         ReadOnlySpan<byte> types,
-        bool registerForRetry)
+        bool registerForRetry,
+        ReadOnlySpan<long> requestGenerations)
     {
-        using ArrayPoolListRef<int> newTxHashesIndexes = AddMarkUnknownHashes(hashes, start, sizes, types, registerForRetry);
+        using ArrayPoolList<long>? requestGenerationsByIndex = requestGenerations.IsEmpty
+            && registerForRetry
+                ? new(sizes.Length, sizes.Length)
+                : null;
+        using ArrayPoolListRef<int> newTxHashesIndexes = AddMarkUnknownHashes(hashes, start, sizes, types, registerForRetry, requestGenerationsByIndex);
         if (newTxHashesIndexes.Count == 0)
         {
             return;
         }
 
+        ArrayPoolList<ValueHash256>? hashesToRequest = null;
+        ArrayPoolList<long>? generationsToRequest = null;
         int packetSizeLeft = TransactionsMessage.MaxPacketSize;
         // Retry batches must remain compatible with peers that still use the 100 KiB response target.
         int responseSizeLimit = registerForRetry ? PooledTransactionsResponseSoftLimit : TransactionsMessage.MaxPacketSize;
         int responseSizeLeft = responseSizeLimit;
-        int requestCapacity = Math.Min(newTxHashesIndexes.Count, MaxPooledTransactionHashesPerRequest);
-        ArrayPoolList<ValueHash256>? hashesToRequest = null;
-        ReadOnlySpan<ValueHash256> valueHashes = hashes.AsSpan();
         int toRequestCount = 0;
         bool hasOversizedTransaction = false;
-
-        foreach (int index in newTxHashesIndexes.AsSpan())
+        try
         {
-            ref readonly ValueHash256 hash = ref valueHashes[start + index];
-            (int Size, TxType Type) txShape = TryGetTxShape(in hash, out (int Size, TxType Type) announcedShape)
-                ? announcedShape
-                : (sizes[index], (TxType)types[index]);
-            int txSize = txShape.Size;
+            int requestCapacity = Math.Min(newTxHashesIndexes.Count, MaxPooledTransactionHashesPerRequest);
+            ReadOnlySpan<ValueHash256> valueHashes = hashes.AsSpan();
 
-            bool isOversized = txSize > TransactionsMessage.MaxPacketSize;
-            if (ShouldSendCurrentRequest(txSize, packetSizeLeft, responseSizeLeft, toRequestCount, hasOversizedTransaction))
+            foreach (int index in newTxHashesIndexes.AsSpan())
+            {
+                ref readonly ValueHash256 hash = ref valueHashes[start + index];
+                (int Size, TxType Type) txShape = TryGetTxShape(in hash, out (int Size, TxType Type) announcedShape)
+                    ? announcedShape
+                    : (sizes[index], (TxType)types[index]);
+                int txSize = txShape.Size;
+
+                bool isOversized = txSize > TransactionsMessage.MaxPacketSize;
+                if (ShouldSendCurrentRequest(txSize, packetSizeLeft, responseSizeLeft, toRequestCount, hasOversizedTransaction))
+                {
+                    SendHashesToRequest();
+                }
+
+                hashesToRequest ??= [with(requestCapacity)];
+                if (!requestGenerations.IsEmpty || requestGenerationsByIndex is not null) generationsToRequest ??= [with(requestCapacity)];
+                hashesToRequest.Add(hash);
+                if (generationsToRequest is not null)
+                {
+                    generationsToRequest.Add(requestGenerationsByIndex is null ? requestGenerations[index] : requestGenerationsByIndex[index]);
+                }
+                toRequestCount++;
+
+                if (isOversized)
+                {
+                    responseSizeLeft -= txSize;
+                    hasOversizedTransaction = true;
+                }
+                else
+                {
+                    packetSizeLeft -= txSize;
+                }
+            }
+
+            if (hashesToRequest is not null)
             {
                 SendHashesToRequest();
             }
-
-            hashesToRequest ??= [with(requestCapacity)];
-            hashesToRequest.Add(hash);
-            toRequestCount++;
-
-            if (isOversized)
-            {
-                responseSizeLeft -= txSize;
-                hasOversizedTransaction = true;
-            }
-            else
-            {
-                packetSizeLeft -= txSize;
-            }
         }
-
-        if (hashesToRequest is not null)
+        finally
         {
-            SendHashesToRequest();
+            generationsToRequest?.Dispose();
+            hashesToRequest?.Dispose();
         }
 
         void SendHashesToRequest()
         {
             ArrayPoolList<ValueHash256> request = hashesToRequest!;
             hashesToRequest = null;
-            SendPooledTransactionRequest<V66.Messages.GetPooledTransactionsMessage>(request);
+            ArrayPoolList<long>? sentGenerations = generationsToRequest;
+            generationsToRequest = null;
+            try
+            {
+                SendPooledTransactionRequest<V66.Messages.GetPooledTransactionsMessage>(
+                    request,
+                    requestGenerations: sentGenerations is null ? default : sentGenerations.AsSpan());
+            }
+            finally
+            {
+                sentGenerations?.Dispose();
+            }
             packetSizeLeft = TransactionsMessage.MaxPacketSize;
             responseSizeLeft = responseSizeLimit;
             toRequestCount = 0;
@@ -241,12 +273,23 @@ public class Eth68ProtocolHandler(ISession session,
         }
     }
 
-    private void HandleMessagesPage(ReadOnlySpan<ValueHash256> txHashes)
+    protected override void HandleMessagesWithGenerations(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations)
+    {
+        for (int start = 0; start < txHashes.Length; start += MaxPooledTransactionHashesPerRequest)
+        {
+            int count = Math.Min(MaxPooledTransactionHashesPerRequest, txHashes.Length - start);
+            HandleMessagesPage(txHashes.Slice(start, count), requestGenerations.Slice(start, count));
+        }
+    }
+
+    private void HandleMessagesPage(ReadOnlySpan<ValueHash256> txHashes, ReadOnlySpan<long> requestGenerations = default)
     {
         ArrayPoolList<ValueHash256>? hashesWithShape = null;
         ArrayPoolList<int>? sizes = null;
         ArrayPoolList<byte>? types = null;
+        ArrayPoolList<long>? generationsWithShape = null;
         ArrayPoolList<ValueHash256>? hashesWithoutShape = null;
+        ArrayPoolList<long>? generationsWithoutShape = null;
 
         try
         {
@@ -258,26 +301,44 @@ public class Eth68ProtocolHandler(ISession session,
                     hashesWithShape ??= [with(txHashes.Length)];
                     sizes ??= [with(txHashes.Length)];
                     types ??= [with(txHashes.Length)];
+                    if (!requestGenerations.IsEmpty) generationsWithShape ??= [with(txHashes.Length)];
 
                     hashesWithShape.Add(txHash);
                     sizes.Add(txShape.Size);
                     types.Add((byte)txShape.Type);
+                    if (generationsWithShape is not null) generationsWithShape.Add(requestGenerations[i]);
                 }
                 else
                 {
                     hashesWithoutShape ??= [with(txHashes.Length)];
+                    if (!requestGenerations.IsEmpty) generationsWithoutShape ??= [with(txHashes.Length)];
                     hashesWithoutShape.Add(txHash);
+                    if (generationsWithoutShape is not null) generationsWithoutShape.Add(requestGenerations[i]);
                 }
             }
 
             if (hashesWithShape is not null)
             {
-                RequestPooledTransactions(hashesWithShape, sizes!, types!, registerForRetry: false);
+                RequestPooledTransactions(
+                    hashesWithShape,
+                    sizes!,
+                    types!,
+                    registerForRetry: false,
+                    requestGenerations: generationsWithShape is null ? default : generationsWithShape.AsSpan());
             }
 
             if (hashesWithoutShape is not null)
             {
-                base.HandleMessages(hashesWithoutShape.AsSpan());
+                if (generationsWithoutShape is null)
+                {
+                    base.HandleMessages(hashesWithoutShape.AsSpan());
+                }
+                else
+                {
+                    base.HandleMessagesWithGenerations<V66.Messages.GetPooledTransactionsMessage>(
+                        hashesWithoutShape.AsSpan(),
+                        generationsWithoutShape.AsSpan());
+                }
             }
         }
         finally
@@ -285,7 +346,9 @@ public class Eth68ProtocolHandler(ISession session,
             hashesWithShape?.Dispose();
             sizes?.Dispose();
             types?.Dispose();
+            generationsWithShape?.Dispose();
             hashesWithoutShape?.Dispose();
+            generationsWithoutShape?.Dispose();
         }
     }
 
@@ -334,7 +397,8 @@ public class Eth68ProtocolHandler(ISession session,
         int start,
         ReadOnlySpan<int> sizes,
         ReadOnlySpan<byte> types,
-        bool registerForRetry)
+        bool registerForRetry,
+        ArrayPoolList<long>? requestGenerations)
     {
         // Resolved on the first type-6 byte, so a batch without one does no head lookup.
         bool? frameTxsEnabled = null;
@@ -367,9 +431,11 @@ public class Eth68ProtocolHandler(ISession session,
                     continue;
                 }
 
-                if (!registerForRetry || _txPool.NotifyAboutTx(in hash, this) is AnnounceResult.RequestRequired)
+                long requestGeneration = 0;
+                if (!registerForRetry || _txPool.NotifyAboutTx(in hash, this, out requestGeneration) is AnnounceResult.RequestRequired)
                 {
                     discoveredTxHashesAndSizes.Add(i);
+                    if (requestGenerations is not null) requestGenerations[i] = requestGeneration;
                 }
             }
         }

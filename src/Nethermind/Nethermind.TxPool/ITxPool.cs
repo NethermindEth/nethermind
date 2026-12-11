@@ -74,6 +74,38 @@ namespace Nethermind.TxPool
         void RemovePeer(ITxPoolPeer peer);
 
         AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler);
+
+        /// <summary>Registers an announced transaction and returns the request-attempt identity used for correlation.</summary>
+        /// <remarks>The default keeps existing pool implementations compatible while leaving the attempt untracked.</remarks>
+        AnnounceResult NotifyAboutTx(
+            in ValueHash256 txhash,
+            IMessageHandler<PooledTransactionRequestMessage> retryHandler,
+            out long requestGeneration)
+        {
+            requestGeneration = 0;
+            return NotifyAboutTx(in txhash, retryHandler);
+        }
+
+        /// <summary>Reports an omitted transaction for the specific request attempt that carried it.</summary>
+        /// <remarks>The default is a no-op because a pool that does not issue attempt identities cannot correlate it safely.</remarks>
+        void NotifyUndelivered(
+            in ValueHash256 txhash,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler,
+            long requestGeneration)
+        {
+        }
+
+        /// <summary>Reports omitted transactions together with the request-attempt identity for each transaction.</summary>
+        /// <param name="txhashes">A borrowed view used only during this synchronous call; implementations must not retain it.</param>
+        /// <param name="requestGenerations">The attempt token corresponding to each hash.</param>
+        /// <remarks>The default is a no-op because a pool that does not issue attempt identities cannot correlate it safely.</remarks>
+        void NotifyUndelivered(
+            ReadOnlyMemory<ValueHash256> txhashes,
+            ReadOnlyMemory<long> requestGenerations,
+            IMessageHandler<PooledTransactionRequestMessage> requestHandler)
+        {
+        }
+
         AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
         /// Validates a sparse blob transaction before sampler cell retrieval without inserting it
@@ -274,4 +306,5 @@ namespace Nethermind.TxPool
         /// </summary>
         void ResetTxPoolState();
     }
+
 }

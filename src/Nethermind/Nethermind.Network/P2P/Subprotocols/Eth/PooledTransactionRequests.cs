@@ -14,6 +14,7 @@ internal sealed class PooledTransactionRequests : IDisposable
 {
     private readonly Lock _lock = new();
     private readonly ArrayPool<ValueHash256> _pool;
+    private readonly ArrayPool<long> _generationPool = ArrayPool<long>.Shared;
     private readonly int _capacity;
     private readonly Dictionary<long, int> _indices = [];
     private Entry[] _entries = [];
@@ -30,8 +31,16 @@ internal sealed class PooledTransactionRequests : IDisposable
         _capacity = capacity;
     }
 
-    internal void Add(long id, ReadOnlySpan<ValueHash256> hashes)
+    internal void Add(long id, ReadOnlySpan<ValueHash256> hashes, bool reportUndelivered = true)
+        => Add(id, hashes, ReadOnlySpan<long>.Empty, reportUndelivered);
+
+    internal void Add(long id, ReadOnlySpan<ValueHash256> hashes, ReadOnlySpan<long> requestGenerations, bool reportUndelivered = true)
     {
+        if (requestGenerations.Length != 0 && requestGenerations.Length != hashes.Length)
+        {
+            throw new ArgumentException("Hash and request-generation counts must match.", nameof(requestGenerations));
+        }
+
         lock (_lock)
         {
             if (_disposed) return;
@@ -45,6 +54,12 @@ internal sealed class PooledTransactionRequests : IDisposable
 
             ValueHash256[] array = _pool.Rent(hashes.Length);
             hashes.CopyTo(array);
+            long[]? generationArray = null;
+            if (requestGenerations.Length != 0)
+            {
+                generationArray = _generationPool.Rent(requestGenerations.Length);
+                requestGenerations.CopyTo(generationArray);
+            }
             int index;
             if (_free >= 0)
             {
@@ -53,7 +68,7 @@ internal sealed class PooledTransactionRequests : IDisposable
             }
             else index = _allocated++;
 
-            _entries[index] = new Entry(id, new Request(_pool, array, hashes.Length), _last);
+            _entries[index] = new Entry(id, new Request(_pool, array, hashes.Length, _generationPool, generationArray, reportUndelivered), _last);
             if (_last >= 0) _entries[_last].Next = index;
             else _first = index;
             _last = index;
@@ -72,6 +87,15 @@ internal sealed class PooledTransactionRequests : IDisposable
             }
             request = default;
             return false;
+        }
+    }
+
+    internal bool TryGetLease(long id, out Lease lease)
+    {
+        lock (_lock)
+        {
+            lease = _indices.ContainsKey(id) ? new Lease(this, id) : default;
+            return lease.IsValid;
         }
     }
 
@@ -109,9 +133,47 @@ internal sealed class PooledTransactionRequests : IDisposable
 
     /// <summary>A claimed snapshot, owned exclusively by the response handler.</summary>
     /// <remarks>Dispose exactly once after a successful claim; copies share the same rental.</remarks>
-    internal readonly struct Request(ArrayPool<ValueHash256> pool, ValueHash256[] hashes, int count) : IDisposable
+    internal readonly struct Lease(PooledTransactionRequests? owner, long id) : IDisposable
     {
-        internal ReadOnlySpan<ValueHash256> Hashes => hashes.AsSpan(0, count);
-        public void Dispose() => pool.Return(hashes);
+        internal bool IsValid => owner is not null;
+
+        internal bool TryClaim(out Request request)
+        {
+            if (owner is null)
+            {
+                request = default;
+                return false;
+            }
+
+            return owner.TryClaim(id, out request);
+        }
+
+        public void Dispose()
+        {
+            if (TryClaim(out Request request)) request.Dispose();
+        }
+    }
+
+    /// <summary>A claimed request snapshot, including the attempt token for each requested hash.</summary>
+    internal readonly struct Request(
+        ArrayPool<ValueHash256> pool,
+        ValueHash256[]? hashes,
+        int count,
+        ArrayPool<long> generationPool,
+        long[]? requestGenerations,
+        bool shouldReportUndelivered) : IDisposable
+    {
+        internal readonly bool ShouldReportUndelivered = shouldReportUndelivered;
+        internal ReadOnlySpan<ValueHash256> Hashes => hashes is null ? [] : hashes.AsSpan(0, count);
+        internal ReadOnlyMemory<ValueHash256> HashesMemory => hashes is null ? ReadOnlyMemory<ValueHash256>.Empty : new(hashes, 0, count);
+        internal ReadOnlySpan<long> RequestGenerations => requestGenerations is null ? [] : requestGenerations.AsSpan(0, count);
+        internal ReadOnlyMemory<long> RequestGenerationsMemory => requestGenerations is null ? ReadOnlyMemory<long>.Empty : new(requestGenerations, 0, count);
+        public void Dispose()
+        {
+            if (hashes is null) return;
+
+            pool.Return(hashes);
+            if (requestGenerations is not null) generationPool.Return(requestGenerations);
+        }
     }
 }

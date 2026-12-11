@@ -85,6 +85,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             _disposables = [];
             _syncManager = Substitute.For<ISyncServer>();
             _transactionPool = Substitute.For<ITxPool>();
+            _transactionPool.NotifyAboutTx(
+                Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>()).Returns(callInfo =>
+                {
+                    callInfo[2] = 1L;
+                    return AnnounceResult.RequestRequired;
+                });
             _specProvider = Substitute.For<ISpecProvider>();
             _syncManager.ServeReceipts(_specProvider);
             _gossipPolicy = Substitute.For<IGossipPolicy>();
@@ -281,10 +289,244 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
+        [Test]
+        public void Partial_pooled_response_reports_the_undelivered_transactions()
+        {
+            Transaction first = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            Transaction missing = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            Transaction missingSecond = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyC).TestObject;
+            Transaction last = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyD).TestObject;
+            List<ValueHash256> notified = [];
+            List<long> notifiedGenerations = [];
+            int notificationCount = 0;
+            _transactionPool.When(pool => pool.NotifyUndelivered(
+                Arg.Any<ReadOnlyMemory<ValueHash256>>(),
+                Arg.Any<ReadOnlyMemory<long>>(),
+                _handler)).Do(callInfo =>
+            {
+                notificationCount++;
+                notified.AddRange(callInfo.Arg<ReadOnlyMemory<ValueHash256>>().ToArray());
+                notifiedGenerations.AddRange(callInfo.Arg<ReadOnlyMemory<long>>().ToArray());
+            });
+            HandleIncomingStatusMessage();
+            HandleTrackedMessages(first.Hash!.ValueHash256, missing.Hash!.ValueHash256, missingSecond.Hash!.ValueHash256, last.Hash!.ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(2) { first, last });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.EqualTo(1));
+                Assert.That(notified, Is.EqualTo(new[] { missing.Hash!.ValueHash256, missingSecond.Hash!.ValueHash256 }));
+                Assert.That(notifiedGenerations, Is.EqualTo(new[] { 2L, 3L }));
+            }
+            _transactionPool.DidNotReceive().NotifyUndelivered(first.Hash!.ValueHash256, _handler, Arg.Any<long>());
+            _transactionPool.DidNotReceive().NotifyUndelivered(last.Hash!.ValueHash256, _handler, Arg.Any<long>());
+        }
+
+        [Test]
+        public async Task Pooled_response_defers_omission_analysis_and_reporting_to_the_scheduler()
+        {
+            RecordingBackgroundTaskScheduler scheduler = new() { Defer = true };
+            _handler.Dispose();
+            _handler = CreateHandler(scheduler);
+            HandleIncomingStatusMessage();
+
+            Transaction delivered = Build.A.Transaction.SignedAndResolved().TestObject;
+            ValueHash256 missingHash = TestItem.KeccakA.ValueHash256;
+            Hash256 deliveredHashValue = delivered.Hash ?? throw new InvalidOperationException("Test transaction hash was not calculated.");
+            ValueHash256 deliveredHash = deliveredHashValue.ValueHash256;
+
+            ValueHash256 notifiedHash = default;
+            long notifiedGeneration = 0;
+            int notificationCount = 0;
+            const long missingGeneration = 41;
+            const long deliveredGeneration = 42;
+            _transactionPool.NotifyAboutTx(
+                Arg.Is<ValueHash256>(hash => hash == missingHash),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+                .Returns(callInfo =>
+                {
+                    callInfo[2] = missingGeneration;
+                    return AnnounceResult.RequestRequired;
+                });
+            _transactionPool.NotifyAboutTx(
+                Arg.Is<ValueHash256>(hash => hash == deliveredHash),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>())
+                .Returns(callInfo =>
+                {
+                    callInfo[2] = deliveredGeneration;
+                    return AnnounceResult.RequestRequired;
+                });
+            _transactionPool.When(pool => pool.NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>())).Do(callInfo =>
+            {
+                notificationCount++;
+                notifiedHash = callInfo.Arg<ValueHash256>();
+                notifiedGeneration = callInfo.ArgAt<long>(2);
+            });
+            using NewPooledTransactionHashesMessage announcement = new(new[] { TestItem.KeccakA, deliveredHashValue }.ToPooledList());
+            HandleZeroMessage(announcement, Eth65MessageCode.NewPooledTransactionHashes);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { delivered });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.Zero);
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+            }
+
+            await scheduler.RunNext(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.EqualTo(1));
+                _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+                Assert.That(notifiedHash, Is.EqualTo(missingHash));
+                Assert.That(notifiedGeneration, Is.EqualTo(missingGeneration));
+            }
+        }
+
+        [Test]
+        public void Complete_pooled_response_reports_nothing_undelivered()
+        {
+            Transaction tx = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { tx });
+            HandleIncomingStatusMessage();
+            long requestId = RequestTransaction(tx);
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>());
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ReadOnlyMemory<ValueHash256>>(), Arg.Any<ReadOnlyMemory<long>>(), _handler);
+        }
+
+        [Test]
+        public void Empty_pooled_response_reports_all_requested_transactions_as_undelivered()
+        {
+            Transaction first = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            Transaction second = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            List<ValueHash256> notified = [];
+            List<long> notifiedGenerations = [];
+            int notificationCount = 0;
+            _transactionPool.When(pool => pool.NotifyUndelivered(
+                Arg.Any<ReadOnlyMemory<ValueHash256>>(),
+                Arg.Any<ReadOnlyMemory<long>>(),
+                _handler)).Do(callInfo =>
+            {
+                notificationCount++;
+                notified.AddRange(callInfo.Arg<ReadOnlyMemory<ValueHash256>>().ToArray());
+                notifiedGenerations.AddRange(callInfo.Arg<ReadOnlyMemory<long>>().ToArray());
+            });
+            HandleIncomingStatusMessage();
+            HandleTrackedMessages(first.Hash!.ValueHash256, second.Hash!.ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(
+                requestId,
+                new PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notificationCount, Is.EqualTo(1));
+                Assert.That(notified, Is.EqualTo(new[] { first.Hash!.ValueHash256, second.Hash!.ValueHash256 }));
+                Assert.That(notifiedGenerations, Is.EqualTo(new[] { 1L, 2L }));
+            }
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>());
+        }
+
+        [Test]
+        public void Out_of_order_partial_pooled_response_reports_nothing_undelivered()
+        {
+            Transaction first = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            Transaction second = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            Transaction third = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyC).TestObject;
+            HandleIncomingStatusMessage();
+            HandleTrackedMessages(first.Hash!.ValueHash256, second.Hash!.ValueHash256, third.Hash!.ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(2) { second, first });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            Assert.That(() => HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions), Throws.Nothing);
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>());
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ReadOnlyMemory<ValueHash256>>(), Arg.Any<ReadOnlyMemory<long>>(), _handler);
+        }
+
+        [Test]
+        public void Size_limited_pooled_response_leaves_suffix_for_ordinary_announcement()
+        {
+            Transaction delivered = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
+            Transaction suffix = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyB).TestObject;
+            HandleIncomingStatusMessage();
+            HandleTrackedMessages(delivered.Hash!.ValueHash256, suffix.Hash!.ValueHash256);
+            long requestId = _session.ReceivedCalls().SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { delivered });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ValueHash256>(), _handler, Arg.Any<long>());
+            _transactionPool.DidNotReceive().NotifyUndelivered(Arg.Any<ReadOnlyMemory<ValueHash256>>(), Arg.Any<ReadOnlyMemory<long>>(), _handler);
+            using NewPooledTransactionHashesMessage announcement = new(new[] { suffix.Hash! }.ToPooledList());
+            HandleZeroMessage(announcement, Eth65MessageCode.NewPooledTransactionHashes);
+
+            _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage66>(message =>
+                message.EthMessage.Hashes.Count == 1));
+            GetPooledTransactionsMessage66 suffixRequest = _session.ReceivedCalls()
+                .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage66>())
+                .Last();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(suffixRequest.EthMessage.Hashes, Has.Count.EqualTo(1));
+                Assert.That(suffixRequest.EthMessage.Hashes[0], Is.EqualTo(suffix.Hash!.ValueHash256));
+            }
+            using PooledTransactionsMessage suffixResponse65 = new(new ArrayPoolList<MempoolTransaction>(1) { suffix });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage suffixResponse66 = new(suffixRequest.RequestId, suffixResponse65);
+
+            HandleZeroMessage(suffixResponse66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.Received(1).SubmitTx(
+                Arg.Is<MempoolTransaction>(transaction => transaction.Hash == suffix.Hash),
+                Arg.Any<TxHandlingOptions>());
+        }
+
+        [Test]
+        public void Legacy_response_id_survives_optional_snapshot_eviction()
+        {
+            Transaction first = Build.A.Transaction.WithNonce(0UL).SignedAndResolved().TestObject;
+            HandleIncomingStatusMessage();
+            long requestId = RequestTransaction(first);
+            for (ulong nonce = 1; nonce <= 64; nonce++)
+            {
+                RequestTransaction(Build.A.Transaction.WithNonce(nonce).SignedAndResolved().TestObject);
+            }
+
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { first });
+            using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
+
+            HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
+
+            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
+        }
+
         private long RequestTransaction(Transaction tx)
         {
             _handler.HandleMessage(PooledTransactionRequestMessage.New(tx.Hash!));
             return _session.ReceivedCalls().SelectMany(call => call.GetArguments().OfType<GetPooledTransactionsMessage66>()).Last().RequestId;
+        }
+
+        private void HandleTrackedMessages(params ValueHash256[] hashes)
+        {
+            long[] generations = Enumerable.Range(1, hashes.Length).Select(static generation => (long)generation).ToArray();
+            _handler.HandleMessages(hashes, generations);
         }
 
         [Test]
@@ -495,6 +737,20 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(receive, Throws.Exception);
             else
                 Assert.That(receive, Throws.Nothing);
+
+            FieldInfo? snapshotsField = typeof(Eth66ProtocolHandler).GetField(
+                "_pooledTransactionSnapshots", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(snapshotsField, Is.Not.Null);
+            if (snapshotsField is null)
+            {
+                return;
+            }
+            if (snapshotsField.GetValue(_handler) is not PooledTransactionRequests snapshots)
+            {
+                Assert.Fail("The pooled transaction snapshot registry was not available.");
+                return;
+            }
+            Assert.That(snapshots.TryGetLease(response.RequestId, out _), Is.False);
 
             using CompositeDisposable reservations = [];
             for (int i = 0; i < InboundTransactionBudget.GlobalLimit / InboundTransactionBudget.PeerLimit; i++)
@@ -947,7 +1203,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 m.EthMessage.Hashes.Count == 1 && m.EthMessage.Hashes[0] == TestItem.KeccakA));
             _transactionPool.DidNotReceive().NotifyAboutTx(
                 Arg.Any<ValueHash256>(),
-                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>(),
+                out Arg.Any<long>());
         }
 
         private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
