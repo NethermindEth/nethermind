@@ -21,9 +21,10 @@ or an error. `run` is the step of the specification. `work` is the step a parall
 which may fail where `run` succeeds (an access the list does not declare), but never succeeds
 differently (`Refines`).
 
-The theorems need one property of the specification, `Records`: applying the row a step generated
-to the state it ran on gives the state it left. EthLib proves its consequence for a whole block in
-`stateTransition_rebuild` (see `Rebuild.lean`).
+The theorems assume one property of each step, `Records`: applying the row a step generated to the
+state it ran on gives the state it left. Here a state is what a list describes (balances, nonces,
+code and storage), not a step's whole bookkeeping. The model does not prove `Records` of EthLib's
+steps; `Rebuild.lean` proves the whole-block consequence that EthLib gives.
 -/
 
 namespace BalParallelProof

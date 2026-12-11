@@ -11,13 +11,14 @@ parent state (`ApplyBal`), so each balance, nonce, code hash and storage word ta
 in the list, or keeps its value before the block. EthLib's `balanceAfter`, `nonceAfter`,
 `codeHashAfter` and `storageAfter` read a list that way.
 
-`Model.lean` shows that the parallel path accepts a list only when the sequential run of the block
-generates exactly that list. This file closes the loop against EthLib's
-`Execution/Blocks/Transition`: for a block that EthLib's `stateTransition` accepts, laying the list
-that its body builds over the state before the block gives `stateTransition`'s state after it.
+For a block that EthLib's `stateTransition` (`Execution/Blocks/Transition`) accepts, laying the list
+that its body builds over the state before the block gives `stateTransition`'s state after it. It is
+EthLib's `stateTransition_rebuild`, with the list named by a hypothesis, and with the same
+assumptions on the calls of the body.
 
-It is EthLib's `stateTransition_rebuild`, with the list named by the hypothesis that the parallel
-path establishes, and with the same assumptions on the calls of the body.
+`Model.lean` is not instantiated with EthLib's steps, so this file does not compose with it: the
+hypothesis that the suggested list equals the one the body builds is what the model's acceptance
+gives under its per-step `Records` assumption, which is not proved of EthLib's steps.
 -/
 
 namespace BalParallelProof
@@ -29,8 +30,8 @@ open EthLib.Execution.Transactions
 open EthLib.Execution.Blocks
 
 /-- **The state `ApplyBal` writes is the state after the block.** From Glamsterdam, take a block
-that EthLib's transition accepts, and a suggested list `bal` equal to the list its body builds,
-which the parallel path's acceptance gives. Each field of each account after the block is the
+that EthLib's transition accepts, and a suggested list `bal` equal to the list its body builds.
+Each field of each account after the block is the
 field before it with `bal` laid over it.
 
 The hypotheses on the calls of the body and on the wipes are those of `stateTransition_rebuild`. -/

@@ -7,13 +7,14 @@ execution generates.
 ## How the code runs a block in parallel
 
 `BlockProcessor.ParallelBlockValidationTransactionsExecutor` runs a block in parallel when
-`BlockAccessListManager.ParallelExecutionEnabled` holds: Amsterdam, not genesis, `Blocks.ParallelExecution`
+`BlockAccessListManager.ParallelExecutionEnabled` holds: Amsterdam (Glamsterdam), not genesis, `Blocks.ParallelExecution`
 set, validating rather than building, the block carries a decoded list, and the world state has a
 scope and a parent reader pool. Otherwise it runs the same steps in order.
 
 Before execution, `BlockValidator.ValidateSuggestedBlock` has checked the list on its own: canonical
 decoding, ordering and uniqueness, the size limit, every index at most `txCount + 1`, and the hash in
-the header (task 13). The proofs here assume that.
+the header (the block access list checks proved of the spec in the EIP-7928 target). The proofs here
+assume that.
 
 A block is `txCount + 2` steps, one per access index: the system calls (beacon root, block hashes)
 at 0, transaction `i` at `i + 1`, the withdrawals and requests at `txCount + 1`.
@@ -40,6 +41,11 @@ at 0, transaction `i` at `i + 1`, the withdrawals and requests at `txCount + 1`.
   The pre-execution row is compared first, and the post-execution row in `PrepareBlockAccessList`,
   followed by `ValidateStructuralEquivalence` for the account set and the storage reads of each
   account, and a gas budget for the reads.
+- **What "equal rows" means.** The comparison is not literal equality of the generated slice. It
+  tolerates a generated-only `SystemUser` entry with no changes at index 0
+  (`IsToleratedGeneratedOnlyAccount`, `IsSystemUserReadAt0`), and checks storage reads per row only
+  by a surplus budget, with exact equality of each account's reads at the end. The model's row is
+  that normalised change set: the writes at the index, which are what `ApplyBal` uses.
 - **A mismatch rejects the block.** A failed comparison or step throws an `InvalidBlockException`
   (`ParallelExecutionException` around a step's own); the block is invalid. There is no fallback to
   sequential execution on that path. The only sequential retry, `BlockAccessListSequentialRetryException`,
@@ -74,8 +80,10 @@ A step is a function from a state to the state it leaves and the row it generate
 Hypotheses:
 
 - `Records run apply`: applying the row a step generated to the state it ran on gives the state it
-  left, which is what a block access list is for. EthLib proves it for a whole block (below); the
-  model assumes it of each step.
+  left, where a state is what the list describes (balances, nonces, code, storage). This is an open
+  assumption: it is not proved of EthLib's steps, whose full state also carries accessed sets and
+  wipe bookkeeping. EthLib proves only the whole-block consequence, under its own assumptions
+  (below).
 - `Refines work run`: a worker's step fails or agrees with the specification's. That is the
   undeclared-access check above; `parallel_iff_sequential` takes `work = run`, a list that names
   every access.
@@ -91,8 +99,11 @@ laid over the state before the block (`balanceAfter`, `nonceAfter`, `codeHashAft
 `storageAfter`), gives each balance, nonce, code hash and storage word of `stateTransition`'s state
 after it. It is EthLib's `stateTransition_rebuild` with the list named by the equality the parallel
 path establishes, and it carries that theorem's assumptions on the calls of the body
-(`KeepsFollowable`, the wipes). With `parallel_sound`, the state the parallel path writes is
-EthLib's state after the block.
+(`KeepsFollowable`, the wipes).
+
+The two parts are not composed by a theorem: `Model.lean` is not instantiated with EthLib's steps.
+Informally, `parallel_sound` gives the hypothesis of `applyBal_eq_stateTransition` (the suggested
+list is the one execution builds) when per-step `Records` holds of EthLib's steps.
 
 `#print axioms` for every theorem: `propext`, `Classical.choice`, `Quot.sound`, as the CI audit
 checks.
@@ -100,19 +111,24 @@ checks.
 ## Not covered
 
 - The model's step is abstract. That each step of Nethermind's EVM, run on a
-  `BlockAccessListBasedWorldState`, computes EthLib's step is tasks 24 to 26.
+  `BlockAccessListBasedWorldState`, computes EthLib's step belongs to the interpreter, transaction
+  processor and block processing proofs.
+- Per-step `Records` for EthLib's steps, and an instantiation of the model with them.
 - The model compares rows as values. That the comparison code compares every lane needs the
-  validation methods extracted. `leancil blockers` at the LeanCIL pin:
+  validation methods extracted, and `leancil blockers` at the LeanCIL pin admits none of them.
 
-  it admits none of them.
+The capability column names the LeanCIL items it waits for: a, interface and virtual dispatch through
+assumed contracts; b, BCL collections; d, referenced assemblies (static initialisation, `UInt256`);
+i, `Nullable<T>`, the `Bytes20` layout, field addresses and `in` references; exceptions as control
+flow. **New** marks a blocker not yet on that list.
 
 | Methods | Role on the theorem's path | Blocked on | LeanCIL capability |
 | --- | --- | --- | --- |
-| `ReadOnlyAccountChanges.TryGetLast{Balance,Nonce,Code}ChangeBefore`, `ReadOnlySlotChanges.TryGetLastBefore`; `BlockAccessListBasedWorldState.GetBalance`, `GetNonce`, `GetCodeHash`, `Get` | the state a step sees, `prefixState` | `MemoryExtensions.BinarySearch` over a span with a comparer struct; generic method instantiations (`TryGetLastBefore<T>`); `UInt256` layout; `ref readonly` returns; `FrozenDictionary`, `Dictionary` fields; `Nullable<T>`; the parent reader interface | **new**: span `BinarySearch`; **new**: closed generic method calls; 30 d (`UInt256`); 30 i (`Nullable<T>`, `in`/`ref readonly`); 30 b; 30 a |
-| `BlockAccessListValidationIndex.ChangesEqual`, `LaneStore.ChangesAtRowEqualForOrdinal`, `FindStructuralMismatch` | the row comparison (fast path) | `SpanExtensions.SliceEqual<T>` (generic call); array fields of a class (`int[]`, the lanes); `Nullable<T>` fields; the address of a class field; `UInt256` layout; `Vector<T>` | **new**: closed generic method calls; **new**: array-typed class fields; 30 i; 30 d |
-| `GeneratedAccountChanges.ChangesAtIndexEqual`, `HasNoChangesAtIndex`; `ReadOnlyAccountChanges.HasNoChangesAtIndex` | the row comparison (slow path) | `List<T>`, `HashSet<T>`, `CollectionsMarshal.AsSpan`, `BinarySearch`; `Nullable<T>` | 30 b; 30 i; **new**: span `BinarySearch` |
-| `BlockAccessListManager.ValidateBlockAccessList`, `TryFastPath`, `SlowPathFromColumnIndex`, `SlowPathFromGeneratedBlockAccessList`, `ValidateStructuralEquivalence`, `ValidateGeneratedStructuralEquivalence`, `PrepareBlockAccessList`, `IncrementalValidation`, `RegisterGeneratedSlice` | ordering of the comparisons, rejection | all of the above, plus `Dictionary`/`HashSet` enumeration, the `Action<T>` delegate, `Volatile`/`Interlocked`, the class's static constructor, throwing `InvalidBlockLevelAccessListException` | 30 a, b, d, i; task 36 (exceptions); **new**: delegates; threading primitives (out of scope) |
-| `IsSystemContract`, `IsToleratedGeneratedOnlyAccount`, `IsSystemUserReadAt0`, `HasStateChanges`, `HasRequiredReadAccountMissing`, `ThrowIfStorageReadBudgetExceeded`, `CheckPerTxInclusion` | the account set, read budget and gas checks | `Address` equality (`Bytes20`, field address, `in` byte reference, static initialisation in Core); `Nullable<T>` fields; `HashSet<T>`; static constructor; exception constructors | 30 i; 30 d; 30 b; task 36 |
+| `ReadOnlyAccountChanges.TryGetLast{Balance,Nonce,Code}ChangeBefore`, `ReadOnlySlotChanges.TryGetLastBefore`; `BlockAccessListBasedWorldState.GetBalance`, `GetNonce`, `GetCodeHash`, `Get` | the state a step sees, `prefixState` | `MemoryExtensions.BinarySearch` over a span with a comparer struct; generic method instantiations (`TryGetLastBefore<T>`); `UInt256` layout; `ref readonly` returns; `FrozenDictionary`, `Dictionary` fields; `Nullable<T>`; the parent reader interface | **new**: span `BinarySearch`; **new**: closed generic method calls; d (`UInt256`); i (`Nullable<T>`, `in`/`ref readonly`); b; a |
+| `BlockAccessListValidationIndex.ChangesEqual`, `LaneStore.ChangesAtRowEqualForOrdinal`, `FindStructuralMismatch` | the row comparison (fast path) | `SpanExtensions.SliceEqual<T>` (generic call); array fields of a class (`int[]`, the lanes); `Nullable<T>` fields; the address of a class field; `UInt256` layout; `Vector<T>` | **new**: closed generic method calls; **new**: array-typed class fields; i; d |
+| `GeneratedAccountChanges.ChangesAtIndexEqual`, `HasNoChangesAtIndex`; `ReadOnlyAccountChanges.HasNoChangesAtIndex` | the row comparison (slow path) | `List<T>`, `HashSet<T>`, `CollectionsMarshal.AsSpan`, `BinarySearch`; `Nullable<T>` | b; i; **new**: span `BinarySearch` |
+| `BlockAccessListManager.ValidateBlockAccessList`, `TryFastPath`, `SlowPathFromColumnIndex`, `SlowPathFromGeneratedBlockAccessList`, `ValidateStructuralEquivalence`, `ValidateGeneratedStructuralEquivalence`, `PrepareBlockAccessList`, `IncrementalValidation`, `RegisterGeneratedSlice` | ordering of the comparisons, rejection | all of the above, plus `Dictionary`/`HashSet` enumeration, the `Action<T>` delegate, `Volatile`/`Interlocked`, the class's static constructor, throwing `InvalidBlockLevelAccessListException` | a, b, d, i; exceptions; **new**: delegates; threading primitives (out of scope) |
+| `IsSystemContract`, `IsToleratedGeneratedOnlyAccount`, `IsSystemUserReadAt0`, `HasStateChanges`, `HasRequiredReadAccountMissing`, `ThrowIfStorageReadBudgetExceeded`, `CheckPerTxInclusion` | the account set, read budget and gas checks | `Address` equality (`Bytes20`, field address, `in` byte reference, static initialisation in Core); `Nullable<T>` fields; `HashSet<T>`; static constructor; exception constructors | i; d; b; exceptions |
 
 So the comparison that feeds `ParallelAccepts`, and the reads that define `prefixState`, are
 modelled, not extracted.
