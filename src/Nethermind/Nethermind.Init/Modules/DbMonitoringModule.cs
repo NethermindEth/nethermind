@@ -6,16 +6,12 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using Autofac;
-using Autofac.Core;
-using Autofac.Core.Registration;
-using Autofac.Core.Resolving.Pipeline;
 using Nethermind.Api.Monitoring;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Db;
 using Nethermind.Db.Rocks;
 using Nethermind.Logging;
-using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Init.Modules;
 
@@ -45,24 +41,6 @@ public class DbMonitoringModule : Module
                 processingQueue.BlockRemoved += (sender, args) => updater.Paused = !processingQueue.IsEmpty;
             })
             ;
-    }
-
-    protected override void AttachToComponentRegistration(IComponentRegistryBuilder componentRegistry, IComponentRegistration registration)
-    {
-        foreach (Service service in registration.Services)
-        {
-            if (service is not KeyedService { ServiceKey: DbNames.State, ServiceType: var serviceType } || serviceType != typeof(IDb)) continue;
-
-            registration.PipelineBuilding += (_, pipeline) => pipeline.Use(PipelinePhase.Activation, MiddlewareInsertionMode.EndOfPhase, (context, next) =>
-            {
-                next(context);
-                if (context.Instance is FullPruningDb db)
-                {
-                    context.Resolve<DbTracker>().AddDb(db.Name, db);
-                }
-            });
-            break;
-        }
     }
 
     public class DbTracker : IDisposable

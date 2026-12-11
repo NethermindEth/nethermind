@@ -619,8 +619,6 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
         remote.StateTree.Commit();
 
-        // Finalizing the patricia store records the pivot as the oldest state block.
-        IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
         IBlockTree? blockTree = null;
         List<BlockHeader> verified = [];
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
@@ -634,10 +632,10 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
                 verified.Add(pivot);
                 if (verified.Count == 1) blockTree!.DeleteChainSlice(pivot.Number, force: true);
                 return true;
-            }))
-            .AddSingleton<IStateBoundaryWriter>(stateBoundary));
+            })));
         StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
         blockTree = container.Resolve<IBlockTree>();
+        IStateBoundary stateBoundary = container.Resolve<IStateBoundary>();
 
         await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
@@ -648,7 +646,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             Assert.That(blockTree.IsMainChain(verified[1]), Is.True);
         }
 
-        stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
+        Assert.That(stateBoundary.OldestStateBlock, Is.EqualTo(verified[1].Number));
     }
 
     [TestCase(true)]

@@ -426,6 +426,8 @@ public class BranchProcessorVerdictTests
         IWorldState worldState = Substitute.For<IWorldState>();
         worldState.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable>())
             .Returns(call => call.Succeed(1, Substitute.For<IDisposable>()));
+        worldState.TryBeginScope(Arg.Any<BlockHeader>(), out Arg.Any<IDisposable>())
+            .Returns(call => call.Succeed(1, Substitute.For<IDisposable>()));
 
         return new BranchProcessor(blockProcessor, specProvider ?? Substitute.For<ISpecProvider>(), worldState, blockhashProvider ?? Substitute.For<IBlockhashProvider>(),
             checker ?? Substitute.For<IInclusionListSatisfactionChecker>(), LimboLogs.Instance, Substitute.For<IWorldStateManager>());

@@ -1340,8 +1340,6 @@ public class FlatTrieVerifier
                 ? this
                 : new HashVerifyingTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(address), address, owner);
 
-        public INodeStorage.KeyScheme Scheme => inner.Scheme;
-
         public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) =>
             inner.BeginCommit(root, writeFlags);
 

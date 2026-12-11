@@ -24,7 +24,7 @@ public class FlatScopeProvider(
     bool filterInMemorySlotReads = false)
     : IWorldStateScopeProvider, IDisposable, IIndependentScopeDisposal
 {
-    private readonly TrieStoreScopeProvider.KeyValueWithBatchingBackedCodeDb _codeDb = new(codeDb, isPersistent: !isReadOnly);
+    private readonly KeyValueWithBatchingBackedCodeDb _codeDb = new(codeDb, isPersistent: !isReadOnly);
     private readonly IStateHeaderProvider _stateHeaderProvider = stateHeaderProvider;
 
     bool IIndependentScopeDisposal.SupportsIndependentDisposal => isReadOnly && GetType() == typeof(FlatScopeProvider);

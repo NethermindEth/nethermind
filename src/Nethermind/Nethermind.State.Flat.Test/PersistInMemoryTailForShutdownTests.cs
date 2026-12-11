@@ -267,9 +267,12 @@ public class PersistInMemoryTailForShutdownTests
         await using IContainer restarted = OpenDiskNode(directory.Path);
         IBlockTree tree = restarted.Resolve<IBlockTree>();
         IStateReader reader = restarted.Resolve<IStateReader>();
+        IColumnsDb<FlatDbColumns> restartedFlat = restarted.Resolve<IColumnsDb<FlatDbColumns>>();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(restarted.Resolve<IPersistenceManager>().GetCurrentPersistedStateId(), Is.EqualTo(StateId.PreGenesis), "wiped");
+            Assert.That(BasePersistence.ReadWipedForSync(restartedFlat.GetColumnDb(FlatDbColumns.Metadata)), Is.True, "wipe marker");
+            if (wipe == "repair") Assert.That(restartedFlat.WasRepairedOnOpen, Is.False, "repair acknowledged after the wipe");
             Assert.That(reader.HasStateForBlock(blocks[3].Header), Is.False, "the state of the head the last run kept");
             Assert.That(() => reader.GetBalance(blocks[3].Header, TestItem.AddressB), Throws.InstanceOf<MissingTrieNodeException>());
             Assert.That(KeptStateResumer.Resume(tree, reader, LimboLogs.Instance), Is.Zero);

@@ -242,17 +242,17 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode, [Values] bool flatDb) =>
-        AssertCallIsolation(Prague.Instance, mode, flatDb);
+    public Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode) =>
+        AssertCallIsolation(Prague.Instance, mode);
 
     [Test]
     public Task Debug_traceCallMany_isolates_storage_before_Byzantium() =>
-        AssertCallIsolation(Frontier.Instance, "buffered", flatDb: false);
+        AssertCallIsolation(Frontier.Instance, "buffered");
 
-    private static async Task AssertCallIsolation(IReleaseSpec spec, string mode, bool flatDb)
+    private static async Task AssertCallIsolation(IReleaseSpec spec, string mode)
     {
         int preparations = 0;
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithFlatDb(flatDb)
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
                 .AddDecorator<IBlockhashStore>((_, inner) => new CountingBlockhashStore(inner, () => preparations++)));
         const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";

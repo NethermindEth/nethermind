@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -12,6 +13,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.Test.FastSync;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -80,11 +82,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 syncConfig.PivotNumber.Returns(xdcFinalPivot.Number);
 
                 IStateReader stateReader = context.Resolve<IStateReader>();
-                return new XdcStateSyncPivot(blockTree, syncConfig, stateReader, snapshotManager, _logManager);
+                ITreeSyncStore treeSyncStore = context.Resolve<ITreeSyncStore>();
+                return new XdcStateSyncPivot(blockTree, syncConfig, stateReader, snapshotManager, _logManager, treeSyncStore);
             });
         });
 
         SafeContext ctx = container.Resolve<SafeContext>();
+        ITreeSyncStore treeSyncStore = container.Resolve<ITreeSyncStore>();
         IStateReader stateReader = container.Resolve<IStateReader>();
         IStateBoundary stateBoundary = container.Resolve<IStateBoundary>();
         List<ulong> storedGapBlockNumbers = [];
@@ -95,10 +99,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             storedGapBlockNumbers.Add(gapBlock.Number);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(
-                    stateReader.HasStateForBlock(gapBlock),
-                    Is.True,
-                    $"gap block {gapBlock.Number} state must be visible before its snapshot is stored");
+                Assert.That(treeSyncStore.NodeExists(null, TreePath.Empty, gapBlock.StateRoot!.ValueHash256), Is.True,
+                    $"gap block {gapBlock.Number} state must be synced before its snapshot is stored");
                 Assert.That(
                     stateBoundary.OldestStateBlock,
                     Is.Null,
@@ -106,7 +108,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             }
         });
 
-        await ActivateAndWait(ctx);
+        await ctx.RunFinalizingFeed(ctx.CancellationToken).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
         Assert.That(
             storedGapBlockNumbers,
@@ -115,11 +117,6 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            foreach (XdcBlockHeader gapBlock in gapBlocks)
-            {
-                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.True, $"gap block {gapBlock.Number} state must be synced");
-            }
-
             Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
             Assert.That(
                 stateBoundary.OldestStateBlock,

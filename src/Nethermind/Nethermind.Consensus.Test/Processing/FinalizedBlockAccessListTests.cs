@@ -23,7 +23,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -41,15 +40,13 @@ using MergeMetrics = Nethermind.Merge.Plugin.Metrics;
 
 namespace Nethermind.Consensus.Test.Processing;
 
-[TestFixture(false)]
-[TestFixture(true)]
 [Parallelizable(ParallelScope.All)]
-public class FinalizedBlockAccessListTests(bool useFlatDb)
+public class FinalizedBlockAccessListTests
 {
     [Test]
     public void Finality_requires_ancestry_and_excludes_the_unfinalized_tail()
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock();
         BlockHeader finalized = Build.A.BlockHeader.WithParent(block.Header).WithBlockAccessListHash(TestItem.KeccakB).TestObject;
         env.Tree.Insert(finalized);
@@ -69,7 +66,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Retries_finalized_header_lookup_when_it_arrives_later()
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock(insert: false);
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         Assert.That(env.Policy.CanReconstruct(block.Header), Is.False);
@@ -80,7 +77,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Blocks_with_transactions_need_a_receipt_store([Values] bool storeReceipts, [Values] bool withTransaction)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock(withTransaction: withTransaction);
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         env.ReceiptConfig.StoreReceipts = storeReceipts;
@@ -90,7 +87,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Reconstructs_state_only_when_both_commitments_match([Values] bool matchingRoot, [Values] bool matchingList)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock(matchingRoot: matchingRoot, matchingList: matchingList);
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         long missingListsBefore = Fallbacks(BalCatchUpFallbackReason.NoBlockAccessList);
@@ -116,7 +113,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void List_over_the_item_limit_is_executed([Values] bool overLimit)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         // The list holds one account, so a gas limit just under one item's cost allows none.
         Block block = env.CreateBlock(gasLimit: Eip7928Constants.ItemCost - (overLimit ? 1ul : 0ul));
         Assert.That(block.BlockAccessList is null, Is.EqualTo(overLimit), "queued processing leaves a list over the limit off");
@@ -134,7 +131,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [TestCase(ProcessingOptions.EthereumMerge)]
     public void Replay_production_and_engine_validation_execute(ProcessingOptions options)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock();
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         using IDisposable scope = env.State.BeginScope(env.Genesis.Header);
@@ -148,7 +145,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [TestCase(21_000UL, false, false, 0)]
     public void Inclusion_list_reconstruction_requires_gas_dimensions(ulong gasUsed, bool dimensionsKnown, bool nonemptyList, int executions)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock(gasUsed: gasUsed);
         block.InclusionListTransactions = nonemptyList ? [Build.A.Transaction.TestObject] : [];
         if (dimensionsKnown) block.Header.GasUsedPerDimension = (gasUsed, 0);
@@ -173,7 +170,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
             .Returns(call => { call[2] = parentScope; return true; });
         IWorldStateManager parentReader = Substitute.For<IWorldStateManager>();
         parentReader.CreateResettableWorldState().Returns(parentProvider);
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance, parentReader: parentReader);
+        using TestEnvironment env = new(releaseSpec: Bogota.Instance, parentReader: parentReader);
         Block block = env.CreateBlock();
         block.InclusionListTransactions = [Build.A.Transaction.WithNonce(0).WithGasPrice(0).WithGasLimit(100_000)
             .WithValue(50).WithTo(TestItem.AddressB).SignedAndResolved(TestItem.PrivateKeyA).TestObject];
@@ -199,7 +196,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     public void Inclusion_list_uses_generated_bal_without_reading_unchanged_parent()
     {
         IWorldStateManager parentReader = Substitute.For<IWorldStateManager>();
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance, parentReader: parentReader);
+        using TestEnvironment env = new(releaseSpec: Bogota.Instance, parentReader: parentReader);
         Block block = env.CreateBlock();
         block.BlockAccessList = null;
         block.EncodedBlockAccessList = null;
@@ -216,7 +213,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Inclusion_list_uses_each_parent_inside_an_uncommitted_branch()
     {
-        using TestEnvironment env = new(useFlatDb, releaseSpec: Bogota.Instance);
+        using TestEnvironment env = new(releaseSpec: Bogota.Instance);
         Block first = env.CreateBlock(balance: 25);
         Block second = env.CreateBlock(parent: first, balance: 75);
         Block third = env.CreateBlock(parent: second, balance: 25);
@@ -241,7 +238,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Reconstruction_needs_and_returns_stored_receipts([Values] bool stored)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         TxReceipt[] receipts = [new TxReceipt { StatusCode = 1, GasUsedTotal = 21000, Bloom = Bloom.Empty, Logs = [] }];
         Block block = env.CreateBlock(withTransaction: true,
             receiptsRoot: ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Amsterdam.Instance, null));
@@ -264,7 +261,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Reconstructed_receipts_reach_subscribers_with_senders_and_contract_addresses()
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Transaction tx = Build.A.Transaction.WithTo(null).WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         LogEntry log = new(TestItem.AddressC, [1, 2], [TestItem.KeccakA]);
         TxReceipt[] downloaded = [new TxReceipt { StatusCode = 1, GasUsedTotal = 60000, Logs = [log] }];
@@ -303,7 +300,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [TestCase(true, false)]
     public void Disabled_configuration_or_chain_without_access_lists_keeps_normal_execution(bool enabled, bool accessListChain)
     {
-        using TestEnvironment env = new(useFlatDb, enabled, accessListChain);
+        using TestEnvironment env = new(enabled, accessListChain);
         Assert.That(env.Processor, Is.Not.InstanceOf<FinalizedBlockAccessListProcessor>());
         Block block = env.CreateBlock();
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
@@ -315,7 +312,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Unfinalized_blocks_and_traced_blocks_execute([Values] bool tracing)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock();
         env.Beacon.GetFinalizedHash().Returns(tracing ? block.Hash : env.Genesis.Hash);
         using IDisposable scope = env.State.BeginScope(env.Genesis.Header);
@@ -327,7 +324,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Cancellation_during_apply_throws_before_the_state_root_is_recalculated()
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block block = env.CreateBlock();
         env.Beacon.GetFinalizedHash().Returns(block.Hash);
         using CancellationTokenSource cts = new();
@@ -350,7 +347,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         [Values] bool withTransaction,
         [Values] bool cancelBeforeCommit)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         TxReceipt[] receipts = [new TxReceipt { StatusCode = 1, GasUsedTotal = 21000, Bloom = Bloom.Empty, Logs = [] }];
         Block block = env.CreateBlock(withTransaction: withTransaction,
             receiptsRoot: withTransaction ? ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Amsterdam.Instance, null) : null);
@@ -443,7 +440,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [TestCase(true)]
     public void Consecutive_finalized_blocks_reconstruct_through_branch_processing(bool mismatchSecond)
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block first = env.CreateBlock();
         Block second = env.CreateBlock(parent: first, balance: 15, matchingRoot: !mismatchSecond);
         Block third = env.CreateBlock(parent: second, balance: 5);
@@ -465,7 +462,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     [Test]
     public void Finality_advances_without_rewalking_cached_ancestors()
     {
-        using TestEnvironment env = new(useFlatDb);
+        using TestEnvironment env = new();
         Block first = env.CreateBlock();
         Block second = env.CreateBlock(parent: first);
         Block third = env.CreateBlock(parent: second);
@@ -525,12 +522,12 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         public FinalizedBlockAccessListPolicy Policy { get; }
         public Block Genesis { get; }
 
-        public TestEnvironment(bool useFlatDb, bool enabled = true, bool accessListChain = true, IReleaseSpec? releaseSpec = null, IWorldStateManager? parentReader = null)
+        public TestEnvironment(bool enabled = true, bool accessListChain = true, IReleaseSpec? releaseSpec = null, IWorldStateManager? parentReader = null)
         {
             _releaseSpec = releaseSpec ?? Amsterdam.Instance;
             SyncConfig sync = new() { ReconstructFinalizedStateFromBlockAccessLists = enabled };
             Beacon.MergeTransitionFinished.Returns(true);
-            _container = new ContainerBuilder().AddModule(new TestNethermindModule(new FlatDbConfig { Enabled = useFlatDb }))
+            _container = new ContainerBuilder().AddModule(new TestNethermindModule())
                 .AddSingleton<ISpecProvider>(new Nethermind.Specs.TestSpecProvider(_releaseSpec))
                 .AddSingleton<ISyncConfig>(sync)
                 .AddSingleton<IReceiptConfig>(ReceiptConfig)
