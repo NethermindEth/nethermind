@@ -108,6 +108,9 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
 
     private void OnTimeoutPoolThresholdReached(IEnumerable<Timeout> timeouts, Timeout timeout, IXdcReleaseSpec spec)
     {
+        if (_tcBuildStartedByRound.ContainsKey(timeout.Round))
+            return;
+
         EpochSwitchInfo? tcEpochInfo = _epochSwitchManager.GetEpochSwitchInfo(timeout.Round);
         if (tcEpochInfo is null)
         {

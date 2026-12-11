@@ -36,6 +36,12 @@ public class XdcHeaderValidator(
             return false;
         }
 
+        if (xdcHeader.ExtraData.Length > XdcConstants.MaxExtraDataSize)
+        {
+            error = $"ExtraData length {xdcHeader.ExtraData.Length} exceeds {XdcConstants.MaxExtraDataSize} bytes.";
+            return false;
+        }
+
         ExtraFieldsV2? extraFields;
         try
         {
@@ -124,16 +130,7 @@ public class XdcHeaderValidator(
     }
 
     // Extra consensus data is validated in SealValidator
-    protected override bool ValidateExtraData(BlockHeader header, IReleaseSpec spec, bool isUncle, ref string? error)
-    {
-        if (header.ExtraData.Length > XdcConstants.MaxExtraDataSize)
-        {
-            error = $"ExtraData length {header.ExtraData.Length} exceeds {XdcConstants.MaxExtraDataSize} bytes.";
-            return false;
-        }
-
-        return true;
-    }
+    protected override bool ValidateExtraData(BlockHeader header, IReleaseSpec spec, bool isUncle, ref string? error) => true;
 
     /// <remarks>
     /// Before EIP-1559 the reference client requires the base fee to be absent. A non-zero value is rejected here;
