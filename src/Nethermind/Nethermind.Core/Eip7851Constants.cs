@@ -30,6 +30,11 @@ public static class Eip7851Constants
         code.Length == Eip7702Constants.DelegationHeaderLength + Address.Size
         && DelegationHeader.SequenceEqual(code[..Eip7702Constants.DelegationHeaderLength]);
 
+    /// <summary>Whether <paramref name="code"/> is exactly <c>0xef0101 || <paramref name="delegateAddress"/></c>.</summary>
+    public static bool IsEcdsaDisabledDelegationTo(ReadOnlySpan<byte> code, Address delegateAddress) =>
+        IsEcdsaDisabledDelegatedCode(code)
+        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(delegateAddress.Bytes);
+
     /// <summary>Whether <paramref name="code"/> is exactly a delegation indicator of either form, <c>0xef0100</c> or <c>0xef0101</c>.</summary>
     public static bool IsAnyDelegatedCode(ReadOnlySpan<byte> code) =>
         Eip7702Constants.IsDelegatedCode(code) || IsEcdsaDisabledDelegatedCode(code);

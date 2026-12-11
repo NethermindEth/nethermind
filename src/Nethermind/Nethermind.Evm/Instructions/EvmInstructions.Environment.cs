@@ -774,11 +774,10 @@ public static partial class EvmInstructions
         if (!Eip7851Constants.IsAnyDelegatedCode(code) || delegateAddress == Address.Zero)
             goto BadInstruction;
 
-        byte[] indicator = Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress);
         ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
             ? pending.Code
             : code;
-        if (!indicator.AsSpan().SequenceEqual(current))
+        if (!Eip7851Constants.IsEcdsaDisabledDelegationTo(current, delegateAddress))
         {
             if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateWriteGas)) goto OutOfGas;
             // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
@@ -787,7 +786,7 @@ public static partial class EvmInstructions
             if (TSpec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
                 goto OutOfGas;
 
-            vmState.AccessTracker.RecordPendingDelegation(authority, indicator);
+            vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
         }
 
         return EvmExceptionType.Stop;
