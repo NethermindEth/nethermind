@@ -31,20 +31,27 @@ public static class Eip7851Constants
         && DelegationHeader.SequenceEqual(code[..Eip7702Constants.DelegationHeaderLength]);
 
     /// <summary>Whether <paramref name="code"/> is exactly <c>0xef0101 || <paramref name="delegateAddress"/></c>.</summary>
-    public static bool IsEcdsaDisabledDelegationTo(ReadOnlySpan<byte> code, Address delegateAddress) =>
+    /// <param name="code">The code to test.</param>
+    /// <param name="delegateAddress">The 20 address bytes of the delegate.</param>
+    public static bool IsEcdsaDisabledDelegationTo(ReadOnlySpan<byte> code, ReadOnlySpan<byte> delegateAddress) =>
         IsEcdsaDisabledDelegatedCode(code)
-        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(delegateAddress.Bytes);
+        && code[Eip7702Constants.DelegationHeaderLength..].SequenceEqual(delegateAddress);
 
     /// <summary>Whether <paramref name="code"/> is exactly a delegation indicator of either form, <c>0xef0100</c> or <c>0xef0101</c>.</summary>
     public static bool IsAnyDelegatedCode(ReadOnlySpan<byte> code) =>
         Eip7702Constants.IsDelegatedCode(code) || IsEcdsaDisabledDelegatedCode(code);
 
     /// <summary>Builds the ECDSA-disabled delegation indicator <c>0xef0101 || <paramref name="delegateAddress"/></c>.</summary>
-    public static byte[] CreateEcdsaDisabledDelegation(Address delegateAddress)
+    public static byte[] CreateEcdsaDisabledDelegation(Address delegateAddress) =>
+        CreateEcdsaDisabledDelegation(delegateAddress.Bytes);
+
+    /// <summary>Builds the ECDSA-disabled delegation indicator <c>0xef0101 || <paramref name="delegateAddress"/></c>.</summary>
+    /// <param name="delegateAddress">The 20 address bytes of the delegate.</param>
+    public static byte[] CreateEcdsaDisabledDelegation(ReadOnlySpan<byte> delegateAddress)
     {
         byte[] code = new byte[Eip7702Constants.DelegationHeaderLength + Address.Size];
         DelegationHeader.CopyTo(code);
-        delegateAddress.Bytes.CopyTo(code.AsSpan(Eip7702Constants.DelegationHeaderLength));
+        delegateAddress.CopyTo(code.AsSpan(Eip7702Constants.DelegationHeaderLength));
         return code;
     }
 }

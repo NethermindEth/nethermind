@@ -765,13 +765,14 @@ public static partial class EvmInstructions
         if (vmState.IsStatic) goto StaticCallViolation;
         if (!TGasPolicy.UpdateGas(ref gas, Eip7851Constants.SetSelfDelegateAccessGas)) goto OutOfGas;
 
-        Address? delegateAddress = stack.PopAddress(vm.AddressCache);
-        if (delegateAddress is null) goto StackUnderflow;
+        // The delegate is only ever handled as bytes, so it stays a view of its popped stack slot.
+        if (!stack.PopWord256(out Span<byte> word)) goto StackUnderflow;
+        ReadOnlySpan<byte> delegateAddress = word[^Address.Size..];
 
         // Raw code, not the delegate the frame runs: through the repository so a state override counts.
         Address authority = vmState.Env.ExecutingAccount;
         ReadOnlySpan<byte> code = vm.CodeInfoRepository.GetCachedCodeInfoNoDelegation(authority, vm.Spec).CodeSpan;
-        if (!Eip7851Constants.IsAnyDelegatedCode(code) || delegateAddress == Address.Zero)
+        if (!Eip7851Constants.IsAnyDelegatedCode(code) || !delegateAddress.ContainsAnyExcept((byte)0))
             goto BadInstruction;
 
         ReadOnlySpan<byte> current = vmState.AccessTracker.PendingDelegations?.TryGetLatest(authority, out PendingDelegation? pending) == true
