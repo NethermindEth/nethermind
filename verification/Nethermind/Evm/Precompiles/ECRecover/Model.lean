@@ -156,22 +156,23 @@ theorem getD_append_zeros (bytes zeros : List UInt8) (allZero : ∀ x ∈ zeros,
 theorem getD_stripZeros (bytes : List UInt8) (i : Nat) :
     (stripZeros bytes).getD i 0 = bytes.getD i 0 := by
   have split : bytes = stripZeros bytes ++ (bytes.reverse.takeWhile (· == 0)).reverse := by
-    conv_lhs => rw [← List.reverse_reverse bytes,
-      ← List.takeWhile_append_dropWhile (p := (· == 0)) (l := bytes.reverse)]
-    rw [List.reverse_append]
-    rfl
+    have back := congrArg List.reverse
+      (List.takeWhile_append_dropWhile (p := (· == 0)) (l := bytes.reverse))
+    rw [List.reverse_append, List.reverse_reverse] at back
+    exact back.symm
   have allZero : ∀ x ∈ (bytes.reverse.takeWhile (· == 0)).reverse, x = 0 := by
     intro x mem
     rw [List.mem_reverse] at mem
     simpa using List.all_eq_true.mp List.all_takeWhile x mem
-  conv_rhs => rw [split]
-  exact (getD_append_zeros _ _ allZero i).symm
+  have appended := getD_append_zeros _ _ allZero i
+  rw [← split] at appended
+  exact appended.symm
 
 /-- The cache key reads as the input on the bytes `Run` reads. -/
 theorem byteAtOrZero_normalize (input : ByteArray) {i : Nat} (inside : i < inputLength) :
     byteAtOrZero (normalize input) i = byteAtOrZero input i := by
   rw [normalize, byteAtOrZero_mk, getD_stripZeros, byteAtOrZero_eq_getD]
-  simp [List.getD_eq_getElem?_getD, List.getElem?_take, inside, Array.getD_eq_getD_getElem?]
+  simp [List.getD_eq_getElem?_getD, inside, Array.getD_eq_getD_getElem?]
 
 /-- `Run` on the cache key of an input is `Run` on the input, so the result cache keyed on
     `NormalizeInput` returns the result of the input it is asked about. -/
