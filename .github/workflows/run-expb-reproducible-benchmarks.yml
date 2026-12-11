@@ -1608,6 +1608,11 @@ jobs:
             echo "expb measurement flags: --no-client-metrics (measurement_source=${MEASUREMENT_SOURCE})"
           fi
 
+          if [[ -n "${EXPB_PK64_AUTHORITY_FROM_RUN_START:-}" ]]; then
+            [[ "${EXPB_PK64_AUTHORITY_FROM_RUN_START}" == 1 && -z "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]] || { echo "Invalid run-relative PK64 authority configuration"; exit 1; }
+            [[ "${EXPB_PK64_MAX_RUNTIME_SECONDS:-}" =~ ^[1-9][0-9]{0,3}$ ]] && (( EXPB_PK64_MAX_RUNTIME_SECONDS <= 5400 )) || { echo "Invalid PK64 runtime bound"; exit 1; }
+            export EXPB_PK64_AUTHORITY_DEADLINE_UTC="$(date -u -d "+$((EXPB_PK64_MAX_RUNTIME_SECONDS + CLEANUP_GRACE_SECONDS + 120)) seconds" +%Y-%m-%dT%H:%M:%SZ)"
+          fi
           runtime_prefix=()
           if [[ -n "${EXPB_PK64_AUTHORITY_DEADLINE_UTC:-}" ]]; then
             [[ "${EXPB_PK64_AUTHORITY_DEADLINE_UTC}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "Invalid PK64 UTC deadline"; exit 1; }
