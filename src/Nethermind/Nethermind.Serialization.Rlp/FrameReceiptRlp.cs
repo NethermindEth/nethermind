@@ -102,7 +102,7 @@ public static class FrameReceiptRlp
     /// bytes to migrate it. Refusing on the way in keeps a row already on disk readable.</remarks>
     /// <returns>The receipt's frame receipts, once they are known to be encodable.</returns>
     /// <exception cref="RlpReaderException">The receipt is one no read path would take back.</exception>
-    internal static TxFrameReceipt[] GuardEncodable(TxReceipt receipt)
+    private static TxFrameReceipt[] GuardEncodable(TxReceipt receipt)
     {
         if (receipt.Payer is null)
         {

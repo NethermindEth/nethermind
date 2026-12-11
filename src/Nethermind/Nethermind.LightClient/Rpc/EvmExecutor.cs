@@ -145,7 +145,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                         bool completed = false;
                         try
                         {
-                            if (transaction.NonceKeys is { Length: > 0 } keys)
+                            if (transaction.NonceKeys is { } keys)
                             {
                                 foreach (UInt256 key in keys)
                                     ExecutionData.ValidateRelayNonce(transaction.Nonce, KeyedNonceManager.CurrentNonceSeq(state, transaction.SenderAddress!, key), requireReady);
@@ -316,7 +316,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                                 IOverridableCodeInfoRepository codes = environment.Resolve<IOverridableCodeInfoRepository>();
                                 state.ApplyStateOverrides(codes, stateOverrides, spec, callHeader.Number, merkleize: false);
                             }
-                            if (tx.NonceKeys is not { Length: > 0 }) tx.Nonce = state.GetNonce(tx.SenderAddress);
+                            if (tx.NonceKeys is null) tx.Nonce = state.GetNonce(tx.SenderAddress);
                             ITransactionProcessor processor = environment.Resolve<ITransactionProcessor>();
                             BlockExecutionContext context = blobFeeOverride is { } overriddenFee ? new(callHeader, spec, overriddenFee) : new(callHeader, spec);
                             if (!discovered)

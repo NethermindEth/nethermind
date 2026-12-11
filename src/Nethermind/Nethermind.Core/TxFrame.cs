@@ -84,14 +84,8 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>The bits of <see cref="Flags"/> that carry the approval scope.</summary>
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
-    /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry: none.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.None;
-
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
-
-    /// <summary>The length of a proof frame's SSZ <c>data</c>: its claim and the 4-byte big-endian length of its proof.</summary>
-    public const int SszProofFrameDataLength = ClaimLength + sizeof(uint);
 
     /// <summary>Constructs a frame whose entire budget is execution gas, with <c>limits.state == 0</c>.</summary>
     public TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong gasLimit, UInt256 value, ReadOnlyMemory<byte> data)
@@ -142,10 +136,6 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
 
     /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
-
-    /// <summary>Whether the frame has an entry in the SSZ <c>tx.proofs</c>: a proof frame long enough to hold its claim.</summary>
-    /// <remarks>A shorter proof frame, which validation rejects, keeps its data as is.</remarks>
-    public bool HasSszProof => IsProof && Data.Length >= ClaimLength;
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;

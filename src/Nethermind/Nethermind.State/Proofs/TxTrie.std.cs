@@ -19,12 +19,6 @@ public sealed partial class TxTrie
     public static byte[][] CalculateProof(ReadOnlySpan<Transaction> transactions, int index)
     {
         if (transactions.IsEmpty) return [];
-        if (HasFrameTx(transactions) && (uint)index < (uint)transactions.Length)
-        {
-            return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(TrieValues(transactions), default)
-                .CalculateProof(index, out _, canBeParallel: false);
-        }
-
         if ((uint)index >= (uint)transactions.Length)
         {
             bool canBeParallel = transactions.Length > MinItemsForParallelRootHash;
