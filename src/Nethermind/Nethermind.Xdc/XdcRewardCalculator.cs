@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Xdc.Contracts;
@@ -31,7 +33,8 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     IMasternodeVotingContract masternodeVotingContract,
     IMintedRecordContract mintedRecordContract,
     ISigningTxCache signingTxCache,
-    ITransactionProcessor transactionProcessor) : IRewardCalculator
+    ITransactionProcessor transactionProcessor,
+    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory) : IRewardCalculator
 {
     private readonly EthereumEcdsa _ethereumEcdsa = new(specProvider.ChainId);
     private readonly IEpochSwitchManager _epochSwitchManager = epochSwitchManager;
@@ -41,6 +44,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     private readonly IMintedRecordContract _mintedRecordContract = mintedRecordContract;
     private readonly ISigningTxCache _signingTxCache = signingTxCache;
     private readonly ITransactionProcessor _transactionProcessor = transactionProcessor;
+    private readonly IReadOnlyTxProcessingEnvFactory _readOnlyTxProcessingEnvFactory = readOnlyTxProcessingEnvFactory;
 
     /// <summary>
     /// Calculates block rewards according to XDPoS consensus rules.
@@ -79,11 +83,16 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         (Dictionary<Address, XdcRewardLog> masternodeSigners, Dictionary<Address, XdcRewardLog> protectorSigners, Dictionary<Address, XdcRewardLog> observerSigners, ulong signSlots, UInt256 burnedInOneEpoch) = GetSigningTxCount(xdcHeader, spec);
         CopySigners(masternodeSigners, rpcRewards.Signers);
 
+        // Candidate owners are read before the block's transactions run, as the reference client reads them from parentState.
+        using IReadOnlyTxProcessorSource parentStateSource = _readOnlyTxProcessingEnvFactory.Create();
+        using IReadOnlyTxProcessingScope parentStateScope = parentStateSource.BuildAtTarget(xdcHeader);
+        IWorldState parentState = parentStateScope.WorldState;
+
         if (!spec.IsTipUpgradeRewardEnabled)
         {
             UInt256 chainReward = (UInt256)spec.Reward * Unit.Ether;
             Dictionary<Address, UInt256> rewardSigners = CalculateRewardForSigners(chainReward, masternodeSigners);
-            AddDistributedRewards(foundationWalletAddr, rewardSigners, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
+            AddDistributedRewards(parentState, foundationWalletAddr, rewardSigners, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
         }
         else
         {
@@ -104,9 +113,9 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
                 observerSigners,
                 proportionalSignSlots);
 
-            AddDistributedRewards(foundationWalletAddr, masternodeRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
-            AddDistributedRewards(foundationWalletAddr, protectorRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsProtector);
-            AddDistributedRewards(foundationWalletAddr, observerRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsObserver);
+            AddDistributedRewards(parentState, foundationWalletAddr, masternodeRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.Rewards);
+            AddDistributedRewards(parentState, foundationWalletAddr, protectorRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsProtector);
+            AddDistributedRewards(parentState, foundationWalletAddr, observerRewards, rewards, ref totalFoundationWalletReward, ref totalMintedInEpoch, rpcRewards.RewardsObserver);
 
             _mintedRecordContract.UpdateAccounting(
                 _transactionProcessor,
@@ -319,12 +328,9 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     }
 
     internal (BlockReward HolderReward, UInt256 FoundationWalletReward) DistributeRewards(
-        Address masternodeAddress, UInt256 reward, Address foundationWalletAddr)
+        IWorldState parentState, Address masternodeAddress, UInt256 reward, Address foundationWalletAddr)
     {
-        if (_transactionProcessor is not XdcTransactionProcessor xdcTransactionProcessor)
-            throw new InvalidOperationException($"{nameof(XdcRewardCalculator)} requires {nameof(XdcTransactionProcessor)}.");
-
-        Address owner = _masternodeVotingContract.GetCandidateOwner(xdcTransactionProcessor.RewardWorldState, masternodeAddress);
+        Address owner = _masternodeVotingContract.GetCandidateOwner(parentState, masternodeAddress);
 
         // 90% of the reward goes to the masternode
         UInt256 masterReward = reward * 90 / 100;
@@ -342,6 +348,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     }
 
     private void AddDistributedRewards(
+        IWorldState parentState,
         Address foundationWalletAddr,
         Dictionary<Address, UInt256> rewardSigners,
         List<BlockReward> rewards,
@@ -351,7 +358,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
     {
         foreach ((Address signer, UInt256 reward) in rewardSigners)
         {
-            (BlockReward holderReward, UInt256 foundationWalletReward) = DistributeRewards(signer, reward, foundationWalletAddr);
+            (BlockReward holderReward, UInt256 foundationWalletReward) = DistributeRewards(parentState, signer, reward, foundationWalletAddr);
             totalFoundationWalletReward += foundationWalletReward;
             totalMintedInEpoch += holderReward.Value + foundationWalletReward;
             rewards.Add(holderReward);
