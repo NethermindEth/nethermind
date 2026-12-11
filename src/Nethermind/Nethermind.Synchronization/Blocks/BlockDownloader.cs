@@ -44,7 +44,7 @@ namespace Nethermind.Synchronization.Blocks
 
         private readonly IBlockTree _blockTree;
 
-        private readonly IForkChoice _forkChoice;
+        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
@@ -91,7 +91,7 @@ namespace Nethermind.Synchronization.Blocks
         public BlockDownloader(
             IBlockTree blockTree,
             IBlockInfoSkipList blockInfoSkipList,
-            IForkChoice forkChoice,
+            ISuggestedBlockComparer suggestedBlockComparer,
             IBlockValidator blockValidator,
             ISyncReport syncReport,
             IReceiptStorage receiptStorage,
@@ -107,7 +107,7 @@ namespace Nethermind.Synchronization.Blocks
             ILogManager logManager)
         {
             _blockTree = blockTree;
-            _forkChoice = forkChoice;
+            _suggestedBlockComparer = suggestedBlockComparer;
             _blockInfoSkipList = blockInfoSkipList;
             _blockValidator = blockValidator;
             _syncReport = syncReport;
@@ -1108,7 +1108,7 @@ namespace Nethermind.Synchronization.Blocks
             if (shouldProcess && downloadReceipts && receipts is not null)
                 _receiptStorage.Insert(currentBlock, receipts, ensureCanonical: false);
 
-            AddBlockResult addResult = _forkChoice.SuggestBlock(_blockTree, currentBlock, suggestOptions);
+            AddBlockResult addResult = _suggestedBlockComparer.SuggestBlock(_blockTree, currentBlock, suggestOptions);
             bool handled = HandleAddResult(bestPeer, currentBlock.Header, isFirstInBatch, addResult);
 
             if (!shouldProcess && downloadReceipts && addResult is AddBlockResult.Added or AddBlockResult.AlreadyKnown)

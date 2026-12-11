@@ -303,7 +303,7 @@ internal class MineModuleTests
         {
             XdcBlockHeader announced = Build.A.XdcBlockHeader().WithNumber(number).WithParentHash(parentHash)
                 .WithGeneratedExtraConsensusData().TestObject;
-            blockchain.Container.Resolve<IForkChoice>().SuggestBlock(tree, new Block(announced), BlockTreeSuggestOptions.None);
+            blockchain.Container.Resolve<ISuggestedBlockComparer>().SuggestBlock(tree, new Block(announced), BlockTreeSuggestOptions.None);
             parentHash = announced.Hash!;
         }
 

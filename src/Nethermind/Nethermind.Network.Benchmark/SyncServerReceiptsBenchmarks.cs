@@ -166,7 +166,7 @@ public class SyncServerReceiptsBenchmarks
             new MemDb(),
             blockTree,
             blockInfoSkipList,
-                new TotalDifficultyForkChoice(blockTree, blockInfoSkipList, specProvider),
+                new TotalDifficultySuggestedBlockComparer(blockTree, blockInfoSkipList, specProvider),
             blockStore,
             headerStore,
             new HeaderDecoder(),

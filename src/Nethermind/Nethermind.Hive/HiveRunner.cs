@@ -20,7 +20,7 @@ namespace Nethermind.Hive
 {
     public class HiveRunner(
         IBlockTree blockTree,
-        IForkChoice forkChoice,
+        ISuggestedBlockComparer suggestedBlockComparer,
         IBlockProcessingQueue blockProcessingQueue,
         IHiveConfig hiveConfig,
         ILogManager logManager,
@@ -226,7 +226,7 @@ namespace Nethermind.Hive
                 // If the fork choice finds the block better than the best suggested one, then event NewBestSuggestedBlock
                 // is invoked and block will be processed - we are not awaiting it here.
                 // Here, in HiveRunner, in method OnNewBestSuggestedBlock, flag BlockSuggested is set to true.
-                AddBlockResult result = await forkChoice.SuggestBlockAsync(blockTree, block, BlockTreeSuggestOptions.ShouldProcess);
+                AddBlockResult result = await suggestedBlockComparer.SuggestBlockAsync(blockTree, block, BlockTreeSuggestOptions.ShouldProcess);
                 if (result != AddBlockResult.Added && result != AddBlockResult.AlreadyKnown)
                 {
                     if (_logger.IsError) _logger.Error($"Cannot add block {block} to the blockTree, add result {result}");

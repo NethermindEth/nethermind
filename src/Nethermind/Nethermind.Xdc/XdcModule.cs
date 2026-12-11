@@ -76,7 +76,7 @@ public class XdcModule : Module
             .AddSingleton<IXdcHeaderStore, XdcHeaderStore>()
             .AddSingleton<IBlockStore, XdcBlockStore>()
             .AddSingleton<IBlockTree, XdcBlockTree>()
-            .AddDecorator<IForkChoice, XdcForkChoice>()
+            .AddDecorator<ISuggestedBlockComparer, XdcSuggestedBlockComparer>()
             .AddDecorator<IBlockhashStore, XdcBlockhashStore>()
             .AddDecorator<IBlockhashStore, XdcMulticall3Installer>()
             .AddDecorator<IPrecompileProvider, XdcPrecompileProvider>()

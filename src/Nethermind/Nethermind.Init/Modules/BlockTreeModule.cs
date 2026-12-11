@@ -60,7 +60,7 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<ITotalDifficultyStrategy, CumulativeTotalDifficultyStrategy>()
             .AddSingleton<IBlockInfoSkipList, BlockInfoSkipList>()
             .AddSingleton<IBlockTree, BlockTree>()
-            .AddSingleton<IForkChoice, TotalDifficultyForkChoice>()
+            .AddSingleton<ISuggestedBlockComparer, TotalDifficultySuggestedBlockComparer>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
             .AddSingleton<IBlockTreeHealer, IBlockTree>((bt) => (IBlockTreeHealer)bt)

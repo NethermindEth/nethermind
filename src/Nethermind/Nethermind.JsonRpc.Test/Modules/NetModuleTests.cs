@@ -59,7 +59,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IReadOnlyKeyValueStore>(),
                 blockTree,
                 Substitute.For<IBlockInfoSkipList>(),
-                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), Substitute.For<ISpecProvider>()),
+                new TotalDifficultySuggestedBlockComparer(blockTree, Substitute.For<IBlockInfoSkipList>(), Substitute.For<ISpecProvider>()),
                 Substitute.For<IBlockStore>(),
                 Substitute.For<IHeaderStore>(),
                 new HeaderDecoder(),

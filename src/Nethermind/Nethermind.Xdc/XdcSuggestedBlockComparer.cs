@@ -10,12 +10,12 @@ using Nethermind.Int256;
 namespace Nethermind.Xdc;
 
 /// <summary>Breaks the total difficulty ties of XDPoS, where every proposal at a height has the same total difficulty, by round.</summary>
-internal sealed class XdcForkChoice(IForkChoice forkChoice, IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) : IForkChoice
+internal sealed class XdcSuggestedBlockComparer(ISuggestedBlockComparer suggestedBlockComparer, IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) : ISuggestedBlockComparer
 {
     public bool ImprovesBestSuggestedBody(BlockHeader header) =>
-        forkChoice.ImprovesBestSuggestedBody(header) || IsSameTdButPreferred(header, blockTree.BestSuggestedBody?.Header);
+        suggestedBlockComparer.ImprovesBestSuggestedBody(header) || IsSameTdButPreferred(header, blockTree.BestSuggestedBody?.Header);
 
-    public bool IsLighterThanBestSuggestedHeader(BlockHeader header) => forkChoice.IsLighterThanBestSuggestedHeader(header);
+    public bool IsLighterThanBestSuggestedHeader(BlockHeader header) => suggestedBlockComparer.IsLighterThanBestSuggestedHeader(header);
 
     private bool IsSameTdButPreferred(BlockHeader header, BlockHeader? current) =>
         header is XdcBlockHeader newBlock && current is XdcBlockHeader currentBlock &&

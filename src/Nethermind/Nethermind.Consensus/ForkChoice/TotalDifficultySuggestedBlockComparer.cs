@@ -10,7 +10,7 @@ using Nethermind.Int256;
 namespace Nethermind.Consensus.ForkChoice;
 
 /// <summary>Chooses the block of the highest total difficulty until the terminal total difficulty, and follows the consensus client after it.</summary>
-public sealed class TotalDifficultyForkChoice(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList, ISpecProvider specProvider) : IForkChoice
+public sealed class TotalDifficultySuggestedBlockComparer(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList, ISpecProvider specProvider) : ISuggestedBlockComparer
 {
     public bool ImprovesBestSuggestedBody(BlockHeader header)
     {

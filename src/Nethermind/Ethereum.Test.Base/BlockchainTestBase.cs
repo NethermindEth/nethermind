@@ -228,7 +228,7 @@ public abstract partial class BlockchainTestBase
         BlockchainProcessor blockchainProcessor = (BlockchainProcessor)mainBlockProcessingContext.BlockchainProcessor;
         IBlockProcessingQueue blockchainProcessingQueue = mainBlockProcessingContext.BlockProcessingQueue;
         IBlockTree blockTree = container.Resolve<IBlockTree>();
-        IForkChoice forkChoice = container.Resolve<IForkChoice>();
+        ISuggestedBlockComparer suggestedBlockComparer = container.Resolve<ISuggestedBlockComparer>();
         IBlockValidator blockValidator = container.Resolve<IBlockValidator>();
         BlockDecoder blockDecoder = container.Resolve<BlockDecoder>();
         blockchainProcessingQueue.Start();
@@ -252,7 +252,7 @@ public abstract partial class BlockchainTestBase
                     if (args.ProcessingResult is not (ProcessingResult.Success or ProcessingResult.InclusionListUnsatisfied))
                         rejectionRecorder.Record(args.BlockHash, args.Message ?? args.Exception?.Message ?? args.ProcessingResult.ToString());
                 };
-                Result<BlockHeader> suggestResult = SuggestBlocks(test, failOnInvalidRlp, blockValidator, blockTree, forkChoice, parentHeader, blockDecoder, WithholdBlockAccessLists, undeliveredAccessLists, rejectionRecorder);
+                Result<BlockHeader> suggestResult = SuggestBlocks(test, failOnInvalidRlp, blockValidator, blockTree, suggestedBlockComparer, parentHeader, blockDecoder, WithholdBlockAccessLists, undeliveredAccessLists, rejectionRecorder);
                 parentHeader = suggestResult.Data!;
                 lastValidationError = suggestResult.Error;
             }
@@ -629,7 +629,7 @@ public abstract partial class BlockchainTestBase
     /// block was rejected, the rejection message in <see cref="Result{TData}.Error"/> (the header
     /// is still populated — rejection of an expected-invalid block does not fail the test).
     /// </returns>
-    private static Result<BlockHeader> SuggestBlocks(BlockchainTest test, bool failOnInvalidRlp, IBlockValidator blockValidator, IBlockTree blockTree, IForkChoice forkChoice, BlockHeader parentHeader, BlockDecoder blockDecoder, bool withholdAccessLists, IDictionary<Hash256, string> undeliveredAccessLists, RejectionRecorder rejectionRecorder)
+    private static Result<BlockHeader> SuggestBlocks(BlockchainTest test, bool failOnInvalidRlp, IBlockValidator blockValidator, IBlockTree blockTree, ISuggestedBlockComparer suggestedBlockComparer, BlockHeader parentHeader, BlockDecoder blockDecoder, bool withholdAccessLists, IDictionary<Hash256, string> undeliveredAccessLists, RejectionRecorder rejectionRecorder)
     {
         string? lastBlockError = null;
         List<(Block Block, string ExpectedException)> correctRlp = DecodeRlps(test, failOnInvalidRlp, blockDecoder, withholdAccessLists, undeliveredAccessLists, rejectionRecorder);
@@ -654,7 +654,7 @@ public abstract partial class BlockchainTestBase
             {
                 try
                 {
-                    forkChoice.SuggestBlock(blockTree, correctRlp[i].Block, BlockTreeSuggestOptions.ShouldProcess);
+                    suggestedBlockComparer.SuggestBlock(blockTree, correctRlp[i].Block, BlockTreeSuggestOptions.ShouldProcess);
                 }
                 catch (InvalidBlockException e)
                 {

@@ -267,7 +267,7 @@ internal class ProposedBlockTests
         BlockDecoder blockDecoder = mainChain.Container.Resolve<BlockDecoder>();
         Block externalForkBlock = blockDecoder.Decode(blockDecoder.Encode(forkBlock))
             ?? throw new InvalidOperationException("Expected a decoded fork block.");
-        AddBlockResult result = mainChain.Container.Resolve<IForkChoice>().SuggestBlock(mainChain.BlockTree, externalForkBlock, BlockTreeSuggestOptions.ShouldProcess);
+        AddBlockResult result = mainChain.Container.Resolve<ISuggestedBlockComparer>().SuggestBlock(mainChain.BlockTree, externalForkBlock, BlockTreeSuggestOptions.ShouldProcess);
 
         using (Assert.EnterMultipleScope())
         {

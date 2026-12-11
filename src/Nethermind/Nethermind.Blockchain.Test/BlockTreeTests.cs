@@ -50,23 +50,23 @@ public class BlockTreeTests
     public void DefaultPreMergeSuggestionGuardStillRejectsLighterHeaders()
     {
         BlockTree tree = BuildBlockTree();
-        IForkChoice forkChoice = new TotalDifficultyForkChoice(tree, tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
+        ISuggestedBlockComparer suggestedBlockComparer = new TotalDifficultySuggestedBlockComparer(tree, tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
         Block genesis = Build.A.Block.Genesis.TestObject;
-        forkChoice.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
 
         Block heavier = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
             .WithDifficulty((UInt256)2)
             .TestObject;
-        forkChoice.SuggestBlock(tree, heavier, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, heavier, BlockTreeSuggestOptions.ShouldProcess);
 
         Block lighter = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
             .WithDifficulty((UInt256)1)
             .TestObject;
-        forkChoice.SuggestBlock(tree, lighter, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, lighter, BlockTreeSuggestOptions.ShouldProcess);
 
         using (Assert.EnterMultipleScope())
         {
@@ -80,23 +80,23 @@ public class BlockTreeTests
     {
         BlockTreeBuilder builder = BuildBlockTreeBuilder();
         AlternatePolicyBlockTree tree = new(builder);
-        IForkChoice forkChoice = new AlternatePolicyForkChoice();
+        ISuggestedBlockComparer suggestedBlockComparer = new AlternatePolicySuggestedBlockComparer();
         Block genesis = Build.A.Block.Genesis.TestObject;
-        forkChoice.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
 
         Block heavier = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
             .WithDifficulty((UInt256)2)
             .TestObject;
-        forkChoice.SuggestBlock(tree, heavier, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, heavier, BlockTreeSuggestOptions.ShouldProcess);
 
         Block lighter = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
             .WithDifficulty((UInt256)1)
             .TestObject;
-        forkChoice.SuggestBlock(tree, lighter, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, lighter, BlockTreeSuggestOptions.ShouldProcess);
 
         using (Assert.EnterMultipleScope())
         {
@@ -147,16 +147,16 @@ public class BlockTreeTests
     {
         BlockTreeBuilder builder = BuildBlockTreeBuilder();
         AlternatePolicyBlockTree tree = new(builder);
-        IForkChoice forkChoice = new AlternatePolicyForkChoice();
+        ISuggestedBlockComparer suggestedBlockComparer = new AlternatePolicySuggestedBlockComparer();
         Block genesis = Build.A.Block.Genesis.TestObject;
-        forkChoice.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, genesis, BlockTreeSuggestOptions.ShouldProcess);
 
         Block main = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
             .WithDifficulty((UInt256)2)
             .TestObject;
-        forkChoice.SuggestBlock(tree, main, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(tree, main, BlockTreeSuggestOptions.ShouldProcess);
         Block lower = Build.A.Block
             .WithNumber(1)
             .WithParent(genesis)
@@ -169,7 +169,7 @@ public class BlockTreeTests
             if (args.Block.Hash == lower.Hash) lowerPromotionNotifications++;
         };
         AddBlockResult headerResult = tree.SuggestHeader(lower.Header);
-        AddBlockResult blockResult = forkChoice.SuggestBlock(tree, lower, BlockTreeSuggestOptions.ShouldProcess);
+        AddBlockResult blockResult = suggestedBlockComparer.SuggestBlock(tree, lower, BlockTreeSuggestOptions.ShouldProcess);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(headerResult, Is.EqualTo(AddBlockResult.Added));
@@ -762,19 +762,19 @@ public class BlockTreeTests
         bool hasNotifiedBest = false;
         bool hasNotifiedHead = false;
         BlockTree blockTree = BuildBlockTree();
-        IForkChoice forkChoice = new TotalDifficultyForkChoice(blockTree, blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
+        ISuggestedBlockComparer suggestedBlockComparer = new TotalDifficultySuggestedBlockComparer(blockTree, blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
         Block block0 = Build.A.Block.WithNumber(0).WithDifficulty(1).TestObject;
         Block block1 = Build.A.Block.WithNumber(1).WithDifficulty(3).WithParent(block0).TestObject;
         Block block2 = Build.A.Block.WithNumber(1).WithDifficulty(2).WithParent(block0).TestObject;
         blockTree.SuggestBlock(block0);
-        forkChoice.SuggestBlock(blockTree, block1, BlockTreeSuggestOptions.ShouldProcess);
+        suggestedBlockComparer.SuggestBlock(blockTree, block1, BlockTreeSuggestOptions.ShouldProcess);
         blockTree.NewHeadBlock += (_, _) => { hasNotifiedHead = true; };
         blockTree.NewBestSuggestedBlock += (_, _) => { hasNotifiedBest = true; };
 
         bool hasNotifiedNewSuggested = false;
         blockTree.NewSuggestedBlock += (_, _) => { hasNotifiedNewSuggested = true; };
 
-        AddBlockResult result = forkChoice.SuggestBlock(blockTree, block2, BlockTreeSuggestOptions.ShouldProcess);
+        AddBlockResult result = suggestedBlockComparer.SuggestBlock(blockTree, block2, BlockTreeSuggestOptions.ShouldProcess);
 
         using (Assert.EnterMultipleScope())
         {
@@ -2686,7 +2686,7 @@ public class BlockTreeTests
     {
         BlockTreeSuggestOptions options = shouldProcess ? BlockTreeSuggestOptions.ShouldProcess : BlockTreeSuggestOptions.None;
         BlockTree tree = BuildBlockTree();
-        IForkChoice forkChoice = new TotalDifficultyForkChoice(tree, tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
+        ISuggestedBlockComparer suggestedBlockComparer = new TotalDifficultySuggestedBlockComparer(tree, tree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
         Block genesis = Build.A.Block.Genesis.TestObject;
         Block a1 = Build.A.Block.WithDifficulty(1).WithParent(genesis).TestObject;
         Block a2 = Build.A.Block.WithDifficulty(1).WithParent(a1).TestObject;
@@ -2694,10 +2694,10 @@ public class BlockTreeTests
         Block b1 = Build.A.Block.WithDifficulty(5).WithParent(genesis).WithExtraData([1]).TestObject;
 
         tree.SuggestBlock(genesis);
-        foreach (Block block in new[] { a1, a2, a3, b1 }) forkChoice.SuggestBlock(tree, block, options);
+        foreach (Block block in new[] { a1, a2, a3, b1 }) suggestedBlockComparer.SuggestBlock(tree, block, options);
         Assert.That(tree.BestSuggestedHeader!.Hash, Is.EqualTo(b1.Hash), "higher difficulty fork");
 
-        forkChoice.SuggestBlock(tree, a3, options);
+        suggestedBlockComparer.SuggestBlock(tree, a3, options);
 
         Assert.That(tree.BestSuggestedHeader!.Hash, Is.EqualTo(b1.Hash), "after re-suggesting a3");
     }
@@ -6083,7 +6083,7 @@ public class BlockTreeTests
         protected override bool IsKnownBlockAtOrBelowBestSuggestedHeader(BlockHeader header, bool isKnown) => false;
     }
 
-    private sealed class AlternatePolicyForkChoice : IForkChoice
+    private sealed class AlternatePolicySuggestedBlockComparer : ISuggestedBlockComparer
     {
         public bool ImprovesBestSuggestedBody(BlockHeader header) => true;
 

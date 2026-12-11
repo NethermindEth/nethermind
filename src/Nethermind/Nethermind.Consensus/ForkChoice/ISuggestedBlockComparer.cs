@@ -7,7 +7,7 @@ using Nethermind.Core;
 namespace Nethermind.Consensus.ForkChoice;
 
 /// <summary>The consensus rule that chooses between competing blocks of the block tree.</summary>
-public interface IForkChoice
+public interface ISuggestedBlockComparer
 {
     /// <summary>Tells whether the suggested <paramref name="header"/> improves on <see cref="IBlockTree.BestSuggestedBody"/>, so that it is processed.</summary>
     bool ImprovesBestSuggestedBody(BlockHeader header);

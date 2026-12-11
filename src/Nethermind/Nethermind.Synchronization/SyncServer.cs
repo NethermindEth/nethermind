@@ -47,7 +47,7 @@ namespace Nethermind.Synchronization
     public class SyncServer : ISyncServer
     {
         private readonly IBlockTree _blockTree;
-        private readonly IForkChoice _forkChoice;
+        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockStore _blockStore;
         private readonly IHeaderStore _headerStore;
@@ -92,7 +92,7 @@ namespace Nethermind.Synchronization
             [KeyFilter(DbNames.Code)] IReadOnlyKeyValueStore codeDb,
             IBlockTree blockTree,
             IBlockInfoSkipList blockInfoSkipList,
-            IForkChoice forkChoice,
+            ISuggestedBlockComparer suggestedBlockComparer,
             IBlockStore blockStore,
             IHeaderStore headerStore,
             IHeaderDecoder headerDecoder,
@@ -122,7 +122,7 @@ namespace Nethermind.Synchronization
             _stateDb = worldStateManager.HashServer;
             _codeDb = codeDb ?? throw new ArgumentNullException(nameof(codeDb));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-            _forkChoice = forkChoice;
+            _suggestedBlockComparer = suggestedBlockComparer;
             _blockInfoSkipList = blockInfoSkipList;
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
             _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
@@ -330,7 +330,7 @@ namespace Nethermind.Synchronization
             }
 
             if (_logger.IsTrace) _logger.Trace($"SyncServer SyncPeer {nodeWhoSentTheBlock:hide} SuggestBlock BestSuggestedBlock {_blockTree.BestSuggestedBody}, Head: {_blockTree.Head}  Block {block.ToString(Block.Format.FullHashAndNumber)}");
-            AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
+            AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
             if (_logger.IsTrace) _logger.Trace($"SyncServer block {block.ToString(Block.Format.FullHashAndNumber)}, SuggestBlock result: {result}.");
         }
 

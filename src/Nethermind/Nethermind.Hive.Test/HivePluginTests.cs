@@ -182,7 +182,7 @@ namespace Nethermind.Hive.Test
             fileSystem.File.ReadAllBytes(Arg.Any<string>()).Returns(_ => throw readFailure);
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
+                new TotalDifficultySuggestedBlockComparer(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig { BlocksDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) },
                 LimboLogs.Instance,
@@ -241,7 +241,7 @@ namespace Nethermind.Hive.Test
 
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
+                new TotalDifficultySuggestedBlockComparer(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig
                 {
@@ -336,7 +336,7 @@ namespace Nethermind.Hive.Test
 
             HiveRunner hiveRunner = new(
                 blockTree,
-                new TotalDifficultyForkChoice(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
+                new TotalDifficultySuggestedBlockComparer(blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance),
                 blockProcessingQueue,
                 new HiveConfig
                 {

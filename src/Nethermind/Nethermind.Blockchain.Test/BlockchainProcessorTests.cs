@@ -210,7 +210,7 @@ public class BlockchainProcessorTests
             blockTree.SuggestHeader(branch.BodylessParent);
         }
 
-        container.Resolve<IForkChoice>().SuggestBlock(blockTree, branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        container.Resolve<ISuggestedBlockComparer>().SuggestBlock(blockTree, branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
         Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(branch.Refused.Hash));
         return blockTree;
     }
@@ -452,7 +452,7 @@ public class BlockchainProcessorTests
         }
 
         private readonly BlockTree _blockTree;
-        private readonly IForkChoice _forkChoice;
+        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly AutoResetEvent _resetEvent;
         private readonly AutoResetEvent _queueEmptyResetEvent;
         private readonly IStateReader _stateReader;
@@ -476,7 +476,7 @@ public class BlockchainProcessorTests
                 .WithoutSettingHead
                 .TestObject;
             IBlockInfoSkipList blockInfoSkipList = _blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance);
-            _forkChoice = new TotalDifficultyForkChoice(_blockTree, blockInfoSkipList, MainnetSpecProvider.Instance);
+            _suggestedBlockComparer = new TotalDifficultySuggestedBlockComparer(_blockTree, blockInfoSkipList, MainnetSpecProvider.Instance);
             _branchProcessor = new BranchProcessorMock(_logManager, _stateReader);
             _recoveryStep = new RecoveryStepMock(_logManager);
             _processor = new BlockchainProcessor(_blockTree, _branchProcessor, [_recoveryStep], _stateReader, LimboLogs.Instance,
@@ -628,7 +628,7 @@ public class BlockchainProcessorTests
                     {
                         try
                         {
-                            AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, options);
+                            AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
                             if (result != AddBlockResult.Added)
                             {
                                 _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -666,7 +666,7 @@ public class BlockchainProcessorTests
             }
             else
             {
-                AddBlockResult result = _forkChoice.SuggestBlock(_blockTree, block, options);
+                AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
                 if (result != AddBlockResult.Added)
                 {
                     _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -678,7 +678,7 @@ public class BlockchainProcessorTests
         }
 
         public Task SuggestAsync(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
-            Task.Run(() => _forkChoice.SuggestBlock(_blockTree, block, options));
+            Task.Run(() => _suggestedBlockComparer.SuggestBlock(_blockTree, block, options));
 
         public Task<ProducerThreadState> SuggestAsyncWithProducerState(Block block, BlockTreeSuggestOptions options) =>
             Task.Run(() =>
@@ -686,7 +686,7 @@ public class BlockchainProcessorTests
                 Thread producer = Thread.CurrentThread;
                 ThreadPriority beforePriority = producer.Priority;
                 bool beforeIsMainProcessingThread = BlockchainProcessor.IsMainProcessingThread;
-                _forkChoice.SuggestBlock(_blockTree, block, options);
+                _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
                 return new ProducerThreadState(
                     producer.ManagedThreadId,
                     Thread.CurrentThread.ManagedThreadId,

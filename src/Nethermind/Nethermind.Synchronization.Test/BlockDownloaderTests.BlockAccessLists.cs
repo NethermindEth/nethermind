@@ -474,7 +474,7 @@ public partial class BlockDownloaderTests
     private sealed class AccessListOnProcessingBlockDownloader(
         IBlockTree blockTree,
         IBlockInfoSkipList blockInfoSkipList,
-        IForkChoice forkChoice,
+        ISuggestedBlockComparer suggestedBlockComparer,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
         IReceiptStorage receiptStorage,
@@ -488,7 +488,7 @@ public partial class BlockDownloaderTests
         ISyncConfig syncConfig,
         BlockAccessListServingWindow balServingWindow,
         ILogManager logManager)
-        : BlockDownloader(blockTree, blockInfoSkipList, forkChoice, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
+        : BlockDownloader(blockTree, blockInfoSkipList, suggestedBlockComparer, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
             forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
     {
         protected override bool ShouldDownloadAccessList(BlockHeader header, bool shouldProcess) => true;

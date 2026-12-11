@@ -27,7 +27,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         IBeaconPivot beaconPivot,
         IBlockTree blockTree,
         IBlockInfoSkipList blockInfoSkipList,
-        IForkChoice forkChoice,
+        ISuggestedBlockComparer suggestedBlockComparer,
         IBlockValidator blockValidator,
         ISyncReport syncReport,
         IReceiptStorage receiptStorage,
@@ -47,7 +47,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         : BlockDownloader(
             blockTree,
             blockInfoSkipList,
-            forkChoice,
+            suggestedBlockComparer,
             blockValidator,
             syncReport,
             receiptStorage,
