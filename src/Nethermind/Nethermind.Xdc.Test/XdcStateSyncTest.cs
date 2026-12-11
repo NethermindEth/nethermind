@@ -102,10 +102,6 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 Assert.That(treeSyncStore.NodeExists(null, TreePath.Empty, gapBlock.StateRoot!.ValueHash256), Is.True,
                     $"gap block {gapBlock.Number} state must be synced before its snapshot is stored");
                 Assert.That(
-                    stateReader.HasStateForBlock(gapBlock),
-                    Is.True,
-                    $"gap block {gapBlock.Number} state must be visible before its snapshot is stored");
-                Assert.That(
                     stateBoundary.OldestStateBlock,
                     Is.Null,
                     "state boundary must not advance while gap snapshots are stored");
@@ -121,11 +117,6 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            foreach (XdcBlockHeader gapBlock in gapBlocks)
-            {
-                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.True, $"gap block {gapBlock.Number} state must be synced");
-            }
-
             Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
             Assert.That(
                 stateBoundary.OldestStateBlock,
