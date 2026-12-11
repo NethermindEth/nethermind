@@ -254,7 +254,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         // and a historical value verified against the current trie would be wrong anyway.
         if (_configuration.VerifyWithTrie && !_trieless)
         {
-            byte[]? accountRlp = _stateTrie!.TryGet(address.ToAccountPath);
+            byte[]? accountRlp = StateTrie.TryGet(address.ToAccountPath);
             Account? accTrie = accountRlp is null ? null : AccountDecoder.Instance.Decode(accountRlp);
             if (accTrie != account)
             {

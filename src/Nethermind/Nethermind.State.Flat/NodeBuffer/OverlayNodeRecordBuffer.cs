@@ -41,7 +41,12 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         PrivateNodeRecordBuffer local = new(LocalGenerationBytes);
         PrivateNodeRecordBuffer? existing = Interlocked.CompareExchange(ref _local, local, null);
-        if (existing is null) return local;
+        if (existing is null)
+        {
+            // A Dispose that ran before the exchange saw no private buffer, so free this one here; it then rejects its own use.
+            if (Volatile.Read(ref _disposed)) local.Dispose();
+            return local;
+        }
 
         local.Dispose();
         return existing;
@@ -103,7 +108,7 @@ internal sealed class OverlayNodeRecordBuffer : INodeRecordBuffer
     /// <summary>Stops new operations; the private records and the global pin are released once every pin of this buffer is.</summary>
     public void Dispose()
     {
-        Volatile.Write(ref _disposed, true);
+        Interlocked.Exchange(ref _disposed, true);
         Volatile.Read(ref _local)?.Dispose();
         _globalPin.Dispose();
     }
