@@ -50,7 +50,7 @@ public partial class BlockProcessorTests
     {
         yield return Case(new GethTraceOptions { Tracer = "callTracer" }, "callTracer");
         yield return Case(new GethTraceOptions { Tracer = "prestateTracer" }, "prestateTracer");
-        yield return Case(new GethTraceOptions { Tracer = "prestateTracer", TracerConfig = JsonDocument.Parse("{\"diffMode\":true}").RootElement }, "prestateTracerDiffMode");
+        yield return Case(new GethTraceOptions { Tracer = "prestateTracer", TracerConfig = JsonElement.Parse("{\"diffMode\":true}") }, "prestateTracerDiffMode");
         yield return Case(new GethTraceOptions { EnableMemory = true, EnableReturnData = true }, "structLogs");
 
         static TestCaseData Case(GethTraceOptions options, string name) =>
