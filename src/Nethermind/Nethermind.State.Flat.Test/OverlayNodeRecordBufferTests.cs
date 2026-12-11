@@ -59,9 +59,9 @@ public class OverlayNodeRecordBufferTests
     [Test]
     public void Reads_the_global_buffer_without_writes_and_refuses_pins_after_dispose()
     {
-        ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
+        using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
         ulong beforePin = Append(global, BeforePinLeaf);
-        OverlayNodeRecordBuffer overlay = new(global);
+        using OverlayNodeRecordBuffer overlay = new(global);
         ulong afterPin = Append(global, AfterPinLeaf);
 
         using (Assert.EnterMultipleScope())
@@ -79,16 +79,14 @@ public class OverlayNodeRecordBufferTests
             Assert.That(() => overlay.PinHead(), Throws.TypeOf<ObjectDisposedException>());
             Assert.That(() => overlay.StartWriteBatch(8), Throws.TypeOf<ObjectDisposedException>());
         }
-
-        global.Dispose();
     }
 
     [Test]
     public void A_pin_taken_before_the_first_write_keeps_later_writes_past_dispose()
     {
-        ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
-        OverlayNodeRecordBuffer overlay = new(global);
-        INodeRecordBufferPin pin = overlay.PinHead();
+        using ForwardingNodeRecordBuffer global = new(FlatTestHelpers.NewTestBuffer());
+        using OverlayNodeRecordBuffer overlay = new(global);
+        using INodeRecordBufferPin pin = overlay.PinHead();
         ulong written = Append(overlay, OverlayLeaf);
 
         overlay.Dispose();
@@ -99,8 +97,6 @@ public class OverlayNodeRecordBufferTests
             Assert.That(overlay.TryLocate(written, out _), Is.False, "the last pin frees the private records");
             Assert.That(global.OutstandingPins, Is.Zero);
         }
-
-        global.Dispose();
     }
 
     private static ulong Append(INodeRecordBuffer buffer, byte[] leaf)

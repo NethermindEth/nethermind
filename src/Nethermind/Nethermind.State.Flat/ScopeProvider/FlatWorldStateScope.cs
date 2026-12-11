@@ -33,7 +33,6 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private readonly ILogManager _logManager;
     private readonly bool _isReadOnly;
     private readonly bool _trieless;
-    private readonly bool _promotesReadAccounts;
     // Taken before the block's first trie write and handed to its snapshot at commit, so every node the block writes stays readable.
     private INodeRecordBufferPin? _bufferPin;
 
@@ -108,9 +107,6 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _warmer.OnEnterScope();
         _isReadOnly = isReadOnly;
         _trieless = snapshotBundle.IsHistorical;
-        // Without a warmer, a read-only or read-only env scope gains nothing from promoted reads: the world state above
-        // it caches them, so promoting only adds dictionary inserts that the scope later drops.
-        _promotesReadAccounts = _warmsTries || !(isReadOnly || snapshotBundle._usage == ResourcePool.Usage.ReadOnlyProcessingEnv);
         // A read-only env scope (calls, simulations, traces) that neither warms nor verifies the trie reads flat state
         // only until it writes, so the head pin and root lookup wait for its first write batch or commit.
         bool deferStateTrie = snapshotBundle._usage == ResourcePool.Usage.ReadOnlyProcessingEnv && !_warmsTries && !configuration.VerifyWithTrie;
@@ -248,7 +244,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         Account? account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
 
         // Promotion only: a read rewrites nothing at commit, so its trie path needs no warming.
-        if (!isInCurrentSnapshot && _promotesReadAccounts) _snapshotBundle.PromoteAccount(address, account);
+        if (!isInCurrentSnapshot) _snapshotBundle.PromoteAccount(address, account);
 
         // A trie-less (history-backed) scope has no trie to verify against — the reader throws on trie-node access,
         // and a historical value verified against the current trie would be wrong anyway.

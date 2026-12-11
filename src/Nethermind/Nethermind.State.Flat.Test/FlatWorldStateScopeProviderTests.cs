@@ -593,7 +593,7 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshotOnlyOutsideReadOnlyEnv(
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot(
         [Values(ResourcePool.Usage.MainBlockProcessing, ResourcePool.Usage.ReadOnlyProcessingEnv)] ResourcePool.Usage usage)
     {
         using TestContext ctx = new(usage: usage);
@@ -607,7 +607,7 @@ public class FlatWorldStateScopeProviderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(promoted, Is.EqualTo(account));
-            Assert.That(isInCurrentSnapshot, Is.EqualTo(usage != ResourcePool.Usage.ReadOnlyProcessingEnv));
+            Assert.That(isInCurrentSnapshot, Is.True);
         }
     }
 
