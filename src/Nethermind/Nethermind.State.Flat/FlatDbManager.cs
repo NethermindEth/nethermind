@@ -376,14 +376,24 @@ public class FlatDbManager : IFlatDbManager, IAsyncDisposable
 
             if (!shareable) return res;
 
-            res.TryLease();
-            if (!_readonlySnapshotBundleCache.TryAdd(baseBlock, res))
-            {
-                res.Dispose();
-            }
-
-            return res;
+            return PublishReadOnlyBundle(_readonlySnapshotBundleCache, baseBlock, res);
         }
+    }
+
+    internal static ReadOnlySnapshotBundle PublishReadOnlyBundle(ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache, StateId state, ReadOnlySnapshotBundle candidate)
+    {
+        candidate.AcquireLease();
+        ReadOnlySnapshotBundle published = cache.GetOrAdd(state, candidate);
+        if (ReferenceEquals(published, candidate)) return candidate;
+
+        candidate.Dispose();
+        // Cache eviction may already have released the winner's last lease.
+        if (published.TryLease())
+        {
+            candidate.Dispose();
+            return published;
+        }
+        return candidate;
     }
 
     private static void ReportBundleMetrics(in AssembledSnapshotResult assembled)
