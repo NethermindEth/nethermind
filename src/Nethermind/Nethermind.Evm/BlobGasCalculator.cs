@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Numerics;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -143,34 +142,64 @@ public static class BlobGasCalculator
     }
 
     /// <summary>
-    /// Evaluates EIP-4844 <c>fake_exponential</c> with unbounded intermediates.
+    /// Evaluates EIP-4844 <c>fake_exponential</c> exactly, reporting overflow only when the fee itself is at least 2^256.
     /// </summary>
     /// <remarks>
-    /// The 256-bit loop can overflow in an intermediate while the final fee still fits, so it falls back here
-    /// and overflow is reported only when the fee itself is at least 2^256. The running sum only grows, so the
-    /// loop stops as soon as it reaches <c>2^256 * denominator</c>, which keeps every intermediate bounded.
+    /// The 256-bit loop can overflow in an intermediate while the final fee still fits, so it falls back here.
+    /// Each accumulator term is kept as <c>denominator * quotient + remainder</c> with <c>remainder &lt; denominator</c>,
+    /// and the fee is the sum of the quotients plus the sum of the remainders divided by <c>denominator</c>. Every
+    /// intermediate then stays below 2^256 while the fee fits, given that <paramref name="num"/> and
+    /// <paramref name="denominator"/> fit in 64 bits, as the excess blob gas and update fraction do.
     /// </remarks>
     /// <returns><see langword="true"/> if the fee does not fit in 256 bits.</returns>
     private static bool FakeExponentialOverflowExact(in UInt256 factor, in UInt256 num, in UInt256 denominator, out UInt256 feePerBlobGas)
     {
-        BigInteger d = (BigInteger)denominator;
-        BigInteger n = (BigInteger)num;
-        BigInteger limit = d << 256;
-        BigInteger accumulator = (BigInteger)factor * d;
-        BigInteger output = BigInteger.Zero;
-        for (ulong i = 1; !accumulator.IsZero; i++)
+        feePerBlobGas = UInt256.MaxValue;
+        if (denominator.IsZero)
         {
-            output += accumulator;
-            if (output >= limit)
+            feePerBlobGas = default;
+            return false;
+        }
+
+        UInt256 quotient = factor;
+        UInt256 remainder = default;
+        UInt256 quotientSum = default;
+        UInt256 remainderSum = default;
+        for (ulong i = 1; !quotient.IsZero || !remainder.IsZero; i++)
+        {
+            if (UInt256.AddOverflow(quotientSum, quotient, out quotientSum))
             {
-                feePerBlobGas = UInt256.MaxValue;
                 return true;
             }
 
-            accumulator = accumulator * n / (d * i);
+            remainderSum += remainder;
+
+            // The next term is floor((denominator * quotient + remainder) * num / (denominator * i)).
+            UInt256 divisor = denominator * i;
+            UInt256 carry = remainder * num / denominator;
+            UInt256.Divide(quotient, divisor, out UInt256 high);
+            UInt256 low = quotient - high * divisor;
+            if (UInt256.MultiplyOverflow(high, num, out UInt256 nextQuotient))
+            {
+                return true;
+            }
+
+            UInt256 rest = low * num + carry;
+            if (UInt256.AddOverflow(nextQuotient, rest / divisor, out nextQuotient))
+            {
+                return true;
+            }
+
+            remainder = rest % divisor / i;
+            quotient = nextQuotient;
         }
 
-        feePerBlobGas = (UInt256)(output / d);
+        if (UInt256.AddOverflow(quotientSum, remainderSum / denominator, out feePerBlobGas))
+        {
+            feePerBlobGas = UInt256.MaxValue;
+            return true;
+        }
+
         return false;
     }
 
