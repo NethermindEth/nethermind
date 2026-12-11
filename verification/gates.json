@@ -60,42 +60,6 @@
       "theorem": "KeccakProof.SpongeZkevm.Gate.sponge_fixed_holds"
     },
     {
-      "name": "KeccakSpongeLanes-zkevm",
-      "method": "KeccakHash::Sponge(ulong&,byte*,nuint)",
-      "profiles": ["scalar"],
-      "assembly": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Core/release/Nethermind.Core.dll",
-      "imports": ["Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts"],
-      "importImplementations": {
-        "Nethermind.Zkvm.Abstractions": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll"
-      },
-      "importSha256": {
-        "Nethermind.Zkvm.Abstractions": "089220e1acbbdd101e5a18ef85767b06757a0fd1a3406a4afd1a6eb20a9d9b36"
-      },
-      "importInterfaceSha256": {
-        "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
-      },
-      "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm/Lanes.lean",
-      "theorem": "KeccakProof.SpongeZkevm.Gate.readLane_holds"
-    },
-    {
-      "name": "KeccakSpongeZero-zkevm",
-      "method": "KeccakHash::Sponge(ulong&,byte*,nuint)",
-      "profiles": ["scalar"],
-      "assembly": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Core/release/Nethermind.Core.dll",
-      "imports": ["Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts"],
-      "importImplementations": {
-        "Nethermind.Zkvm.Abstractions": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll"
-      },
-      "importSha256": {
-        "Nethermind.Zkvm.Abstractions": "089220e1acbbdd101e5a18ef85767b06757a0fd1a3406a4afd1a6eb20a9d9b36"
-      },
-      "importInterfaceSha256": {
-        "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
-      },
-      "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm/Zero.lean",
-      "theorem": "KeccakProof.SpongeZkevm.Gate.zeroState_holds"
-    },
-    {
       "name": "KeccakSpongeShort-zkevm",
       "method": "KeccakHash::Sponge(ulong&,byte*,nuint)",
       "profiles": ["scalar"],
@@ -111,7 +75,43 @@
         "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
       },
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm/Short.lean",
+      "theorem": "KeccakProof.SpongeZkevm.Gate.step_sub_eight"
+    },
+    {
+      "name": "KeccakSpongePadded-zkevm",
+      "method": "KeccakHash::Sponge(ulong&,byte*,nuint)",
+      "profiles": ["scalar"],
+      "assembly": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Core/release/Nethermind.Core.dll",
+      "imports": ["Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts"],
+      "importImplementations": {
+        "Nethermind.Zkvm.Abstractions": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll"
+      },
+      "importSha256": {
+        "Nethermind.Zkvm.Abstractions": "089220e1acbbdd101e5a18ef85767b06757a0fd1a3406a4afd1a6eb20a9d9b36"
+      },
+      "importInterfaceSha256": {
+        "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
+      },
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm/Padded.lean",
       "theorem": "KeccakProof.SpongeZkevm.Gate.paddedLastWord_holds"
+    },
+    {
+      "name": "KeccakSpongeShortFixed-zkevm",
+      "method": "KeccakHash::Sponge(ulong&,byte*,nuint)",
+      "profiles": ["scalar"],
+      "assembly": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Core/release/Nethermind.Core.dll",
+      "imports": ["Contracts/Nethermind.Zkvm.Abstractions.leancil.contracts"],
+      "importImplementations": {
+        "Nethermind.Zkvm.Abstractions": "../src/Nethermind/artifacts-zkevm/bin/Nethermind.Zkvm.Abstractions/release/Nethermind.Zkvm.Abstractions.dll"
+      },
+      "importSha256": {
+        "Nethermind.Zkvm.Abstractions": "089220e1acbbdd101e5a18ef85767b06757a0fd1a3406a4afd1a6eb20a9d9b36"
+      },
+      "importInterfaceSha256": {
+        "Nethermind.Zkvm.Abstractions": "29ae164191cb30ceeed7bbe8a516e19d270d35df8589a3929bc2c1498eaad5d0"
+      },
+      "proof": "Nethermind/Core/Crypto/Keccak/Gates/SpongeZkevm/ShortFixed.lean",
+      "theorem": "KeccakProof.SpongeZkevm.Gate.shortMessageLane_holds"
     }
   ]
 }
