@@ -51,7 +51,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) []
-  refine ⟨frameConfined, (), rfl, ?_⟩
+  refine ⟨?_, (), rfl, ?_⟩
+  · first
+      | exact frameConfined
+      | exact (((Confined.write_offset (total := 24) written (by simp [numberBytes_length])).trans
+          (Confined.write_offset (total := 24) written_1 (by simp [numberBytes_length]))).trans
+          (Confined.write_offset (total := 24) written_2 (by simp [numberBytes_length]))).then_below
+          frameLeaveBelow (by simp [leaveFrame_nextIdentity])
   have w2 := word_after_write (view := ⟨r, 24⟩) (at' := 16) written_2
   have w1 := word_after_write (view := ⟨r, 24⟩) (at' := 8) written_1
   have w0 := word_after_write (view := ⟨r, 24⟩) (at' := 0) written

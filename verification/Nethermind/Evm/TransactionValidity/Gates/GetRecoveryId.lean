@@ -38,14 +38,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals first
     | exact frameConfined
     | exact .ofMemoryBelow enter.entryMemory.kept (Nat.le_refl _) enter.entryMemory.grown
+    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]; bv_omega)
     | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]; done)
-    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]
-       apply BitVec.eq_of_toNat_eq
-       simp only [BitVec.toNat_setWidth]
-       omega)
-    | (simp only [recoveryId, branch, ↓reduceIte, CIL.NarrowKind.extend]
-       apply BitVec.eq_of_toNat_eq
-       simp)
 #print axioms correctness
 
 end TxValidityProof.GetRecoveryId

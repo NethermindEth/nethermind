@@ -46,17 +46,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   by_cases fits : div32CeilingWords x ≤ 0xFFFFFFFF#64 <;>
   ( simp only [div32CeilingWords, low, ↓reduceIte] at fits
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, low, fits]
-    refine ⟨?_, _, rfl, ?_, ?_⟩
-    · first
-        | exact frameConfined
-        | exact (Confined.write_prefix ‹write _ r _ _ = .ok _› (by simp [numberBytes_length])).after_leaveFrame
-            (by assumption)
-    · simp [div32Ceiling, div32CeilingWords, low, fits]
-    · have stored := bytes_after_write ‹write _ r _ _ = .ok _›
-      try simp only [numberBytes_length] at stored
-      rw [ArgumentView.bytes_below frameLeaveBelow _ old, stored]
-      simp [div32Ceiling, div32CeilingWords, low, fits, flagByte]
-      try decide )
+    done )
 #print axioms correctness
 
 /-- The precondition holds for a caller passing a one-byte local. -/
