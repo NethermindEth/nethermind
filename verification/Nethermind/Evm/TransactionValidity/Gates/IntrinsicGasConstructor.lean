@@ -36,14 +36,13 @@ def contract : MethodContract (Reference × BitVec 64 × BitVec 64) Unit where
     view.word final 0 = x.2.1 ∧ view.word final 8 = x.2.2 ∧
       view.word final 16 = BitVec.ofNat 64 (max x.2.1.toNat x.2.2.toNat)
 
+set_option maxHeartbeats 0 in
 /-- `new EthereumIntrinsicGas(standard, floor)` stores both and `MinimalGas = max standard floor`,
     the least gas limit of EIP-7623 (`minimumGas_pectra`). -/
-set_option maxHeartbeats 0 in
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨r, standard, floor⟩ memory valid
   dsimp only [contract] at valid ⊢
-  have enter := entry.checked memory r standard floor valid.wellFormed
-  repeat (cases enter with | intro _ enter => skip)
+  obtain ⟨_, enter⟩ := entry.checked memory r standard floor valid.wellFormed
   have frame := enter.frame [(r, 24)]
   have old : r.allocation < memory.nextIdentity := valid.input_bound (input := ⟨r, 24⟩) (by simp)
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup]

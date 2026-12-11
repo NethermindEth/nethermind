@@ -30,8 +30,7 @@ def contract : MethodContract (BitVec 64) (BitVec 32) where
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro v memory formed
   dsimp only [contract] at formed ⊢
-  have enter := entry.checked memory v formed
-  repeat (cases enter with | intro _ enter => skip)
+  obtain ⟨_, enter⟩ := entry.checked memory v formed
   have frame := enter.frame []
   by_cases branch : v ≤ 28#64 <;>
     cil_contract_steps (snapshots := frame.snapshots) [enter.setup, branch]

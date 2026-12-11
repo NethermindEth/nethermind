@@ -33,14 +33,13 @@ def contract : MethodContract (BitVec 64 × Reference) (BitVec 64) where
   post x _ final w :=
     w = (div32Ceiling x.1).1 ∧ (⟨x.2, 1⟩ : ArgumentView).bytes final = flagByte (div32Ceiling x.1).2
 
+set_option maxHeartbeats 0 in
 /-- `Div32Ceiling(ulong, out bool)` returns the words of `div32Ceiling` and stores its flag in
     `outOfGas`; `div32Ceiling_eq` makes them EthLib's `wordCount` and the `uint` bound. -/
-set_option maxHeartbeats 0 in
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨x, r⟩ memory valid
   dsimp only [contract] at valid ⊢
-  have enter := entry.checked memory x r valid.wellFormed
-  repeat (cases enter with | intro _ enter => skip)
+  obtain ⟨_, _, enter⟩ := entry.checked memory x r valid.wellFormed
   have frame := enter.frame [(r, 1)]
   have old : r.allocation < memory.nextIdentity := valid.output_bound (output := ⟨r, 1⟩) (by simp)
   by_cases low : x &&& 31#64 ≤ 0#64 <;>
