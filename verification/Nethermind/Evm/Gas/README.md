@@ -15,7 +15,7 @@ from EthLib. EthLib's own tests check a handful of small values worked by hand, 
 
 - 161 memory growths, from empty memories to `MaxMemorySize` (2^31 - 32 bytes), with starts and
   lengths up to 2^256 - 1. The 79 ranges that end past `MaxMemorySize` are out of gas in the C#, and
-  for each the vector checks that EthLib prices the memory at 2^43 gas or more;
+  for each the vector checks that EthLib prices the memory at `pastMaxMemoryPrice` (2^43) gas or more;
 - 124 CALL reservations at Frontier and at Osaka, with requests up to 2^256 - 1, at the cap of all
   but one 64th and one above it;
 - 44 CREATE reservations at both forks.
@@ -39,14 +39,14 @@ Each gate proves that the method computes the function of the same name in `Mode
 theorems relate to EthLib:
 
 - `expansionCost_eq`: `ExpansionCost(a, n)` is EthLib's `memoryGasCost` of `n` words less that of
-  `a` words, for `a ≤ n < 2^32`, where no `ulong` operation wraps (witness: 0 to 1 word).
+  `a` words, for `a ≤ n` below `expansionWordLimit` (2^32) words, where no `ulong` operation wraps (witness: 0 to 1 word).
 - `tryReserveChildGasCore_eq`: `TryReserveChildGasCore` always succeeds. It passes on EthLib's
   `createMessageGas` of `Value`, all but one 64th from Tangerine Whistle, and leaves the rest in
-  `Value`; no other field changes. The gate's precondition is that the `out` argument shares no
+  `Value`; no other byte of the 56-byte policy changes, `OutOfGas` and `IndependentStatePool` included. The gate's precondition is that the `out` argument shares no
   byte with the policy (witness: separate allocations).
 - `CallGas.charge_eq`: `UpdateGas` and `TryReserveChildGas(ref, ulong)` succeed exactly when `Value` covers
   the cost, and then take it from `Value`; otherwise they move `Value` to `UnspentGasBeforeHalt` and
-  clear it.
+  clear it. No other byte of the policy changes.
 
 The gates prove `GetRemainingGas`, `ConsumeRaw` and `TryReserveChildGas(ref, ulong)` as contracts
 of the methods that call them. `EvmCalculations.Div32Ceiling` is proven by its own gate in the
@@ -65,8 +65,9 @@ LeanCIL, and the gates do not select on these files. A change to one of them nee
 
 - `Memory.calculateMemoryCost_eq`: when `CalculateMemoryCost` is not out of gas, its cost is
   EthLib's `extendMemory` cost for the range, and `Size` after it is the size EthLib grows memory
-  to. It holds for a `Size` that is a multiple of 32 and at most `MaxMemorySize`, as `UpdateSize`
-  and `ComputeMemoryExpansionCost` keep it (witness: an empty memory). The transcription calls
+  to. It holds for a `Size` that is a multiple of 32 and at most `MaxMemorySize`, as every writer
+  of `Size` keeps it (`UpdateSize`, `ComputeMemoryExpansionCost`, `CommitWordOverwrite` and the
+  `ZK_EVM` partial; witness: an empty memory). The transcription calls
   `expansionCost`, which the `ExpansionCost` gate binds to the compiled method.
 - `Memory.calculateMemoryCost_outOfGas`: when it is out of gas, the range is not empty and ends past
   `MaxMemorySize`, and EthLib prices a memory that covers it at 2^43 gas or more.

@@ -15,9 +15,6 @@ binds to the compiled `EvmPooledMemory.ExpansionCost`.
 namespace EvmGasProof.Memory
 open EthLib.Base EthLib.Execution.Evm EvmGasProof
 
-/-- `EvmPooledMemory.MaxMemorySize`, `int.MaxValue - 32 + 1`: the largest memory the C# grows to. -/
-def maxMemorySize : Nat := 2 ^ 31 - 32
-
 /-- `EvmPooledMemory.CalculateMemoryCost`, both overloads, on a memory of `Size` bytes: the cost,
     the out-of-gas flag, and `Size` after.
 
@@ -30,14 +27,18 @@ def calculateMemoryCost (size : BitVec 64) (location length : U256) : BitVec 64 
   else if maxMemorySize < length.toNat ∨ 2 ^ 64 ≤ location.toNat ∨
       maxMemorySize - length.toNat < location.toNat then (0#64, true, size)
   else if size.toNat < location.toNat + length.toNat then
-    (expansionCost (size >>> 5) ((BitVec.ofNat 64 (location.toNat + length.toNat) + 31#64) >>> 5),
-      false, ((BitVec.ofNat 64 (location.toNat + length.toNat) + 31#64) >>> 5) <<< 5)
+    (expansionCost (size >>> wordShift)
+        ((BitVec.ofNat 64 (location.toNat + length.toNat) + BitVec.ofNat 64 (wordSize - 1)) >>> wordShift),
+      false,
+      ((BitVec.ofNat 64 (location.toNat + length.toNat) + BitVec.ofNat 64 (wordSize - 1)) >>> wordShift) <<<
+        wordShift)
   else (0#64, false, size)
 
-/-- The memories `CalculateMemoryCost` sees: whole words (`UpdateSize` and
-    `ComputeMemoryExpansionCost` keep `Size` a multiple of 32) of at most `MaxMemorySize` bytes. -/
+/-- The memories `CalculateMemoryCost` sees: whole words of at most `MaxMemorySize` bytes. Every
+    writer of `Size` (`UpdateSize`, `ComputeMemoryExpansionCost`, `CommitWordOverwrite` and the
+    `ZK_EVM` partial) rounds it up to whole words, after the bounds check. -/
 structure Sized (size : BitVec 64) : Prop where
-  whole : size.toNat % 32 = 0
+  whole : size.toNat % wordSize = 0
   bounded : size.toNat ≤ maxMemorySize
 
 /-- An empty memory is `Sized`. -/
@@ -49,7 +50,7 @@ theorem ceil32_eq (value : Nat) : ceil32 value = 32 * ((value + 31) / 32) := by
   split <;> omega
 
 /-- EthLib's growth for one range that is not empty, on a memory of whole words. -/
-theorem extendMemory_single {current : Nat} (whole : current % 32 = 0) (start size : U256)
+theorem extendMemory_single {current : Nat} (whole : current % wordSize = 0) (start size : U256)
     (nonzero : size ≠ 0) :
     extendMemory current [(start, size)] =
       if ceil32 (start.toNat + size.toNat) ≤ current then ⟨0, 0⟩
@@ -65,14 +66,14 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
         (extendMemory size.toNat [(location, length)]).cost ∧
       (calculateMemoryCost size location length).2.2.toNat =
         size.toNat + (extendMemory size.toNat [(location, length)]).expandBy := by
-  have whole := sized.whole
-  have bounded := sized.bounded
-  unfold maxMemorySize at bounded
+  have whole : size.toNat % 32 = 0 := sized.whole
+  have bounded : size.toNat ≤ 2 ^ 31 - 32 := sized.bounded
   by_cases empty : length = 0
   · subst empty
     simp [calculateMemoryCost, extendMemory]
   rw [extendMemory_single whole location length empty]
   unfold calculateMemoryCost at fits ⊢
+  simp only [wordShift, wordSize] at fits ⊢
   rw [if_neg empty] at fits ⊢
   by_cases violation : maxMemorySize < length.toNat ∨ 2 ^ 64 ≤ location.toNat ∨
       maxMemorySize - length.toNat < location.toNat
@@ -97,6 +98,7 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
       rw [BitVec.le_def, words, active]
       omega
     have cost := expansionCost_eq order (by rw [words]; omega)
+    simp only [wordSize] at cost
     rw [words, active, show 32 * (size.toNat / 32) = size.toNat by omega, ← rounded] at cost
     refine ⟨cost, ?_⟩
     rw [BitVec.toNat_shiftLeft, words, Nat.shiftLeft_eq]
@@ -109,7 +111,7 @@ theorem calculateMemoryCost_eq {size : BitVec 64} (sized : Sized size) (location
     that covers it at 2^43 gas or more. -/
 theorem calculateMemoryCost_outOfGas (size : BitVec 64) (location length : U256)
     (halts : (calculateMemoryCost size location length).2.1 = true) :
-    length ≠ 0 ∧ 2 ^ 43 ≤ memoryGasCost (location.toNat + length.toNat) := by
+    length ≠ 0 ∧ pastMaxMemoryPrice ≤ memoryGasCost (location.toNat + length.toNat) := by
   unfold calculateMemoryCost at halts
   by_cases empty : length = 0
   · rw [if_pos empty] at halts
@@ -118,8 +120,9 @@ theorem calculateMemoryCost_outOfGas (size : BitVec 64) (location length : U256)
   refine ⟨empty, ?_⟩
   by_cases violation : maxMemorySize < length.toNat ∨ 2 ^ 64 ≤ location.toNat ∨
       maxMemorySize - length.toNat < location.toNat
-  · unfold maxMemorySize at violation
-    have past : 2 ^ 31 - 31 ≤ location.toNat + length.toNat := by omega
+  · have past : maxMemorySize + 1 ≤ location.toNat + length.toNat := by
+      unfold maxMemorySize at violation ⊢
+      omega
     exact Nat.le_trans (by first | decide | decide +kernel) (memoryGasCost_mono past)
   · rw [if_neg violation] at halts
     split at halts <;> exact absurd halts (by decide)

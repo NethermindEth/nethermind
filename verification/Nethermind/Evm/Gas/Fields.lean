@@ -121,7 +121,7 @@ theorem word_after_confined {footprint : List (Reference × Nat)} {before after 
 /-- The fields of the `EthereumGasPolicy` that `view` holds in `memory`. -/
 def Policy.of (view : ArgumentView) (memory : Memory) : Policy :=
   ⟨view.word memory 0, view.word memory 8, view.word memory 16, view.word memory 24,
-    view.word memory 32, view.word memory 40⟩
+    view.word memory 32, view.word memory 40, view.word memory 48⟩
 
 /-- The stepper's form of the word at offset 0. -/
 theorem word_zero (view : ArgumentView) (memory : Memory) :
@@ -147,14 +147,16 @@ theorem Policy.words_after_write {memory after : Memory} {view : ArgumentView} {
     {at' : Nat}
     (written : write memory { view.reference with offset := view.reference.offset + at' }
       (numberBytes word.toNat 8) 1 = .ok after)
-    (aligned : at' % 8 = 0 := by omega) (wide : 48 ≤ view.width := by simp) :
+    (aligned : at' % 8 = 0 := by omega) (wide : policySize ≤ view.width := by simp) :
     view.word after 0 = (if 0 = at' then word else view.word memory 0) ∧
     view.word after 8 = (if 8 = at' then word else view.word memory 8) ∧
     view.word after 16 = (if 16 = at' then word else view.word memory 16) ∧
     view.word after 24 = (if 24 = at' then word else view.word memory 24) ∧
     view.word after 32 = (if 32 = at' then word else view.word memory 32) ∧
-    view.word after 40 = (if 40 = at' then word else view.word memory 40) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> exact word_after_write written _ (by omega) (by omega)
+    view.word after 40 = (if 40 = at' then word else view.word memory 40) ∧
+    view.word after 48 = (if 48 = at' then word else view.word memory 48) := by
+  simp only [policySize] at wide
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> exact word_after_write written _ (by omega) (by omega)
 
 /-- An eight-byte store apart from a view leaves each of its fields unchanged. -/
 theorem Policy.of_after_write_apart {memory after : Memory} {view : ArgumentView}
@@ -163,25 +165,27 @@ theorem Policy.of_after_write_apart {memory after : Memory} {view : ArgumentView
     (apart : view.reference.allocation ≠ target.allocation ∨
       view.reference.offset + view.width ≤ target.offset ∨
       target.offset + 8 ≤ view.reference.offset)
-    (wide : 48 ≤ view.width := by simp) :
+    (wide : policySize ≤ view.width := by simp) :
     Policy.of view after = Policy.of view memory := by
+  simp only [policySize] at wide
   simp only [Policy.of, word_after_write_apart written apart 0 (by omega),
     word_after_write_apart written apart 8 (by omega), word_after_write_apart written apart 16 (by omega),
     word_after_write_apart written apart 24 (by omega), word_after_write_apart written apart 32 (by omega),
-    word_after_write_apart written apart 40 (by omega)]
+    word_after_write_apart written apart 40 (by omega),
+    word_after_write_apart written apart 48 (by omega)]
 
 /-- The stepper names the fields at 32 and 40 by their index among the seven words. -/
 theorem offset4 : 8 * ((4 : Fin 7) : Nat) = 32 := rfl
 theorem offset5 : 8 * ((5 : Fin 7) : Nat) = 40 := rfl
 theorem offset6 : 8 * ((6 : Fin 7) : Nat) = 48 := rfl
 
-/-- A `ulong` passed by reference at `c` that shares no byte with the 56-byte policy at `r`. -/
+/-- A `ulong` passed by reference at `c` that shares no byte with the policy at `r`. -/
 def Apart (c r : Reference) : Prop :=
-  c.allocation ≠ r.allocation ∨ c.offset + 8 ≤ r.offset ∨ r.offset + 56 ≤ c.offset
+  c.allocation ≠ r.allocation ∨ c.offset + 8 ≤ r.offset ∨ r.offset + policySize ≤ c.offset
 
 /-- The policy lies apart from a store into an `Apart` `ulong`. -/
 theorem Apart.policy {c r : Reference} (apart : Apart c r) :
-    r.allocation ≠ c.allocation ∨ r.offset + 56 ≤ c.offset ∨ c.offset + 8 ≤ r.offset := by
+    r.allocation ≠ c.allocation ∨ r.offset + policySize ≤ c.offset ∨ c.offset + 8 ≤ r.offset := by
   rcases apart with h | h | h
   · exact Or.inl (Ne.symm h)
   · exact Or.inr (Or.inr h)
@@ -189,7 +193,7 @@ theorem Apart.policy {c r : Reference} (apart : Apart c r) :
 
 /-- The bytes of an `Apart` `ulong` lie outside a call confined to the policy. -/
 theorem Apart.outside {c r : Reference} (apart : Apart c r) (i : Nat) (small : i < 8) :
-    Outside [(r, 56)] c.allocation (c.offset + 0 + i) := by
+    Outside [(r, policySize)] c.allocation (c.offset + 0 + i) := by
   intro entry member
   simp only [List.mem_singleton] at member
   subst member
@@ -199,17 +203,17 @@ theorem Apart.outside {c r : Reference} (apart : Apart c r) (i : Nat) (small : i
   · exact Or.inr (Or.inl (by omega))
   · exact Or.inr (Or.inr (by omega))
 
-/-- A caller memory holding a zeroed 56-byte policy and a separate `ulong`. -/
-def policyAndWord : Memory := fixtureMemory 56 [[], []]
+/-- A caller memory holding a zeroed policy and a separate `ulong`. -/
+def policyAndWord : Memory := fixtureMemory policySize [[], []]
 
 /-- The gates' precondition is satisfiable: a policy and a `ulong` in separate allocations. -/
 theorem apart_satisfiable :
-    ValidCall policyAndWord [⟨fixtureRef 0, 56⟩] [⟨fixtureRef 0, 56⟩, ⟨fixtureRef 1, 8⟩] ∧
+    ValidCall policyAndWord [⟨fixtureRef 0, policySize⟩] [⟨fixtureRef 0, policySize⟩, ⟨fixtureRef 1, 8⟩] ∧
       Apart (fixtureRef 1) (fixtureRef 0) :=
-  ⟨fixtureMemory_validCall 56 _ _ _, .inl (by decide)⟩
+  ⟨fixtureMemory_validCall policySize _ _ _, .inl (by decide)⟩
 
 /-- The one-policy precondition is satisfiable. -/
-theorem policy_satisfiable : ValidCall policyAndWord [⟨fixtureRef 0, 56⟩] [⟨fixtureRef 0, 56⟩] :=
-  fixtureMemory_validCall 56 _ _ _
+theorem policy_satisfiable : ValidCall policyAndWord [⟨fixtureRef 0, policySize⟩] [⟨fixtureRef 0, policySize⟩] :=
+  fixtureMemory_validCall policySize _ _ _
 
 end EvmGasProof
