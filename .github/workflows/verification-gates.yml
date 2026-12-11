@@ -56,11 +56,14 @@ jobs:
           all_gates=false
           lean=false
           changed=""
+          base=""
           case "$EVENT" in
             pull_request)
+              base=HEAD^1
               changed=$(git diff --name-only --no-renames HEAD^1 HEAD) || all_gates=true ;;
             push)
               if git fetch --quiet --depth=1 origin "$BEFORE"; then
+                base=$BEFORE
                 changed=$(git diff --name-only --no-renames "$BEFORE" HEAD) || all_gates=true
               else
                 all_gates=true
@@ -91,7 +94,13 @@ jobs:
           selective=()
           while read -r path; do
             [[ -z $path ]] && continue
-            if [[ $path =~ $shared ]]; then
+            # A lakefile change that only adds modules cannot affect an existing gate: the added files
+            # select their own gates.
+            if [[ $path == verification/lakefile.toml && -n $base ]] &&
+              git show "$base:$path" > "$RUNNER_TEMP/lakefile.base.toml" &&
+              python3 scripts/verification/lakefile-local.py "$RUNNER_TEMP/lakefile.base.toml" "$path"; then
+              lean=true
+            elif [[ $path =~ $shared ]]; then
               all_gates=true
               lean=true
             elif [[ $path == verification/* ]]; then
