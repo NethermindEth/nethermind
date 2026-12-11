@@ -206,8 +206,8 @@ local macro "sponge_pad_call " n:num : tactic => `(tactic| (
   try exact ⟨validLanes, lanes⟩
   cil_contract_steps []
   have framedPad := confined_state_write framedShort written rfl (by dsimp only; omega) (by simp only [numberBytes_length]; omega)
-  have permuted := call_2.post
-  rw [accelerator_keccakF1600, keccakF1600_spongeVector _ _ (by decide) (by decide)] at permuted
+  have permuted : Contents called_2 state 8 ((LeanVM.Semantics.keccakF1600 (spongeVector ⟨data, $n⟩ memory)).map UInt64.toBitVec).toList := call_2.post
+  rw [keccakF1600_spongeVector _ _ (by decide) (by decide)] at permuted
   refine ⟨framedPad.trans call_2.framed, ?_⟩
   dsimp only [MethodContract.Returns, spongeFixedContract]
   exact ⟨(), rfl, rfl, permuted⟩))
