@@ -162,7 +162,7 @@ public interface IJsonRpcConfig : IConfig
     public long? MaxLogsResponseBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. `0` or negative to lift the limit.",
+        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. For `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*`, `limit` counts opcode steps, and this byte cap applies independently of it. `0` or negative to lift the limit.",
         DefaultValue = "268435456")]
     public long MaxBufferedTraceLogSize { get; set; }
 

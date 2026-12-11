@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Facade.Find;
 using Nethermind.History;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 
@@ -29,14 +30,38 @@ namespace Nethermind.PortfolioViewer.Plugin;
 public sealed class PortfolioViewerConfigurer(
     IPortfolioViewerConfig config, IInitConfig initConfig, IBackgroundTaskScheduler scheduler,
     ILogFinder logFinder, IBlockFinder blockFinder, ISpecProvider specProvider, ILogManager logManager,
-    IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer
+    IJsonRpcConfig jsonRpcConfig, IHistoryPruner? historyPruner = null) : IJsonRpcServiceConfigurer, IJsonRpcServiceConfigurerWithUrlCollection
 {
-    public void Configure(IServiceCollection services)
+    private readonly ILogger _logger = logManager.GetClassLogger<PortfolioViewerConfigurer>();
+    private readonly IJsonRpcUrlCollection _allUrls = new JsonRpcUrlCollection(NullLogManager.Instance, jsonRpcConfig, initConfig.WebSocketsEnabled);
+    private int _missingHttpWarningLogged;
+
+    private bool HasUnauthenticatedHttpUrl => _allUrls.Values.Any(static url =>
+        !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http));
+
+    public void Configure(IServiceCollection services) => ConfigureCore(services);
+
+    public void Configure(IServiceCollection services, IJsonRpcUrlCollection urlCollection)
+    {
+        if (!urlCollection.Values.Any(static url => !url.IsAuthenticated && url.RpcEndpoint.HasFlag(RpcEndpoint.Http)))
+        {
+            if (!HasUnauthenticatedHttpUrl && _logger.IsWarn && Interlocked.Exchange(ref _missingHttpWarningLogged, 1) == 0)
+                _logger.Warn("Portfolio Viewer is enabled but no unauthenticated HTTP JSON-RPC endpoint is configured; it will not be served.");
+
+            return;
+        }
+
+        ConfigureCore(services);
+    }
+
+    private void ConfigureCore(IServiceCollection services)
     {
         DetectionCache cache = new(initConfig.BaseDbPath, logManager);
         services.AddSingleton(config);
         services.AddSingleton(logManager);
-        services.AddSingleton<ISiblingNodeRegistry, SiblingNodeRegistry>();
+        // The host's URL collection holds only its own listeners; exclude every port of this node from sibling probes.
+        services.AddSingleton<ISiblingNodeRegistry>(_ => new SiblingNodeRegistry(
+            config, _allUrls, logManager));
         services.AddSingleton<IDetectionCache>(cache);
         services.AddSingleton<IPinnedCidStore>(new PinnedCidStore(initConfig.BaseDbPath, logManager));
         services.AddSingleton<IDetectionScanner>(new DetectionScanner(scheduler, logFinder, blockFinder, cache, logManager, specProvider.ChainId, historyPruner));
