@@ -145,11 +145,13 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
             Add(false, BlockKey((int)block.Number), [.. block.Hash.Bytes, .. next.Hash.Bytes]);
             next = new(_anchor.From, (int)block.Number, _anchor.Genesis, block.Hash);
         }
+        using ArrayPoolListRef<ulong> tail = new(PackedHistoryReader.ChunkCount);
         foreach ((Address address, List<ulong> ids) in postings)
         {
             ct.ThrowIfCancellationRequested();
             List<ulong> manifest = Manifest(address);
-            List<ulong> tail = manifest.Count == 0 ? [] : new(ReadChunk(address, manifest[^1]));
+            tail.Clear();
+            if (manifest.Count != 0) tail.AddRange(ReadChunk(address, manifest[^1]));
             if (manifest.Count > 1)
             {
                 ulong[] previous = ReadChunk(address, manifest[^2]);
@@ -162,7 +164,7 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
             {
                 if (tail.Count == PackedHistoryReader.ChunkCount || tail.Count > 0 && id - tail[0] > int.MaxValue)
                 {
-                    if (changed) Add(true, PackedKey(address, tail[0]), Encode(tail));
+                    if (changed) Add(true, PackedKey(address, tail[0]), Encode(tail.AsSpan()));
                     tail.Clear();
                     changed = false;
                 }
@@ -174,7 +176,7 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
                 tail.Add(id);
                 changed = true;
             }
-            Add(true, PackedKey(address, tail[0]), Encode(tail));
+            Add(true, PackedKey(address, tail[0]), Encode(tail.AsSpan()));
             if (manifest.Count != originalCount) Add(false, ManifestKey(address), ManifestBytes(manifest));
         }
         Add(false, CurrentKey, CheckpointBytes(next));
@@ -249,21 +251,21 @@ internal sealed class PackedHistoryFinalizedIndex : IDisposable
         return ids;
     }
 
-    private static byte[] Encode(IReadOnlyList<ulong> ids)
+    private static byte[] Encode(ReadOnlySpan<ulong> ids)
     {
-        Require(ids.Count is > 0 and <= PackedHistoryReader.ChunkCount, "Finalized chunk count");
-        using ArrayPoolListRef<int> residuals = new(ids.Count, ids.Count);
-        for (int i = 0; i < ids.Count; i++)
+        Require(ids.Length is > 0 and <= PackedHistoryReader.ChunkCount, "Finalized chunk count");
+        using ArrayPoolListRef<int> residuals = new(ids.Length, ids.Length);
+        for (int i = 0; i < ids.Length; i++)
         {
             Require(ids[i] >= ids[0] && ids[i] - ids[0] <= int.MaxValue && (i == 0 || ids[i] > ids[i - 1]), "Finalized residual order/span");
             residuals[i] = (int)(ids[i] - ids[0]);
         }
-        int capacity = 12 + PackedHistoryReader.CompressionCapacity(ids.Count);
+        int capacity = 12 + PackedHistoryReader.CompressionCapacity(ids.Length);
         using ArrayPoolListRef<byte> value = new(capacity, capacity);
         Span<byte> encoded = value.AsSpan();
         BinaryPrimitives.WriteUInt64LittleEndian(encoded, ids[0]);
-        BinaryPrimitives.WriteInt32LittleEndian(encoded[8..], ids.Count);
-        nuint length = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Compress(residuals.AsSpan(), (nuint)ids.Count, encoded[12..]);
+        BinaryPrimitives.WriteInt32LittleEndian(encoded[8..], ids.Length);
+        nuint length = LogIndexStorage.CompressionAlgorithm.Supported["p4nd1enc128v32"].Compress(residuals.AsSpan(), (nuint)ids.Length, encoded[12..]);
         Require(length > 0 && length <= (nuint)(encoded.Length - 12 - LogIndexStorage.CompressionAlgorithm.CompressedDataOverwrite), "Finalized codec output length");
         return encoded[..checked(12 + (int)length)].ToArray();
     }

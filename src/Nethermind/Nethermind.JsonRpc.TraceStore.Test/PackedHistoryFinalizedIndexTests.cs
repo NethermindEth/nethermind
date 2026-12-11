@@ -79,6 +79,47 @@ public class PackedHistoryFinalizedIndexTests
     }
 
     [Test]
+    public void Repeated_address_tail_appends_reuse_bounded_scratch_without_aliasing_published_chunks()
+    {
+        const int addressCount = 64, positionCount = 4000;
+        using FaultColumns db = new();
+        using PackedHistoryFinalizedIndex index = new(db, Anchor);
+        Block first = Child(Genesis, positionCount), second = Child(first, 1);
+        Dictionary<Address, int[]> initial = [], appended = [];
+        for (int i = 0; i < addressCount; i++)
+        {
+            byte[] bytes = new byte[20];
+            bytes[^1] = (byte)i;
+            Address address = new(bytes);
+            initial.Add(address, Enumerable.Range(0, positionCount - i).ToArray());
+            appended.Add(address, [0]);
+        }
+        index.ObserveFinality(second.Header, CancellationToken.None);
+        index.Append(first, initial, CancellationToken.None);
+        IDb packed = db.GetColumnDb(PackedHistoryFinalizedColumns.Packed);
+        _ = PackedHistoryReader.Decode(packed.GetAll().First().Value);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        index.Append(second, appended, CancellationToken.None);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.That(allocated, Is.LessThan(3 * 1024 * 1024), "Decoded owned outputs remain; temporary tail copies/growth must not");
+
+        int chunks = 0;
+        foreach (KeyValuePair<byte[], byte[]> pair in packed.GetAll())
+        {
+            ulong[] expected = Enumerable.Range(0, positionCount - pair.Key[19])
+                .Select(position => (1ul << 16) | (uint)position).Append(2ul << 16).ToArray();
+            Assert.That(PackedHistoryReader.Decode(pair.Value), Is.EqualTo(expected));
+            chunks++;
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chunks, Is.EqualTo(addressCount));
+            Assert.That(index.Current.To, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
     public void Prepared_header_count_and_memberships_publish_without_a_block_body([Values(0, 2)] int count)
     {
         using FaultColumns db = new();
