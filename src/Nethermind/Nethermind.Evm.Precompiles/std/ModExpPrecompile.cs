@@ -55,14 +55,7 @@ public unsafe partial class ModExpPrecompile
         }
 
         if (baseLength <= ScratchMaxOperandBytes && expLength <= ScratchMaxOperandBytes && modulusLength <= ScratchMaxOperandBytes)
-        {
-            GmpScratch scratch = _scratch ??= new GmpScratch();
-            return Compute(
-                inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
-                inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
-                inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
-                modulusLength, scratch.Base, scratch.Exp, scratch.Modulus, scratch.Result);
-        }
+            return RunWithScratch(inputSpan, baseLength, expLength, modulusLength, expStart, modulusStart);
 
         using mpz_t modulusInt = mpz_t.Create();
 
@@ -121,6 +114,20 @@ public unsafe partial class ModExpPrecompile
             Gmp.mpz_export(ptr + offset, out _, 1, 1, 1, nuint.Zero, powmResult);
 
         return result;
+    }
+
+    /// <remarks>
+    /// Kept out of <see cref="Run"/> so that the path for large operands compiles the same as before the scratch was added.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[] RunWithScratch(ReadOnlySpan<byte> inputSpan, uint baseLength, uint expLength, uint modulusLength, uint expStart, uint modulusStart)
+    {
+        GmpScratch scratch = _scratch ??= new GmpScratch();
+        return Compute(
+            inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
+            modulusLength, scratch.Base, scratch.Exp, scratch.Modulus, scratch.Result);
     }
 
     private static byte[] Compute(
