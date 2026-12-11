@@ -3850,7 +3850,9 @@ public class EthSimulateTestsBlocksAndTransactions
                             MaxFeePerGas = 0,
                             MaxPriorityFeePerGas = 0,
                             GasPrice = null
-                        }
+                        },
+                        // Proves the authorization landed: without it AddressB stays empty and this returns empty too.
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Input = input, GasPrice = UInt256.Zero }
                     ]
                 },
                 new()
@@ -3873,6 +3875,7 @@ public class EthSimulateTestsBlocksAndTransactions
         using (Assert.EnterMultipleScope())
         {
             Assert.That(blocks.SelectMany(static b => b.Calls).Select(static c => c.Error), Is.All.Null);
+            Assert.That(blocks[0].Calls.ElementAt(1).ReturnData, Is.EqualTo(new UInt256(42).ToBigEndian()));
             Assert.That(blocks[1].Calls.ElementAt(0).ReturnData, Is.Empty);
             Assert.That(blocks[1].Calls.ElementAt(1).ReturnData, Is.EqualTo(sha256OfInput));
         }
