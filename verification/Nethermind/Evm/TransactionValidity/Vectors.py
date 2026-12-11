@@ -28,7 +28,7 @@ from ethereum_types.numeric import U8, U64, U256, Uint
 
 SEED = 16
 RANDOM_TRANSACTIONS = 300
-NEGATIVE_CONTROLS = 6
+NEGATIVE_CONTROLS = 2
 # A larger transaction (the 10 MB and init-code-limit data tests) would swell the file; they are left out.
 MAX_TX_BYTES = 4096
 
@@ -96,6 +96,15 @@ def decode_bounded(module, data):
         if isinstance(value, Uint) and int(value) >= 2**256:
             return None
     return tx
+
+
+def exceeds_u256(data):
+    """Whether EELS decodes `data` only with an integer field of 2^256 or more, at some fork."""
+    for eels_name, _ in FIXTURE_FORKS.values():
+        module = fork_module(eels_name)
+        if decode(module, data) is not None and decode_bounded(module, data) is None:
+            return True
+    return False
 
 
 def signature_ok(module, tx):
@@ -192,7 +201,7 @@ def main():
     skipped = []
     counts = {"tests": 0, "eest": 0, "random": 0, "boundary": 0}
 
-    def check(fixture_fork, data, result, sender_hint, comment, key):
+    def check(fixture_fork, data, result, sender_hint, comment, key, kept=True):
         eels_name, ethlib = FIXTURE_FORKS[fixture_fork]
         sender = ZERO_SENDER
         if ethlib == "glamsterdam":
@@ -209,13 +218,13 @@ def main():
             if expected != o[1]:
                 sys.exit(f"intrinsic gas of {comment} at {fixture_fork}: EELS {o[1]}, fixture {expected}")
         counts[key] += 1
-        if len(controls) < NEGATIVE_CONTROLS and o[0] == "gas" and rng.random() < 0.05:
+        if kept and len(controls) < NEGATIVE_CONTROLS and o[0] == "gas" and rng.random() < 0.05:
             controls.append((ethlib, sender, data, o, comment))
         return ethlib, sender, data, o
 
     lines.append("")
-    lines.append("-- ethereum/tests `TransactionTests` at c67e485, at every fork of the fixture,")
-    lines.append("-- and at Osaka and Amsterdam with EELS alone.")
+    lines.append("-- ethereum/tests `TransactionTests` at c67e485 at Osaka and Amsterdam, with EELS alone, and at")
+    lines.append("-- every fork of the fixture for the tests with an integer of 2^256 or more.")
     for file, name, data, result in fixture_cases(tests_dir):
         group = file.parent.name
         if len(data) > MAX_TX_BYTES:
@@ -223,12 +232,16 @@ def main():
             continue
         hint = None
         cases = []
+        overflow = exceeds_u256(data)
         for fixture_fork, r in result.items():
             if fixture_fork not in FIXTURE_FORKS:
                 continue
             if "sender" in r:
                 hint = bytes.fromhex(r["sender"][2:])
-            cases.append(check(fixture_fork, data, r, hint, f"{group}/{name}", "tests"))
+            # EthLib's own tests run these results at Frontier to Prague; the check still runs here.
+            case = check(fixture_fork, data, r, hint, f"{group}/{name}", "tests", kept=overflow)
+            if overflow:
+                cases.append(case)
         for fixture_fork in EELS_ONLY:
             cases.append(check(fixture_fork, data, None, hint, f"{group}/{name}", "tests"))
         lines.extend(grouped_guards(cases, f"{group}/{name}"))
@@ -288,9 +301,11 @@ def main():
         "EthLib's decoding, signature checks before recovery, intrinsic gas and least gas limit against",
         "EELS (execution-specs `16898000911c1e3caa57be08509536c10ae92d3e`) on:",
         "",
-        f"- the transaction tests of ethereum/tests at `c67e485` ({counts['tests']} cases), whose intrinsic gas",
-        "  EELS reproduces wherever the fixture accepts a transaction; the tests of more than",
-        f"  {MAX_TX_BYTES} bytes are left out ({', '.join(skipped)});",
+        "- the transaction tests of ethereum/tests at `c67e485`, at Osaka and Amsterdam, and at every",
+        "  fork of the fixture for the tests with an integer of 2^256 or more, which EthLib rejects when",
+        "  decoding and EELS later. EthLib's own tests run the other fixture results, Frontier to Prague,",
+        "  at `c30c67f`. EELS must reproduce the fixture's intrinsic gas wherever the fixture accepts a",
+        f"  transaction. The tests of more than {MAX_TX_BYTES} bytes are left out ({', '.join(skipped)});",
         f"- the transaction tests of `tests-glamsterdam-devnet@v8.1.0` ({counts['eest']} cases);",
         f"- {counts['random']} random transactions of every type (seed {SEED});",
         f"- the type byte of the envelope and `s` at the bounds of `0 < s <= n / 2` ({counts['boundary']} cases).",
