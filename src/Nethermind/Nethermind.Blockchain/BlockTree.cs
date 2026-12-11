@@ -766,7 +766,9 @@ namespace Nethermind.Blockchain
             }
 
             long deletions = Volatile.Read(ref _deletions);
-            BlockHeader? header = _headerStore.Get(blockHash, shouldCache: false, blockNumber: blockNumber);
+            BlockHeader? header = _headerStore.GetCached(blockHash);
+            bool isCached = header is not null;
+            header ??= _headerStore.Get(blockHash, shouldCache: false, blockNumber: blockNumber);
             if (header is null)
             {
                 bool allowInvalid = (options & BlockTreeLookupOptions.AllowInvalid) == BlockTreeLookupOptions.AllowInvalid;
@@ -783,7 +785,7 @@ namespace Nethermind.Blockchain
             bool createLevelIfMissing = (options & BlockTreeLookupOptions.DoNotCreateLevelIfMissing) == BlockTreeLookupOptions.None;
             bool requiresCanonical = (options & BlockTreeLookupOptions.RequireCanonical) == BlockTreeLookupOptions.RequireCanonical;
 
-            if (totalDifficultyNeeded || requiresCanonical)
+            if ((totalDifficultyNeeded && !isCached) || requiresCanonical)
             {
                 (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(header.Number, header.Hash, true);
                 if (level is null || blockInfo is null)
@@ -1917,12 +1919,12 @@ namespace Nethermind.Blockchain
             }
 
             long deletions = Volatile.Read(ref _deletions);
-            Block? block = null;
-            blockNumber ??= _headerStore.GetBlockNumber(blockHash);
-            if (blockNumber is not null)
+            Block? block = _blockStore.GetCached(blockHash);
+            bool isCached = block is not null;
+            if (!isCached && (blockNumber ?? _headerStore.GetBlockNumber(blockHash)) is { } number)
             {
                 block = _blockStore.Get(
-                    blockNumber.Value,
+                    number,
                     blockHash,
                     (options & BlockTreeLookupOptions.ExcludeTxHashes) != 0 ? RlpBehaviors.ExcludeHashes : RlpBehaviors.None,
                     shouldCache: false);
@@ -1940,7 +1942,7 @@ namespace Nethermind.Blockchain
             bool requiresCanonical = (options & BlockTreeLookupOptions.RequireCanonical) ==
                                      BlockTreeLookupOptions.RequireCanonical;
 
-            if (totalDifficultyNeeded || requiresCanonical)
+            if ((totalDifficultyNeeded && !isCached) || requiresCanonical)
             {
                 (BlockInfo blockInfo, ChainLevelInfo level) = LoadInfo(block.Number, block.Hash, true);
                 if (level is null || blockInfo is null)

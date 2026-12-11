@@ -418,6 +418,8 @@ public class HeaderStore : IHeaderStore, IClearableCache, IStackIndependentBlock
 
     public void Cache(BlockHeader header) => _headerCache.Set(in header.Hash.ValueHash256, header);
 
+    public BlockHeader? GetCached(Hash256 blockHash) => _headerCache.Get(in blockHash.ValueHash256);
+
     public void Delete(Hash256 blockHash)
     {
         if (_pending is not null)

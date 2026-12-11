@@ -1777,6 +1777,36 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Total_difficulty_lookups_do_not_load_the_level_of_a_new_or_cached_block()
+    {
+        TestMemDb blockInfosDb = new();
+        BlockTreeBuilder builder = Build.A.BlockTree().WithBlockInfoDb(blockInfosDb).OfChainLength(3);
+        BlockTree blockTree = builder.TestObject;
+        BlockHeader head = blockTree.Head!.Header;
+        BlockHeader newHeader = Build.A.BlockHeader.WithParent(head).WithDifficulty(5).TestObject;
+        BlockHeader cachedHeader = Build.A.BlockHeader.WithParent(head).WithDifficulty(7).TestObject;
+        Block cachedBlock = Build.A.Block.WithParent(head).WithDifficulty(9).TestObject;
+        builder.HeaderStore.Cache(cachedHeader);
+        builder.BlockStore.Cache(cachedBlock);
+        byte[] newLevelKey = (head.Number + 1).ToBigEndianSpanWithoutLeadingZeros(out _).ToArray();
+
+        UInt256? newHeaderTotalDifficulty = blockTree.GetTotalDifficulty(newHeader);
+        UInt256? newHeaderTotalDifficultyAgain = blockTree.GetTotalDifficulty(newHeader);
+        BlockHeader? foundHeader = blockTree.FindHeader(cachedHeader.Hash, BlockTreeLookupOptions.None);
+        Block? foundBlock = blockTree.FindBlock(cachedBlock.Hash, BlockTreeLookupOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newHeaderTotalDifficulty, Is.EqualTo(blockTree.GetTotalDifficulty(head) + (UInt256)5));
+            Assert.That(newHeaderTotalDifficultyAgain, Is.EqualTo(newHeaderTotalDifficulty));
+            Assert.That(foundHeader, Is.SameAs(cachedHeader));
+            Assert.That(foundBlock?.Hash, Is.EqualTo(cachedBlock.Hash));
+            blockInfosDb.KeyWasRead(newLevelKey, 1);
+            blockInfosDb.KeyWasWritten(newLevelKey, 0);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block([Values] bool alwaysZero, [Values(0ul, 2ul)] ulong startLevel)
     {
         CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance))
@@ -3690,6 +3720,10 @@ public class BlockTreeTests
             i--;
             blockTreeBuilder.ChainLevelInfoRepository.Delete(i);
         }
+
+        // A cached block is served without its level, so only a block read from the database recovers the deleted levels.
+        ((IClearableCache)blockTreeBuilder.BlockStore).ClearCache();
+        ((IClearableCache)blockTreeBuilder.HeaderStore).ClearCache();
 
         Block head = blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.None)!;
         Assert.That(blockTree.GetTotalDifficulty(head.Header), Is.EqualTo((UInt256?)new UInt256(expectedTotalDifficulty)));
