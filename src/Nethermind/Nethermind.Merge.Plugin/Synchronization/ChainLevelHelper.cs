@@ -14,7 +14,7 @@ namespace Nethermind.Merge.Plugin.Synchronization;
 
 public interface IChainLevelHelper
 {
-    BlockHeader[]? GetNextHeaders(int maxCount, long maxHeaderNumber, int skipLastBlockCount = 0);
+    BlockHeader[]? GetNextHeaders(int maxCount, int skipLastBlockCount = 0);
 }
 
 public class ChainLevelHelper(
@@ -54,7 +54,7 @@ public class ChainLevelHelper(
         }
     }
 
-    public BlockHeader[]? GetNextHeaders(int maxCount, long maxHeaderNumber, int skipLastBlockCount = 0)
+    public BlockHeader[]? GetNextHeaders(int maxCount, int skipLastBlockCount = 0)
     {
         (ulong? startingPoint, Hash256? startingPointBlockHash) = GetStartingPoint();
         if (startingPoint is null)
