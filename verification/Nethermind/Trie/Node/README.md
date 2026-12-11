@@ -1,7 +1,7 @@
 # Trie child references
 
 Proofs about how a trie node holds its children, in place below 32 bytes and by hash from 32 bytes
-on, against EthLib's `Execution/Trie/Root` (`encodeChildM`, `n` of Yellow Paper Appendix D) and
+on, and about the prefix tables that read node RLP, against EthLib's `Execution/Trie/Root` (`encodeChildM`, `n` of Yellow Paper Appendix D) and
 `Serialization/Rlp/Encode`, from the pinned `EthLib` dependency.
 
 ## What is proved
@@ -11,9 +11,15 @@ on, against EthLib's `Execution/Trie/Root` (`encodeChildM`, `n` of Yellow Paper 
 | `CanonicalChildRlpLength-scalar` | `TrieNode.TrieNodeDecoder.CanonicalChildRlpLength(int)` | `TrieNodeProof.CanonicalChildRlpLength.correctness` |
 | `IsEmbeddedChild-scalar` | `SecuredTrieNodeValidator.IsEmbeddedChild(nint)` | `TrieNodeProof.IsEmbeddedChild.correctness` |
 | `IsBatchableBranchRlp-scalar` | `TrieNode.IsBatchableBranchRlp(int)` | `TrieNodeProof.IsBatchableBranchRlp.correctness` |
+| `GetPrefixLength-scalar` | `NodeRlpReader.GetPrefixLength(int)` | `TrieNodeProof.PrefixLength.correctness` |
+| `GetTotalRlpLength-scalar` | `NodeRlpReader.GetTotalRlpLength(int)` | `TrieNodeProof.TotalRlpLength.correctness` |
 
-From any well-formed memory, each method returns, without fault and without changing memory, the
-function of the same name in `Model.lean`: `canonicalChildLength`, `embeddedChild` and `batchable`.
+From any well-formed memory, each of the first three methods returns, without fault and without
+changing memory, the function of the same name in `Model.lean`: `canonicalChildLength`,
+`embeddedChild` and `batchable`. From any well-formed memory whose statics are consistent, and for a
+prefix byte below 256 (which the C# asserts), the last two read their static table through
+`PrefixLengthData` and `TotalRlpLengthData` and return `prefixLength` and `totalRlpLength` of the
+byte; each gate also proves that the table bytes in the assembly are that function of every index.
 `Spec.lean` relates them to EthLib:
 
 - `held_reference`: for any node, the bytes a parent writes for the child that `encodeChildM`
@@ -24,10 +30,13 @@ function of the same name in `Model.lean`: `canonicalChildLength`, `embeddedChil
   bytes of lists shorter than a hash.
 - `batchable_iff_hashed`: for a node whose encoding has at most `maxBatchableLength` (543) bytes,
   `batchable` of that length holds exactly when `encodeChildM` holds the node by hash.
+- `prefix_tables`: for any prefix EthLib's `lengthPrefix` writes, of a byte string or a list,
+  `prefixLength` of its first byte is its size, and `totalRlpLength` of that byte is the size of
+  prefix and payload below `shortPayloadLimit` (56) payload bytes and zero from there on.
 
 `IsBatchableBranchRlp-scalar` assumes that the static constructor of `TrieNode` has completed, as
-LeanCIL requires of a method of a type that has one; the method reads no static field. The other two
-gates assume nothing.
+LeanCIL requires of a method of a type that has one; the method reads no static field. The other
+gates assume nothing beyond their preconditions; `NodeRlpReader` has no static constructor.
 Axioms: `propext`, `Classical.choice`, `Quot.sound`.
 
 ## The spec
@@ -36,7 +45,9 @@ EthLib's `root` with Keccak-256 is checked in `Vectors.lean` against the seven r
 `TrieTests/trieanyorder.json` of ethereum/tests at `08b5fe38c23c3ea4f88af93e10fbf03b715414f7` and
 the empty root. Those maps hold children both in place and by hash. The child references of no node,
 of leaves whose encodings have 30 to 33 bytes and of an extension are checked against all three
-models. Negative controls alter a root, a length and a bound.
+models. Both prefix tables are checked against EthLib's encodings of byte strings and lists with
+every payload length up to 299 bytes. Negative controls alter a root, a length, a bound and a table
+entry.
 
 ## Not covered
 
@@ -48,7 +59,8 @@ models. Negative controls alter a root, a length and a bound.
 - The roots of a key/value set: `PatriciaTree`, `TxTrie`, `ReceiptTrie` and `WithdrawalTrie`, which
   build `TrieNode` objects for the same reasons.
 - `SecuredTrieNodeValidator.Validate`, `ItemEnd` and `AreItems` (recursion and exceptions), and
-  `NodeRlpReader`, which keeps its input in a span field.
+  the instance methods of `NodeRlpReader`, which keeps its input in a span field.
 - Admitted but not yet proved: `SecuredTrieNodeValidator.TryReadItem`, `IsHash` and
-  `SkipHashOrEmpty`, `NodeRlpReader.GetPrefixLength` and `GetTotalRlpLength`, and
-  `TrieNode.StartsWithThreeHashes`.
+  `SkipHashOrEmpty`, `TrieNode.StartsWithThreeHashes`, and `HexPrefix.ByteLength` and
+  `CopyToSpan`. `CopyToSpan`, the leaf and extension key encoder, packs nibbles through
+  `Nibbles.PackWords`, a loop of word-wide bit operations that needs its own loop proof.

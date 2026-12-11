@@ -12,6 +12,8 @@ Spec vectors.
   `08b5fe38c23c3ea4f88af93e10fbf03b715414f7`, which hold children both in place and by hash.
 - The child references EthLib writes for nodes on either side of 32 bytes, against the three
   models.
+- EthLib's encodings of byte strings and lists of every payload length to 299 bytes, against the
+  two prefix tables.
 -/
 
 namespace TrieNodeProof.Vectors
@@ -90,7 +92,31 @@ def leaf (count : Nat) : Option InternalNode :=
 #guard (reference (leaf 27)).map (·.2) == some true
 #guard agrees (some (.extension [4, 5] (.list [.bytes ⟨#[0x20]⟩, .bytes ⟨#[0x2a]⟩])))
 
+/-! ## Prefix tables -/
+
+/-- Whether both tables, read at the first byte of EthLib's encoding of `item`, agree with it:
+    `prefixLength` is the bytes before the `payload` ones, and `totalRlpLength` all the bytes of a
+    short form. -/
+def tablesAgree (item : Item) (payload : Nat) : Bool :=
+  match encode item with
+  | .ok e =>
+    match e.data.toList with
+    | lead :: _ => prefixLength lead.toNat == e.size - payload &&
+        (totalRlpLength lead.toNat == e.size ||
+          (totalRlpLength lead.toNat == 0 && shortPayloadLimit ≤ payload))
+    | [] => false
+  | .error _ => false
+
+#guard (List.range 300).all fun n => tablesAgree (.bytes ⟨(List.replicate n 0x55).toArray⟩) n
+#guard (List.range 300).all fun n => tablesAgree (.list (List.replicate n (.bytes ⟨#[0x01]⟩))) n
+#guard tablesAgree (.bytes ⟨#[0x80]⟩) 1
+
 /-! ## The models -/
+
+#guard [(0x00, 0), (0x7f, 0), (0x80, 1), (0xb7, 1), (0xb8, 2), (0xbf, 9), (0xc0, 1), (0xf7, 1),
+  (0xf8, 2), (0xff, 9)].all fun (b, n) => prefixLength b == n
+#guard [(0x00, 1), (0x7f, 1), (0x80, 1), (0x81, 2), (0xb7, 56), (0xb8, 0), (0xbf, 0), (0xc0, 1),
+  (0xf7, 56), (0xf8, 0), (0xff, 0)].all fun (b, n) => totalRlpLength b == n
 
 #guard canonicalChildLength 0x80 == 1
 #guard canonicalChildLength 0xa0 == 33
@@ -110,5 +136,9 @@ def leaf (count : Nat) : Option InternalNode :=
 #guard canonicalChildLength 0xa0 != 32
 #guard embeddedChild 0xdf != 1
 #guard batchable 31 != 1
+-- A long prefix taken for a short one, and a payload length taken for the whole item.
+#guard prefixLength 0xb8 != 1
+#guard totalRlpLength 0x81 != 1
+#guard !tablesAgree (.bytes ⟨#[0x80]⟩) 0
 
 end TrieNodeProof.Vectors

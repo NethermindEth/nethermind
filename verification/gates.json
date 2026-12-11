@@ -64,6 +64,24 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Trie/Node/Gates/IsBatchableBranchRlp.lean",
       "theorem": "TrieNodeProof.IsBatchableBranchRlp.correctness"
+    },
+    {
+      "name": "GetPrefixLength-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Trie/release/Nethermind.Trie.dll",
+      "initializedTypes": [],
+      "method": "NodeRlpReader::GetPrefixLength(int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Trie/Node/Gates/PrefixLength.lean",
+      "theorem": "TrieNodeProof.PrefixLength.correctness"
+    },
+    {
+      "name": "GetTotalRlpLength-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Trie/release/Nethermind.Trie.dll",
+      "initializedTypes": [],
+      "method": "NodeRlpReader::GetTotalRlpLength(int)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Trie/Node/Gates/TotalRlpLength.lean",
+      "theorem": "TrieNodeProof.TotalRlpLength.correctness"
     }
   ]
 }

@@ -3,9 +3,10 @@
 
 import Nethermind.Trie.Node.Model
 import EthLib.Execution.Trie.Root
-import EthLib.Execution.Proofs.Trie.Root
+import EthLib.Base.Proofs.ExceptT
 import EthLib.Serialization.Proofs.Rlp.Bound
 import EthLib.Serialization.Proofs.Rlp.Canonical
+import EthLib.Serialization.Proofs.Rlp.RoundTrip
 
 /-!
 # Child references against EthLib
@@ -100,6 +101,18 @@ theorem encode_hash (h : Hash32) :
     rfl
   exact encode_bytes_of_prefix _ _ notSingle hPre
 
+/-- `encodeChildM` with a plain hash, as a computation with errors. -/
+theorem encodeChild_eq (hash : ByteArray → Hash32) (node : Option InternalNode) :
+    (encodeChildM (m := Id) hash node).run = (encode (unencoded node)).bind fun encoded =>
+      if encoded.size < 32 then .ok (unencoded node, none)
+      else .ok (.bytes ⟨(hash encoded).toArray⟩, some encoded) := by
+  unfold encodeChildM
+  simp only [ExceptT.run, exceptT_id_bind, exceptT_id_pure, exceptT_id_monadLift]
+  cases encode (unencoded node) with
+  | error => rfl
+  | ok encoded =>
+    by_cases small : encoded.size < 32 <;> simp only [small, Except.bind, Bind.bind, ↓reduceIte] <;> rfl
+
 /-- The node of `unencoded` is a list, unless there is no node. -/
 theorem unencoded_list (node : InternalNode) : ∃ items, unencoded (some node) = .list items := by
   cases node <;> exact ⟨_, rfl⟩
@@ -167,10 +180,58 @@ theorem batchable_iff_hashed (hash : ByteArray → Hash32) (node : Option Intern
     subst h
     exact ⟨fun _ => rfl, fun _ => by omega⟩
 
+/-! ## Prefix tables -/
+
+/-- `shortPayloadLimit` is where `lengthPrefix` turns to the long form. -/
+theorem shortPayloadLimit_eq (kind : PayloadKind) (length : Nat) (short : length < shortPayloadLimit) :
+    lengthPrefix kind length = .ok ⟨#[UInt8.ofNat (kind.offset + length)]⟩ := by
+  unfold lengthPrefix
+  rw [if_pos short]
+
+/-- The first byte of every prefix `lengthPrefix` writes indexes both tables: `prefixLength` gives
+    the size of the prefix, and `totalRlpLength` the size of prefix and payload for a short form,
+    or zero for a long one. -/
+theorem prefix_tables (kind : PayloadKind) (length : Nat) (pre : ByteArray)
+    (h : lengthPrefix kind length = .ok pre) :
+    ∃ lead tail, pre.data.toList = lead :: tail ∧ prefixLength lead.toNat = pre.size ∧
+      totalRlpLength lead.toNat = if length < shortPayloadLimit then length + 1 else 0 := by
+  unfold lengthPrefix at h
+  by_cases short : length < 56
+  · rw [if_pos short] at h
+    cases h
+    have lead : (UInt8.ofNat (kind.offset + length)).toNat = kind.offset + length := by
+      cases kind <;> simp only [PayloadKind.offset, UInt8.toNat_ofNat', Nat.reducePow] <;> omega
+    refine ⟨UInt8.ofNat (kind.offset + length), [], rfl, ?_, ?_⟩ <;>
+      rw [lead] <;> cases kind <;> simp only [prefixLength, totalRlpLength, PayloadKind.offset] <;>
+      (repeat' split) <;> first | rfl | omega
+  · rw [if_neg short] at h
+    by_cases fits : length < 2 ^ 64
+    · rw [if_pos fits] at h
+      try dsimp only at h
+      cases h
+      obtain ⟨-, one, eight⟩ := bigEndian_length_bounds length (by omega) fits
+      have lead : (UInt8.ofNat (kind.offset + 55 + (bigEndian length).size)).toNat =
+          kind.offset + 55 + (bigEndian length).size := by
+        cases kind <;> simp only [PayloadKind.offset, UInt8.toNat_ofNat', Nat.reducePow] <;> omega
+      have size : (⟨#[UInt8.ofNat (kind.offset + 55 + (bigEndian length).size)]⟩ ++ bigEndian length :
+          ByteArray).size = 1 + (bigEndian length).size := by
+        rw [ByteArray.size_append]
+        rfl
+      refine ⟨UInt8.ofNat (kind.offset + 55 + (bigEndian length).size), (bigEndian length).data.toList,
+        by simp [ByteArray.data_append], ?_, ?_⟩ <;>
+        rw [lead] <;> (try rw [size]) <;> (try rw [if_neg short]) <;> cases kind <;>
+        simp only [prefixLength, totalRlpLength, PayloadKind.offset] <;> (repeat' split) <;> omega
+    · rw [if_neg fits] at h
+      cases h
+
 /-! ## The preconditions are satisfiable -/
 
 /-- `held_reference` and `batchable_iff_hashed` apply to the empty child. -/
 example : (encodeChildM (m := Id) (fun _ => Vector.replicate 32 0) none).run =
     .ok (.bytes .empty, none) := rfl
+
+/-- `prefix_tables` applies to a short and a long prefix. -/
+example : lengthPrefix .list 3 = .ok ⟨#[0xc3]⟩ := shortPayloadLimit_eq .list 3 (by decide)
+#guard (lengthPrefix .bytes 56).toOption.map (·.data.toList) == some [0xb8, 56]
 
 end TrieNodeProof

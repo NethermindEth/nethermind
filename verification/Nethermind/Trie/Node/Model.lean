@@ -2,11 +2,11 @@
 -- SPDX-License-Identifier: LGPL-3.0-only
 
 /-!
-# Child references, as the IL computes them
+# Child references and prefix tables, as the IL computes them
 
 A trie node holds each child either in place, when the child's encoding is shorter than a hash, or
 by the hash of that encoding. These are the compiled helpers that read or decide that rule, written
-over the words they compute with. Each gate proves that its method computes the function of the
+over the words they compute with, and the two tables `NodeRlpReader` reads RLP prefixes through. Each gate proves that its method computes the function of the
 same name here; `Spec.lean` relates them to EthLib.
 -/
 
@@ -60,7 +60,7 @@ def batchable (length : BitVec 32) : BitVec 32 :=
 theorem embeddedChild_eq (byte : BitVec 64) :
     embeddedChild byte = if (byte - listOffset).toNat < hashSize - 1 then 1 else 0 := by
   unfold embeddedChild
-  exact if_congr Iff.rfl rfl rfl
+  exact ite_congr rfl (fun _ => rfl) (fun _ => rfl)
 
 /-- `batchable` is the signed range test of the C#. -/
 theorem batchable_eq (length : BitVec 32) :
@@ -74,5 +74,39 @@ theorem batchable_eq (length : BitVec 32) :
       rw [if_neg small, if_pos large, if_neg (show ¬(1 : BitVec 32) = 0 by decide), if_neg outside]
     · have inside : 32 ≤ length.toInt ∧ length.toInt ≤ 543 := by omega
       rw [if_neg small, if_neg large, if_pos (show (0 : BitVec 32) = 0 from rfl), if_pos inside]
+
+/-! ## Prefix tables -/
+
+/-- `SmallPrefixBarrier`: a payload shorter than this takes a one-byte prefix. -/
+macro "shortPayloadLimit" : term => `(56)
+
+/-- The entries of each of `NodeRlpReader`'s tables, one per prefix byte. -/
+macro "tableSize" : term => `(256)
+
+/-- A table has an entry for every byte. -/
+theorem tableSize_eq : (tableSize : Nat) = 2 ^ 8 := rfl
+
+/-- `NodeRlpReader.PrefixLengthData`: the bytes of the prefix an item starting with byte `b` has.
+    None for a byte below `0x80`, which is its own encoding, one for a short form, and one more than
+    the bytes of the length for a long form. -/
+def prefixLength (b : Nat) : Nat :=
+  if b < emptyString then 0
+  else if b < emptyString + shortPayloadLimit then 1
+  else if b < listOffset then b - (emptyString + shortPayloadLimit - 2)
+  else if b < listOffset + shortPayloadLimit then 1
+  else b - (listOffset + shortPayloadLimit - 2)
+
+/-- `NodeRlpReader.TotalRlpLengthData`: the bytes of a short-form item starting with byte `b`,
+    prefix included; zero for a long form, whose length the table cannot give. -/
+def totalRlpLength (b : Nat) : Nat :=
+  if b < emptyString then 1
+  else if b < emptyString + shortPayloadLimit then b - emptyString + 1
+  else if b < listOffset then 0
+  else if b < listOffset + shortPayloadLimit then b - listOffset + 1
+  else 0
+
+/-- The bytes of the static table holding `entry` of each prefix byte. -/
+def table (entry : Nat → Nat) : List (BitVec 8) :=
+  (List.range tableSize).map fun b => BitVec.ofNat 8 (entry b)
 
 end TrieNodeProof
