@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -11,12 +12,15 @@ using Nethermind.Eez.Execution;
 using Nethermind.Eez.Test.Fork;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Network;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.GnosisForks;
 using Nethermind.Specs.Test;
+using Nethermind.Synchronization;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
@@ -85,6 +89,29 @@ public class EezSpecProviderTests
             Assert.That(provider.GetSpec(ForkActivation.TimestampOnly(ForkChainFixture.FirstEraTimestamp)).BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)50),
                 "S0 is the timestamp of N, the first era block");
         }
+    }
+
+    [Test]
+    public void ForkId_GnosisChainSpec_ChangesAtTheFirstEraTimestamp()
+    {
+        const ulong firstEraTimestamp = GnosisSpecProvider.PragueTimestamp + 1_000;
+        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile("chainspec/gnosis.json");
+        ChainSpecBasedSpecProvider legacy = new(chainSpec);
+        EezSpecProvider era = new(legacy, EezChainRules.Rollup0.WithFork(ForkChainFixture.Anchor with { FirstEraTimestamp = firstEraTimestamp }));
+        ISyncServer syncServer = Substitute.For<ISyncServer>();
+        syncServer.Genesis.Returns(Build.A.BlockHeader.WithNumber(0).TestObject);
+        ForkInfo legacyForks = new(legacy, syncServer);
+        ForkInfo eraForks = new(era, syncServer);
+        const ulong head = GnosisSpecProvider.LondonBlockNumber + 1_000_000;
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(era.TransitionActivations.Select(static a => a.Timestamp), Is.Ordered, "the timestamp transitions stay in ascending order");
+        Assert.That(era.TransitionActivations, Has.Length.EqualTo(legacy.TransitionActivations.Length + 1), "the first era timestamp is one more transition");
+        Assert.That(eraForks.GetForkId(head, firstEraTimestamp - 5).Next, Is.EqualTo(firstEraTimestamp), "a legacy peer learns the era start");
+        Assert.That(eraForks.GetForkId(head, firstEraTimestamp - 5).ForkHash, Is.EqualTo(legacyForks.GetForkId(head, firstEraTimestamp - 5).ForkHash),
+            "before the era the checksum is the legacy chain's");
+        Assert.That(eraForks.GetForkId(head + 1, firstEraTimestamp).ForkHash, Is.Not.EqualTo(legacyForks.GetForkId(head + 1, firstEraTimestamp).ForkHash),
+            "from the first era block the checksum includes the first era timestamp");
     }
 
     [TestCase(GnosisSpecProvider.CancunTimestamp, true, TestName = "S0AtCancun")]

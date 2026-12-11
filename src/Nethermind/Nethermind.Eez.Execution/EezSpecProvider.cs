@@ -15,6 +15,7 @@ namespace Nethermind.Eez.Execution;
 public sealed class EezSpecProvider(ISpecProvider inner, EezChainRules rules) : IForkAwareSpecProvider
 {
     private readonly ConcurrentDictionary<SpecKey, IReleaseSpec> _wrapped = new();
+    private ForkActivation[]? _transitionActivations;
 
     public void UpdateMergeTransitionInfo(ulong? blockNumber, UInt256? terminalTotalDifficulty = null) =>
         inner.UpdateMergeTransitionInfo(blockNumber, terminalTotalDifficulty);
@@ -29,7 +30,13 @@ public sealed class EezSpecProvider(ISpecProvider inner, EezChainRules rules) : 
     public ulong NetworkId => inner.NetworkId;
     public ulong ChainId => inner.ChainId;
     public string SealEngine => inner.SealEngine;
-    public ForkActivation[] TransitionActivations => inner.TransitionActivations;
+    /// <summary>
+    /// The legacy chain's transitions and, on a chain that continues it at a fork block, the first era timestamp, so the EIP-2124 fork ID
+    /// of the era differs from the legacy chain's.
+    /// </summary>
+    public ForkActivation[] TransitionActivations => _transitionActivations ??= rules.Fork is { } fork
+        ? WithFirstEraTimestamp(inner.TransitionActivations, fork.FirstEraTimestamp)
+        : inner.TransitionActivations;
     public IEnumerable<string> AvailableForks => inner is IForkAwareSpecProvider forkAware ? forkAware.AvailableForks : [];
 
     public IReleaseSpec GetSpec(ForkActivation forkActivation) =>
@@ -60,6 +67,17 @@ public sealed class EezSpecProvider(ISpecProvider inner, EezChainRules rules) : 
         }
 
         return false;
+    }
+
+    /// <summary>Inserts <paramref name="firstEraTimestamp"/> into the timestamp transitions, which follow the block transitions in ascending order.</summary>
+    private static ForkActivation[] WithFirstEraTimestamp(ForkActivation[] transitions, ulong firstEraTimestamp)
+    {
+        int index = 0;
+        while (index < transitions.Length && (transitions[index].Timestamp is not { } timestamp || timestamp < firstEraTimestamp)) index++;
+        if (index < transitions.Length && transitions[index].Timestamp == firstEraTimestamp) return transitions;
+
+        ulong lastBlock = transitions.Length == 0 ? 0 : transitions[Math.Max(index - 1, 0)].BlockNumber;
+        return [.. transitions.AsSpan(0, index), new ForkActivation(lastBlock, firstEraTimestamp), .. transitions.AsSpan(index)];
     }
 
     private IReleaseSpec Wrap(IReleaseSpec spec, bool era) =>
