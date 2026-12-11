@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| Trie child references | `Nethermind.Trie.TrieNode`, `Nethermind.Trie.SecuredTrieNodeValidator` | [Nethermind/Trie/Node](Nethermind/Trie/Node/README.md) |
 
 ## Pins
 
