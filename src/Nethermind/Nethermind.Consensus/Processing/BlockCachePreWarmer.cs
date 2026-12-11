@@ -246,13 +246,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 ? null
                 : SelectDiscoveryCandidates(suggestedBlock, speculativelyWarmed);
             blockState.UpFrontDiscovery = discoveryCandidates;
-            if (!addressWarmer.HasBal)
-            {
-                // The sender and recipient fan-out is held until the transaction workers are queued, so they take the
-                // worker budget ahead of it; the coinbase, withdrawals and system access lists are warmed at once.
-                addressWarmer.HoldFanOut();
-                blockState.FanOutAfterWorkers = addressWarmer;
-            }
             ReadAhead? readAhead = blockState.ReadsAhead ? new ReadAhead(this, blockState, _readAheadColdReads) : null;
             session.Start(() =>
             {
@@ -296,9 +289,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 }
                 finally
                 {
-                    // A fan-out held for the transaction workers is let go before the address warmer is joined, however the
-                    // pass left the try.
-                    addressWarmer.ReleaseFanOut();
                     try
                     {
                         // Every warm has returned, so nothing queues behind this: the session must not end with discovery still writing.
@@ -1503,8 +1493,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
         finally
         {
-            // A fan-out held for transaction workers that never started is not held any longer.
-            addressWarmer.ReleaseFanOut();
             // Don't complete the task until address warmer is also done.
             if (addressWork is null)
             {
@@ -2245,16 +2233,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private readonly ReadOnlyBlockAccessList? Bal = bal;
         private readonly bool WarmWithdrawals = bal is null && spec.WithdrawalsEnabled && block.Withdrawals?.Length > 0;
         private readonly ManualResetEventSlim _doneEvent = new(initialState: false);
-        // Set when the sender and recipient fan-out may start; null when it is not held.
-        private ManualResetEventSlim? _fanOutReleased;
         private bool _systemAccessListsWarmed;
 
         public bool HasBal => Bal is not null;
-
-        /// <summary>Holds the sender and recipient fan-out until <see cref="ReleaseFanOut"/>; called before the warmer is queued.</summary>
-        public void HoldFanOut() => _fanOutReleased = new ManualResetEventSlim(initialState: false);
-
-        public void ReleaseFanOut() => _fanOutReleased?.Set();
 
         /// <summary>The coinbase whose account is warmed; the block's unless set.</summary>
         public Address? Beneficiary { get; set; } = block.Header.GasBeneficiary;
@@ -2265,11 +2246,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         public void Wait() => _doneEvent.Wait();
 
-        public void Dispose()
-        {
-            _doneEvent.Dispose();
-            _fanOutReleased?.Dispose();
-        }
+        public void Dispose() => _doneEvent.Dispose();
 
         void IThreadPoolWorkItem.Execute()
         {
@@ -2295,6 +2272,43 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             ObjectPool<IPrewarmerEnv> envPool = PreWarmer._envPool;
             try
             {
+                // Block processing reads the senders and recipients in block order from its first transaction, so they
+                // are warmed first; the batched prefetch below then finds them cached.
+                if (Bal is null)
+                {
+                    // One pass over the recipients and the senders recovered by now. A sender that lands later is not
+                    // lost: the transaction fan-out claims its transaction as it arrives and reads the account when it
+                    // executes it, which is the warm this pass would give it. Repeating the pass for late senders would
+                    // build a scope per worker and join a fan-out per repeat to warm accounts the fan-out warms anyway.
+                    // Below MinTransactionsForReactiveWarming there is no fan-out, and there a late sender costs the
+                    // main thread one account read.
+                    // In ranges, as WarmDiscoveredStorage does: an iteration per transaction would put one interlocked
+                    // increment per transaction on the fan-out's shared index, which on a dense block is thousands of
+                    // contended writes to one cache line for a few nanoseconds of work each.
+                    int count = block.Transactions.Length + (block.InclusionListTransactions?.Length ?? 0);
+                    int rangeSize = Math.Max(16, count / (parallelOptions.MaxDegreeOfParallelism * 4));
+                    WarmingState<(Block Block, int RangeSize, int Count)> baseState = new(envPool, (block, rangeSize, count), block.Header);
+                    ParallelUnbalancedWork.For(
+                        0,
+                        (count + rangeSize - 1) / rangeSize,
+                        parallelOptions,
+                        baseState.InitThreadState,
+                        static (range, state) =>
+                        {
+                            (Block block, int rangeSize, int count) = state.Payload;
+                            IWorldState worldState = state.Scope!.WorldState;
+                            int end = Math.Min((range + 1) * rangeSize, count);
+                            for (int i = range * rangeSize; i < end; i++)
+                            {
+                                Transaction tx = TransactionAt(block, i);
+                                WarmupSender(tx.SenderAddress, tx.To, worldState);
+                            }
+
+                            return state;
+                        },
+                        WarmingState<(Block, int, int)>.FinallyAction);
+                }
+
                 using ArrayPoolList<Address>? senders = CollectInclusionListSenders(block, parallelOptions.CancellationToken);
                 Address? beneficiary = Beneficiary;
                 if (warmSystemAccessLists || beneficiary is not null || WarmWithdrawals || senders is { Count: > 0 })
@@ -2304,7 +2318,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     {
                         using IReadOnlyTxProcessingScope scope = env.BuildAtTarget(block.Header);
 
-                        // First, on this worker and scope: the backend decides from a few cached probes, so a cached
+                        // On this worker and scope: the backend decides from a few cached probes, so a cached
                         // block costs only those, and a cold one has its reads in flight before the warm passes.
                         // It reuses this guard's scope rather than opening its own: every block after the merge
                         // names a fee recipient, so the guard holds. With a block access list, HintBal prefetches
@@ -2351,39 +2365,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 // BAL warmup is driven from BlockProcessor.HintBal; skip speculative warming here.
                 if (Bal is null)
                 {
-                    // One pass over the recipients and the senders recovered by now. A sender that lands later is not
-                    // lost: the transaction fan-out claims its transaction as it arrives and reads the account when it
-                    // executes it, which is the warm this pass would give it. Repeating the pass for late senders would
-                    // build a scope per worker and join a fan-out per repeat to warm accounts the fan-out warms anyway.
-                    // Below MinTransactionsForReactiveWarming there is no fan-out, and there a late sender costs the
-                    // main thread one account read.
-                    // In ranges, as WarmDiscoveredStorage does: an iteration per transaction would put one interlocked
-                    // increment per transaction on the fan-out's shared index, which on a dense block is thousands of
-                    // contended writes to one cache line for a few nanoseconds of work each.
-                    _fanOutReleased?.Wait(parallelOptions.CancellationToken);
-                    int count = block.Transactions.Length + (block.InclusionListTransactions?.Length ?? 0);
-                    int rangeSize = Math.Max(16, count / (parallelOptions.MaxDegreeOfParallelism * 4));
-                    WarmingState<(Block Block, int RangeSize, int Count)> baseState = new(envPool, (block, rangeSize, count), block.Header);
-                    ParallelUnbalancedWork.For(
-                        0,
-                        (count + rangeSize - 1) / rangeSize,
-                        parallelOptions,
-                        baseState.InitThreadState,
-                        static (range, state) =>
-                        {
-                            (Block block, int rangeSize, int count) = state.Payload;
-                            IWorldState worldState = state.Scope!.WorldState;
-                            int end = Math.Min((range + 1) * rangeSize, count);
-                            for (int i = range * rangeSize; i < end; i++)
-                            {
-                                Transaction tx = TransactionAt(block, i);
-                                WarmupSender(tx.SenderAddress, tx.To, worldState);
-                            }
-
-                            return state;
-                        },
-                        WarmingState<(Block, int, int)>.FinallyAction);
-
                     if (warmCalldataAddresses) WarmCalldataAddresses(parallelOptions, block, envPool);
                 }
                 else if (senders is { Count: > 0 })
@@ -2681,9 +2662,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// </summary>
         public bool SkipsSeeded { get; set; }
 
-        /// <summary>The address warmer whose sender and recipient fan-out waits for the transaction workers to be queued.</summary>
-        public AddressWarmer? FanOutAfterWorkers { get; set; }
-
         /// <summary>For a mempool pass, where its runs' footprints go.</summary>
         public MempoolFootprints? Recording { get; set; }
 
@@ -2888,7 +2866,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         {
             if (count == 1)
             {
-                BlockState.FanOutAfterWorkers?.ReleaseFanOut();
                 RunWorker(0);
                 return;
             }
@@ -2900,8 +2877,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             {
                 using ParallelUnbalancedWork.BackgroundWork workers = ParallelUnbalancedWork.BackgroundFor(
                     1, count, options, _runWorker, _workersCompleted);
-                // Queued behind the workers, the sender and recipient fan-out takes what of the budget they leave.
-                BlockState.FanOutAfterWorkers?.ReleaseFanOut();
                 RunWorker(0);
                 // The caller must assist late helpers before joining the initial workers: those workers can
                 // still be busy while a helper needs the caller's otherwise idle share of the budget.

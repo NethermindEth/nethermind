@@ -662,46 +662,12 @@ public class BlockCachePreWarmerTests
     }
 
     /// <summary>
-    /// A pass that fails before its transaction workers are queued still lets a held sender and recipient fan-out go, so
-    /// its session ends without waiting for the session's token to be cancelled.
+    /// The fan-out over the senders and recipients starts without waiting for the transaction workers to be queued,
+    /// since block processing reads those accounts first. The recipient is read by nothing else before the workers start.
     /// </summary>
     [Test]
     [CancelAfter(30_000)]
-    public void PreWarmCaches_APassThatFailsBeforeItsWorkers_LetsTheHeldFanOutGo(CancellationToken testToken)
-    {
-        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        (BlockCachePreWarmer preWarmer, _, _) = CreatePreWarmer(minPoolSize: 4);
-        Block block = BuildReactiveWarmBlock();
-        block.Header.Beneficiary = TestItem.AddressF;
-        BlockHeader parent = BuildParentHeader();
-        // Thrown once the address warmer has warmed the coinbase, so it is running when the pass unwinds and joins it.
-        preWarmer.BeforeTransactionWorkers = () =>
-        {
-            SpinWait.SpinUntil(() => testToken.IsCancellationRequested || preBlockCaches.StateCache.TryGetValue(TestItem.AddressF, out _),
-                TimeSpan.FromSeconds(10));
-            throw new InvalidOperationException("the pass fails before its transaction workers are queued");
-        };
-
-        bool ended;
-        using (preWarmer)
-        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
-        {
-            // Disposing the session cancels its token, which lets a fan-out still held go in any case.
-            using IDisposable? session = preWarmer.PreWarmCaches(block, parent, Osaka.Instance, testToken);
-            Task completion = Task.Run(() => ((PrewarmingSession?)session)?.WaitForCompletion(), testToken);
-            ended = completion.Wait(TimeSpan.FromSeconds(10), testToken);
-        }
-
-        Assert.That(ended, Is.True, "the session waited for its token to be cancelled");
-    }
-
-    /// <summary>
-    /// The fan-out over the senders and recipients is queued behind the transaction workers, so they take the worker
-    /// budget first. The recipient is read by nothing else before the workers start.
-    /// </summary>
-    [Test]
-    [CancelAfter(30_000)]
-    public void PreWarmCaches_QueuesTheSenderAndRecipientFanOutBehindTheTransactionWorkers(CancellationToken testToken)
+    public void PreWarmCaches_StartsTheSenderAndRecipientFanOutBeforeTheTransactionWorkers(CancellationToken testToken)
     {
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
         (BlockCachePreWarmer preWarmer, _, _) = CreatePreWarmer(minPoolSize: 4);
@@ -713,7 +679,7 @@ public class BlockCachePreWarmerTests
         {
             SpinWait.SpinUntil(
                 () => testToken.IsCancellationRequested || preBlockCaches.StateCache.TryGetValue(TestItem.AddressC, out _),
-                PendingProbe);
+                TimeSpan.FromSeconds(10));
             fannedOutFirst = preBlockCaches.StateCache.TryGetValue(TestItem.AddressC, out _);
         };
 
@@ -724,7 +690,7 @@ public class BlockCachePreWarmerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(fannedOutFirst, Is.False);
+            Assert.That(fannedOutFirst, Is.True);
             Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressC, out _), Is.True);
         }
     }
