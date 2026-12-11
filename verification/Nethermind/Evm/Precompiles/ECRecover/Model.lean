@@ -164,7 +164,7 @@ theorem getD_stripZeros (bytes : List UInt8) (i : Nat) :
     intro x mem
     rw [List.mem_reverse] at mem
     simpa using List.all_eq_true.mp List.all_takeWhile x mem
-  have appended := getD_append_zeros _ _ allZero i
+  have appended := getD_append_zeros (stripZeros bytes) _ allZero i
   rw [← split] at appended
   exact appended.symm
 
