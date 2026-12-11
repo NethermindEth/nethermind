@@ -225,8 +225,7 @@ namespace Nethermind.Network.Test.P2P
                         "each packet must start its delay at enqueue, before any write completes");
                 }
                 delayGate.SetResult();
-                Assert.That(await Task.WhenAny(allWritten.Task, Task.Delay(TimeSpan.FromSeconds(5))),
-                    Is.EqualTo(allWritten.Task), "timed out waiting for the last write");
+                await allWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
                 using (Assert.EnterMultipleScope())
                 {
