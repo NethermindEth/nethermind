@@ -23,15 +23,15 @@ expected value each and check that it no longer matches.
 | `BloomExtractIndex1-scalar` | `Bloom.BloomExtract.Index1` | `BloomProof.Index1.correctness` |
 | `BloomExtractIndex2-scalar` | `Bloom.BloomExtract.Index2` | `BloomProof.Index2.correctness` |
 | `BloomExtractIndex3-scalar` | `Bloom.BloomExtract.Index3` | `BloomProof.Index3.correctness` |
-| `ApplyDigestToSingleBloom-scalar` | `Bloom.Batcher.ApplyDigestToSingleBloom(ulong, ref byte)` | `BloomProof.ApplyDigestToSingleBloom.correctness` |
 
-Each gate proves that the method computes the function of the same name in `Model.lean`, which these
-theorems in `Spec.lean` relate to EthLib:
+Each gate proves that the method computes the function of the same name in `Model.lean`. `applyDigest`
+there is a transcription of `ApplyDigestToSingleBloom`, not gated (see below), checked by reading and
+by the vectors. These theorems in `Spec.lean` relate the functions to EthLib:
 
 - `index_eq`: `Index1`, `Index2` and `Index3` of `ReadIndexBits` of an entry's hash are
   `2047 - k` for each bit `k` of EthLib's `Bloom.bits`, the bit counted from the first byte of the
   filter.
-- `applyDigest_eq`: `ApplyDigestToSingleBloom`, given the first eight bytes of an entry's hash, ORs
+- `applyDigest_eq`: the transcription of `ApplyDigestToSingleBloom`, given the first eight bytes of an entry's hash, ORs
   EthLib's `Bloom.ofEntry` into the 256 bytes of any filter.
 - `addEntries_logsBloom`: one such call per address and topic of some logs, from the empty filter,
   gives EthLib's `logsBloom` of the logs.
@@ -48,3 +48,7 @@ theorems in `Spec.lean` relate to EthLib:
 LeanCIL does not admit the callers yet: `Bloom.Add`, `Set`, `Get` and `Matches` reach the
 `InlineArray` storage, a class field address and `KeccakCache`; the batched paths stage hashes in
 `InlineArray` lanes. `ApplyDigestToBloomPair` repeats the single-filter writes into a second filter.
+
+`ApplyDigestToSingleBloom` extracts, but its gate is not written yet: it ORs into three bytes at
+indices computed from the hash, which may coincide, so the proof has to carry the filter's contents
+through three read-modify-writes at symbolic offsets.

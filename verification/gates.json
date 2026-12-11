@@ -69,14 +69,6 @@
       "proof": "Nethermind/Core/Bloom/Gates/Index3.lean",
       "theorem": "BloomProof.Index3.correctness",
       "initializedTypes": []
-    },
-    {
-      "name": "ApplyDigestToSingleBloom-scalar",
-      "method": "Batcher::ApplyDigestToSingleBloom(ulong,byte&)",
-      "profiles": ["scalar"],
-      "proof": "Nethermind/Core/Bloom/Gates/ApplyDigestToSingleBloom.lean",
-      "theorem": "BloomProof.ApplyDigestToSingleBloom.correctness",
-      "initializedTypes": []
     }
   ]
 }

@@ -8,8 +8,9 @@ import CIL.Safety.BufferContents
 # The logs Bloom filter, as words
 
 The admitted Bloom helpers, written over the words and bytes they compute with. Each gate proves
-that the compiled method computes the function of the same name here; `Spec.lean` relates these
-functions to EthLib's `Execution/Blocks/Bloom`.
+that the compiled method computes the function of the same name here; `applyDigest` is a
+transcription without a gate yet. `Spec.lean` relates these functions to EthLib's
+`Execution/Blocks/Bloom`.
 -/
 
 namespace BloomProof
