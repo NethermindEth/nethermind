@@ -14,7 +14,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         string ProtocolCode { get; }
         int MessageIdSpaceSize { get; }
         void Init(IProtocolRegistrar registrar);
-        void HandleMessage(Packet message);
+        void HandleMessage(ZeroPacket message);
         void DisconnectProtocol(DisconnectReason disconnectReason, string details);
     }
 }
