@@ -104,4 +104,15 @@ checks.
 - The model compares rows as values. That the comparison code compares every lane needs the
   validation methods extracted. `leancil blockers` at the LeanCIL pin:
 
-<!-- survey table: filled in from the bal-parallel-blockers CI artifact -->
+  it admits none of them.
+
+| Methods | Role on the theorem's path | Blocked on | LeanCIL capability |
+| --- | --- | --- | --- |
+| `ReadOnlyAccountChanges.TryGetLast{Balance,Nonce,Code}ChangeBefore`, `ReadOnlySlotChanges.TryGetLastBefore`; `BlockAccessListBasedWorldState.GetBalance`, `GetNonce`, `GetCodeHash`, `Get` | the state a step sees, `prefixState` | `MemoryExtensions.BinarySearch` over a span with a comparer struct; generic method instantiations (`TryGetLastBefore<T>`); `UInt256` layout; `ref readonly` returns; `FrozenDictionary`, `Dictionary` fields; `Nullable<T>`; the parent reader interface | **new**: span `BinarySearch`; **new**: closed generic method calls; 30 d (`UInt256`); 30 i (`Nullable<T>`, `in`/`ref readonly`); 30 b; 30 a |
+| `BlockAccessListValidationIndex.ChangesEqual`, `LaneStore.ChangesAtRowEqualForOrdinal`, `FindStructuralMismatch` | the row comparison (fast path) | `SpanExtensions.SliceEqual<T>` (generic call); array fields of a class (`int[]`, the lanes); `Nullable<T>` fields; the address of a class field; `UInt256` layout; `Vector<T>` | **new**: closed generic method calls; **new**: array-typed class fields; 30 i; 30 d |
+| `GeneratedAccountChanges.ChangesAtIndexEqual`, `HasNoChangesAtIndex`; `ReadOnlyAccountChanges.HasNoChangesAtIndex` | the row comparison (slow path) | `List<T>`, `HashSet<T>`, `CollectionsMarshal.AsSpan`, `BinarySearch`; `Nullable<T>` | 30 b; 30 i; **new**: span `BinarySearch` |
+| `BlockAccessListManager.ValidateBlockAccessList`, `TryFastPath`, `SlowPathFromColumnIndex`, `SlowPathFromGeneratedBlockAccessList`, `ValidateStructuralEquivalence`, `ValidateGeneratedStructuralEquivalence`, `PrepareBlockAccessList`, `IncrementalValidation`, `RegisterGeneratedSlice` | ordering of the comparisons, rejection | all of the above, plus `Dictionary`/`HashSet` enumeration, the `Action<T>` delegate, `Volatile`/`Interlocked`, the class's static constructor, throwing `InvalidBlockLevelAccessListException` | 30 a, b, d, i; task 36 (exceptions); **new**: delegates; threading primitives (out of scope) |
+| `IsSystemContract`, `IsToleratedGeneratedOnlyAccount`, `IsSystemUserReadAt0`, `HasStateChanges`, `HasRequiredReadAccountMissing`, `ThrowIfStorageReadBudgetExceeded`, `CheckPerTxInclusion` | the account set, read budget and gas checks | `Address` equality (`Bytes20`, field address, `in` byte reference, static initialisation in Core); `Nullable<T>` fields; `HashSet<T>`; static constructor; exception constructors | 30 i; 30 d; 30 b; task 36 |
+
+So the comparison that feeds `ParallelAccepts`, and the reads that define `prefixState`, are
+modelled, not extracted.

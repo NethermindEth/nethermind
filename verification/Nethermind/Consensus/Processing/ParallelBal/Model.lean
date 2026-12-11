@@ -237,7 +237,7 @@ example : ParallelAccepts addStep (· + ·) 3 10 [1, 2, 3] :=
 
 /-- Negative control: a changed row is rejected. -/
 example : ¬ ParallelAccepts addStep (· + ·) 3 10 [1, 2, 4] :=
-  parallel_rejects_mismatch (rows := [1, 2, 3]) (final := 16) addStep_records
-    (fun _ _ _ h => h) rfl (by decide)
+  parallel_rejects_mismatch (steps := 3) (base := 10) (rows := [1, 2, 3]) (final := 16)
+    addStep_records (fun _ _ _ h => h) rfl (by decide)
 
 end BalParallelProof
