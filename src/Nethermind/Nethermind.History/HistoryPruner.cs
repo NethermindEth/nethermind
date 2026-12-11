@@ -89,7 +89,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
     private Func<ulong, bool>? _sweepRetentionLookup;
     private ulong _balsDeletePointer = 1;
     private ulong _balAdmissionFloor;
-    private ulong _lastSavedBlocksDeletePointer = 1;
+    private ulong _lastSavedBlocksDeletePointer = ulong.MaxValue;
     private ulong _lastSavedBlocksReclaimCursor = 1;
     private ulong _sliceCleanupCursor = 1;
     private ulong _lastSavedSliceCleanupCursor = 1;
@@ -554,10 +554,6 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             {
                 _frontierFrozen = true;
                 _lastSavedBlocksDeletePointer = _blocksDeletePointer;
-            }
-            else
-            {
-                SaveDeletePointers();
             }
             return true;
         }
@@ -1392,6 +1388,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
             _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
 
         _hasLoadedDeletePointers = true;
+        if (persistedPointer is null) SaveDeletePointers();
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
     }

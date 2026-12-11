@@ -1009,6 +1009,27 @@ public class HistoryPrunerTests
         CheckOldestAndCutoff(cutoff, cutoff, historyPruner);
     }
 
+    [Test]
+    public async Task First_load_persists_the_discovered_oldest_block([Values] bool pruneFirst)
+    {
+        const int blocks = 100;
+        HistoryConfig historyConfig = new() { Pruning = PruningModes.Rolling, RetentionEpochs = 1, PruningInterval = 0 };
+        using BasicTestBlockchain testBlockchain = await CreateBlockchainWithBlocks(historyConfig, blocks, syncPivot: blocks);
+        if (pruneFirst) ((HistoryPruner)testBlockchain.Container.Resolve<IHistoryPruner>()).TryPruneHistory(CancellationToken.None);
+
+        IDb metadataDb = testBlockchain.Container.Resolve<IDbProvider>().MetadataDb;
+        metadataDb.Delete(MetadataDbKeys.HistoryPruningDeletePointer);
+        HistoryPruner restarted = CreatePrunerWithSpyBlocksDb(testBlockchain, historyConfig, out _);
+        ulong expectedOldest = pruneFirst ? 36UL : 1UL;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(restarted.OldestBlockHeader?.Number, Is.EqualTo(expectedOldest));
+            Assert.That(metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer) is { } pointer ? RlpCodec.Read(pointer, static (ref RlpReader r) => r.DecodeULong()) : (ulong?)null,
+                Is.EqualTo(expectedOldest));
+        }
+    }
+
     [TestCase(PruningModes.Disabled, 100UL)]
     [TestCase(PruningModes.Rolling, 0UL)]
     public async Task Does_not_prune_when_pruning_is_disabled_or_sync_pivot_is_missing(PruningModes pruning, ulong syncPivot)
