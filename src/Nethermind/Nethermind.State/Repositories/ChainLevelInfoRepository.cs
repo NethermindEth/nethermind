@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -28,7 +29,8 @@ namespace Nethermind.State.Repositories
         private const int CacheSize = 512;
 
         private readonly object _writeLock = new();
-        private long _deletions;
+        private long _invalidations;
+        private readonly List<ulong> _batchLevels = [];
         private readonly AssociativeCache<LevelNumber, ChainLevelInfo> _blockInfoCache = new(CacheSize);
         private readonly IRlpDecoder<ChainLevelInfo> _decoder = Rlp.GetDecoder<ChainLevelInfo>()
             ?? throw new InvalidOperationException($"No RLP decoder is registered for {nameof(ChainLevelInfo)}.");
@@ -63,14 +65,14 @@ namespace Nethermind.State.Repositories
                 {
                     _blockInfoCache.Delete(in key);
                     _blockInfoDb.Delete(number);
-                    Interlocked.Increment(ref _deletions);
+                    Interlocked.Increment(ref _invalidations);
                     // A load that read the level before the db delete may have cached it since.
                     _blockInfoCache.Delete(in key);
                 }
             }
             else
             {
-                Interlocked.Increment(ref _deletions);
+                Interlocked.Increment(ref _invalidations);
                 _blockInfoCache.Delete(in key);
                 batch.WriteBatch.Delete(number);
             }
@@ -95,30 +97,46 @@ namespace Nethermind.State.Repositories
             else
             {
                 _blockInfoCache.Set(new LevelNumber(number), level);
+                _batchLevels.Add(number);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 batch.WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
             }
         }
 
-        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch);
+        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, OnBatchCommitted);
+
+        /// <summary>Withdraws the misses cached for the levels a batch has just committed.</summary>
+        /// <remarks>A level persisted in a batch can be evicted from the cache before the commit, and a load in that
+        /// window finds it missing from the database.</remarks>
+        private void OnBatchCommitted()
+        {
+            Interlocked.Increment(ref _invalidations);
+            foreach (ulong number in _batchLevels)
+            {
+                LevelNumber key = new(number);
+                _blockInfoCache.TryRemove(in key, MissingLevel);
+            }
+
+            _batchLevels.Clear();
+        }
 
         public ChainLevelInfo? LoadLevel(ulong number)
         {
             LevelNumber key = new(number);
             if (TryGetCached(in key, out ChainLevelInfo? level)) return level;
 
-            long deletions = Volatile.Read(ref _deletions);
+            long invalidations = Volatile.Read(ref _invalidations);
             level = _blockInfoDb.Get(number, _decoder);
             ChainLevelInfo cacheEntry = level ?? MissingLevel;
 
             if (_blockInfoCache.TryAdd(in key, cacheEntry))
             {
-                // A delete that ran during this load may already have cleared the cache, so the level read before it
-                // must not stay cached. The barrier orders the cache insert before the counter read, against Delete's
-                // increment before its last cache removal. Only this load's own entry is withdrawn: a level a writer
-                // cached since, possibly in a batch not yet committed, stays.
+                // A delete or batch commit that ran during this load may already have cleared the cache, so the level
+                // read before it must not stay cached. The barrier orders the cache insert before the counter read,
+                // against the increment before their last cache removal. Only this load's own entry is withdrawn: a
+                // level a writer cached since, possibly in a batch not yet committed, stays.
                 Interlocked.MemoryBarrier();
-                if (Volatile.Read(ref _deletions) != deletions) _blockInfoCache.TryRemove(in key, cacheEntry);
+                if (Volatile.Read(ref _invalidations) != invalidations) _blockInfoCache.TryRemove(in key, cacheEntry);
             }
             else if (TryGetCachedNoRefresh(in key, out ChainLevelInfo? cached))
             {

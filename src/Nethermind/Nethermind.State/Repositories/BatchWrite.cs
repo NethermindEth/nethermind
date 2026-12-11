@@ -11,13 +11,16 @@ namespace Nethermind.State.Repositories
     {
         private readonly object _lockObject;
         private readonly Func<IWriteBatch> _writeBatchFactory;
+        private readonly Action _onCommit;
         private bool _lockTaken;
         private int _disposed;
 
-        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory)
+        /// <param name="onCommit">Runs after each write batch is committed, while the write lock is still held.</param>
+        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action onCommit)
         {
             _lockObject = lockObject;
             _writeBatchFactory = writeBatchFactory;
+            _onCommit = onCommit;
             Monitor.Enter(_lockObject, ref _lockTaken);
 
             try
@@ -43,6 +46,7 @@ namespace Nethermind.State.Repositories
             IWriteBatch old = WriteBatch;
             WriteBatch = _writeBatchFactory();
             old.Dispose();
+            _onCommit();
         }
 
         public void Dispose()
@@ -55,6 +59,7 @@ namespace Nethermind.State.Repositories
             try
             {
                 WriteBatch.Dispose();
+                _onCommit();
             }
             finally
             {

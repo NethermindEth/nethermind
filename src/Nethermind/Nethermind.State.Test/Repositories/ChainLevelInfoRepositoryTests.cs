@@ -408,6 +408,24 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void LoadLevel_serves_a_batch_level_evicted_and_missed_before_the_commit([Values] bool flush)
+    {
+        using IContainer container = CreateContainer(new TestMemDb());
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo level = new(true, new BlockInfo(TestItem.KeccakA, 1));
+
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.PersistLevel(1, level, batch);
+            ((IClearableCache)repository).ClearCache();
+            Assert.That(repository.LoadLevel(1), Is.Null);
+            if (flush) batch.Flush();
+        }
+
+        AssertChainLevelInfo(repository.LoadLevel(1), level);
+    }
+
+    [Test]
     public void PersistLevel_in_a_batch_replaces_the_cached_level()
     {
         using IContainer container = CreateContainer(new MemDb());
