@@ -119,7 +119,6 @@ theorem spread_fold_masked (pairs : BitVec 64) :
   rcases cases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp [fold, spread]
 
-
 /-- On a word of eight nibbles, one per byte, `spread` of `fold` gives the word back: `fold` gives
     the four bytes whose nibbles they are. -/
 theorem spread_fold (pairs : BitVec 64) (nibbles : pairs &&& nibblesMask = pairs) :

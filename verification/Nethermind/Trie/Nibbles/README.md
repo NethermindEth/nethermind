@@ -24,6 +24,8 @@ From any well-formed memory, each method returns, without fault and without chan
 
 ## Not covered
 
+- The zkEVM build (`Nibbles.zkevm.cs`): its `Spread(ulong, ulong, ulong, ulong)` takes the masks
+  as arguments and has its own pack path; the gates cover the `Nibbles.std.cs` build only.
 - The callers `ExpandNibbles`/`PackNibbles` (`ExpandLong`, `PackLong`, `ExpandPair`, `PackPair` and
   the Vector128/256 paths), which read and write through `ref byte`.
 - `HexPrefix.ByteLength(byte[])` and `Nibbles.ToByte(Nibble, Nibble)`: both extract with
