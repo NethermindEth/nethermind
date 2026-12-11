@@ -37,6 +37,7 @@ jobs:
       lean: ${{ steps.select.outputs.lean }}
       gates: ${{ steps.select.outputs.gates }}
       changed: ${{ steps.select.outputs.changed }}
+      added: ${{ steps.select.outputs.added }}
       pin: ${{ steps.select.outputs.pin }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the base it is compared with.
@@ -92,14 +93,18 @@ jobs:
           done
 
           selective=()
+          added=()
           while read -r path; do
             [[ -z $path ]] && continue
             # A lakefile or gates.json change that only adds modules or gates cannot affect an existing
-            # gate: the added files select their own gates.
+            # gate: the added files select their own gates, and each added gate is selected by name.
             if [[ $path =~ ^verification/(lakefile\.toml|gates\.json)$ && -n $base ]] &&
               git show "$base:$path" > "$RUNNER_TEMP/base-${path##*/}" &&
-              python3 scripts/verification/additive-change.py "$RUNNER_TEMP/base-${path##*/}" "$path"; then
+              names=$(python3 scripts/verification/additive-change.py "$RUNNER_TEMP/base-${path##*/}" "$path"); then
               lean=true
+              while read -r name; do
+                [[ -n $name ]] && added+=("$name")
+              done <<< "$names"
             elif [[ $path =~ $shared ]]; then
               all_gates=true
               lean=true
@@ -120,7 +125,7 @@ jobs:
           if [[ $all_gates == true ]]; then
             gates=all
             lean=true
-          elif ((${#selective[@]})); then
+          elif ((${#selective[@]} + ${#added[@]})); then
             gates=selective
           else
             gates=none
@@ -133,6 +138,7 @@ jobs:
             echo "changed<<CHANGED_PATHS"
             printf '%s\n' "${selective[@]}"
             echo "CHANGED_PATHS"
+            echo "added=$(jq --null-input --compact-output '$ARGS.positional' --args "${added[@]}")"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Verification selection"
@@ -228,9 +234,12 @@ jobs:
         env:
           SELECTION: ${{ needs.changes.outputs.gates }}
           CHANGED: ${{ needs.changes.outputs.changed }}
+          ADDED: ${{ needs.changes.outputs.added }}
         run: |
           if [[ $SELECTION == all ]]; then
             gates=$(jq --compact-output '[.gates[].name]' gates.json)
+          elif [[ -z ${CHANGED//[[:space:]]/} ]]; then
+            gates=$(jq --null-input --compact-output --argjson added "$ADDED" '$added | unique')
           else
             args=()
             while read -r path; do
@@ -238,7 +247,8 @@ jobs:
             done <<< "$CHANGED"
             "$RUNNER_TEMP/leancil-tool/leancil" gates gates.json --plan 1 "${args[@]}" --format json \
               > "$RUNNER_TEMP/plan.json"
-            gates=$(jq --compact-output '[.selected[] | split("/")[0]] | unique' "$RUNNER_TEMP/plan.json")
+            gates=$(jq --compact-output --argjson added "$ADDED" '[.selected[] | split("/")[0]] + $added | unique' \
+              "$RUNNER_TEMP/plan.json")
           fi
           echo "gates=$gates" >> "$GITHUB_OUTPUT"
           echo "- Gates run: \`$gates\` of \`$(jq --compact-output '[.gates[].name]' gates.json)\`" >> "$GITHUB_STEP_SUMMARY"
