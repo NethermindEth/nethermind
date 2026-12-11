@@ -75,6 +75,7 @@ jobs:
               Nethermind.Taiko.Test
           - name: Nethermind tests 2
             list: >-
+              Nethermind.Arkiv.Test
               Nethermind.Abi.Test
               Nethermind.AuRa.Test
               Nethermind.Ethash.Test

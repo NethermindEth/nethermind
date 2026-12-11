@@ -14,6 +14,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -26,6 +27,7 @@ using Nethermind.Api;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Monitoring;
 using Nethermind.Api.Steps;
+using Nethermind.Arkiv;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -47,6 +49,7 @@ using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Memory;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Core.Test.Blockchain;
@@ -974,6 +977,12 @@ public class EthereumRunnerTests
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
         if (testCase.file.Contains("radius_testnet-sepolia.json")) Assert.Ignore("sequencer url not specified");
 
+        if (ExpectedArkivNativeFailure(testCase.file, testCase.configProvider) is { } arkivFailure)
+        {
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30330), arkivFailure);
+            return;
+        }
+
         await SmokeTest(testCase.configProvider, testIndex, 30330);
     }
 
@@ -987,6 +996,12 @@ public class EthereumRunnerTests
         }
 
         if (testCase.file.Contains("none.json")) Assert.Ignore("engine port missing");
+
+        if (ExpectedArkivNativeFailure(testCase.file, testCase.configProvider) is { } arkivFailure)
+        {
+            await AssertArkivNativeFailure(() => SmokeTest(testCase.configProvider, testIndex, 30430), arkivFailure);
+            return;
+        }
 
         await SmokeTest(testCase.configProvider, testIndex, 30430, true);
     }
@@ -1169,6 +1184,8 @@ public class EthereumRunnerTests
             return;
         }
 
+        string? arkivFailure = ExpectedArkivNativeFailure(testCase.file, testCase.configProvider);
+
         PluginLoader pluginLoader = new(
             "plugins",
             new RealFileSystem(),
@@ -1188,6 +1205,7 @@ public class EthereumRunnerTests
         api.Config<INetworkConfig>().ExternalIp = "127.0.0.1";
         _ = api.Config<IHealthChecksConfig>(); // Randomly fail type discovery if not resolved early.
 
+        bool resolved = false;
         try
         {
             IEthereumStepsLoader stepsLoader = runner.LifetimeScope.Resolve<IEthereumStepsLoader>();
@@ -1305,11 +1323,20 @@ public class EthereumRunnerTests
                     }
                 }
             }
+
+            resolved = true;
+        }
+        catch (Exception exception) when (arkivFailure is not null)
+        {
+            AssertArkivNativeFailure(exception, arkivFailure);
         }
         finally
         {
             await runner.StopAsync().WaitAsync(RunnerTimeout);
         }
+
+        // Without its native library the missing-library error is required, as in the smoke cases, not only accepted.
+        if (resolved && arkivFailure is not null) AssertArkivNativeFailure((Exception?)null, arkivFailure);
     }
 
     private static async Task SmokeTest(ConfigProvider configProvider, int testIndex, int basePort, bool cancel = false)
@@ -1443,6 +1470,89 @@ public class EthereumRunnerTests
 
             LogPhase("teardown", phaseTimer);
         }
+    }
+
+    /// <summary>
+    /// For a Rabdi preset, the configuration error its start fails with because the Arkiv plugin finds no native library;
+    /// null when the plugin finds one, and for every other preset.
+    /// </summary>
+    /// <remarks>
+    /// Follows the plugin's resolver (<c>ArkivNative.Configure</c>): <c>Arkiv.NativeLibrary</c> when set, which must name a
+    /// file; otherwise <c>libarkiv_ffi.so</c> beside the plugin, in the application's base directory or beside the
+    /// executable; otherwise the loader's search by name, which honours <c>LD_LIBRARY_PATH</c> and the ld cache. It checks
+    /// that a file exists at the setting and in those directories, and that the loader loads the name; a file there that
+    /// does not load counts as found, and the start then fails with the loader's reason. The setting is taken from
+    /// <c>NETHERMIND_ARKIVCONFIG_NATIVELIBRARY</c> as the runner takes it, since these providers read the preset alone.
+    /// With <c>ARKIV_REQUIRE_NATIVE</c> set, as in the Arkiv workflow's runs with a library, a library the plugin would not
+    /// find fails the test instead of selecting the missing-library error. With <c>ARKIV_REQUIRE_NO_NATIVE</c> set, as in
+    /// its run without one, a library the plugin would find fails the test, so that run cannot pass by starting a node.
+    /// </remarks>
+    private static string? ExpectedArkivNativeFailure(string file, ConfigProvider configProvider)
+    {
+        if (file is not ("rabdi.json" or "rabdi_archive.json")) return null;
+
+        IArkivConfig arkivConfig = configProvider.GetConfig<IArkivConfig>();
+        if (Environment.GetEnvironmentVariable("NETHERMIND_ARKIVCONFIG_NATIVELIBRARY") is { Length: > 0 } fromEnvironment)
+            arkivConfig.NativeLibrary = fromEnvironment;
+
+        string? failure = arkivConfig.NativeLibrary is { } configured
+            ? File.Exists(configured) ? null : $"Arkiv.NativeLibrary is set to '{configured}', but there is no file there"
+            : ArkivNativeLibraryIsFound() ? null : "Arkiv is enabled, but its native library could not be loaded from the loader's search for libarkiv_ffi.so";
+        if (failure is not null && Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null)
+            Assert.Fail($"ARKIV_REQUIRE_NATIVE is set, but the Arkiv plugin finds no native library: {failure}");
+        if (failure is null && Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NO_NATIVE") is not null)
+            Assert.Fail("ARKIV_REQUIRE_NO_NATIVE is set, but the Arkiv plugin finds a native library, so the missing-library error would not be tested");
+        return failure;
+
+        static bool ArkivNativeLibraryIsFound()
+        {
+            const string library = "libarkiv_ffi.so";
+            foreach (string? directory in (string?[])[Path.GetDirectoryName(typeof(IArkivConfig).Assembly.Location), AppContext.BaseDirectory, Path.GetDirectoryName(Environment.ProcessPath)])
+            {
+                if (!string.IsNullOrEmpty(directory) && File.Exists(Path.Combine(directory, library))) return true;
+            }
+
+            if (!NativeLibrary.TryLoad(library, out IntPtr handle)) return false;
+            NativeLibrary.Free(handle);
+            return true;
+        }
+    }
+
+    private static async Task AssertArkivNativeFailure(Func<Task> action, string expected)
+    {
+        Exception? actual = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception exception)
+        {
+            actual = exception;
+        }
+
+        AssertArkivNativeFailure(actual, expected);
+    }
+
+    private static void AssertArkivNativeFailure(Exception? actual, string expected)
+    {
+        InvalidConfigurationException? configuration = actual is null ? null : UnwrapConfigurationException(actual);
+        Assert.That(configuration, Is.Not.Null, actual?.ToString() ?? "Arkiv startup unexpectedly succeeded without its native library.");
+        Assert.That(configuration!.Message, Does.Contain(expected).And.Contain("Arkiv.NativeLibrary"));
+    }
+
+    private static InvalidConfigurationException? UnwrapConfigurationException(Exception exception)
+    {
+        while (true)
+        {
+            if (exception is DependencyResolutionException { InnerException: { } innerException })
+                exception = innerException;
+            else if (exception is StepDependencyException { InnerException: { } stepInnerException })
+                exception = stepInnerException;
+            else
+                break;
+        }
+
+        return exception as InvalidConfigurationException;
     }
 
     /// <summary>Reports how long a smoke test phase took, so a slow case names the phase that stalled.</summary>

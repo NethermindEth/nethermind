@@ -66,6 +66,25 @@ namespace Nethermind.Consensus.Producers
         public long TxByteLength { get; internal set; }
         internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
+
+        /// <summary>
+        /// The transactions the producer itself put first in the block, ahead of every candidate, in order: a protocol
+        /// transaction a chain requires in each block. Null for a stock producer, which adds none.
+        /// </summary>
+        public Transaction[]? MandatoryPrefix { get; set; }
+
+        /// <summary>
+        /// Called once by a caller that decides whether the processed block becomes canonical (the testing namespace),
+        /// after the block's processing reached the producer: with the processed block (this block itself when its
+        /// processing failed), and <c>true</c> once <c>testing_commitBlockV1</c> has made it canonical or <c>false</c>
+        /// when the caller drops it (failed processing, a refused list, a commit refused, a block only built). A commit
+        /// that throws settles the block as the chain has it by then, and as kept when the chain cannot tell. An
+        /// exception the call throws after a commit reaches the caller of <c>testing_commitBlockV1</c>; after a call that
+        /// failed it is logged, and that call's own exception goes on. So the producer can keep or drop what it set aside
+        /// for the block. Null for a stock producer, which sets nothing aside.
+        /// </summary>
+        public Action<Block, bool>? Settle { get; set; }
+
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
@@ -77,6 +96,8 @@ namespace Nethermind.Consensus.Producers
         public override Block WithReplacedHeader(BlockHeader newHeader) => new BlockToProduce(newHeader, Transactions, Uncles, Withdrawals)
         {
             TransactionsExemptFromByteLimit = TransactionsExemptFromByteLimit,
+            MandatoryPrefix = MandatoryPrefix,
+            Settle = Settle,
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,

@@ -17,6 +17,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -89,6 +90,8 @@ public class TestingRpcModule(
             if (produced.Result.ResultType == ResultType.Failure)
                 return ResultWrapper<object>.Fail(produced.Result.Error!, produced.ErrorCode);
 
+            // A built block is only returned, never kept.
+            produced.Data.Settle?.Invoke(produced.Data.Block, false);
             if (_logger.IsDebug) _logger.Debug($"testing_buildBlockV1 produced payload for block {produced.Data.Block.Header.ToString(BlockHeader.Format.Short)}.");
             return ResultWrapper<object>.Success(CreateGetPayloadResult(produced.Data.Block, feesTracer.Fees, produced.Data.Spec));
         }
@@ -127,7 +130,20 @@ public class TestingRpcModule(
             if (produced.Result.ResultType == ResultType.Failure)
                 return ResultWrapper<Hash256>.Fail(produced.Result.Error!, produced.ErrorCode);
 
-            return CommitAsMainChain(produced.Data.Block);
+            ResultWrapper<Hash256> committed;
+            try
+            {
+                committed = CommitAsMainChain(produced.Data.Block);
+            }
+            catch
+            {
+                // The head may have moved before the failure: the block is settled as the chain now has it, or as kept
+                // when the chain cannot tell.
+                SettleAfterFailure(produced.Data.Settle, produced.Data.Block, askChain: true);
+                throw;
+            }
+            produced.Data.Settle?.Invoke(produced.Data.Block, committed.Result.ResultType == ResultType.Success);
+            return committed;
         }
         finally
         {
@@ -135,7 +151,7 @@ public class TestingRpcModule(
         }
     }
 
-    private readonly record struct ProducedBlock(Block Block, IReleaseSpec Spec);
+    private readonly record struct ProducedBlock(Block Block, IReleaseSpec Spec, Action<Block, bool>? Settle);
 
     private ResultWrapper<ProducedBlock> ProduceBlock(
         IBlockProducerEnv env,
@@ -168,22 +184,114 @@ public class TestingRpcModule(
         header.TxRoot = TxTrie.CalculateRoot(Array.ConvertAll(transactions, static tx => tx.Transaction));
         BlockToProduce block = new(header, transactions, [], spec.WithdrawalsEnabled ? (payloadAttributes.Withdrawals ?? []) : null);
 
-        Block? processedBlock = env.ChainProcessor.Process(block, options, tracer, cancellationToken);
+        Block? processedBlock;
+        try
+        {
+            processedBlock = env.ChainProcessor.Process(block, options, tracer, cancellationToken);
+        }
+        catch
+        {
+            SettleAfterFailure(block.Settle, block, askChain: false);
+            throw;
+        }
 
         if (processedBlock is null)
+        {
+            // The producer may have set something aside before the processing failed.
+            block.Settle?.Invoke(block, false);
             return cancellationToken.IsCancellationRequested
                 ? ResultWrapper<ProducedBlock>.Fail("node is shutting down", ErrorCodes.InternalError)
                 : ResultWrapper<ProducedBlock>.Fail("payload processing failed", ErrorCodes.InternalError);
+        }
 
-        if (txRlps is not null && processedBlock.Transactions.Length != transactions.Length)
+        if (txRlps is not null && FindListMismatch(transactions, processedBlock.Transactions, block.MandatoryPrefix) is { } error)
         {
-            string error = $"expected {transactions.Length} transactions but only {processedBlock.Transactions.Length} were included";
             if (_logger.IsWarn) _logger.Warn($"{operationName} failed: {error}");
+            block.Settle?.Invoke(processedBlock, false);
             return ResultWrapper<ProducedBlock>.Fail(error, ErrorCodes.InvalidInput);
         }
 
-        return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec));
+        return ResultWrapper<ProducedBlock>.Success(new ProducedBlock(processedBlock, spec, block.Settle));
     }
+
+    /// <summary>
+    /// Settles <paramref name="block"/> on an exit by exception. With <paramref name="askChain"/> (a commit that threw),
+    /// as the chain has it by then: kept if it is on the main chain, and kept as well when the chain cannot tell, since
+    /// what was set aside for a block that is canonical cannot be rebuilt once dropped, while keeping it for one that is
+    /// not costs only what was kept. As dropped otherwise. A failure to read the chain or to settle is logged, so the
+    /// exception that ended the call stays the one its caller gets.
+    /// </summary>
+    private void SettleAfterFailure(Action<Block, bool>? settle, Block block, bool askChain)
+    {
+        if (settle is null) return;
+        bool kept = false;
+        if (askChain)
+        {
+            try
+            {
+                kept = blockTree.IsMainChain(block.Header);
+            }
+            catch (Exception e)
+            {
+                kept = true;
+                if (_logger.IsError) _logger.Error($"Whether block {block.ToString(Block.Format.Short)} is canonical after a failed commit could not be read; it is settled as kept", e);
+            }
+        }
+
+        try
+        {
+            settle(block, kept);
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error($"Settling block {block.ToString(Block.Format.Short)} after a failed call failed", e);
+        }
+    }
+
+    /// <summary>
+    /// Why the built block does not carry exactly the <paramref name="requested"/> transactions in their order, alone or
+    /// after the producer's own <paramref name="mandatoryPrefix"/>; null when it does.
+    /// </summary>
+    private static string? FindListMismatch(MempoolTransaction[] requested, Transaction[] included, Transaction[]? mandatoryPrefix)
+    {
+        if (Carries(included, 0, requested)) return null;
+
+        int skipped = mandatoryPrefix is { Length: > 0 } prefix && StartsWith(included, prefix) ? prefix.Length : 0;
+        if (skipped > 0 && Carries(included, skipped, requested)) return null;
+
+        int count = included.Length - skipped;
+        if (count < requested.Length) return $"expected {requested.Length} transactions but only {count} were included";
+        for (int i = 0; i < requested.Length; i++)
+        {
+            Hash256 wanted = HashOf(requested[i].Transaction);
+            Hash256 found = HashOf(included[skipped + i]);
+            if (found != wanted) return $"requested transaction {i} is {wanted}, but the block carries {found} there";
+        }
+        return $"expected {requested.Length} transactions but {count} were included";
+    }
+
+    /// <summary>Whether <paramref name="included"/>, from <paramref name="offset"/> on, is exactly <paramref name="requested"/>.</summary>
+    private static bool Carries(Transaction[] included, int offset, MempoolTransaction[] requested)
+    {
+        if (included.Length - offset != requested.Length) return false;
+        for (int i = 0; i < requested.Length; i++)
+        {
+            if (HashOf(included[offset + i]) != HashOf(requested[i].Transaction)) return false;
+        }
+        return true;
+    }
+
+    private static bool StartsWith(Transaction[] included, Transaction[] prefix)
+    {
+        if (included.Length < prefix.Length) return false;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            if (HashOf(included[i]) != HashOf(prefix[i])) return false;
+        }
+        return true;
+    }
+
+    private static Hash256 HashOf(Transaction transaction) => transaction.Hash ?? transaction.CalculateHash();
 
     /// <summary>
     /// Advance the canonical head to an already-processed block via
