@@ -1,8 +1,8 @@
 # Transaction validity
 
 Proofs about the helpers on the path to a transaction's intrinsic gas and signature check, against
-EthLib's `Execution/Transactions/{Envelope,Signature,Validity}`
-(`Specs/EthLib/EthLib/Execution/Transactions/`).
+EthLib's `Execution/Transactions/{Envelope,Signature,Validity}`, from the pinned `EthLib` dependency
+(imported in `Specs/EthLib.lean`).
 
 ## What is proved
 
