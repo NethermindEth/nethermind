@@ -54,17 +54,22 @@ The rest of the precompile is checked against the specification only (`Vectors.l
 The spec is `EthLib.Execution.Evm.Precompiles.Blake2f` and its imports, from the shared EthLib copy
 pinned in [verification/README.md](../../../README.md); none of them is patched.
 
-`Vectors.lean` checks it with `#guard` on 80 inputs from
-[ethereum/execution-specs](https://github.com/ethereum/execution-specs) at
-`16898000911c1e3caa57be08509536c10ae92d3e`: every input of
-`tests/istanbul/eip152_blake2/test_blake2.py` (the EIP-152 vectors and the EEST cases) with the
-result the test expects, and random and edge inputs with the result of EELS's
-`ethereum.crypto.blake2`. It compares the output or rejection of 79 of them, the gas of the 45
-accepted ones, and, for the 2^32 - 1-round EEST case, that one gas short fails for lack of gas
-before F runs. `Vectors.py` regenerates it.
+EthLib's own suite (`bindings/python/tests/precompile/test_blake2f.py`, run by its CI at `c30c67f`)
+checks the EIP-152 vectors, including one gas short of `2^32 - 1` rounds, a full block, the high
+offset word `t1` and round counts up to 65537 against an independent RFC 7693 model; its weekly
+parity suite runs the EEST cases of `tests/istanbul/eip152_blake2`. Those are not repeated here.
 
-Negative controls: changing one hex digit of an expected output makes its `#guard` fail, as does a
-malformed hex input, and a contract claiming `compress (rounds + 1)` fails the gate's last rewrite.
+`Vectors.lean` adds 48 random and edge inputs that vary what those cases hold fixed (`h`, `m`, both
+offset words and the flag byte), with the result of EELS's `ethereum.crypto.blake2` from
+[ethereum/execution-specs](https://github.com/ethereum/execution-specs) at
+`16898000911c1e3caa57be08509536c10ae92d3e`: random state and message words with round counts around
+the 10-round schedule wrap, flag bytes 2, `0x80` and `0xFF`, lengths 0, 1, 4, 212, 214 and 300, and
+all-zero and all-ones inputs. It compares the output or rejection of each, and the gas of the
+accepted ones. `Vectors.py` regenerates it.
+
+Negative controls: two `#guard`s check that the first accepted input with one hex digit of its
+output, or its gas, changed does not match, and a contract claiming `compress (rounds + 1)` fails the
+gate's last rewrite.
 
 ## Cost
 
