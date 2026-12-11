@@ -37,6 +37,15 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "BlsModulusBigEndian-scalar",
+      "method": "KzgPolynomialCommitments::get_BlsModulusBigEndian()",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Crypto/release/Nethermind.Crypto.dll",
+      "initializedTypes": ["Nethermind.Crypto.KzgPolynomialCommitments"],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Crypto/Kzg/Gates/BlsModulusBigEndian.lean",
+      "theorem": "KzgProof.BlsModulus.correctness"
     }
   ]
 }
