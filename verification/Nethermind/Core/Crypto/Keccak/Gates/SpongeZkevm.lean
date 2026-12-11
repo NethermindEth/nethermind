@@ -213,7 +213,9 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     cil_strict refine CIL.Safety.invoke_exists_of_run found
       (by cil_checked_side [stateForm, dataForm]) (spongeEntry.checked memory state data _ dataForm) ?_
     try cil_normalize_frame
-    cil_contract_steps [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
+    try simp only [spongeEntry.frame, spongeEntry.memory, spongeEntry.result]
+    have dataValue := formValue_of_form dataForm
+    cil_contract_steps [found, stateForm, dataForm, dataValue, airbenderHolds, flagOff, shortHolds,
       absorbShortFixedContract, valid, apart, endForm]
     done
 #print axioms sponge_fixed_holds
