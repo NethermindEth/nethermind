@@ -1212,20 +1212,6 @@ public class TxBroadcasterTests
         Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
     }
 
-    [Test]
-    public void should_not_rebroadcast_blob_frame_record_without_pricing_inputs()
-    {
-        _broadcaster = new TxBroadcaster(_comparer, TimerFactory.Default, _txPoolConfig, _headInfo, _logManager);
-        Transaction tx = FrameTxWithDeadline(ulong.MaxValue, carriesBlobs: true);
-        bool inserted = _broadcaster.Broadcast(new LightTransaction(tx), true);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(inserted, Is.True);
-            Assert.That(_broadcaster.GetPersistentTxsToSend().HashesToSend, Is.Null);
-        }
-    }
-
     private Transaction FrameTxWithDeadline(ulong deadline, bool carriesBlobs = false)
     {
         Transaction tx = new()

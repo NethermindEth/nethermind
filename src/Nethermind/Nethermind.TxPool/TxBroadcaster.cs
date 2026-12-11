@@ -316,7 +316,6 @@ namespace Nethermind.TxPool
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
                     if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee)
-                        || (tx.SupportsFrames && tx.Frames is null)
                         || !FrameTxValidation.CoversRequiredMaxFee(tx, spec, _headInfo.CurrentBaseFee, _headInfo.CurrentFeePerBlobGas))
                     {
                         continue;

@@ -2202,7 +2202,9 @@ namespace Nethermind.TxPool
                     Metrics.PendingTransactionsEvicted++;
                 }
 
-                _broadcaster.Broadcast(pooledTx, isPersistentBroadcast);
+                // A persistent record reprices a frame tx on every head, so it is built from the full transaction:
+                // the pool's light record drops the frames that pricing reads.
+                _broadcaster.Broadcast(isPersistentBroadcast ? fullBlobTx ?? pooledTx : pooledTx, isPersistentBroadcast);
 
                 _hashCache.SetLongTerm(tx.Hash!);
                 NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper)
