@@ -34,7 +34,9 @@ public enum ValidationResult : byte { Success, Fail, Invalid };
 
 public class ExecutionPayloadParams(
     byte[][]? executionRequests = null,
-    byte[][]? inclusionListTransactions = null)
+    byte[][]? inclusionListTransactions = null,
+    byte[][][]? inclusionLists = null,
+    OmissionClaim[]? omissionClaims = null)
 {
     /// <summary>
     /// Gets or sets <see cref="ExecutionRequests"/> as defined in
@@ -44,6 +46,12 @@ public class ExecutionPayloadParams(
 
     /// <summary>Inclusion-list entries as defined in <see href="https://eips.ethereum.org/EIPS/eip-7805">EIP-7805</see>.</summary>
     public byte[][]? InclusionListTransactions { get; set; } = inclusionListTransactions;
+
+    /// <summary>EIP-8369 separate inclusion lists, one per committee position (<see cref="Core.InclusionLists"/>).</summary>
+    public byte[][][]? InclusionLists { get; } = inclusionLists;
+
+    /// <summary>The EIP-8369 omission claims the builder committed to, in order and with their duplicates.</summary>
+    public OmissionClaim[]? OmissionClaims { get; } = omissionClaims;
 
     protected ValidationResult ValidateInitialParams(IReleaseSpec spec, out string? error)
     {
@@ -79,8 +87,39 @@ public class ExecutionPayloadParams(
             }
         }
 
-        if (spec.InclusionListsEnabled)
+        // bogota.md engine_newPayloadV6 point 2. Transaction contents and claims that match nothing are judged by
+        // the inclusion check, never here.
+        if (spec.IsEip8369Enabled)
         {
+            error = Core.InclusionLists.Validate(InclusionLists);
+            if (error is not null) return ValidationResult.Fail;
+
+            if (OmissionClaims is null)
+            {
+                error = "Omission claims must be set";
+                return ValidationResult.Fail;
+            }
+
+            if (OmissionClaims.Length > Eip8369Constants.MaxOmissionClaims)
+            {
+                error = $"Omission claims exceed the maximum of {Eip8369Constants.MaxOmissionClaims}";
+                return ValidationResult.Fail;
+            }
+
+            if (Array.Exists(OmissionClaims, static claim => claim.TransactionHash is null))
+            {
+                error = "Omission claim transaction hash must be set";
+                return ValidationResult.Fail;
+            }
+        }
+        else if (spec.InclusionListsEnabled)
+        {
+            if (OmissionClaims is not null)
+            {
+                error = "Omission claims need EIP-8369";
+                return ValidationResult.Fail;
+            }
+
             if (InclusionListTransactions is null)
             {
                 error = "Inclusion list must be set";
@@ -113,8 +152,10 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
     Hash256?[]? blobVersionedHashes,
     Hash256? parentBeaconBlockRoot,
     byte[][]? executionRequests = null,
-    byte[][]? inclusionListTransactions = null)
-    : ExecutionPayloadParams(executionRequests, inclusionListTransactions), IExecutionPayloadParams where TVersionedExecutionPayload : ExecutionPayload
+    byte[][]? inclusionListTransactions = null,
+    byte[][][]? inclusionLists = null,
+    OmissionClaim[]? omissionClaims = null)
+    : ExecutionPayloadParams(executionRequests, inclusionListTransactions, inclusionLists, omissionClaims), IExecutionPayloadParams where TVersionedExecutionPayload : ExecutionPayload
 {
     public TVersionedExecutionPayload ExecutionPayload => executionPayload;
 
@@ -322,6 +363,8 @@ public sealed class InclusionListExecutionPayloadParams(
     Hash256?[]? blobVersionedHashes,
     Hash256? parentBeaconBlockRoot,
     byte[][]? executionRequests,
-    byte[][]? inclusionListTransactions)
+    byte[][]? inclusionListTransactions,
+    byte[][][]? inclusionLists = null,
+    OmissionClaim[]? omissionClaims = null)
     : ExecutionPayloadParams<ExecutionPayloadV4>(
-        executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionListTransactions);
+        executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionListTransactions, inclusionLists, omissionClaims);

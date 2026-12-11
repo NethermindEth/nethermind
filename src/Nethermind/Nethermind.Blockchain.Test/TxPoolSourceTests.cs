@@ -44,7 +44,7 @@ public class TxPoolSourceTests
         ITxValidator validator = CreateSpecChangeTxValidator(spec);
         IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
         InclusionListTxSource inclusionList = new(ecdsa, spec, validator, LimboLogs.Instance);
-        InclusionListTxSource derived = Substitute.For<InclusionListTxSource>(ecdsa, spec, validator, LimboLogs.Instance);
+        InclusionListTxSource derived = Substitute.For<InclusionListTxSource>(ecdsa, spec, validator, LimboLogs.Instance, null);
         TxPoolTxSource pool = new(Substitute.For<ITxPool>(), spec, new TransactionComparerProvider(spec, Build.A.BlockTree().TestObject),
             LimboLogs.Instance, Substitute.For<ITxFilterPipeline>(), new BlocksConfig(), validator);
         using (Assert.EnterMultipleScope())

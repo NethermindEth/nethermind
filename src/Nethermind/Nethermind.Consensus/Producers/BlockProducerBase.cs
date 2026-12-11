@@ -150,6 +150,7 @@ namespace Nethermind.Consensus.Producers
                 block.PayloadRound = improvement.Round;
                 TxPoolTxSource? pool = TxSource as TxPoolTxSource ?? (TxSource as CompositeTxSource)?.StandardPoolWithoutInclusionList;
                 if ((flags & IBlockProducer.Flags.EmptyBlock) == 0 && payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
+                    (payloadAttributes.InclusionLists is not { } inclusionLists || InclusionLists.IsEmpty(inclusionLists)) &&
                     pool is { UsesStandardFeeOrder: true })
                 {
                     block.ArrivalWatermark = new(block.Header, _specProvider.GetSpec(block.Header), _blocksConfig);

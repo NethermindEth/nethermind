@@ -1165,6 +1165,109 @@ public class SszCodecTests
     }
 
     [Test]
+    public void DecodeNewPayload_v6_separate_lists_roundtrip_preserves_inclusion_lists_claims_and_v5_fields()
+    {
+        byte[] executionRequest = [0xAA, 0xBB];
+        byte[] ilTx1 = [0x01, 0x02, 0x03];
+        byte[] ilTx2 = [0x04, 0x05];
+        byte[] blockAccessList = [0xc0];
+        ulong slotNumber = 12_345UL;
+
+        NewPayloadV6SeparateListsRequestWire wire = new()
+        {
+            ExecutionPayload = new SszExecutionPayloadV4(SszTestData.MakeV4Payload(blockAccessList, slotNumber)),
+            ParentBeaconBlockRoot = TestItem.KeccakD,
+            ExecutionRequests = [new SszTransaction { Bytes = executionRequest }],
+            InclusionLists = [new SszInclusionList { Transactions = [new SszTransaction { Bytes = ilTx1 }] }, new SszInclusionList(), new SszInclusionList { Transactions = [new SszTransaction { Bytes = ilTx2 }, new SszTransaction { Bytes = ilTx1 }] }],
+            OmissionClaims = [new OmissionClaimWire { TransactionHash = TestItem.KeccakA, EvaluationIndex = 3 }]
+        };
+
+        byte[] encoded = NewPayloadV6SeparateListsRequestWire.Encode(wire);
+
+        NewPayloadV6SeparateListsRequestWire.Decode(encoded, out NewPayloadV6SeparateListsRequestWire decoded);
+        ExecutionPayloadV4 payload = decoded.ExecutionPayload.AsExecutionPayload();
+        byte[][]? requests = decoded.ExecutionRequests.ToExecutionRequests();
+        byte[][][]? inclusionLists = decoded.InclusionLists.ToInclusionLists();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(payload.BlockNumber, Is.EqualTo(100));
+            Assert.That(payload.SlotNumber, Is.EqualTo(slotNumber));
+            Assert.That(payload.BlockHash, Is.EqualTo(TestItem.KeccakE));
+            Assert.That(decoded.ParentBeaconBlockRoot, Is.EqualTo(TestItem.KeccakD));
+            Assert.That(requests, Is.EqualTo(new[] { executionRequest }));
+            Assert.That(inclusionLists, Is.EqualTo(new[] { new[] { ilTx1 }, [], new[] { ilTx2, ilTx1 } }));
+            Assert.That(decoded.OmissionClaims.ToClaims(), Is.EqualTo(new[] { new OmissionClaim(TestItem.KeccakA, 3) }));
+        }
+    }
+
+    [Test]
+    public void DecodeFcuV5SeparateListsRequest_roundtrips_slot_target_gas_and_inclusion_lists()
+    {
+        ulong expectedSlot = 0xAABBCCDD_11223344UL;
+        ulong expectedTargetGasLimit = 0x0123456789ABCDEFUL;
+        byte[] ilTx = [0x11, 0x22, 0x33, 0x44];
+
+        ForkchoiceUpdatedV5SeparateListsRequestWire wire = new()
+        {
+            ForkchoiceState = new ForkchoiceStateWire
+            {
+                HeadBlockHash = TestItem.KeccakA,
+                SafeBlockHash = TestItem.KeccakB,
+                FinalizedBlockHash = TestItem.KeccakC,
+            },
+            PayloadAttributes =
+            [
+                new PayloadAttributesV5SeparateListsWire
+                {
+                    Timestamp = 0x0102030405060708UL,
+                    PrevRandao = TestItem.KeccakD,
+                    SuggestedFeeRecipient = TestItem.AddressB,
+                    Withdrawals = [],
+                    ParentBeaconBlockRoot = TestItem.KeccakE,
+                    SlotNumber = expectedSlot,
+                    TargetGasLimit = expectedTargetGasLimit,
+                    InclusionLists = [new SszInclusionList(), new SszInclusionList { Transactions = [new SszTransaction { Bytes = ilTx }] }]
+                }
+            ]
+        };
+
+        byte[] encoded = ForkchoiceUpdatedV5SeparateListsRequestWire.Encode(wire);
+
+        ForkchoiceUpdatedV5SeparateListsRequestWire.Decode(encoded, out ForkchoiceUpdatedV5SeparateListsRequestWire decoded);
+        ForkchoiceStateV1 state = SszCodec.ForkchoiceStateV1FromWire(decoded.ForkchoiceState);
+        PayloadAttributes? attrs = decoded.PayloadAttributes is { Length: > 0 } a
+            ? SszCodec.PayloadAttributesFromWire(a[0]) : null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.HeadBlockHash, Is.EqualTo(TestItem.KeccakA));
+            Assert.That(attrs, Is.Not.Null);
+            Assert.That(attrs!.ParentBeaconBlockRoot, Is.EqualTo(TestItem.KeccakE));
+            Assert.That(attrs.SlotNumber, Is.EqualTo(expectedSlot));
+            Assert.That(attrs.TargetGasLimit, Is.EqualTo(expectedTargetGasLimit));
+            Assert.That(attrs.SuggestedFeeRecipient, Is.EqualTo(TestItem.AddressB));
+            Assert.That(attrs.InclusionLists, Is.EqualTo(new[] { [], new[] { ilTx } }));
+        }
+    }
+
+    /// <summary>getPayloadV7 over SSZ is the V6 container plus the claims, which round-trip intact.</summary>
+    [Test]
+    public void EncodeGetPayloadV7Response_round_trips_the_claims()
+    {
+        ExecutionPayloadV4 ep = SszTestData.MakeV4Payload(blockAccessList: [0xc0], slotNumber: 42UL);
+        Block block = (Block)ep.TryGetBlock();
+        OmissionClaim[] claims = [new(TestItem.KeccakA, 0), new(TestItem.KeccakB, 5)];
+        block.OmissionClaims = claims;
+
+        ArrayBufferWriter<byte> w = new();
+        SszCodec.EncodeGetPayloadV7Response(new GetPayloadV7Result(block, UInt256.One, new BlobsBundleV2(block), executionRequests: [], shouldOverrideBuilder: false), w);
+        GetPayloadResponseV7Wire.Decode(new ReadOnlySequence<byte>(w.WrittenMemory), out GetPayloadResponseV7Wire decoded);
+
+        Assert.That(decoded.OmissionClaims.ToClaims(), Is.EqualTo(claims));
+    }
+
+    [Test]
     public void EncodeInclusionListResponse_roundtrips_transactions()
     {
         byte[] tx1 = [0x01, 0x02, 0x03];

@@ -51,7 +51,8 @@ namespace Nethermind.Consensus.Producers
             BlockHeader targetBlock,
             ulong gasLimit,
             PayloadAttributes? payloadAttributes = null,
-            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null, payloadAttributes?.InclusionListTransactions is { Length: > 0 });
+            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null, payloadAttributes?.InclusionListTransactions is { Length: > 0 }
+                || (payloadAttributes?.InclusionLists is { } inclusionLists && !InclusionLists.IsEmpty(inclusionLists)));
 
         internal IEnumerable<MempoolTransaction> GetTransactions(
             BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark, bool hasInclusionList = false)

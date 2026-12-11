@@ -26,7 +26,7 @@ public static class SszRestPaths
     /// <see cref="GetEngineApiForkName"/>.
     /// </remarks>
     private static readonly Dictionary<string, Forks.NamedReleaseSpec> _forkSpecByUrl =
-        BuildForkSpecsByUrl(Forks.Bogota.Instance);
+        BuildForkSpecsByUrl(Forks.Eip8369Prototype.Instance);
 
     private static readonly string _parisForkName = nameof(Forks.Paris).ToLowerInvariant();
     private static readonly string _shanghaiForkName = nameof(Forks.Shanghai).ToLowerInvariant();
@@ -35,6 +35,7 @@ public static class SszRestPaths
     private static readonly string _osakaForkName = nameof(Forks.Osaka).ToLowerInvariant();
     private static readonly string _amsterdamForkName = nameof(Forks.Amsterdam).ToLowerInvariant();
     private static readonly string _bogotaForkName = nameof(Forks.Bogota).ToLowerInvariant();
+    private static readonly string _eip8369PrototypeForkName = nameof(Forks.Eip8369Prototype).ToLowerInvariant();
 
     private static Dictionary<string, Forks.NamedReleaseSpec> BuildForkSpecsByUrl(Forks.NamedReleaseSpec latest)
     {
@@ -56,10 +57,18 @@ public static class SszRestPaths
     /// <summary>Lowercase fork name used as the <c>Eth-Execution-Version</c> header value.</summary>
     private static string? ForkName(Forks.NamedReleaseSpec spec) => spec.Name?.ToLowerInvariant();
 
+    /// <summary>Whether <paramref name="fork"/> takes the EIP-8369 separate inclusion lists and omission claims rather
+    /// than the flat inclusion list.</summary>
+    public static bool UsesSeparateInclusionLists(string? fork) =>
+        fork is not null && _forkSpecByUrl.TryGetValue(fork, out Forks.NamedReleaseSpec? spec) && spec.IsEip8369Enabled;
+
     private static bool ResourceEquals(ReadOnlySpan<char> resource, string name) =>
         resource.Equals(name.AsSpan(), StringComparison.OrdinalIgnoreCase);
 
     public static readonly IReadOnlyList<string> SupportedForksOrdered = [.. _forkSpecByUrl.Keys];
+
+    public static readonly IReadOnlyList<string> AdvertisedForksOrdered =
+        [.. _forkSpecByUrl.Where(static fork => !fork.Value.IsEip8369Enabled).Select(static fork => fork.Key)];
 
     public static readonly FrozenSet<string> SupportedForks =
         SupportedForksOrdered.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
@@ -141,7 +150,7 @@ public static class SszRestPaths
             [PayloadBodiesByRange] = static spec => spec.EngineApiPayloadBodiesByRangeVersion,
             [InclusionList] = static spec => spec.IsEip7805Enabled ? 1 : null,
             // Like the POST witness endpoint: the getPayload version, from the EIP-7928 fork onward.
-            [BuiltPayloadWithWitness] = static spec => spec.IsEip7928Enabled ? spec.EngineApiGetPayloadVersion : null,
+            [BuiltPayloadWithWitness] = static spec => spec.IsEip7928Enabled && !spec.IsEip8369Enabled ? spec.EngineApiGetPayloadVersion : null,
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Every recognized fork-scoped (HTTP method, resource) pair, derived from the tables above.</summary>
@@ -194,6 +203,7 @@ public static class SszRestPaths
     /// </remarks>
     public static string GetEngineApiForkName(IReleaseSpec spec) => spec switch
     {
+        { IsEip8369Enabled: true } => _eip8369PrototypeForkName,
         { IsBogotaEnabled: true } => _bogotaForkName,
         { IsAmsterdamEnabled: true } => _amsterdamForkName,
         { IsOsakaEnabled: true } => _osakaForkName,

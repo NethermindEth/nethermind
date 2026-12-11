@@ -45,7 +45,7 @@ namespace Nethermind.Merge.Plugin.Handlers;
 /// <a href="https://github.com/ethereum/execution-apis/blob/main/src/engine/shanghai.md#engine_newpayloadv2">
 /// Shanghai</a> specification.
 /// </summary>
-public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadStatusV1>, IInclusionListComplianceEvaluator
+public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadStatusV1>, IInclusionListComplianceEvaluator, ISeparateInclusionListsEvaluator
 {
     private readonly IPayloadPreparationService _payloadPreparationService;
     private readonly IBlockValidator _blockValidator;
@@ -61,6 +61,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     private readonly IBlockAccessListStore? _blockAccessListStore;
     private readonly ISpecProvider _specProvider;
     private readonly ITxValidator _txValidator;
+    private readonly IProfile2EligibilityReplayer? _profile2Replayer;
     private readonly RecoverSignatures _senderRecovery;
     private readonly ILogger _logger;
     private readonly LruCache<Hash256AsKey, CachedPayloadResult>? _latestBlocks;
@@ -100,7 +101,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         ITxValidator txValidator,
         ILogManager logManager,
         TimeProvider? timeProvider = null,
-        IBlockAccessListStore? blockAccessListStore = null)
+        IBlockAccessListStore? blockAccessListStore = null,
+        IProfile2EligibilityReplayer? profile2Replayer = null)
     {
         _payloadPreparationService = payloadPreparationService;
         _blockValidator = blockValidator ?? throw new ArgumentNullException(nameof(blockValidator));
@@ -116,6 +118,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _blockAccessListStore = blockAccessListStore;
         _specProvider = specProvider;
         _txValidator = txValidator;
+        _profile2Replayer = profile2Replayer;
         _senderRecovery = senderRecovery;
         _logger = logManager.GetClassLogger<NewPayloadHandler>();
         _defaultProcessingOptions = receiptConfig.StoreReceipts ? ProcessingOptions.EthereumMerge | ProcessingOptions.StoreReceipts : ProcessingOptions.EthereumMerge;
@@ -533,7 +536,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         ValidationResult result = satisfied.Value ? ValidationResult.Valid : ValidationResult.InclusionListUnsatisfied;
 
-        _latestBlocks?.Set(hash, new CachedPayloadResult(result, null, ComputeInclusionListDigest(block), block.Header.GasUsedPerDimension));
+        _latestBlocks?.Set(hash, new CachedPayloadResult(result, null, ComputeInclusionListDigest(block), block.Header.GasUsedPerDimension, block.GasUsedBeforeTransactions));
         return result == ValidationResult.Valid
             ? NewPayloadV1Result.Valid(block.Hash)
             : NewPayloadV1Result.InclusionListUnsatisfied(block.Hash);
@@ -562,10 +565,15 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
         _senderRecovery.RecoverInclusionList(block, spec);
 
-        InclusionListCommittedState state = new(new SpecificBlockReadOnlyStateProvider(_stateReader, block.Header),
-            (uint)block.Transactions.Length + 1, ReadList, ReadParent);
+        InclusionListCommittedState state = CommittedState(block);
         bool? satisfied = InclusionListValidator.EvaluateFromState(block, state, spec, _txValidator);
         return state.Available ? satisfied : null;
+    }
+
+    private InclusionListCommittedState CommittedState(Block block)
+    {
+        return new(new SpecificBlockReadOnlyStateProvider(_stateReader, block.Header),
+            (uint)block.Transactions.Length + 1, ReadList, ReadParent);
 
         ReadOnlyBlockAccessList? ReadList()
         {
@@ -591,6 +599,167 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         }
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <c>VALID</c> is answered before the block's state commits, so the check first waits for its executed copy to
+    /// leave the processing queue. EIP-7805 judges appendability at the transaction boundary: the state the block
+    /// committed, read at its own state root, with the validated BAL reversing finalization's account changes and a
+    /// field with no earlier BAL value read from the parent state. Omission claims are fit against the gas its
+    /// execution recorded. Null when the BAL or parent state is unavailable.
+    /// </remarks>
+    public async Task<bool?> EvaluateAsync(Block block, Transaction[][] inclusionLists, OmissionClaim[] claims, CancellationToken cancellationToken)
+    {
+        Hash256 hash = block.GetOrCalculateHash();
+        if (!_stateReader.HasStateForBlock(block.Header))
+        {
+            await _processingQueue.WaitUntilExecutedCopyRemovedAsync(hash).AsTask().WaitAsync(cancellationToken);
+            if (!_stateReader.HasStateForBlock(block.Header)) return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        // A decoded payload has no EIP-8037 dimensions, and neither the state root nor the header's
+        // max(execution, state) carries them back, so without what execution recorded this would answer on a
+        // coarser gas rule than execution and could report real censorship as absent.
+        block.Header.GasUsedPerDimension = RecordedGasDimensions(hash);
+        block.GasUsedBeforeTransactions = RecordedGasUsedBefore(hash);
+        return IsInclusionListSatisfied(block, inclusionLists, claims);
+    }
+
+    /// <remarks>A claim before the end of the payload is fit against the gas execution recorded before its index. Once
+    /// that record is gone it is judged at both bounds of that gas, none and the whole block's, and answered only when
+    /// they agree. Fitting more can only condemn more, so an unsatisfied verdict at the whole block's gas stands.</remarks>
+    private bool? IsInclusionListSatisfied(Block block, Transaction[][] inclusionLists, OmissionClaim[] claims)
+    {
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+        _senderRecovery.RecoverData(InclusionLists.Distinct(inclusionLists), spec, skipErrors: true);
+
+        InclusionListCommittedState committed = CommittedState(block);
+        IReadOnlyStateProvider state = committed;
+        ulong transactionCount = (ulong)block.Transactions.Length;
+        bool earlyClaims = Eip8369Profile2.IsActive(spec)
+            && Array.Exists(claims, claim => claim.EvaluationIndex < transactionCount);
+        if (earlyClaims && block.GasUsedBeforeTransactions is { } recorded && recorded.Length == block.Transactions.Length)
+            return Answer(Evaluate(block, inclusionLists, claims, state, spec, _profile2Replayer, recorded));
+        IProfile2EligibilityReplayer? replayer = _profile2Replayer;
+        if (earlyClaims)
+        {
+            state = new CachedAccountStateProvider(state);
+            replayer = replayer is null ? null : new RequestReplayer(replayer);
+        }
+
+        bool? satisfied = Evaluate(block, inclusionLists, claims, state, spec, replayer, null);
+        if (satisfied is not true || !earlyClaims) return Answer(satisfied);
+
+        return Answer(Evaluate(block, inclusionLists, claims, state, spec, replayer, new (ulong, ulong)[block.Transactions.Length]) is true ? true : null);
+
+        bool? Answer(bool? verdict) => committed.Available ? verdict : null;
+    }
+
+    private bool? Evaluate(Block block, Transaction[][] inclusionLists, OmissionClaim[] claims, IReadOnlyStateProvider state, IReleaseSpec spec,
+        IProfile2EligibilityReplayer? replayer, (ulong Execution, ulong State)[]? gasUsedBefore) =>
+        spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null
+            ? EvaluateWithUnknownGasDimensions(block, inclusionLists, claims, state, spec, replayer, gasUsedBefore)
+            : Eip8369InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, Eip8369InclusionListValidator.PayloadSize(block));
+
+    /// <summary>Answers only when every possible gas-dimension assignment gives the same verdict.</summary>
+    /// <remarks>Account reads are shared across the gas bounds.</remarks>
+    private bool? EvaluateWithUnknownGasDimensions(Block block, Transaction[][] inclusionLists, OmissionClaim[] claims, IReadOnlyStateProvider state, IReleaseSpec spec,
+        IProfile2EligibilityReplayer? replayer, (ulong Execution, ulong State)[]? gasUsedBefore)
+    {
+        state = state as CachedAccountStateProvider ?? new CachedAccountStateProvider(state);
+        replayer = replayer is null or RequestReplayer ? replayer : new RequestReplayer(replayer);
+        ulong payloadSize = Eip8369InclusionListValidator.PayloadSize(block);
+        // EIP-8037 stores max(execution, state). Appendability decreases as either used dimension increases.
+        try
+        {
+            block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
+            bool? atMaximum = Eip8369InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize);
+            if (atMaximum is not true) return atMaximum;
+
+            block.Header.GasUsedPerDimension = (block.GasUsed, 0);
+            if (Eip8369InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is not true) return null;
+
+            block.Header.GasUsedPerDimension = (0, block.GasUsed);
+            return Eip8369InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is true ? true : null;
+        }
+        finally
+        {
+            // Bounds must never escape as recorded execution totals.
+            block.Header.GasUsedPerDimension = null;
+        }
+    }
+
+    private sealed class RequestReplayer(IProfile2EligibilityReplayer inner) : IProfile2EligibilityReplayer
+    {
+        private readonly Dictionary<(Transaction Transaction, int Index), bool> _verdicts = [];
+
+        public bool AreSignaturesValid(Transaction transaction, IReleaseSpec spec) => inner.AreSignaturesValid(transaction, spec);
+
+        public bool?[] AreEligible(Block block, IReadOnlyList<(Transaction Transaction, int Index)> requests, IReleaseSpec spec)
+        {
+            List<(Transaction Transaction, int Index)> missing = [];
+            foreach ((Transaction transaction, int index) in requests)
+                if (!_verdicts.ContainsKey((transaction, index))) missing.Add((transaction, index));
+
+            if (missing.Count > 0)
+            {
+                bool?[] evaluated = inner.AreEligible(block, missing, spec);
+                for (int i = 0; i < missing.Count; i++)
+                    if (evaluated[i] is { } verdict) _verdicts[missing[i]] = verdict;
+            }
+
+            bool?[] verdicts = new bool?[requests.Count];
+            for (int i = 0; i < requests.Count; i++)
+                verdicts[i] = _verdicts.TryGetValue(requests[i], out bool known) ? known : null;
+            return verdicts;
+        }
+    }
+
+    /// <summary>Shares account reads across one request's inclusion-list checks.</summary>
+    private sealed class CachedAccountStateProvider(IReadOnlyStateProvider state) : IReadOnlyStateProvider
+    {
+        private Dictionary<AddressAsKey, (bool Exists, AccountStruct Account)>? _accounts;
+
+        /// <inheritdoc/>
+        public Hash256 StateRoot => state.StateRoot;
+
+        /// <inheritdoc/>
+        public bool TryGetAccount(Address address, out AccountStruct account)
+        {
+            _accounts ??= [];
+            if (!_accounts.TryGetValue(address, out (bool Exists, AccountStruct Account) cached))
+            {
+                bool exists = state.TryGetAccount(address, out account);
+                cached = (exists, account);
+                _accounts.Add(address, cached);
+            }
+            account = cached.Account;
+            return cached.Exists;
+        }
+
+        /// <inheritdoc/>
+        public ReadOnlyMemory<byte> GetCode(Address address)
+        {
+            TryGetAccount(address, out AccountStruct account);
+            return !account.HasCode ? Array.Empty<byte>() : state.GetCode(account.CodeHash);
+        }
+
+        /// <inheritdoc/>
+        public ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash) => state.GetCode(in codeHash);
+
+        /// <inheritdoc/>
+        public bool IsContract(Address address) => state.IsContract(address);
+
+        /// <inheritdoc/>
+        public bool AccountExists(Address address) => state.AccountExists(address);
+
+        /// <inheritdoc/>
+        public bool IsDeadAccount(Address address) => state.IsDeadAccount(address);
+
+        /// <inheritdoc/>
+        public void Get(in StorageCell storageCell, out UInt256 value) => state.Get(in storageCell, out value);
+    }
+
     /// <summary>The EIP-8037 gas dimensions execution recorded for the block <paramref name="hash"/> names.</summary>
     /// <remarks>Two in-memory copies outlive the payload the dimensions were recorded from — the cached answer,
     /// which a resend under a different inclusion list misses only once evicted, and the tree's own block, which
@@ -601,6 +770,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             ? cached.GasUsedPerDimension
             : null)
         ?? _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded)?.GasUsedPerDimension;
+
+    private (ulong Execution, ulong State)[]? RecordedGasUsedBefore(Hash256 hash) =>
+        _latestBlocks is not null && _latestBlocks.TryGet(hash, out CachedPayloadResult cached) ? cached.GasUsedBefore : null;
 
     // Only a "valid block" outcome short-circuits: never resurrect a stale Invalid/Syncing for a block
     // the tree treats as canonical.
@@ -755,7 +927,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             // Cache terminal outcomes only; SYNCING isn't terminal (we haven't processed the block yet).
             if (result is ValidationResult.Invalid or ValidationResult.Valid or ValidationResult.InclusionListUnsatisfied)
             {
-                _latestBlocks?.Set(block.GetOrCalculateHash(), new CachedPayloadResult(result, errorMessage, ilDigest, block.Header.GasUsedPerDimension));
+                _latestBlocks?.Set(block.GetOrCalculateHash(), new CachedPayloadResult(result, errorMessage, ilDigest, block.Header.GasUsedPerDimension, block.GasUsedBeforeTransactions));
             }
             return result;
         }
@@ -1103,9 +1275,12 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     // The IL digest disambiguates a resubmission of the same block with a different, per-call IL.
     /// <param name="GasUsedPerDimension">What execution recorded for this block, so a re-validation under a
     /// different inclusion list judges appendability on the same EIP-8037 gas the processing path did.</param>
+    /// <param name="GasUsedBefore">The gas execution recorded before each transaction, which an omission claim before
+    /// the end of the payload is fit against.</param>
     private readonly record struct CachedPayloadResult(
         ValidationResult Result,
         string? Message,
         ValueHash256 InclusionListDigest,
-        (ulong Execution, ulong State)? GasUsedPerDimension);
+        (ulong Execution, ulong State)? GasUsedPerDimension,
+        (ulong Execution, ulong State)[]? GasUsedBefore);
 }

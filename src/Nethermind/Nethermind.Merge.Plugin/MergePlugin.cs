@@ -182,9 +182,12 @@ public class BaseMergePluginModule : Module
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV4Result?>, GetPayloadV4Handler>()
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV5Result?>, GetPayloadV5Handler>()
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV6Result?>, GetPayloadV6Handler>()
+                .AddSingleton<IAsyncHandler<byte[], GetPayloadV7Result?>, GetPayloadV7Handler>()
                 .AddSingleton<NewPayloadHandler>()
                 .Bind<IAsyncHandler<ExecutionPayload, PayloadStatusV1>, NewPayloadHandler>()
                 .Bind<IInclusionListComplianceEvaluator, NewPayloadHandler>()
+                .Bind<ISeparateInclusionListsEvaluator, NewPayloadHandler>()
+                .AddSingleton<IInclusionChecks, InclusionChecks>()
                 .AddSingleton<IForkchoiceUpdatedHandler, ForkchoiceUpdatedHandler>()
                 .AddDecorator<IForkchoiceUpdatedHandler, ReprocessingForkchoiceUpdatedHandler>()
                 .AddSingleton<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>>, GetPayloadBodiesByHashV1Handler>()
@@ -221,9 +224,11 @@ public class BaseMergePluginModule : Module
             ;
 
     private static bool IsWitnessCaptureEnabled(IRpcCapabilitiesProvider capabilitiesProvider) =>
-        capabilitiesProvider.GetEngineCapabilities().TryGetValue(
-            nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4), out RpcCapabilityOptions options)
-        && options.IsEnabled();
+        capabilitiesProvider is EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider
+            ? engineRpcCapabilitiesProvider.IsV4Enabled()
+            : capabilitiesProvider.GetEngineCapabilities().TryGetValue(
+                nameof(IEngineRpcModule.engine_newPayloadWithWitnessV4), out RpcCapabilityOptions options)
+              && options.IsEnabled();
 
     IBlockImprovementContextFactory CreateBlockImprovementContextFactory(IComponentContext ctx)
     {

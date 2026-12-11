@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Merge.Plugin.SszRest.Handlers;
 using static Nethermind.JsonRpc.RpcCapabilityOptions;
 
 namespace Nethermind.HealthChecks;
 
-public class EngineRpcCapabilitiesProvider(ISpecProvider specProvider) : IRpcCapabilitiesProvider
+public class EngineRpcCapabilitiesProvider(
+    ISpecProvider specProvider,
+    Lazy<IForkchoiceUpdatedHandler>? forkchoiceUpdatedHandler = null) : IRpcCapabilitiesProvider
 {
     // Tables are built once on first access and never mutated afterwards. FrozenDictionary
     // pays a higher build cost for faster reads — fine because each call to GetXxx hits
@@ -56,6 +60,8 @@ public class EngineRpcCapabilitiesProvider(ISpecProvider specProvider) : IRpcCap
     /// (e.g. OP Isthmus activation) via subclassing.
     /// </summary>
     protected virtual bool IsV4Enabled(IReleaseSpec spec) => spec.RequestsEnabled;
+
+    internal bool IsV4Enabled() => IsV4Enabled(specProvider.GetFinalSpec());
 
     private void EnsureBuilt()
     {
@@ -133,9 +139,13 @@ public class EngineRpcCapabilitiesProvider(ISpecProvider specProvider) : IRpcCap
         Configure(nameof(IEngineRpcModule.engine_getBlobsV4), SszRestPaths.PostBlobsV4, Gate(spec.IsEip7843Enabled));
 
         // Bogota
+        Configure(nameof(IEngineRpcModule.engine_getPayloadV7), SszRestPaths.GetPayloads, GateWithWarn(spec.IsEip8369Enabled));
         Configure(nameof(IEngineRpcModule.engine_newPayloadV6), SszRestPaths.PostPayloads, GateWithWarn(spec.IsEip7805Enabled));
         Configure(nameof(IEngineRpcModule.engine_getInclusionListV1), SszRestPaths.GetInclusionList, GateWithWarn(spec.IsEip7805Enabled));
-        Configure(nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5), SszRestPaths.PostForkchoice, GateWithWarn(spec.IsEip7805Enabled));
+        bool deferredPayloadBuildSupported = forkchoiceUpdatedHandler?.Value is { } handler
+            && EngineRpcModule.GetForkchoiceUpdatedBuildHandler(handler) is not null;
+        Configure(nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5), SszRestPaths.PostForkchoice,
+            GateWithWarn(spec.IsEip7805Enabled && (!spec.IsEip8369Enabled || deferredPayloadBuildSupported)));
         Configure(nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6), SszRestPaths.PostPayloadsWitness, Gate(spec.IsEip7805Enabled));
 
         json = jsonLocal;

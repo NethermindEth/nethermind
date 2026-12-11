@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.IO;
+using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
@@ -164,6 +165,26 @@ public class ForkTests
             Assert.That(Bogota.Instance.IsEip7805Enabled, Is.True);
             Assert.That(Bogota.Instance.IsEip8141Enabled, Is.False);
             Assert.That(Amsterdam.Instance.IsEip7805Enabled, Is.False);
+        }
+    }
+
+    [Test]
+    public void Eip8369Prototype_combines_inclusion_lists_with_frame_transactions_and_their_extensions()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Eip8369Prototype.Instance.Parent, Is.SameAs(Bogota.Instance));
+            Assert.That(Eip8369Prototype.Instance.IsEip7805Enabled, Is.True);
+            Assert.That(Eip8369Prototype.Instance.IsEip8141Enabled, Is.True);
+            Assert.That(Eip8369Prototype.Instance.IsEip8250Enabled, Is.True);
+            Assert.That(Eip8369Prototype.Instance.IsEip8272Enabled, Is.True);
+            Assert.That(Eip8369Prototype.Instance.IsEip7906Enabled, Is.False);
+            Assert.That(Eip8369Prototype.Instance.IsEip8369Enabled, Is.True);
+            Assert.That(Bogota.Instance.IsEip8369Enabled, Is.False);
+            Assert.That(BogotaDevnet2.Instance.IsEip8369Enabled, Is.False);
+            Assert.That(Eip8369Prototype.Instance.EngineApiGetPayloadVersion, Is.EqualTo(EngineApiVersions.GetPayload.V7));
+            Assert.That(Bogota.Instance.EngineApiGetPayloadVersion, Is.EqualTo(EngineApiVersions.GetPayload.V6));
+            Assert.That(SpecNameParser.Parse(nameof(Eip8369Prototype)), Is.SameAs(Eip8369Prototype.Instance));
         }
     }
 }

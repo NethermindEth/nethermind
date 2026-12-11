@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Consensus.Producers;
@@ -75,7 +76,7 @@ public partial class EngineModuleTests
             IsEip7928Enabled = eip7928Enabled,
         };
         ISpecProvider specProvider = new TestSingleReleaseSpecProvider(releaseSpec);
-        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider);
+        EngineRpcCapabilitiesProvider engineRpcCapabilitiesProvider = new(specProvider, null);
 
         Assert.That(engineRpcCapabilitiesProvider.GetJsonRpcCapabilities()[nameof(IEngineRpcModule.engine_getBlobsV4)].IsEnabled(), Is.EqualTo(expected));
     }
@@ -88,13 +89,32 @@ public partial class EngineModuleTests
     {
         IReleaseSpec enabledSpec = new ReleaseSpec { IsEip7805Enabled = true };
         IReleaseSpec disabledSpec = new ReleaseSpec { IsEip7805Enabled = false };
-        EngineRpcCapabilitiesProvider enabledProvider = new(new TestSingleReleaseSpecProvider(enabledSpec));
-        EngineRpcCapabilitiesProvider disabledProvider = new(new TestSingleReleaseSpecProvider(disabledSpec));
+        IForkchoiceUpdatedHandler handler = Substitute.For<IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler>();
+        Lazy<IForkchoiceUpdatedHandler> lazyHandler = new(() => handler);
+        EngineRpcCapabilitiesProvider enabledProvider = new(new TestSingleReleaseSpecProvider(enabledSpec), lazyHandler);
+        EngineRpcCapabilitiesProvider disabledProvider = new(new TestSingleReleaseSpecProvider(disabledSpec), lazyHandler);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(enabledProvider.GetJsonRpcCapabilities()[method].IsEnabled(), Is.True);
             Assert.That(disabledProvider.GetJsonRpcCapabilities()[method].IsEnabled(), Is.False);
         }
+    }
+
+    [Test]
+    public void Engine_forkchoiceUpdatedV5_capability_follows_deferred_payload_build_support_under_eip8369([Values] bool supported, [Values] bool eip8369)
+    {
+        IReleaseSpec releaseSpec = new ReleaseSpec { IsEip7805Enabled = true, IsEip8369Enabled = eip8369 };
+        IForkchoiceUpdatedHandler handler = supported
+            ? Substitute.For<IForkchoiceUpdatedHandler, IForkchoiceUpdatedBuildHandler>()
+            : new ThreeArgumentForkchoiceUpdatedHandler(Substitute.For<IForkchoiceUpdatedHandler>());
+        using IContainer container = new ContainerBuilder()
+            .AddSingleton<ISpecProvider>(new TestSingleReleaseSpecProvider(releaseSpec))
+            .AddSingleton<IForkchoiceUpdatedHandler>(handler)
+            .AddSingleton<IRpcCapabilitiesProvider, EngineRpcCapabilitiesProvider>()
+            .Build();
+        IRpcCapabilitiesProvider provider = container.Resolve<IRpcCapabilitiesProvider>();
+
+        Assert.That(provider.GetEngineCapabilities()[nameof(IEngineRpcModule.engine_forkchoiceUpdatedV5)].IsEnabled(), Is.EqualTo(supported || !eip8369));
     }
 }

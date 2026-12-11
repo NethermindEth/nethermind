@@ -97,6 +97,17 @@ public readonly struct NewPayloadWithWitnessDescriptorV6 : INewPayloadWithWitnes
     }
 }
 
+public readonly struct NewPayloadWithWitnessSeparateListsDescriptorV6 : INewPayloadWithWitnessVersion<NewPayloadV6SeparateListsRequestWire>
+{
+    public static int VersionNumber => EngineApiVersions.NewPayload.V6;
+    public static Task<ResultWrapper<NewPayloadWithWitnessV1Result>> Call(IEngineRpcModule engine, in NewPayloadV6SeparateListsRequestWire wire)
+    {
+        ExecutionPayloadV4 ep = wire.ExecutionPayload.AsExecutionPayload();
+        return engine.engine_newPayloadWithWitnessV6(ep, SszCodec.GetBlobVersionedHashes(ep), wire.ParentBeaconBlockRoot, wire.ExecutionRequests.ToExecutionRequests(),
+            wire.InclusionLists.ToInclusionLists(), wire.OmissionClaims.ToClaims());
+    }
+}
+
 public interface IForkchoiceUpdatedVersion<TWire> where TWire : struct, ISszCodec<TWire>
 {
     static abstract int VersionNumber { get; }
@@ -221,6 +232,15 @@ public readonly struct GetPayloadDescriptorV6 : IGetPayloadVersion<GetPayloadV6R
         => engine.engine_getPayloadV6(id);
     public static int Encode(GetPayloadV6Result result, IBufferWriter<byte> writer)
         => SszCodec.EncodeGetPayloadV6Response(result, writer);
+}
+
+public readonly struct GetPayloadDescriptorV7 : IGetPayloadVersion<GetPayloadV7Result>
+{
+    public static int VersionNumber => EngineApiVersions.GetPayload.V7;
+    public static Task<ResultWrapper<GetPayloadV7Result?>> Call(IEngineRpcModule engine, byte[] id)
+        => engine.engine_getPayloadV7(id);
+    public static int Encode(GetPayloadV7Result result, IBufferWriter<byte> writer)
+        => SszCodec.EncodeGetPayloadV7Response(result, writer);
 }
 
 public interface IPayloadBodiesByHashVersion<TResult> where TResult : class

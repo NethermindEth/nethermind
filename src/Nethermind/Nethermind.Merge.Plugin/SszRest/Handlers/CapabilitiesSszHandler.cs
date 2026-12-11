@@ -39,7 +39,7 @@ public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
 
     private static byte[] BuildBody()
     {
-        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.SupportedForksOrdered, SszRestJsonContext.Default.IEnumerableString);
+        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.AdvertisedForksOrdered, SszRestJsonContext.Default.IEnumerableString);
         string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);
 

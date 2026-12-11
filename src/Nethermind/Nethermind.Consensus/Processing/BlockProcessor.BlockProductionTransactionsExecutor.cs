@@ -90,6 +90,8 @@ namespace Nethermind.Consensus.Processing
 
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
+                IReadOnlySet<Hash256AsKey>? claimable = blockToProduce?.InclusionListCandidates;
+                List<OmissionClaim>? claims = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
                 IReleaseSpec? admissionSpec = null;
                 BlockBuildingSession? session = OpenSession(blockToProduce, receiptsTracer.OtherTracer);
@@ -106,15 +108,23 @@ namespace Nethermind.Consensus.Processing
                         session.Truncate(includedTx.Count);
                         session = null;
                     }
+                    // EIP-7805: only the first attempt is where the builder tried; a later offer is a duplicate.
+                    bool claimOnSkip = claimable is not null && currentTx.Hash is { } hash
+                        && claimable.Contains(hash) && !consideredTx.Contains(currentTx);
                     ulong previousBlockGas = currentTx.BlockGasUsed;
                     bool previouslyMeasured = currentTx.HasBlockGasUsed;
-                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed, session);
+                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed, out bool invalidHere, session);
                     if (blockToProduce?.ArrivalWatermark is { } arrival)
                     {
                         if (standardAdmission && arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
                         else blockToProduce.ArrivalWatermark = null;
                     }
                     if (action == TxAction.Stop) break;
+                    // A claim binds the builder: the omission is judged at the claimed index alone, so claim only where the
+                    // candidate is invalid there, never where it was skipped for a reason of the builder's own.
+                    if (action == TxAction.Skip && claimOnSkip && (claims?.Count ?? 0) < Eip8369Constants.MaxOmissionClaims
+                        && invalidHere)
+                        (claims ??= []).Add(new OmissionClaim(currentTx.Hash!, (ulong)includedTx.Count));
 
                     consideredTx.Add(currentTx);
                     if (action == TxAction.Add)
@@ -188,7 +198,7 @@ namespace Nethermind.Consensus.Processing
                                             continue;
                                         }
 
-                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed);
+                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed, out _);
                                         if (action == TxAction.Stop)
                                         {
                                             added = false;
@@ -264,6 +274,7 @@ namespace Nethermind.Consensus.Processing
                 if (blockToProduce is not null)
                 {
                     blockToProduce.SetTransactions(includedMempoolTx.ToArray(), includedTx.ToArray());
+                    blockToProduce.OmissionClaims = claims?.ToArray();
                 }
                 return receiptsTracer.TxReceipts.ToArray();
             }
@@ -328,8 +339,10 @@ namespace Nethermind.Consensus.Processing
                 ref BlockAccessListItemBudget itemBudget,
                 ref IReleaseSpec? admissionSpec,
                 out bool executed,
+                out bool invalidHere,
                 BlockBuildingSession? session = null)
             {
+                invalidHere = false;
                 // The standard picker admitted this exact prefix with the same header and byte limit.
                 // A failed finalization can increase the BAL reserve between attempts.
                 if (session?.Match(index, currentTx) is { } entry &&
@@ -420,12 +433,14 @@ namespace Nethermind.Consensus.Processing
                         // gas is not reset here, but the next receipt rewrites the header's gas used from receipts kept.
                         receiptsTracer.Restore(receiptsSnapshot);
                         balManager.Rollback();
-                        args?.Set(TxAction.Skip, result.ErrorDescription!);
+                        args?.SetInvalid(result.ErrorDescription!);
+                        invalidHere = true;
                         EvictUnpaidFrameTx(currentTx, result);
                         return TxAction.Skip;
                     }
                 }
 
+                invalidHere = args?.IsInvalidHere ?? false;
                 return args?.Action ?? TxAction.Add;
 
                 [MethodImpl(MethodImplOptions.NoInlining)]

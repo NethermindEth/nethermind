@@ -22,6 +22,12 @@ public sealed class NewPayloadV6SszHandler(IEngineRpcModule engineModule) : SszE
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {
+        if (SszRestPaths.UsesSeparateInclusionLists(GetRequestedFork(ctx)))
+        {
+            await HandleSeparateInclusionListsAsync(ctx, body);
+            return;
+        }
+
         NewPayloadV6RequestWire.Decode(body, out NewPayloadV6RequestWire wire);
         ExecutionPayloadV4 ep = wire.ExecutionPayload.AsExecutionPayload();
         ResultWrapper<PayloadStatusV2> result = await engineModule.engine_newPayloadV6(
@@ -30,6 +36,20 @@ public sealed class NewPayloadV6SszHandler(IEngineRpcModule engineModule) : SszE
             wire.ParentBeaconBlockRoot,
             wire.ExecutionRequests.ToExecutionRequests(),
             wire.InclusionListTransactions.ToExecutionRequests());
+        await WriteSszResultAsync(ctx, result, SszCodec.EncodePayloadStatusV2);
+    }
+
+    private async Task HandleSeparateInclusionListsAsync(HttpContext ctx, ReadOnlySequence<byte> body)
+    {
+        NewPayloadV6SeparateListsRequestWire.Decode(body, out NewPayloadV6SeparateListsRequestWire wire);
+        ExecutionPayloadV4 ep = wire.ExecutionPayload.AsExecutionPayload();
+        ResultWrapper<PayloadStatusV2> result = await engineModule.engine_newPayloadV6(
+            ep,
+            SszCodec.GetBlobVersionedHashes(ep),
+            wire.ParentBeaconBlockRoot,
+            wire.ExecutionRequests.ToExecutionRequests(),
+            wire.InclusionLists.ToInclusionLists(),
+            wire.OmissionClaims.ToClaims());
         await WriteSszResultAsync(ctx, result, SszCodec.EncodePayloadStatusV2);
     }
 }

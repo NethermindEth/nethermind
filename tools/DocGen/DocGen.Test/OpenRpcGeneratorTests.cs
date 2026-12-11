@@ -316,6 +316,7 @@ public class OpenRpcGeneratorTests
     [TestCase("engine_getPayloadV4")]
     [TestCase("engine_getPayloadV5")]
     [TestCase("engine_getPayloadV6")]
+    [TestCase("engine_getPayloadV7")]
     public void GetPayload_result_schema_requires_the_execution_payload(string method)
     {
         JsonNode schema = ResultSchema(method);

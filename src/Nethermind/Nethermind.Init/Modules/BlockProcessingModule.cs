@@ -100,6 +100,11 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
                 (lifetime, worldStateManager, specProvider, blockFinder, txPoolConfig, logManager) => new FrameTxPrefixSimulator(
                     new AutoReadOnlyTxProcessingEnvFactory(lifetime, worldStateManager, shareCodeCache: false),
                     blockFinder, specProvider, txPoolConfig, logManager))
+            // Its own code cache for the same reason: the replay materialises code the access list deploys.
+            .AddSingleton<IProfile2EligibilityReplayer, ILifetimeScope, IWorldStateManager, ISpecProvider, IEthereumEcdsa, ILogManager>(
+                (lifetime, worldStateManager, specProvider, ecdsa, logManager) => new Profile2EligibilityReplayer(
+                    new AutoReadOnlyTxProcessingEnvFactory(lifetime, worldStateManager, shareCodeCache: false),
+                    ecdsa, logManager))
             .Add<BlockchainProcessorFacade>()
 
             .AddSingleton<OverridableEnvFactory>()

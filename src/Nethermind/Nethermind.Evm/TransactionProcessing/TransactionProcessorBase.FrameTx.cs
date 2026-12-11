@@ -177,24 +177,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         }
 
-        // Fails only on a frame gas sum past 2^64 - 1, which IsWellFormed above already rejects; a larger budget saturates.
-        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsicGas, out ulong floorGas, out ulong txGasLimit, estimateSignatureBytes: allowEmptySignatures))
-        {
-            WorldState.Restore(txSnapshot);
-            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction gas limit overflows");
-        }
-
-        // The blob gas is priced at the block's blob_base_fee and paid from the max_fee budget: there is no per-blob-gas cap.
-        UInt256 blobFee = UInt256.Zero;
-        if (tx.BlobVersionedHashes is { Length: > 0 }
-            && !_blobBaseFeeCalculator.TryCalculateBlobFees(header, tx, spec.BlobBaseFeeUpdateFraction, out _, out blobFee))
-        {
-            TraceLogInvalidTx(tx, "BLOB_BASE_FEE_OVERFLOW");
-            WorldState.Restore(txSnapshot);
-            return RequiredBalanceExceeds256Bits(tx);
-        }
-
-        TransactionResult budgetResult = PriceFeeBudget(tx, opts, header, txGasLimit, in blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice);
+        TransactionResult budgetResult = PriceAtBlockBaseFee(tx, opts, header, spec, estimateSignatureBytes: allowEmptySignatures,
+            out ulong intrinsicGas, out ulong floorGas, out UInt256 blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice);
         if (!budgetResult)
         {
             WorldState.Restore(txSnapshot);
@@ -437,6 +421,30 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             blobFee: in blobFee,
             maxCost: in maxCost,
             assertReverted: assertReverted);
+    }
+
+    /// <summary>Prices a frame transaction at <paramref name="header"/>'s base fees: its gas budget, blob fee, escrow and gas price.</summary>
+    private TransactionResult PriceAtBlockBaseFee(Transaction tx, ExecutionOptions opts, BlockHeader header, IReleaseSpec spec, bool estimateSignatureBytes,
+        out ulong intrinsicGas, out ulong floorGas, out UInt256 blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice)
+    {
+        blobFee = default;
+        maxCost = default;
+        effectiveGasPrice = default;
+        // Fails only on a frame gas sum past 2^64 - 1, which IsWellFormed already rejects; a larger budget saturates.
+        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out intrinsicGas, out floorGas, out ulong maxGas, estimateSignatureBytes))
+        {
+            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction gas limit overflows");
+        }
+
+        // The blob gas is priced at the block's blob_base_fee and paid from the max_fee budget: there is no per-blob-gas cap.
+        if (tx.BlobVersionedHashes is { Length: > 0 }
+            && !_blobBaseFeeCalculator.TryCalculateBlobFees(header, tx, spec.BlobBaseFeeUpdateFraction, out _, out blobFee))
+        {
+            TraceLogInvalidTx(tx, "BLOB_BASE_FEE_OVERFLOW");
+            return RequiredBalanceExceeds256Bits(tx);
+        }
+
+        return PriceFeeBudget(tx, opts, header, maxGas, in blobFee, out maxCost, out effectiveGasPrice);
     }
 
     /// <summary>Prices the <c>max_fee</c> budget at <paramref name="header"/>'s base fees.</summary>
@@ -731,6 +739,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // Simulation stops at the first payer, once its frame has completed successfully.
                 if (frameContext.Payer is not null)
                 {
+                    if (prefixTracer?.RequiresJointApproval == true && !frameContext.ApprovedJointly)
+                    {
+                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix approved execution and payment separately");
+                    }
+
                     if (tracer is IFrameTxReceiptTracer receiptTracer)
                     {
                         receiptTracer.ReportFrameTxReceipt(frameContext.Payer, []);
@@ -786,14 +799,24 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix exceeds MAX_VERIFY_GAS");
         }
 
-        // A bound this simulation rolls back, not an escrow: shared with the admission gate so both judge the
-        // same number. It is max_fee, as the base fees at inclusion are unknown here.
-        if (!FrameTxValidation.TryCalculateMaxCost(tx, spec, out UInt256 maxCost))
+        UInt256 maxCost;
+        if (opts.HasFlag(ExecutionOptions.FramePrefixAtBlockBaseFee))
         {
-            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction maximum cost cannot be priced");
+            TransactionResult budgetResult = PriceAtBlockBaseFee(tx, opts, header, spec, estimateSignatureBytes: false,
+                out _, out _, out _, out maxCost, out effectiveGasPrice);
+            if (!budgetResult) return budgetResult;
         }
+        else
+        {
+            // A bound this simulation rolls back, not an escrow: shared with the admission gate so both judge the
+            // same number. It is max_fee, as the base fees at inclusion are unknown here.
+            if (!FrameTxValidation.TryCalculateMaxCost(tx, spec, out maxCost))
+            {
+                return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction maximum cost cannot be priced");
+            }
 
-        effectiveGasPrice = CalculateEffectiveGasPrice(tx, spec.IsEip1559Enabled, header.BaseFeePerGas, out _);
+            effectiveGasPrice = CalculateEffectiveGasPrice(tx, spec.IsEip1559Enabled, header.BaseFeePerGas, out _);
+        }
         frameContext = new FrameTxContext(
             sender, tx.Nonce, tx.Frames!, tx.FrameSignatures ?? [], tx, sigHash,
             in maxCost, in tx.MaxPriorityFeePerGas,

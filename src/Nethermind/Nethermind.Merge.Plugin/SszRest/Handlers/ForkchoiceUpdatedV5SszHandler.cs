@@ -25,17 +25,30 @@ public sealed class ForkchoiceUpdatedV5SszHandler(IEngineRpcModule engineModule,
 
     public override async Task HandleAsync(HttpContext ctx, int version, ReadOnlyMemory<char> extra, ReadOnlySequence<byte> body)
     {
-        ForkchoiceUpdatedV5RequestWire.Decode(body, out ForkchoiceUpdatedV5RequestWire wire);
+        if (SszRestPaths.UsesSeparateInclusionLists(GetRequestedFork(ctx)))
+        {
+            ForkchoiceUpdatedV5SeparateListsRequestWire.Decode(body, out ForkchoiceUpdatedV5SeparateListsRequestWire separate);
+            await HandleAsync(ctx, separate.ForkchoiceState, separate.PayloadAttributes, separate.CustodyColumns, SszCodec.PayloadAttributesFromWire);
+            return;
+        }
 
-        if (GetForkMismatchMessage(ctx, ForkchoiceUpdatedHelpers.FirstTimestamp(wire.PayloadAttributes)) is { } mismatch)
+        ForkchoiceUpdatedV5RequestWire.Decode(body, out ForkchoiceUpdatedV5RequestWire wire);
+        await HandleAsync(ctx, wire.ForkchoiceState, wire.PayloadAttributes, wire.CustodyColumns, SszCodec.PayloadAttributesFromWire);
+    }
+
+    private async Task HandleAsync<TAttributes>(HttpContext ctx, ForkchoiceStateWire forkchoiceState, TAttributes[]? payloadAttributes,
+        SszCustodyColumns[]? custodyColumns, Func<TAttributes, PayloadAttributes> fromWire)
+        where TAttributes : struct, ISszPayloadAttributesWire
+    {
+        if (GetForkMismatchMessage(ctx, ForkchoiceUpdatedHelpers.FirstTimestamp(payloadAttributes)) is { } mismatch)
         {
             await WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, mismatch, MergeErrorCodes.UnsupportedFork);
             return;
         }
 
-        ForkchoiceStateV1 state = SszCodec.ForkchoiceStateV1FromWire(wire.ForkchoiceState);
-        PayloadAttributes? attrs = wire.PayloadAttributes is { Length: > 0 } a ? SszCodec.PayloadAttributesFromWire(a[0]) : null;
-        BitArray? custody = wire.CustodyColumns is { Length: > 0 } c ? c[0].Bits : null;
+        ForkchoiceStateV1 state = SszCodec.ForkchoiceStateV1FromWire(forkchoiceState);
+        PayloadAttributes? attrs = payloadAttributes is { Length: > 0 } a ? fromWire(a[0]) : null;
+        BitArray? custody = custodyColumns is { Length: > 0 } c ? c[0].Bits : null;
 
         ResultWrapper<ForkchoiceUpdatedV2Result> result = await engineModule.engine_forkchoiceUpdatedV5(state, attrs, custody);
         await WriteSszResultAsync(ctx, result, SszCodec.EncodeForkchoiceUpdatedResponseV2);

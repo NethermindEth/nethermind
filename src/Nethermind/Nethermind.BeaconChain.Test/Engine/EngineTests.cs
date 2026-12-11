@@ -397,6 +397,40 @@ public class EngineTests
     }
 
     [Test]
+    public async Task A_witness_v6_submission_through_the_decorator_runs_the_execution_only_path_without_standing_down_the_driver()
+    {
+        IEngineRpcModule inner = Substitute.For<IEngineRpcModule, IExecutionOnlyNewPayloadV6>();
+        ExternalClDetector detector = CreateDetector(inner, out ExternalClInterceptingEngineRpcModule decorator);
+        ExecutionPayloadParams<ExecutionPayloadV4> payload = new(null!, [], null, null);
+        ((IExecutionOnlyNewPayloadV6)inner).NewPayloadV6WithoutInclusionCheck(payload)
+            .Returns(Task.FromResult(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = TestHash })));
+
+        ResultWrapper<PayloadStatusV1> result = await decorator.NewPayloadV6WithoutInclusionCheck(payload);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(result.Data!.Status, Is.EqualTo(PayloadStatus.Valid));
+        Assert.That(detector.IsExternalClDetected, Is.False);
+        await inner.DidNotReceiveWithAnyArgs().engine_newPayloadV6(default!, default!, default, default, default, default);
+    }
+
+    [Test]
+    public async Task A_witness_v6_submission_through_a_base_engine_falls_back_to_new_payload_v6()
+    {
+        IEngineRpcModule inner = Substitute.For<IEngineRpcModule>();
+        ExternalClDetector detector = CreateDetector(inner, out ExternalClInterceptingEngineRpcModule decorator);
+        ExecutionPayloadParams<ExecutionPayloadV4> payload = new(null!, [], null, null);
+        inner.engine_newPayloadV6(default!, default!, default, default, default, default)
+            .ReturnsForAnyArgs(Task.FromResult(ResultWrapper<PayloadStatusV2>.Success(new PayloadStatusV2 { Status = PayloadStatus.Valid, LatestValidHash = TestHash })));
+
+        ResultWrapper<PayloadStatusV1> result = await decorator.NewPayloadV6WithoutInclusionCheck(payload);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(result.Data!.Status, Is.EqualTo(PayloadStatus.Valid));
+        Assert.That(detector.IsExternalClDetected, Is.False);
+        await inner.ReceivedWithAnyArgs().engine_newPayloadV6(default!, default!, default, default, default, default);
+    }
+
+    [Test]
     public async Task Decorator_detects_external_engine_calls_but_not_capability_queries_or_driver_calls()
     {
         IEngineRpcModule inner = Substitute.For<IEngineRpcModule>();
