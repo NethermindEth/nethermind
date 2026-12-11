@@ -174,7 +174,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     have pb := fun {X Y : Memory} (h : MemoryBelow memory.nextIdentity X Y) =>
       Policy.of_below h ⟨r, policyBytes⟩ old
     have kept := word_after_confined (view := ⟨c, 8⟩) callFramed
-      (by first | (show c.allocation < _; omega) | (trace_state; fail "bound")) 0 (by simp)
+      (Nat.lt_of_lt_of_le oldOut (by omega)) 0 (by simp)
       apart.outside
     have storedWord := word_after_store (target := c) written
     have unmoved := Policy.of_after_write_apart (view := ⟨r, policyBytes⟩) written apart.policy

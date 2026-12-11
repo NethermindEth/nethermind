@@ -138,40 +138,32 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals have unchanged := Policy.of_after_confined_nil calledFramed (view := ⟨r, policyBytes⟩) old
   all_goals have kept := fun o (inside : o + 8 ≤ policyBytes) =>
     word_after_confined calledFramed (view := ⟨r, policyBytes⟩) old o inside (fun _ _ => by simp)
-  all_goals first
-    -- `Value` is short of the cost: `UnspentGasBeforeHalt` takes `Value`, then `Value` is cleared.
-    | (refine ⟨?_, false, rfl, ?_⟩
-       · first
-           | exact frameConfined
-           | exact (calledFramed.widen (by simp)).trans
-               ((Confined.write_offset written (by simp [numberBytes])).trans
-                 (Confined.write_offset written_1 (by simp [numberBytes])))
-       have w0 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written
-       have w1 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written_1
-       simp only [word_zero, word_drop, offset4, offset5, offset6] at *
-       try simp (disch := omega) only [kept] at *
-       try rw [Policy.of_below frameLeaveBelow _ old]
-       unfold Policy.charge
-       rw [if_pos (by
-         first
-           | assumption
-           | (simp only [Policy.of]; assumption)
-           | (simp_all only [Policy.of, BitVec.lt_def, BitVec.le_def]; omega))]
-       simp only [Policy.of, Prod.mk.injEq, Policy.mk.injEq, true_and]
-       simp only [w0, w1, ite_true, ite_false, Nat.reduceEqDiff]
-       try simp (disch := omega) only [kept]
-       refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl)
-    -- `Value` covers the cost: `ConsumeRaw` takes it.
-    | (obtain ⟨-, consumeFramed, -, callPost⟩ := ‹CallResult consumeContract _ _ _ _ _ _›
-       refine ⟨?_, true, rfl, ?_⟩
-       · exact (calledFramed.widen (by simp)).trans consumeFramed
-       rw [callPost, unchanged]
-       unfold Policy.charge
-       rw [if_neg (by
-         first
-           | assumption
-           | (simp_all only [Policy.of, BitVec.lt_def, BitVec.le_def]; omega))])
-    | (trace_state; fail "stuck")
+  -- `Value` covers the cost: `ConsumeRaw` takes it.
+  next =>
+    obtain ⟨-, consumeFramed, -, callPost⟩ := ‹CallResult consumeContract _ _ _ _ _ _›
+    dsimp only [consumeContract] at consumeFramed callPost
+    refine ⟨(calledFramed.widen (by simp)).trans consumeFramed, true, rfl, ?_⟩
+    rw [callPost, unchanged]
+    unfold Policy.charge
+    rw [if_neg (BitVec.not_lt.mpr ‹_›)]
+  -- `Value` is short of the cost: `UnspentGasBeforeHalt` takes `Value`, then `Value` is cleared.
+  next =>
+    refine ⟨?_, false, rfl, ?_⟩
+    · first
+        | exact frameConfined
+        | exact (calledFramed.widen (by simp)).trans
+            ((Confined.write_offset written (by simp [numberBytes])).trans
+              (Confined.write_offset written_1 (by simp [numberBytes])))
+    have w0 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written
+    have w1 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written_1
+    simp only [word_zero, word_drop, offset4, offset5, offset6] at *
+    try simp (disch := omega) only [kept] at *
+    unfold Policy.charge
+    rw [if_pos (BitVec.not_le.mp ‹_›)]
+    simp only [Policy.of, Prod.mk.injEq, Policy.mk.injEq, true_and]
+    simp only [w0, w1, ite_true, ite_false, Nat.reduceEqDiff]
+    try simp (disch := omega) only [kept]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 #print axioms correctness
 
 end EvmGasProof.UpdateGas
