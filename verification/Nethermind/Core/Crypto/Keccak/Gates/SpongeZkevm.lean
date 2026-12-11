@@ -172,15 +172,11 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
   dsimp only at fixed valid apart endForm ⊢
   rcases fixed with rfl | rfl | rfl
   all_goals
-    cil_unfold_contracts
-    apply CIL.Safety.WP.adequate.mpr
-    refine CIL.Safety.invoke_exists_of_mixed_entry found ?checked valid.wellFormed ?len ?fits
-      ?params ?vectors ?_
-    case checked => cil_checked_side [valid, apart, endForm]
-    case len => simp [cil_code, CIL.Method.localKinds, CIL.Method.locals]
-    case fits => simp [cil_code, CIL.Method.localKinds, CIL.Method.locals, CIL.Safety.InitializerFits]
-    case params => simp [cil_code, CIL.Method.parameterHomes]
-    case vectors => simp [cil_code, CIL.Method.opaqueVectorLocals]
+    have stateForm : form memory state = .ok state :=
+      valid.output_formed _ (List.mem_singleton_self _)
+    have dataForm : form memory data = .ok data := valid.input_formed _ (List.mem_singleton_self _)
+    cil_contract_steps [found, stateForm, dataForm, airbenderHolds, flagOff, shortHolds,
+      absorbShortFixedContract, valid, apart, endForm]
     done
 #print axioms sponge_fixed_holds
 
