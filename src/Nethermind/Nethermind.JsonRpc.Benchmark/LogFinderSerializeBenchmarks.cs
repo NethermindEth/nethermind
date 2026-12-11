@@ -11,6 +11,7 @@ using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Facade.Find;
@@ -45,7 +46,8 @@ public class LogFinderSerializeBenchmarks
             .TestObject;
 
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
-            new ReceiptsRecovery(new EthereumEcdsa(blockTree.ChainId), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance);
+            new ReceiptsRecovery(new EthereumEcdsa(blockTree.ChainId), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
+            NullBlockTimestampMsProvider.Instance);
         _filter = new LogFilter(0, BlockParameter.Earliest, BlockParameter.Latest, new AddressFilter(TestItem.AddressA), SequenceTopicsFilter.AnyTopic);
         _to = blockTree.Head!.Header;
         _from = blockTree.FindHeader(_to.Number - (ulong)Range + 1)!;

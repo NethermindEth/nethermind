@@ -52,6 +52,7 @@ public partial class GethStyleTracer(
     IOverridableCodeInfoRepository codeInfoRepository,
     ILogManager logManager,
     IPoSSwitcher poSSwitcher,
+    ICallTransactionProcessorDecorator callDecorator,
     IParallelBlockTracer? parallelTracer = null,
     GethStyleTracer.TraceCallRequestState? callRequestState = null,
     IBlockExecutionContextFactory? blockExecutionContextFactory = null
@@ -91,17 +92,29 @@ public partial class GethStyleTracer(
     {
         Block block = new(header.Clone(), BlockBody.WithOneTransactionOnly(tx));
         TransactionProcessorAdapterFactory previousAdapterFactory = transactionProcessorAdapter.CurrentAdapterFactory;
-        (BlockHeader callHeader, IReleaseSpec callSpec) = PrepareCallHeader(block, options);
+        (BlockHeader callHeader, _) = PrepareCallHeader(block, options);
         UInt256? blobBaseFee = GetCallBlobBaseFee(tx, options);
-        transactionProcessorAdapter.CurrentAdapterFactory = processor =>
-            blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null
-                ? CreateCallAdapter(processor, callHeader, callSpec, options.BlockOverrides, blobBaseFee)
-                : new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
+        // Only the call adapter hands the processor it runs the block execution context, which a wrapped processor needs.
+        // It is built when the call starts, from the header of the block being processed, which carries what the
+        // preprocessor steps fill in, with the call's own post-merge classification.
+        Action<Block>? prepareCall = null;
+        if (blobBaseFee is not null || options.BlockOverrides?.PrevRandao is not null || callDecorator.Wraps(RpcCallKind.TraceCall))
+        {
+            prepareCall = processed =>
+            {
+                BlockHeader processedHeader = processed.Header.Clone();
+                processedHeader.IsPostMerge = callHeader.IsPostMerge;
+                IReleaseSpec spec = specProvider.GetSpec(processedHeader);
+                transactionProcessorAdapter.CurrentAdapterFactory = processor =>
+                    CreateCallAdapter(processor, processedHeader, spec, options.BlockOverrides, blobBaseFee);
+            };
+        }
 
+        transactionProcessorAdapter.CurrentAdapterFactory = processor => new TraceCallTransactionProcessorAdapter(processor, options.BlockOverrides, blobBaseFee);
         try
         {
             if (callRequestState is not null) callRequestState.BlobBaseFee = blobBaseFee;
-            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch);
+            return TraceImpl(block, tx.Hash, cancellationToken, options, useBlockAsBase: true, writer, pipeWriter, batch: batch, prepareCall: prepareCall);
         }
         finally
         {
@@ -206,7 +219,7 @@ public partial class GethStyleTracer(
     private TraceCallTransactionProcessorAdapter CreateCallAdapter(ITransactionProcessor processor,
         BlockHeader header, IReleaseSpec spec, BlockOverride? overrides, UInt256? blobBaseFee)
     {
-        TraceCallTransactionProcessorAdapter adapter = new(processor, overrides, blobBaseFee);
+        TraceCallTransactionProcessorAdapter adapter = new(callDecorator.DecorateFor(processor, RpcCallKind.TraceCall), overrides, blobBaseFee);
         adapter.SetBlockExecutionContext(blockExecutionContextFactory?.Create(header, spec) ?? new BlockExecutionContext(header, spec));
         return adapter;
     }
@@ -458,7 +471,8 @@ public partial class GethStyleTracer(
 
     private GethLikeTxTrace? TraceImpl(Block block, Hash256? txHash, CancellationToken cancellationToken, GethTraceOptions options,
         bool useBlockAsBase = false, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null, bool allowIndexed = true,
-        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, int txIndex = -1, CallBatch? batch = null)
+        ProcessingOptions processingOptions = TraceProcessingOptions.ReadOnlyReplay, int txIndex = -1, CallBatch? batch = null,
+        Action<Block>? prepareCall = null)
     {
         ArgumentNullException.ThrowIfNull(txHash);
 
@@ -525,6 +539,8 @@ public partial class GethStyleTracer(
                 traced = overridesTracer = new CallAtIndexBlockTracer(traced, block.Header, 0,
                     _ => state.ApplyStateOverrides(codeInfoRepository, stateOverrides, spec, block.Number, merkleize: false));
             }
+            CallAtIndexBlockTracer? callTracer = null;
+            if (prepareCall is not null) traced = callTracer = new CallAtIndexBlockTracer(traced, null, 0, prepareCall);
 
             // A seed skips the prefix, whose logs a traced prefix is there to count.
             IBlockTracer executionTracer = TransactionTraceBoundary.WrapAt(
@@ -532,6 +548,7 @@ public partial class GethStyleTracer(
             if (executionTracer is TransactionTraceBoundary boundary) boundary.CallBatch = batch?.Preparation;
             components.BlockchainProcessor.Process(block, processingOptions, executionTracer, cancellationToken);
             if (options.StateOverrides is not null && overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
+            if (callTracer is { IsPrepared: false }) throw new InvalidOperationException($"The call in block {block.Number} was not prepared for tracing.");
             return (tracePreceding ? KeepTrace(tracer.BuildResult(), txHash) : tracer.BuildResult()).SingleOrDefault();
         }
         catch (Exception exception) when (tracer is GethLikeBlockDeadlineTracer deadline)
