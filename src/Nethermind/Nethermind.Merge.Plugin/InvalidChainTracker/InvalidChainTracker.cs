@@ -52,7 +52,7 @@ public class InvalidChainTracker(
         lock (parentNode)
         {
             parentNode.Children.Add(child);
-            needPropagate = parentNode.LastValidHash is not null;
+            needPropagate = parentNode.IsInvalid;
         }
 
         if (needPropagate)
@@ -77,8 +77,9 @@ public class InvalidChainTracker(
                 foreach (Hash256 nodeChild in current.Children)
                 {
                     Node childNode = GetNode(nodeChild);
-                    if (childNode.LastValidHash != current.LastValidHash)
+                    if (!childNode.IsInvalid || childNode.LastValidHash != current.LastValidHash)
                     {
+                        childNode.IsInvalid = true;
                         childNode.LastValidHash = current.LastValidHash;
                         if (visited.Add(childNode))
                         {
@@ -101,7 +102,7 @@ public class InvalidChainTracker(
         return _blockFinder.FindHeader(hash, BlockTreeLookupOptions.AllowInvalid | BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
     }
 
-    public void OnInvalidBlock(Hash256 failedBlock, Hash256? parent)
+    public void OnInvalidBlock(Hash256 failedBlock, Hash256? parent, bool parentExecuted = true)
     {
         if (_logger.IsDebug) _logger.Debug($"OnInvalidBlock: {failedBlock} {parent}");
 
@@ -118,30 +119,34 @@ public class InvalidChainTracker(
             parent = failedBlockHeader.ParentHash!;
         }
 
-        Hash256 effectiveParent = parent;
+        Hash256? effectiveParent = parent;
         if (IsOnKnownInvalidChain(parent, out Hash256? lastValidHash))
         {
-            effectiveParent = lastValidHash!;
+            effectiveParent = lastValidHash;
         }
         else
         {
             BlockHeader? parentHeader = TryGetBlockHeaderIncludingInvalid(parent);
-            if (parentHeader is not null)
-            {
-                if (!_poSSwitcher.IsPostMerge(parentHeader))
-                {
-                    effectiveParent = Keccak.Zero;
-                }
-            }
-            else
+            if (parentHeader is null)
             {
                 if (_logger.IsTrace) _logger.Trace($"Unable to resolve parent to determine if it is post merge. Assuming post merge. Block {parent}");
+            }
+
+            if (parentHeader is not null && !_poSSwitcher.IsPostMerge(parentHeader))
+            {
+                effectiveParent = Keccak.Zero;
+            }
+            else if (!parentExecuted)
+            {
+                // No ancestor is known to be valid until the parent is executed.
+                effectiveParent = null;
             }
         }
 
         Node failedBlockNode = GetNode(failedBlock);
         lock (failedBlockNode)
         {
+            failedBlockNode.IsInvalid = true;
             failedBlockNode.LastValidHash = effectiveParent;
         }
         PropagateLastValidHash(failedBlockNode);
@@ -158,13 +163,16 @@ public class InvalidChainTracker(
         lock (node)
         {
             lastValidHash = node.LastValidHash;
-            return node.LastValidHash is not null;
+            return node.IsInvalid;
         }
     }
 
     class Node
     {
         public HashSet<Hash256> Children { get; } = [];
+        public bool IsInvalid { get; set; }
+
+        /// <summary>The last valid ancestor of an invalid block, or <c>null</c> when it is not known.</summary>
         public Hash256? LastValidHash { get; set; }
     }
 
