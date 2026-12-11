@@ -86,6 +86,7 @@ public interface IDbConfig : IConfig
 
     string BlockInfoSkipListDbRocksDbOptions { get; set; }
     string? BlockInfoSkipListDbAdditionalRocksDbOptions { get; set; }
+    FlushOnExitMode? BlockInfoSkipListDbFlushOnExit { get; set; }
 
     string PendingTxsDbRocksDbOptions { get; set; }
     string? PendingTxsDbAdditionalRocksDbOptions { get; set; }

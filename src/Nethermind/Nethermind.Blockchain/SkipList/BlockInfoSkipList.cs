@@ -263,7 +263,7 @@ public sealed class BlockInfoSkipList(
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(header.Number, header.Hash!.ValueHash256, key);
         Span<byte> value = stackalloc byte[entry.GetLength()];
         entry.Encode(value);
-        store.PutSpan(key, value);
+        store.PutSpan(key, value, WriteFlags.DisableWAL);
         _cache.Set(header.Hash.ValueHash256, entry);
     }
 }

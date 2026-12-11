@@ -168,8 +168,14 @@ public class DbConfig : IDbConfig
         "write_buffer_size=4000000;" +
         "max_bytes_for_level_base=32000000;" +
         "block_based_table_factory.block_cache=16000000;" +
-        "block_based_table_factory.block_size=32000;";
+        "block_based_table_factory.block_size=32000;" +
+
+        // Entries are written without the WAL and are rebuilt when missing, so a write batch need not be atomic.
+        "unordered_write=true;";
     public string? BlockInfoSkipListDbAdditionalRocksDbOptions { get; set; } = "";
+
+    // Writes skip the WAL, so the memtable is flushed on exit to keep the entries across restarts.
+    public FlushOnExitMode? BlockInfoSkipListDbFlushOnExit { get; set; } = FlushOnExitMode.Full;
 
     public string PendingTxsDbRocksDbOptions { get; set; } =
         "write_buffer_size=4000000;";
