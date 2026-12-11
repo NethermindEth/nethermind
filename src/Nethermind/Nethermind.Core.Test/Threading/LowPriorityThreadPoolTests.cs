@@ -18,11 +18,11 @@ public class LowPriorityThreadPoolTests
     [Test]
     public void Runs_the_runners_of_a_worker_scope_on_its_threads()
     {
-        LowPriorityThreadPool pool = new(ThreadName, 2, 5, LimboLogs.Instance.GetClassLogger<LowPriorityThreadPoolTests>());
+        using LowPriorityThreadPool pool = CreatePool(2)!;
         ConcurrentBag<string?> threadNames = [];
         using Barrier allThreads = new(3);
 
-        using (new ParallelUnbalancedWork.WorkerScope(3, pool.Queue))
+        using (pool.BeginWorkerScope(3))
         {
             ParallelUnbalancedWork.For(0, 3, new ParallelOptions { MaxDegreeOfParallelism = 3 }, _ =>
             {
@@ -36,7 +36,26 @@ public class LowPriorityThreadPoolTests
     }
 
     [Test]
-    public void Rejects_a_nice_value_outside_the_range([Values(0, 20)] int nice) =>
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            _ = new LowPriorityThreadPool(ThreadName, 1, nice, LimboLogs.Instance.GetClassLogger<LowPriorityThreadPoolTests>()));
+    public async Task Runs_work_queued_after_dispose_on_the_thread_pool()
+    {
+        LowPriorityThreadPool pool = CreatePool(1)!;
+        pool.Dispose();
+        TaskCompletionSource<string?> threadName = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        pool.Queue(new WorkItem(() => threadName.SetResult(Thread.CurrentThread.Name)));
+
+        Assert.That(await threadName.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.Not.EqualTo(ThreadName));
+    }
+
+    [Test]
+    public void Creates_no_threads_without_a_positive_nice([Values(0, -1)] int nice) =>
+        Assert.That(CreatePool(1, nice), Is.Null);
+
+    private static LowPriorityThreadPool? CreatePool(int threadCount, int nice = 5) =>
+        LowPriorityThreadPool.Create(ThreadName, threadCount, nice, LimboLogs.Instance.GetClassLogger<LowPriorityThreadPoolTests>());
+
+    private sealed class WorkItem(Action action) : IThreadPoolWorkItem
+    {
+        public void Execute() => action();
+    }
 }

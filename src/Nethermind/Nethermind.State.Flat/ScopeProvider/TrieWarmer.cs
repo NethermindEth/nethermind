@@ -50,6 +50,7 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
         bool isDelete);
 
     private readonly Processor[] _processors;
+    private readonly LowPriorityThreadPool? _lowPriorityWorkers;
     private readonly Action<IThreadPoolWorkItem> _schedule;
     private TaskCompletionSource<bool>? _processorsStopped;
 
@@ -63,9 +64,10 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
             : configuredWorkerCount;
         workerCount = Math.Max(workerCount, 2); // Min worker count is 2
 
-        _schedule = flatDbConfig.TrieWarmerThreadNice > 0
-            ? new LowPriorityThreadPool("Trie warmer", workerCount, flatDbConfig.TrieWarmerThreadNice, _logger).Queue
-            : static work => ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: false);
+        _lowPriorityWorkers = LowPriorityThreadPool.Create("Trie warmer", workerCount, flatDbConfig.TrieWarmerThreadNice, _logger);
+        _schedule = _lowPriorityWorkers is null
+            ? static work => ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: false)
+            : _lowPriorityWorkers.Queue;
 
         _processors = new Processor[workerCount];
         for (int i = 0; i < _processors.Length; i++)
@@ -252,6 +254,8 @@ public sealed class TrieWarmer : ITrieWarmer, IAsyncDisposable
         {
             _logger.Warn($"TrieWarmer processors ({Volatile.Read(ref _activeProcessors)}) did not stop within {DisposeTimeoutMilliseconds}ms during dispose");
         }
+
+        _lowPriorityWorkers?.Dispose();
     }
 
     private void OnProcessorScheduled() => Interlocked.Increment(ref _activeProcessors);

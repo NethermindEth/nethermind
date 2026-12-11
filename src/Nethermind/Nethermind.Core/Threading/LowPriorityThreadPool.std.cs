@@ -15,31 +15,54 @@ namespace Nethermind.Core.Threading;
 /// dedicated instead of borrowed from the thread pool. Elsewhere they run at <see cref="ThreadPriority.BelowNormal"/>.
 /// Unlike SCHED_IDLE, a niced thread still gets a share of a busy CPU, so work that a caller joins still ends.
 /// </remarks>
-internal sealed partial class LowPriorityThreadPool
+internal sealed partial class LowPriorityThreadPool : IDisposable
 {
     private const int PrioProcess = 0;
-    internal const int MaxNice = 19;
 
     private readonly BlockingCollection<IThreadPoolWorkItem> _work = [];
+    private readonly Action<IThreadPoolWorkItem> _queue;
     private readonly int _nice;
     private readonly ILogger _logger;
 
-    /// <param name="name">The name of each thread.</param>
-    /// <param name="threadCount">How many threads run the work.</param>
-    /// <param name="nice">The Linux nice value of the threads, from 1 to <see cref="MaxNice"/>.</param>
-    /// <param name="logger">Reports a thread that could not lower its priority.</param>
-    public LowPriorityThreadPool(string name, int threadCount, int nice, ILogger logger)
+    private LowPriorityThreadPool(string name, int threadCount, int nice, ILogger logger)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(threadCount, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(nice, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(nice, MaxNice);
         _nice = nice;
         _logger = logger;
+        _queue = Queue;
         for (int i = 0; i < threadCount; i++)
             new Thread(Run) { IsBackground = true, Name = name }.Start();
     }
 
-    public void Queue(IThreadPoolWorkItem work) => _work.Add(work);
+    /// <summary>Starts the threads, or returns <c>null</c> when <paramref name="nice"/> is not positive.</summary>
+    /// <param name="name">The name of each thread.</param>
+    /// <param name="threadCount">How many threads run the work.</param>
+    /// <param name="nice">The Linux nice value of the threads; the kernel caps it at 19.</param>
+    /// <param name="logger">Reports a thread that could not lower its priority.</param>
+    public static LowPriorityThreadPool? Create(string name, int threadCount, int nice, ILogger logger)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(threadCount, 1);
+        return nice > 0 ? new(name, threadCount, nice, logger) : null;
+    }
+
+    /// <summary>Runs <paramref name="work"/> on one of the threads.</summary>
+    /// <remarks>After <see cref="Dispose"/>, the work runs on the shared thread pool instead.</remarks>
+    public void Queue(IThreadPoolWorkItem work)
+    {
+        try
+        {
+            _work.Add(work);
+        }
+        catch (InvalidOperationException)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(work, preferLocal: false);
+        }
+    }
+
+    /// <summary>Opens a worker scope whose runners, and the runners of the scopes nested in it, run on these threads.</summary>
+    public ParallelUnbalancedWork.WorkerScope BeginWorkerScope(int maxDegreeOfParallelism) => new(maxDegreeOfParallelism, _queue);
+
+    /// <summary>Lets the threads end once the queued work is done.</summary>
+    public void Dispose() => _work.CompleteAdding();
 
     private void Run()
     {
