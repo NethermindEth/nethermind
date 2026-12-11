@@ -61,9 +61,6 @@ abbrev callGasDivisor : Nat := 64
 /-- `callGasDivisor` is the divisor of EthLib's `maxMessageCallGas`. -/
 theorem maxMessageCallGas_eq (gas : Nat) : maxMessageCallGas gas = gas - gas / callGasDivisor := rfl
 
-/-- The bytes of an `EthereumGasPolicy`: seven eight-byte words. -/
-abbrev policySize : Nat := 56
-
 /-! ## Memory -/
 
 /-- `EvmPooledMemory.ExpansionCost(ulong, ulong)`: the price of growing a memory from
@@ -176,7 +173,8 @@ theorem callGasCap_eq (available : BitVec 64) :
   congr 1
   apply BitVec.eq_of_toNat_eq
   have := available.isLt
-  simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, callGasDivisor]
+  simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, callGasDivisor, Nat.reducePow, Nat.reduceMod]
+  try rw [Nat.mod_eq_of_lt (show 64 < 2 ^ 64 by decide)]
   all_goals omega
 
 /-- The gas that `TryReserveChildGasCore(ref, bool, out ulong)` passes on: `callGasCap` of
@@ -194,7 +192,8 @@ theorem cap_toNat (available : BitVec 64) :
     (callGasCap available).toNat = maxMessageCallGas available.toNat := by
   unfold callGasCap
   have quotient : (available / BitVec.ofNat 64 callGasDivisor).toNat = available.toNat / 64 := by
-    simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, callGasDivisor]
+    simp only [BitVec.toNat_udiv, BitVec.toNat_ofNat, callGasDivisor, Nat.reducePow, Nat.reduceMod]
+    try rw [Nat.mod_eq_of_lt (show 64 < 2 ^ 64 by decide)]
     all_goals omega
   have below : available / BitVec.ofNat 64 callGasDivisor ≤ available := by
     rw [BitVec.le_def, quotient]
