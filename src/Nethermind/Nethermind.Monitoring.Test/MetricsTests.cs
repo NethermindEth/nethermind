@@ -441,7 +441,6 @@ public class MetricsTests
             TestErrorLogManager logManager = new();
             await using IContainer container = new ContainerBuilder()
                 .AddModule(new MonitoringModule())
-                .AddSingleton<ILogManager>(LimboLogs.Instance)
                 .AddSingleton<IMetricsConfig>(metricsConfig)
                 .AddSingleton<ISyncConfig>(new SyncConfig())
                 .AddSingleton<IFlatDbConfig>(new FlatDbConfig())
@@ -506,11 +505,12 @@ public class MetricsTests
     }
 
     [Test]
-    public void Register_and_update_metrics_should_not_throw_exception()
+    public void Register_and_update_metrics_should_not_throw_exception([Values] bool enableDetailedMetric)
     {
         MetricsConfig metricsConfig = new()
         {
-            Enabled = true
+            Enabled = true,
+            EnableDetailedMetric = enableDetailedMetric
         };
         List<Type> knownMetricsTypes =
         [
