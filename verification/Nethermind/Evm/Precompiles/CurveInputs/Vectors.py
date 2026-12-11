@@ -276,8 +276,11 @@ def guard(name, fork, data, gas, outcome):
     if name == "pairing":
         return f"#guard pairingAgrees {eip1108} {hexed} {gas} {expected}"
     if name == "kzg":
-        accepted = "false" if outcome == "fail" else "true"
-        return f"#guard pointEvaluationAgrees {hexed} {gas} {expected} {kzg_flags(data)} {accepted}"
+        # A call a managed check rejects never reaches blst, so its verdict is set to accept: the failure
+        # must then come from `run`'s own checks.
+        flags = kzg_flags(data)
+        accepted = "true" if outcome != "fail" or flags != "true true true" else "false"
+        return f"#guard pointEvaluationAgrees {hexed} {gas} {expected} {flags} {accepted}"
     return f"#guard p256Agrees {hexed} {gas} {expected}"
 
 

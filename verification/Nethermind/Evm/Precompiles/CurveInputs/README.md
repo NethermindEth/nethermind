@@ -21,11 +21,11 @@ those bytes are EthLib's `Fr.modulus`, big-endian.
 
 The other methods are blocked (below), so their bodies are transcribed into Lean and the
 transcriptions are proved of EthLib. A transcription is checked by reading it against the C# and by
-the vectors, not by LeanCIL. CI does not run `Vectors.cs`, so it does not notice the C# drifting from
-a transcription: a change to one of these methods needs `dotnet run Vectors.cs` and a reread by hand.
-The transcriptions follow the `std` build (`std/` partials, `KzgPolynomialCommitments.std.cs`); the
-zkEVM guests compile other bodies (the `zkevm/` partials, `KzgPolynomialCommitments.zkevm.cs`), which
-are not covered.
+the vectors, not by LeanCIL. CI does not run `Vectors.cs`, so it does not notice the C# drifting
+from a transcription: a change to one of these methods needs `dotnet run Vectors.cs` and a reread by
+hand. The transcriptions follow the `std` build (`std/` partials,
+`KzgPolynomialCommitments.std.cs`); the zkEVM guests compile other bodies (the `zkevm/` partials,
+`KzgPolynomialCommitments.zkevm.cs`), which are not covered.
 
 | C# | Transcription |
 | --- | --- |
@@ -83,15 +83,17 @@ law, `verifyKzgProof`, SHA-256 and `isValid`). The expected values come from exe
   points off the curve, zero points, short and long call data; output and price;
 - 78 pairing checks: lengths that are not whole pairs, empty call data, and the price; the pairing
   itself is native and not run;
-- 50 point evaluations: the `verify_kzg_proof` vectors, a wrong version byte or hash, and `z` and `y`
-  at and above `BLS_MODULUS`; the versioned hash and the canonical checks against values computed
-  with Python's `hashlib` and integers, and `RunInternal` with blst's verdict on the points taken
-  from EELS's outcome (the pairing itself is native and not run);
+- 50 point evaluations: the `verify_kzg_proof` vectors, a wrong version byte or hash, and `z` and
+  `y` at and above `BLS_MODULUS`; the versioned hash and the canonical checks against values
+  computed with Python's `hashlib` and integers, and `RunInternal` with blst's verdict on the points
+  set to accept unless EELS rejects a call that passes the managed checks, so a managed check that
+  rejects must fail the call itself (the pairing is native and not run);
 - 109 P256VERIFY calls from the EIP-7951 vectors, with `r`, `s` and the key at their bounds.
 
 `Vectors.py` is Python because the expected values come from the execution-specs Python reference;
-it is an offline generator, not run in CI. It also writes the vectors to `Vectors.txt`. `dotnet run Vectors.cs` (from this
-directory) runs the compiled C# precompiles on each and exits with 1 on any difference.
+it is an offline generator, not run in CI. It also writes the vectors to `Vectors.txt`.
+`dotnet run Vectors.cs` (from this directory) runs the compiled C# precompiles on each and exits
+with 1 on any difference.
 
 Five negative controls at the end change one expected value each and check that the outcome no
 longer matches.
