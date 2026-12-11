@@ -23,13 +23,13 @@ bind_entry entry (initial : Memory) (r : Reference) (formed : initial.WellFormed
 def contract : MethodContract Reference (BitVec 32) where
   args r := [.reference (.address r)]
   results v := [.scalar (.i32 v)]
-  pre r memory := ValidCall memory [⟨r, digestBytes⟩] []
+  pre r memory := ValidCall memory [⟨r, extractBytes⟩] []
   footprint _ := []
-  post r initial _ v := v = index ((⟨r, digestBytes⟩ : ArgumentView).word initial 0) 48
+  post r initial _ v := v = index ((⟨r, extractBytes⟩ : ArgumentView).word initial 0) 48
 
 /-- The precondition is satisfiable: one readable extract. -/
-example : contract.pre (fixtureRef 0) (fixtureMemory digestBytes [[]]) :=
-  fixtureMemory_validCall digestBytes _ _ _
+example : contract.pre (fixtureRef 0) (fixtureMemory extractBytes [[]]) :=
+  fixtureMemory_validCall extractBytes _ _ _
 
 /-- `BloomExtract.Index1` returns `index indexes 48`, which `index_eq` makes the bit
     `2047 - m(x, 0)` of EthLib's `Bloom.bits` when `indexes` is `ReadIndexBits` of the hash. -/

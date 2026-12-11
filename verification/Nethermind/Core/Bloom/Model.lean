@@ -31,6 +31,12 @@ macro "digestBytes" : term => `(8)
 /-- `digestBytes` covers the three pairs of the Yellow Paper's `m(x, i)`, `i` in `{0, 2, 4}`. -/
 theorem digestBytes_eq : (digestBytes : Nat) = 3 * 2 + 2 := rfl
 
+/-- `sizeof(BloomExtract)`: the one `ulong` of indexes the extract holds. -/
+macro "extractBytes" : term => `(8)
+
+/-- `extractBytes` is the bytes of a `ulong`. -/
+theorem extractBytes_eq : (extractBytes : Nat) = 64 / 8 := rfl
+
 /-- `0x07FF`, which keeps the 11 bits of a pair that select one of the 2048 bits. -/
 macro "bitMask" : term => `(2047)
 

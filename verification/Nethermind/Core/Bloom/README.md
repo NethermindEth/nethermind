@@ -40,6 +40,8 @@ by the vectors. These theorems in `Spec.lean` relate the functions to EthLib:
 
 - The hash: the gates take the hash bytes as input. That `KeccakCache.ComputeTo` computes Keccak-256
   is not proved here; the Keccak target proves the permutation it runs.
+- The gates cover the `Bloom.std.cs` build. The zkEVM build's `ReadIndexBits` (`Bloom.zkevm.cs`,
+  through `ZkEvmBitOperations.ReadUInt64BigEndian`) has no gate.
 - `ReadIndexBits` assumes `Bloom`'s static constructor has run, as every caller of a `Bloom` method
   does (`initializedTypes`).
 

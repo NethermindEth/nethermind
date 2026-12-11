@@ -11,7 +11,7 @@ import EthLib.Execution.Proofs.Blocks.Bloom
 bit positions `2047 - m(x, i)` of EthLib's `Bloom.bits`, counted from the first byte.
 
 `applyDigest_eq` makes `ApplyDigestToSingleBloom` OR EthLib's `Bloom.ofEntry` into the 256 bytes of
-any filter, and `applyDigests_eq` makes one call per address and topic produce EthLib's `logsBloom`.
+any filter, and `addEntries_logsBloom` makes one call per address and topic produce EthLib's `logsBloom`.
 -/
 
 namespace BloomProof
@@ -59,9 +59,7 @@ theorem reverseBytes_fold (x : BitVec 64) (n : Nat) (within : n ≤ 8) :
     rw [Nat.mod_eq_of_lt fits, mask, Nat.and_two_pow_sub_one_eq_mod,
       ← Nat.shiftLeft_add_eq_or_of_lt digit, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow,
       Nat.pow_mul]
-    first
-      | rfl
-      | simp only [reversedPrefix, Nat.reducePow]
+    rfl
 
 /-- `reverseBytes` reads the eight bytes of a word back, most significant first. -/
 theorem reverseBytes_toNat (x : BitVec 64) : (reverseBytes x).toNat = reversedPrefix x.toNat 8 :=
@@ -71,9 +69,7 @@ theorem reversedPrefix_eight (x : Nat) : reversedPrefix x 8 =
     ((((((((0 * 256 + x / 256 ^ 0 % 256) * 256 + x / 256 ^ 1 % 256) * 256 + x / 256 ^ 2 % 256) *
       256 + x / 256 ^ 3 % 256) * 256 + x / 256 ^ 4 % 256) * 256 + x / 256 ^ 5 % 256) * 256 +
       x / 256 ^ 6 % 256) * 256 + x / 256 ^ 7 % 256) := by
-  first
-    | rfl
-    | simp only [reversedPrefix]
+  rfl
 
 /-! ## The digest word -/
 
@@ -329,8 +325,9 @@ theorem applyDigest_eq (entry : ByteArray) (bloom : BitVec 2048) :
   rw [applyDigest_bloomBytesOf, ofEntry_eq, or_zero']
   exact congrArg bloomBytesOf (or_rotate _ _ _ _)
 
-/-- The step `Bloom.Add` takes for each address and topic: `ApplyDigestToSingleBloom` with the
-    first `digestBytes` bytes of its Keccak-256 hash. -/
+/-- The scalar step of `Bloom.Batcher` for each address and topic: `ApplyDigestToSingleBloom` with
+    the first `digestBytes` bytes of its Keccak-256 hash. `Bloom.Add`'s other paths
+    (`TrySetNatively`, `SetByteMasks`) are not covered. -/
 def addEntry (bloom : List (BitVec 8)) (entry : ByteArray) : List (BitVec 8) :=
   applyDigest (digestWord (digestOf (keccak256 entry))) bloom
 
@@ -342,9 +339,7 @@ theorem addEntries_eq (entries : List ByteArray) (bloom : BitVec 2048) :
   | cons entry entries ih =>
     rw [List.foldl_cons, addEntry, applyDigest_eq, ih, List.map_cons, List.foldr_cons]
     congr 1
-    first
-      | ac_rfl
-      | rw [BitVec.or_assoc]
+    ac_rfl
 
 /-- One `ApplyDigestToSingleBloom` per address and topic of some logs, from the empty filter, gives
     EthLib's `logsBloom` of the logs. -/
