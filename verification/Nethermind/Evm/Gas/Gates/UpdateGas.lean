@@ -159,6 +159,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     have w1 := Policy.words_after_write (view := ⟨r, policyBytes⟩) written_1
     simp only [word_zero, word_drop, offset4, offset5, offset6] at *
     try simp (disch := omega) only [kept] at *
+    dsimp only [contract]
     unfold Policy.charge
     rw [if_pos (BitVec.not_le.mp ‹_›)]
     simp only [Policy.of, Prod.mk.injEq, Policy.mk.injEq, true_and]
