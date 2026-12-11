@@ -8,7 +8,7 @@
       <layout xsi:type="JsonLayout" suppressSpaces="true">
         <attribute name="severity" layout="${gcp-severity}" />
         <attribute name="time" layout="${date:universalTime=true:format=yyyy-MM-ddTHH\:mm\:ss.fffffffZ}" />
-        <attribute name="message" layout="${replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:regex=true:inner=${message}}${onexception:inner=\: ${exception:format=tostring}}" />
+        <attribute name="message" layout="${regex-replace:searchFor=\x1B\[[0-9;]*m:replaceWith=:inner=${message}}${onexception:inner=\: ${exception:format=tostring}}" />
         <attribute name="logger" layout="${logger}" />
         <attribute name="thread" layout="${threadid}" encode="false" />
       </layout>

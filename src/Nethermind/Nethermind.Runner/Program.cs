@@ -423,6 +423,7 @@ void ConfigureLogger(ParseResult parseResult)
 
     logger = logManager.GetClassLogger<Program>();
 
+    NLogConfigurator.ConfigureWordHighlighting(nLogConfig, logger);
     NLogConfigurator.ConfigureCommandLineOverrides(
         parseResult.GetValue(BasicOptions.LogLevel),
         parseResult.GetValue(BasicOptions.LoggingFormat)!,

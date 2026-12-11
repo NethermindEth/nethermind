@@ -88,7 +88,8 @@
     <PackageVersion Include="Nethermind.ZiskOS.Runtime" Version="[1.4.0-alpha.158]" />
     <PackageVersion Include="Nito.Collections.Deque" Version="1.2.1" />
     <PackageVersion Include="NJsonSchema" Version="11.6.2" />
-    <PackageVersion Include="NLog" Version="5.5.1" />
+    <PackageVersion Include="NLog" Version="6.2.2" />
+    <PackageVersion Include="NLog.RegEx" Version="6.2.2" />
     <PackageVersion Include="NLog.Targets.Seq" Version="4.1.0" />
     <PackageVersion Include="NonBlocking" Version="2.1.2" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />

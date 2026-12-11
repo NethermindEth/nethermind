@@ -32,6 +32,15 @@
         "resolved": "1.23.0",
         "contentHash": "2wDnb4umupJZ/1ikgWozFVpggH1mlHQFc0odXVv2ZagL3RYwXgW9zmC15fiqIBzmaC0vLZUnLGwDY+p8ZR7Syw=="
       },
+      "NLog.RegEx": {
+        "type": "Direct",
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "DSXA/KSP9nwMbPXh83aTdzx2xNTu0TkejaNJnBnzUixn25Ud3funiZlU8wF02D2rjujw1aFZPxDyrxVZX3YGAw==",
+        "dependencies": {
+          "NLog": "6.2.2"
+        }
+      },
       "NLog.Targets.Seq": {
         "type": "Direct",
         "requested": "[4.1.0, )",
@@ -774,7 +783,7 @@
       "nethermind.logging.nlog": {
         "type": "Project",
         "dependencies": {
-          "NLog": "[5.5.1, )",
+          "NLog": "[6.2.2, )",
           "Nethermind.Logging": "[2.4.0-preview, )"
         }
       },
@@ -1580,9 +1589,9 @@
       },
       "NLog": {
         "type": "CentralTransitive",
-        "requested": "[5.5.1, )",
-        "resolved": "5.5.1",
-        "contentHash": "ZpLbXSi91tZJPjzNefE+3NugAkQtpWZpSLfZWJGcP1y8qMiXDKxW/nAQ+LYWo7GwH2iYsbKOdsLCK9S3BeRQxA=="
+        "requested": "[6.2.2, )",
+        "resolved": "6.2.2",
+        "contentHash": "Hoxigm/d7wY/+y4y2ILF2ERSojhxgLd8ASBZQbrnm52jB5NHkF4AWW5tZzMxJ/HTOp0bLwClGOokrA31iSXuMA=="
       },
       "NonBlocking": {
         "type": "CentralTransitive",

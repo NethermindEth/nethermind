@@ -270,6 +270,32 @@ namespace Nethermind.Logging.NLog.Test
             Assert.That(internalLog.ToString(), Does.Contain("Ignoring Init.LogRules 'Abc.*:Warn': there is no NLog configuration."));
         }
 
+        [Test]
+        public void Log_file_keeps_its_name_when_archived()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), $"{nameof(NLogManagerTests)}-{Guid.NewGuid():N}");
+            try
+            {
+                using (new NLogManager("test.log", directory))
+                {
+                    foreach (FileTarget target in LogManager.Configuration!.AllTargets.OfType<FileTarget>()) target.ArchiveAboveSize = 1;
+                    Logger logger = LogManager.GetLogger("Test");
+                    logger.Info("first");
+                    LogManager.Flush();
+                    logger.Info("second");
+                    LogManager.Flush();
+                }
+
+                LogManager.Configuration = ShippedConfiguration();
+                Assert.That(File.ReadAllText(Path.Combine(directory, "test.log")), Does.Contain("second").And.Not.Contain("first"));
+            }
+            finally
+            {
+                LogManager.Configuration = ShippedConfiguration();
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            }
+        }
+
         /// <summary>Loads the linked <c>NLog.config</c> into a fresh configuration.</summary>
         private static LoggingConfiguration ShippedConfiguration() =>
             new XmlLoggingConfiguration(Path.Combine(AppContext.BaseDirectory, "NLog.config"));
