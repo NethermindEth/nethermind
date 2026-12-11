@@ -32,7 +32,6 @@ public sealed partial class KeccakHash
         Debug.Assert(paddedLength > 0 && paddedLength % HASH_DATA_AREA == 0);
         ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
         int stride = TMultipleBlocks.IsActive ? paddedLength / sizeof(ulong) : HASH_DATA_AREA / sizeof(ulong);
-        Vector256<long> offsets = Vector256.Create(0L, (long)stride, 2L * stride, 3L * stride);
 
         // The state lives in a 32-byte aligned buffer rather than in locals: 25 lanes do not fit in 16 registers,
         // and the JIT's spill slots are only 16-byte aligned, so half of them split a cache line in some frames.
@@ -56,6 +55,7 @@ public sealed partial class KeccakHash
         else
         {
             // Each gather stays within the caller's four complete padded messages.
+            Vector256<long> offsets = Vector256.Create(0L, (long)stride, 2L * stride, 3L * stride);
             fixed (byte* inputPtr = &input)
             {
                 state[0] = GatherRateLane4(inputPtr, 0, offsets);
@@ -193,17 +193,7 @@ public sealed partial class KeccakHash
             state[16] ^= high;
         }
 
-        if (TMultipleBlocks.IsActive)
-        {
-            StoreHashes4(ref output, state[0], state[1], state[2], state[3]);
-        }
-        else
-        {
-            StoreHash4(ref output, 0, state[0], state[1], state[2], state[3]);
-            StoreHash4(ref output, 1, state[0], state[1], state[2], state[3]);
-            StoreHash4(ref output, 2, state[0], state[1], state[2], state[3]);
-            StoreHash4(ref output, 3, state[0], state[1], state[2], state[3]);
-        }
+        StoreHashes4(ref output, state[0], state[1], state[2], state[3]);
     }
 
     /// <summary>Hashes four transposed short pre-padded inputs into the first 8 bytes of each 32-byte digest.</summary>
@@ -357,17 +347,6 @@ public sealed partial class KeccakHash
     // Offsets select the same rate lane in each of the four padded messages.
     private static unsafe Vector256<ulong> GatherRateLane4(byte* input, int lane, Vector256<long> offsets) =>
         Avx2.GatherVector256((ulong*)(input + lane * sizeof(ulong)), offsets, 8);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreHash4(ref byte output, int index,
-        Vector256<ulong> a0, Vector256<ulong> a1, Vector256<ulong> a2, Vector256<ulong> a3)
-    {
-        ref byte destination = ref Unsafe.Add(ref output, index * HASH_SIZE);
-        Unsafe.WriteUnaligned(ref destination, a0.GetElement(index));
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8), a1.GetElement(index));
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 16), a2.GetElement(index));
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 24), a3.GetElement(index));
-    }
 
     /// <summary>Loads rate lanes <paramref name="lane"/> and <paramref name="lane"/> + 1 of four messages <paramref name="stride"/> bytes apart.</summary>
     /// <remarks>
