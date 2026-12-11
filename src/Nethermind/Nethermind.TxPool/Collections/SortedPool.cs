@@ -384,18 +384,20 @@ namespace Nethermind.TxPool.Collections
             return sortedValues;
         }
 
-        /// <summary>Returns the best <paramref name="maxCount"/> eligible elements among bucket first values.</summary>
-        /// <remarks>Must be called while holding the pool lock.</remarks>
-        private protected EnhancedSortedSet<TValue> GetFirstsNonLocked(int maxCount, Predicate<TValue> isEligible)
+        /// <summary>Writes the best eligible bucket first values to <paramref name="destination"/>.</summary>
+        /// <remarks>Must be called while holding the pool lock. The populated prefix of the destination is sorted in comparer order before returning.</remarks>
+        /// <returns>The number of populated entries in the destination.</returns>
+        private protected int GetFirstsNonLocked(Predicate<TValue> isEligible, scoped Span<TValue> destination)
         {
             ArgumentNullException.ThrowIfNull(isEligible);
 
-            EnhancedSortedSet<TValue> sortedValues = [with(_sortedComparer)];
-            if (maxCount <= 0)
+            int capacity = destination.Length;
+            if (capacity <= 0)
             {
-                return sortedValues;
+                return 0;
             }
 
+            int count = 0;
             foreach (KeyValuePair<TGroupKey, EnhancedSortedSet<TValue>> bucket in _buckets)
             {
                 if (bucket.Value.Count == 0)
@@ -409,18 +411,62 @@ namespace Nethermind.TxPool.Collections
                     continue;
                 }
 
-                if (sortedValues.Count < maxCount)
+                if (count < capacity)
                 {
-                    sortedValues.Add(first);
+                    destination[count] = first;
+                    SiftUpMaxHeap(destination, count++);
                 }
-                else if (_sortedComparer.Compare(first, sortedValues.Max!) < 0)
+                else if (_sortedComparer.Compare(first, destination[0]) < 0)
                 {
-                    sortedValues.Remove(sortedValues.Max!);
-                    sortedValues.Add(first);
+                    destination[0] = first;
+                    SiftDownMaxHeap(destination, count);
                 }
             }
 
-            return sortedValues;
+            destination[..count].Sort(_sortedComparer);
+            return count;
+        }
+
+        private void SiftUpMaxHeap(Span<TValue> heap, int index)
+        {
+            TValue value = heap[index];
+            while (index > 0)
+            {
+                int parent = (index - 1) >> 1;
+                if (_sortedComparer.Compare(value, heap[parent]) <= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[parent];
+                index = parent;
+            }
+
+            heap[index] = value;
+        }
+
+        private void SiftDownMaxHeap(Span<TValue> heap, int count)
+        {
+            TValue value = heap[0];
+            int index = 0;
+            while (index < count / 2)
+            {
+                int child = (index << 1) + 1;
+                if (child + 1 < count && _sortedComparer.Compare(heap[child + 1], heap[child]) > 0)
+                {
+                    child++;
+                }
+
+                if (_sortedComparer.Compare(value, heap[child]) >= 0)
+                {
+                    break;
+                }
+
+                heap[index] = heap[child];
+                index = child;
+            }
+
+            heap[index] = value;
         }
 
         /// <summary>

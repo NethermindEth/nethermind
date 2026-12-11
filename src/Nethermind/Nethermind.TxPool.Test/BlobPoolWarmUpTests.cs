@@ -28,8 +28,12 @@ public class BlobPoolWarmUpTests
     {
         ServeReadCountingBlobTxStorage storage = new(new BlobTxStorage());
         using PersistentBlobTxDistinctSortedPool pool = NewPool(storage);
-        // Best first, so the later and worse ones are what the cache keeps.
-        MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: 5);
+        // Reverse insertion makes the bounded selection replace its initial worst heads.
+        MempoolTransaction[] txs = InsertWithDescendingTips(pool, count: 5, reverseInsertion: true);
+        foreach (MempoolTransaction tx in txs[CacheSize..])
+        {
+            Assert.That(pool.TryGetMempoolTransaction(tx.Hash!.ValueHash256, out _), Is.True);
+        }
         MempoolTransaction[] best = txs[..CacheSize];
 
         storage.ResetCounts();
@@ -156,7 +160,7 @@ public class BlobPoolWarmUpTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(pool.WarmBestBlobs(maxBlobs: 100), Is.EqualTo(CacheSize));
+            Assert.That(pool.WarmBestBlobs(maxBlobs: int.MaxValue), Is.EqualTo(CacheSize));
             Assert.That(storage.FullRowReads, Is.EqualTo(CacheSize));
         }
     }
@@ -168,7 +172,10 @@ public class BlobPoolWarmUpTests
         return new PersistentBlobTxDistinctSortedPool(storage, config, comparer, LimboLogs.Instance);
     }
 
-    private static MempoolTransaction[] InsertWithDescendingTips(PersistentBlobTxDistinctSortedPool pool, int count)
+    private static MempoolTransaction[] InsertWithDescendingTips(
+        PersistentBlobTxDistinctSortedPool pool,
+        int count,
+        bool reverseInsertion = false)
     {
         MempoolTransaction[] txs = new MempoolTransaction[count];
         for (int i = 0; i < count; i++)
@@ -180,8 +187,14 @@ public class BlobPoolWarmUpTests
                 .WithMaxFeePerGas(100_000_000_000)
                 .SignedAndResolved(new EthereumEcdsa(BlockchainIds.Mainnet), TestItem.PrivateKeys[i])
                 .MempoolTestObject;
-            Assert.That(pool.TryInsert(tx.Hash!.ValueHash256, new LightTransaction(tx) { PendingInsert = tx }), Is.True);
             txs[i] = tx;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            int txIndex = reverseInsertion ? count - i - 1 : i;
+            MempoolTransaction tx = txs[txIndex];
+            Assert.That(pool.TryInsert(tx.Hash!.ValueHash256, new LightTransaction(tx) { PendingInsert = tx }), Is.True);
         }
 
         return txs;
