@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
@@ -171,6 +172,41 @@ public class OverrideCodeCacheTests
             }
         }
     }
+
+    [Test]
+    public void Codes_of_one_set_used_in_turn_keep_their_entries([Values] bool byHexText)
+    {
+        // Codes whose keys share the low 8 bits of their fast hash shared the one slot of the direct-mapped table.
+        byte[][] codes = new byte[3][];
+        int found = 0;
+        int targetSlot = -1;
+        for (int i = 0; found < codes.Length; i++)
+        {
+            byte[] code = [0x60, 0x01, 0x5b, .. BitConverter.GetBytes(i), .. Guid.NewGuid().ToByteArray()];
+            int slot = (byHexText ? Encoding.UTF8.GetBytes(code.ToHexString(true)) : code).AsSpan().FastHash() & 0xff;
+            if (targetSlot < 0) targetSlot = slot;
+            if (slot == targetSlot) codes[found++] = code;
+        }
+
+        bool kept = false;
+        for (int attempt = 0; attempt < 5 && !kept; attempt++)
+        {
+            OverrideCodeCache.Entry[] first = Array.ConvertAll(codes, c => Resolve(c, byHexText));
+            OverrideCodeCache.Entry[] second = Array.ConvertAll(codes, c => Resolve((byte[])c.Clone(), byHexText));
+            kept = true;
+            for (int i = 0; i < codes.Length; i++)
+            {
+                Assert.That(second[i].Hash, Is.EqualTo(ValueKeccak.Compute(codes[i])));
+                kept &= ReferenceEquals(second[i], first[i]);
+            }
+        }
+
+        Assert.That(kept, Is.True);
+    }
+
+    private static OverrideCodeCache.Entry Resolve(byte[] code, bool byHexText) => byHexText
+        ? Serializer.Deserialize<AccountOverride>(CodeJson(code.ToHexString(true))).ResolvedCode!
+        : OverrideCodeCache.Resolve(code);
 
     private static string CodeJson(string code) => $"{{\"code\":\"{code}\"}}";
 }

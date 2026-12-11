@@ -16,18 +16,21 @@ namespace Nethermind.Evm;
 /// </summary>
 /// <remarks>
 /// RPC clients replaying calls send the same override code again and again, and every call hashed it and
-/// built (and later jump-analysed) a fresh <see cref="CodeInfo"/>. A small direct-mapped table keyed by a fast
-/// content hash answers repeats; every hit is verified byte for byte, so the hash and the CodeInfo always
+/// built (and later jump-analysed) a fresh <see cref="CodeInfo"/>. A small set-associative table keyed by a fast
+/// content hash answers repeats, so a few codes used in turn do not evict each other; every hit is verified byte for byte, so the hash and the CodeInfo always
 /// belong to exactly the bytes the caller passed. A second table keyed by the hex text of the JSON value lets
 /// a repeat skip the code array as well; a hit is verified by decoding the whole text against the entry's bytes,
 /// so the table keeps no copy of the text.
 /// Entries are immutable and replaced whole, so concurrent requests at worst compute an entry twice. A shared
 /// CodeInfo has no per-call state other than its lazily built jump-destination bitmap, which uses the same
-/// protocol that lets the code cache share CodeInfo between block processing and RPC.
+/// protocol that lets the code cache share CodeInfo between block processing and RPC. A miss fills an empty way
+/// of its set, or else replaces the ways of the set in turn.
 /// </remarks>
 internal static class OverrideCodeCache
 {
-    private const int Slots = 256; // power of two
+    private const int Slots = 256;
+    private const int Ways = 4;
+    private const int Sets = Slots / Ways; // power of two
     private const int MaxCachedLength = 64 * 1024;
     private const int MaxCachedHexLength = 2 + 2 * MaxCachedLength;
     private const int HexCompareChunk = 256;
@@ -60,8 +63,16 @@ internal static class OverrideCodeCache
         private HexEntry? _element0;
     }
 
+    [InlineArray(Sets)]
+    private struct TurnTable
+    {
+        private int _element0;
+    }
+
     private static EntryTable _entries;
     private static HexEntryTable _hexEntries;
+    private static TurnTable _nextWay;
+    private static TurnTable _nextHexWay;
 
     /// <summary>Returns the Keccak hash and a <see cref="CodeInfo"/> of <paramref name="code"/>, with the code array they were built from.</summary>
     /// <param name="code">
@@ -77,15 +88,19 @@ internal static class OverrideCodeCache
         }
 
         int fastHash = ((ReadOnlySpan<byte>)code).FastHash();
-        ref Entry? slot = ref _entries[fastHash & (Slots - 1)];
-        Entry? cached = Volatile.Read(ref slot);
-        if (cached is not null && cached.FastHash == fastHash && cached.Info.CodeSpan.SequenceEqual(code))
+        int set = fastHash & (Sets - 1);
+        Span<Entry?> ways = ((Span<Entry?>)_entries).Slice(set * Ways, Ways);
+        for (int way = 0; way < Ways; way++)
         {
-            return cached;
+            Entry? cached = Volatile.Read(ref ways[way]);
+            if (cached is not null && cached.FastHash == fastHash && cached.Info.CodeSpan.SequenceEqual(code))
+            {
+                return cached;
+            }
         }
 
         Entry entry = new(code, fastHash, ValueKeccak.Compute(code), new CodeInfo(code));
-        Volatile.Write(ref slot, entry);
+        Volatile.Write(ref ways[VictimWay(ways, ref _nextWay[set])], entry);
         return entry;
     }
 
@@ -95,12 +110,15 @@ internal static class OverrideCodeCache
     {
         if (hex.Length > 2 && hex.Length <= MaxCachedHexLength)
         {
-            int fastHash = hex.FastHash();
-            HexEntry? cached = Volatile.Read(ref _hexEntries[fastHash & (Slots - 1)]);
-            if (cached is not null && cached.FastHash == fastHash && IsHexOf(hex, cached.Resolved.Code))
+            Span<HexEntry?> ways = HexWays(hex, out int fastHash);
+            for (int way = 0; way < Ways; way++)
             {
-                entry = cached.Resolved;
-                return true;
+                HexEntry? cached = Volatile.Read(ref ways[way]);
+                if (cached is not null && cached.FastHash == fastHash && IsHexOf(hex, cached.Resolved.Code))
+                {
+                    entry = cached.Resolved;
+                    return true;
+                }
             }
         }
 
@@ -117,11 +135,17 @@ internal static class OverrideCodeCache
         Entry entry = Resolve(code);
         if (code.Length != 0 && hex.Length <= MaxCachedHexLength && IsPrefixedHexOfLength(hex, code.Length))
         {
-            int fastHash = hex.FastHash();
-            Volatile.Write(ref _hexEntries[fastHash & (Slots - 1)], new HexEntry(fastHash, entry));
+            Span<HexEntry?> ways = HexWays(hex, out int fastHash);
+            Volatile.Write(ref ways[VictimWay(ways, ref _nextHexWay[fastHash & (Sets - 1)])], new HexEntry(fastHash, entry));
         }
 
         return entry;
+    }
+
+    private static Span<HexEntry?> HexWays(ReadOnlySpan<byte> hex, out int fastHash)
+    {
+        fastHash = hex.FastHash();
+        return ((Span<HexEntry?>)_hexEntries).Slice((fastHash & (Sets - 1)) * Ways, Ways);
     }
 
     private static bool IsPrefixedHexOfLength(ReadOnlySpan<byte> hex, int length) =>
@@ -145,5 +169,17 @@ internal static class OverrideCodeCache
         }
 
         return true;
+    }
+
+    /// <summary>Picks the way a new entry takes: the first empty one, else the set's next in turn.</summary>
+    /// <remarks>Racing writers may pick the same way; one entry is then lost, which a cache allows.</remarks>
+    private static int VictimWay<T>(Span<T?> ways, ref int turn) where T : class
+    {
+        for (int way = 0; way < ways.Length; way++)
+        {
+            if (Volatile.Read(ref ways[way]) is null) return way;
+        }
+
+        return (int)((uint)Interlocked.Increment(ref turn) % Ways);
     }
 }
