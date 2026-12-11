@@ -226,7 +226,7 @@ public class PeerDialPolicyTests
         await remote.P2P.StartAsync(token);
         await local.P2P.StartAsync(token);
         ManualTimestamper clock = new();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new Nethermind.Db.MemColumnsDb<BeaconChainDbColumns>(), BeaconChainSpec.Mainnet),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
         string address = LoopbackAddress(remote.P2P);
         for (int failure = 0; failure < 8; failure++)
@@ -301,7 +301,7 @@ public class PeerDialPolicyTests
         await using PeerHostScope hosts = new(local);
         await local.P2P.StartAsync(token);
         ManualTimestamper clock = new();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new Nethermind.Db.MemColumnsDb<BeaconChainDbColumns>(), BeaconChainSpec.Mainnet),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
         string own = LoopbackAddress(local.P2P);
         local.Config.StaticPeers = own;
