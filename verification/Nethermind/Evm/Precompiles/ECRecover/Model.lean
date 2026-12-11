@@ -13,7 +13,7 @@ import Nethermind.Evm.Precompiles.ECRecover.RecoveryId
 `ECRecoverPrecompile.Run` (`Nethermind.Evm.Precompiles/ECRecoverPrecompile.cs`) written in Lean,
 with its two native calls as parameters: the secp256k1 key recovery behind
 `EthereumEcdsa.RecoverAddressRaw` and the Keccak-256 of `KeccakCache.ComputeTo`.
-`runInternal_eq_compute` proves the transcription equal to EthLib's `Ecrecover.compute` on every
+`run_eq_compute` proves the transcription equal to EthLib's `Ecrecover.compute` on every
 input, given only that the two natives meet their contracts (`RecoverMeets`, `HashMeets`).
 
 LeanCIL cannot extract `Run` or `RunInternal` yet, so the transcription is checked by reading it
