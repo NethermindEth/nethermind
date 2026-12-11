@@ -13,6 +13,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -136,7 +137,7 @@ public class ForkchoiceUpdatedHandler(
         if (invalidChainTracker.IsOnKnownInvalidChain(forkchoiceState.HeadBlockHash, out Hash256? lastValidHash))
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
-            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
             {
                 return ForkchoiceUpdatedV1Result.Syncing;
             }

@@ -14,6 +14,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -2234,6 +2235,75 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That((bool)result.Result, Is.True, result.Result.ToString());
 #pragma warning restore NUnit2045
         Assert.That(result.Data![0].Calls.First().Error, Is.Null);
+    }
+
+    private const ulong Eip7825GasCap = 16_777_216;
+
+    /// <summary>
+    /// With validation, eth_simulateV1 applies EIP-7825's cap to the gas limit of a call from Osaka until Amsterdam:
+    /// an explicit <c>gas</c> above it fails with <c>-32602</c>, before the RPC gas cap can lower it, and an omitted
+    /// <c>gas</c> defaults to at most the cap.
+    /// </summary>
+    [TestCase("Osaka", true, null, 50_000_000ul, Eip7825GasCap, null)]
+    [TestCase("Osaka", true, Eip7825GasCap, 50_000_000ul, Eip7825GasCap, null)]
+    [TestCase("Osaka", true, Eip7825GasCap + 1, 50_000_000ul, null, ErrorCodes.InvalidParams)]
+    [TestCase("Osaka", true, Eip7825GasCap + 1, Eip7825GasCap, null, ErrorCodes.InvalidParams)]
+    [TestCase("Osaka", false, null, 50_000_000ul, 30_000_000ul, null)]
+    [TestCase("Osaka", false, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    [TestCase("Prague", true, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    [TestCase("Amsterdam", true, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    public async Task eth_simulateV1_applies_eip7825_gas_cap_with_validation_until_amsterdam(
+        string fork, bool validation, ulong? gas, ulong rpcGasCap, ulong? expectedGas, int? expectedErrorCode)
+    {
+        IReleaseSpec spec = fork switch
+        {
+            "Prague" => Prague.Instance,
+            "Osaka" => Osaka.Instance,
+            _ => Amsterdam.Instance
+        };
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(spec);
+        chain.RpcConfig.GasCap = rpcGasCap;
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { GasLimit = 30_000_000, BaseFeePerGas = 0 },
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 1.Ether } }
+                    },
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Gas = gas, GasPrice = UInt256.Zero }
+                    ]
+                }
+            ],
+            ReturnFullTransactionObjects = true,
+            Validation = validation
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        if (expectedErrorCode is not null)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.ErrorCode, Is.EqualTo(expectedErrorCode));
+                Assert.That(result.Result.Error, Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(gas!.Value, Eip7825Constants.DefaultTxGasLimitCap)));
+            }
+            return;
+        }
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data![0].Calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(((LegacyTransactionForRpc)result.Data[0].Transactions!.Full![0]).Gas, Is.EqualTo(expectedGas));
+        }
     }
 
     /// <summary>
