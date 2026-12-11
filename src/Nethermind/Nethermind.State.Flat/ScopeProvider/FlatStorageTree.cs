@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -233,8 +234,15 @@ public sealed class FlatStorageTree(
     /// <summary>Called once a pass has taken its writes. For tests.</summary>
     internal Action? OnEarlyPassDrained;
 
+    /// <summary>
+    /// How long a block end waits for a pass still applying when it adopts the early tree, so that a nearly finished
+    /// pass is adopted rather than abandoned. A pass not finished by then is abandoned as before.
+    /// </summary>
+    internal static TimeSpan EarlyPassWait { get; set; } = TimeSpan.FromMicroseconds(200);
+
     private Dictionary<UInt256, UInt256>? AdoptEarlyTrie(NodeRecordTrie trie)
     {
+        if (Volatile.Read(ref _earlyState) == EarlyApplying) AwaitEarlyPass();
         int previous = ClaimEarlyTrie();
         // Read after the claim: the root and slots of a pass are published together, so any pass read here is whole.
         EarlyPass? pass = Volatile.Read(ref _earlyPass);
@@ -253,6 +261,18 @@ public sealed class FlatStorageTree(
         if (pass is null || pass.Applied.Count == 0) return null;
         trie.Adopt(pass.Root);
         return pass.Applied;
+    }
+
+    // The pass ends in a state other than applying however it ends, so the claim after this sees the same states as
+    // one made at the moment the pass ended. A pass ended by a thrown exception is not adopted, as before.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AwaitEarlyPass()
+    {
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan wait = EarlyPassWait;
+        SpinWait spinner = default;
+        // No sleep: a sleep of a millisecond or more would outlast the wait.
+        while (Volatile.Read(ref _earlyState) == EarlyApplying && Stopwatch.GetElapsedTime(start) < wait) spinner.SpinOnce(sleep1Threshold: -1);
     }
 
     private sealed record EarlyPass((ValueHash256 Hash, ulong Pointer) Root, Dictionary<UInt256, UInt256> Applied);

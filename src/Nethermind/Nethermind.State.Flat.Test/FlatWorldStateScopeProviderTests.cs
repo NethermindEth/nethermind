@@ -1267,6 +1267,68 @@ public class FlatWorldStateScopeProviderTests
 
     [Test]
     [NonParallelizable]
+    public void EarlyStorageApply_BlockEndAdoptsAPassFinishingWithinTheWait([Values] bool passFails)
+    {
+        using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
+        using IDisposable passWait = SetEarlyPassWait(TimeSpan.FromSeconds(10));
+        using TestContext ctx = new();
+        Address address = TestItem.AddressA;
+        ctx.PersistenceReader.GetAccount(address).Returns(Build.An.Account.WithBalance(1).TestObject);
+        FlatStorageTree tree = (FlatStorageTree)ctx.Scope.CreateStorageTree(address);
+        UInt256[] expected = new UInt256[20];
+        for (int slot = 1; slot < expected.Length; slot++) expected[slot] = (UInt256)(slot + 100);
+        for (int slot = 1; slot < 10; slot++)
+        {
+            int committedSlot = slot;
+            ApplyEarlyHints(tree, () => tree.HintSet((UInt256)committedSlot, expected[committedSlot]));
+        }
+
+        using ManualResetEventSlim started = new();
+        using ManualResetEventSlim resume = new();
+        tree.OnEarlyPassDrained = () =>
+        {
+            started.Set();
+            resume.Wait();
+            if (passFails) throw new InvalidOperationException("failed early pass");
+        };
+        Task blockEnd;
+        try
+        {
+            tree.HintSet(10, expected[10]);
+            Assert.That(started.Wait(5000), Is.True);
+
+            blockEnd = Task.Run(() =>
+            {
+                using IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(1);
+                using IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(address, expected.Length);
+                for (int slot = 1; slot < expected.Length; slot++) storage.Set((UInt256)slot, expected[slot]);
+            });
+            Assert.That(blockEnd.Wait(200), Is.False, "the block end waits for the pass in progress");
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        Assert.That(blockEnd.Wait(5000), Is.True, "and goes on once the pass ends");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Scope.EarlyApplyCounts.Abandoned, Is.Zero, "a pass ending within the wait is not abandoned");
+            // A failed pass is not adopted, nor are the passes before it: the same as when it fails before the block end.
+            Assert.That(ctx.Scope.EarlyApplyCounts.Applied, Is.EqualTo(passFails ? 9 : 10));
+            Assert.That(ctx.Scope.EarlyApplyCounts.Reused, Is.EqualTo(passFails ? 0 : 10), "the finished pass is adopted with the passes before it");
+        }
+        (int Applied, int Reused, int Restored, int Abandoned) counts = ctx.Scope.EarlyApplyCounts;
+        using (TrieCommitCounting counting = new())
+        {
+            ctx.Scope.Commit(1);
+            Assert.That(counting.EarlyApply, Is.EqualTo(counts), "the block's counts reach the slow-block log");
+        }
+        AssertStorageRoot(ctx, expected);
+    }
+
+    [Test]
+    [NonParallelizable]
     public void EarlyStorageApply_FailedPassIsNotAdopted()
     {
         using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
@@ -1417,6 +1479,13 @@ public class FlatWorldStateScopeProviderTests
         TimeSpan previous = IdleStorageApplier.MinIdleGap;
         IdleStorageApplier.MinIdleGap = gap;
         return new Reactive.AnonymousDisposable(() => IdleStorageApplier.MinIdleGap = previous);
+    }
+
+    private static IDisposable SetEarlyPassWait(TimeSpan wait)
+    {
+        TimeSpan previous = FlatStorageTree.EarlyPassWait;
+        FlatStorageTree.EarlyPassWait = wait;
+        return new Reactive.AnonymousDisposable(() => FlatStorageTree.EarlyPassWait = previous);
     }
 
     /// <summary>Sets the process-wide switch of <see cref="TrieCommitMetrics"/> and reads the change of its counters since; turns it off on dispose.</summary>
