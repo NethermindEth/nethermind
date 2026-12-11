@@ -259,6 +259,8 @@ theorem sponge_fixed_holds : HoldsGiven Extracted.program Extracted.ImportsHold
     done
   · sponge_pad_call 64
     done
+/-- info: placeholder -/
+#guard_msgs in
 #print axioms sponge_fixed_holds
 
 /-- The digest `Sponge` leaves in lanes 0 to 3 is leanVM's Keccak-256 of the message. -/
