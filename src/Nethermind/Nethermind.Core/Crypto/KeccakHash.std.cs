@@ -127,7 +127,7 @@ public sealed partial class KeccakHash
     {
         Debug.Assert(blocks >= 0);
         Span<ulong> st = MemoryMarshal.CreateSpan(ref state, STATE_LANES);
-        ref ulong roundConstants = ref MemoryMarshal.GetArrayDataReference(RoundConstants);
+        ref ulong roundConstants = ref MemoryMarshal.GetReference(RoundConstantsSpan);
 
         ulong aba, abe, abi, abo, abu;
         ulong aga, age, agi, ago, agu;

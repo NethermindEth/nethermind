@@ -1,0 +1,35 @@
+name = "verification"
+version = "0.1.0"
+defaultTargets = ["Specs", "Nethermind"]
+
+[[require]]
+name = "leancil"
+git = "https://github.com/NethermindEth/LeanCIL.git"
+rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
+
+# ethereum/EthLib c30c67f with one commit that builds it on Lean 4.35 (see README.md). Lake builds only
+# the modules that this package imports.
+[[require]]
+name = "EthLib"
+git = "https://github.com/NethermindEth/EthLib.git"
+rev = "2310d949ab9dd76a0ae4c6500843a1a6d90c4624"
+
+# External specifications: vendored verbatim, or imported from a pinned dependency (see README.md).
+[[lean_lib]]
+name = "Specs"
+globs = ["Specs.LeanVm.Keccak", "Specs.EthLib"]
+
+# Shared definitions and lemmas, mirroring the C# namespaces. Gate proofs under `Gates/` import the
+# extracted program and are checked by `leancil gates`, not built here.
+[[lean_lib]]
+name = "Nethermind"
+globs = [
+  "Nethermind.Core.Crypto.Keccak.RoundConstants",
+  "Nethermind.Core.Crypto.Keccak.Round",
+]
+
+# Support modules of gates that need the extracted program: `leancil gates` builds them, together
+# with the gate proof that imports them, against the gate's extraction.
+[[lean_lib]]
+name = "GateSupport"
+globs = ["Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+"]
