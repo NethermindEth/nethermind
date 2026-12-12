@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| RLPx | `Nethermind.Network.Rlpx`: the frame decoder and the Snappy block check | [Nethermind/Network/Rlpx](Nethermind/Network/Rlpx/README.md) |
 
 ## Pins
 
