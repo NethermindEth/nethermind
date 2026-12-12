@@ -43,6 +43,7 @@
       "method": "Bytes::AreEqual32(byte&,byte&)",
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Extensions/Bytes/Gates/AreEqual32.lean",
+      "initializedTypes": ["Nethermind.Core.Extensions.Bytes"],
       "theorem": "BytesProof.AreEqual32.correctness"
     }
   ]

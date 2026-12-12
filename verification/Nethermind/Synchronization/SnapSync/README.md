@@ -39,9 +39,10 @@ compiled `PatriciaSnapTree` against it on concrete ranges.
 ## Spec pin
 
 EthLib `2310d949ab9dd76a0ae4c6500843a1a6d90c4624` (the Lake dependency in `lakefile.toml`):
-`Execution/Trie/Range.lean`, `Execution/Network/SnapRange.lean`, and the proof modules
-`Execution/Proofs/Trie/Range.lean` (`verifyRange_eq`, `strictlyIncreasing_iff_pairwise`) and
-`Execution/Proofs/Trie/HexPrefix.lean`. EthLib's range check follows devp2p
+`Execution/Trie/Range.lean`, `Execution/Network/SnapRange.lean`, and the proof module
+`Execution/Proofs/Trie/HexPrefix.lean`. `verifyRange_whole_eq` restates EthLib's `verifyRange_eq`
+with its proof, because `Execution/Proofs/Trie/Range.lean` imports `Execution/Proofs/Trie/Root.lean`,
+which does not build on Lean 4.35 at this pin. EthLib's range check follows devp2p
 [`caps/snap.md`](https://github.com/ethereum/devp2p/blob/277ceb399c15df86efb17d51eb58200c26879784/caps/snap.md),
 sections AccountRange and StorageRanges.
 

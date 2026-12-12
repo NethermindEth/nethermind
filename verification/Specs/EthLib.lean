@@ -9,7 +9,6 @@ import EthLib.Execution.Evm.Precompiles.Modexp.Core
 import EthLib.Execution.Network.SnapRange
 import EthLib.Execution.Proofs.Blocks.BlockAccessList
 import EthLib.Execution.Proofs.Trie.HexPrefix
-import EthLib.Execution.Proofs.Trie.Range
 import EthLib.Execution.Transactions.Inclusion
 import EthLib.Execution.Transactions.Settlement
 import EthLib.Serialization.Proofs.Rlp.Item

@@ -1,7 +1,6 @@
 -- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 -- SPDX-License-Identifier: LGPL-3.0-only
 
-import EthLib.Execution.Proofs.Trie.Range
 import Nethermind.Synchronization.SnapSync.Model
 
 /-!
@@ -62,8 +61,8 @@ theorem strictlyIncreasing_cons₂ (x y : List Nibble) (rest : List (List Nibble
 theorem ordered_iff : ∀ entries : List (Hash32 × ByteArray),
     strictlyIncreasing (entries.map fun entry => bytesToNibbleList ⟨entry.1.toArray⟩) =
       ordered entries
-  | [] => rfl
-  | [_] => rfl
+  | [] => by first | rfl | simp [ordered, strictlyIncreasing]
+  | [_] => by first | rfl | simp [ordered, strictlyIncreasing]
   | first :: second :: rest => by
     have ih := ordered_iff (second :: rest)
     simp only [List.map_cons] at ih ⊢
@@ -71,6 +70,19 @@ theorem ordered_iff : ∀ entries : List (Hash32 × ByteArray),
     simp only [ordered, hashLt]
     congr 1
     exact decide_eq_decide.mpr (path_lt_iff _ _)
+
+/-- In an ordered range, the first path is below every later one. -/
+theorem ordered_head_lt : ∀ (first : Hash32 × ByteArray) (rest : List (Hash32 × ByteArray)),
+    ordered (first :: rest) = true →
+      ∀ entry ∈ rest, bytesToNibbleList ⟨first.1.toArray⟩ < bytesToNibbleList ⟨entry.1.toArray⟩
+  | _, [], _ => fun _ hmem => by cases hmem
+  | first, second :: rest, hordered => by
+    simp only [ordered, Bool.and_eq_true, hashLt, decide_eq_true_eq] at hordered
+    have hlt := (path_lt_iff _ _).mpr hordered.1
+    intro entry hmem
+    rcases List.mem_cons.mp hmem with rfl | hrest
+    · exact hlt
+    · exact path_lt_trans hlt (ordered_head_lt second rest hordered.2 entry hrest)
 
 /-- Past both checks, no entry lies below the start, as EthLib requires. -/
 theorem start_le_of_checks {start : Hash32} {entries : List (Hash32 × ByteArray)}
@@ -83,12 +95,10 @@ theorem start_le_of_checks {start : Hash32} {entries : List (Hash32 × ByteArray
       List.not_lt.mp fun hlt => by
         simp only [startsBefore, hashLt, decide_eq_false_iff_not] at hstart
         exact hstart ((path_lt_iff _ _).mp hlt)
-    have hpair := (strictlyIncreasing_iff_pairwise _).mp ((ordered_iff _).trans hordered)
-    rw [List.map_cons] at hpair
     intro entry hmem
     rcases List.mem_cons.mp hmem with rfl | hrest
     · exact hle
-    · have hlt := List.rel_of_pairwise_cons hpair (List.mem_map_of_mem hrest)
+    · have hlt := ordered_head_lt first rest hordered entry hrest
       exact List.not_lt.mp fun hback => (List.not_lt.mpr hle) (path_lt_trans hlt hback)
 
 /-- A range that EthLib accepts passes its order and start checks. -/
@@ -146,7 +156,26 @@ theorem verifyRange_whole_eq (expected start : Hash32) (entries : List (Hash32 �
       | .ok built => if built = expected then .ok false else .error .mismatch
       | .error (.rlp error) => .error (.rlp error)
       | .error .emptyValue => .error (.emptyValue entries.length) := by
-  rw [verifyRange_eq _ _ _ _ _ hsorted hstart hfull]
+  -- As EthLib's `verifyRange_eq`, whose module does not build on this toolchain.
+  have hbefore : ((entries.map fun entry => (bytesToNibbleList ⟨entry.1.toArray⟩, entry.2)).any
+      fun x => decide (x.fst < bytesToNibbleList ⟨start.toArray⟩)) = false := by
+    simp only [List.any_map, List.any_eq_false, Function.comp_apply, decide_eq_true_eq]
+    exact fun entry hmem => List.not_lt.mpr (hstart entry hmem)
+  have hzero : ((entries.map fun entry => (bytesToNibbleList ⟨entry.1.toArray⟩, entry.2)).any
+      fun x => decide (x.snd.size = 0)) = false := by
+    simp only [List.any_map, List.any_eq_false, Function.comp_apply, decide_eq_true_eq]
+    exact hfull
+  have hidx : ((entries.map fun entry => (bytesToNibbleList ⟨entry.1.toArray⟩, entry.2)).findIdx
+      fun x => decide (x.snd.size = 0)) = entries.length := by
+    rw [List.findIdx_eq_length.mpr, List.length_map]
+    simp only [List.mem_map, decide_eq_false_iff_not, forall_exists_index, and_imp]
+    rintro _ entry hmem rfl
+    exact hfull entry hmem
+  unfold verifyRange
+  have hsorted' : strictlyIncreasing ((entries.map fun entry =>
+      (bytesToNibbleList ⟨entry.1.toArray⟩, entry.2)).map Prod.fst) = true := by
+    rwa [List.map_map]
+  simp only [hsorted', hbefore, hzero, hidx, Bool.false_eq_true, ↓reduceIte]
   rfl
 
 /-- With no proof and no empty value, the transcription of `BuildAndVerifyRoot` accepts a range
