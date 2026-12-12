@@ -102,6 +102,30 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Repeated_clear_of_zero_reads_journals_only_the_clear_marker()
+    {
+        using Context ctx = new(useFlat, setInitialState: false);
+        WorldState provider = BuildStorageProvider(ctx);
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(ctx.Address1, 1);
+        provider.Commit(Osaka.Instance, NullStateTracer.Instance, commitRoots: false);
+        for (uint i = 0; i < 128; i++) provider.Get(new StorageCell(ctx.Address1, i), out _);
+
+        Snapshot before = provider.TakeSnapshot();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            provider.ClearStorage(ctx.Address1);
+            Snapshot after = provider.TakeSnapshot();
+            Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+                Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+            provider.Restore(before);
+        }
+
+        provider.GetOriginal(new StorageCell(ctx.Address1, 1), out UInt256 original);
+        Assert.That(original, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
     public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
     {
         using Context ctx = new(useFlat);
