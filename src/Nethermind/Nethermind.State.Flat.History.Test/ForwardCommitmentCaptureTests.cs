@@ -172,7 +172,7 @@ public class ForwardCommitmentCaptureTests
     }
 
     [Test]
-    public void A_captured_snapshot_is_held_until_the_round_completes_and_released_after_it()
+    public void Capture_releases_snapshot_and_only_writes_completed_rounds([Values] bool discard)
     {
         ForwardCommitmentCapture capture = CreateCapture();
         Snapshot snapshot = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
@@ -180,32 +180,14 @@ public class ForwardCommitmentCaptureTests
 
         capture.Capture(0, snapshot);
         snapshot.Dispose();
+        if (discard) capture.Discard();
         capture.Complete();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(AccountRowAtOrBelow(PerChangePath, 0, exact: true), Is.EqualTo(LeafRlp(0)),
-                "the round's nodes are read from its snapshots when it completes, not copied while the walk visits them; the capture's own lease keeps a snapshot readable after the walk let go of it");
-            Assert.That(snapshot.TryAcquire(), Is.False, "a completed round releases the snapshots it held");
-        }
-    }
-
-    [Test]
-    public void A_discarded_round_releases_its_snapshots_and_writes_nothing()
-    {
-        ForwardCommitmentCapture capture = CreateCapture();
-        Snapshot snapshot = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
-        snapshot.Content.SetStateNodeRlp(_buffer, PerChangePath, LeafRlp(0));
-
-        capture.Capture(0, snapshot);
-        snapshot.Dispose();
-        capture.Discard();
-        capture.Complete();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(snapshot.TryAcquire(), Is.False, "a walk that did not connect must not keep its snapshots alive past the round");
-            Assert.That(_metadata.TryGetTipSeries(out _, out _), Is.False, "nothing was replayed, so no tip series may claim the range");
+            Assert.That(snapshot.TryAcquire(), Is.False);
+            Assert.That(_metadata.TryGetTipSeries(out _, out _), Is.EqualTo(!discard));
+            Assert.That(AccountRowAtOrBelow(PerChangePath, 0, exact: true), Is.EqualTo(discard ? null : LeafRlp(0)));
         }
     }
 
