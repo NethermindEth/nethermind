@@ -490,6 +490,13 @@ def g1MsmOne (blst : Blst) (item : List UInt8 × List UInt8) : Except Failure (L
     if !anyNonzero item.2 || blst.g1IsInf p then .ok (List.replicate blsG1Bytes 0)
     else .ok (blst.g1Mul p (ByteOrder.ofBE item.2))
 
+/-- The output of `Bls12381G1MsmPrecompile.Msm` for the terms it multiplies: none gives
+    `G1Infinity`, one `Mult`, more `MultiMultAffine`. -/
+def g1MsmOutput (blst : Blst) : List (G1 × Nat) → List UInt8
+  | [] => List.replicate blsG1Bytes 0
+  | [term] => blst.g1Mul term.1 term.2
+  | terms => blst.g1Msm terms
+
 /-- `Bls12381G1MsmPrecompile.Msm`: an item whose point bytes are all zero is skipped; the others are
     decoded, with `InGroup()`, in order (`DecodeAll` reports the failure of the lowest index); the
     items with a nonzero scalar, in order, are multiplied and summed: none gives `G1Infinity`, one
@@ -499,13 +506,11 @@ def g1MsmMany (blst : Blst) (items : List (List UInt8 × List UInt8)) : Except F
   if kept.isEmpty then .ok (List.replicate blsG1Bytes 0)
   else
     kept.mapM (fun item => decodeG1 blst true item.1 >>= fun p => .ok (p, item.2)) >>= fun decoded =>
-      match (decoded.filter fun d => anyNonzero d.2).map fun d => (d.1, ByteOrder.ofBE d.2) with
-      | [] => .ok (List.replicate blsG1Bytes 0)
-      | [term] => .ok (blst.g1Mul term.1 term.2)
-      | terms => .ok (blst.g1Msm terms)
+      .ok (g1MsmOutput blst ((decoded.filter fun d => anyNonzero d.2).map fun d =>
+        (d.1, ByteOrder.ofBE d.2)))
 
 /-- `Bls12381G1MsmPrecompile.Run`: one item takes `Mul`, more `Msm`. -/
-def g1Msm (blst : Blst) (input : List UInt8) : Except Failure (List UInt8) :=
+def g1MsmCall (blst : Blst) (input : List UInt8) : Except Failure (List UInt8) :=
   if !itemsLengthValid blsG1ItemBytes input.length then .error .invalidInputLength
   else
     match items blsG1ItemBytes blsG1Bytes input with
@@ -518,19 +523,24 @@ def g2MsmOne (blst : Blst) (item : List UInt8 × List UInt8) : Except Failure (L
     if !anyNonzero item.2 || blst.g2IsInf p then .ok (List.replicate blsG2Bytes 0)
     else .ok (blst.g2Mul p (ByteOrder.ofBE item.2))
 
+/-- The output of `Bls12381G2MsmPrecompile.Msm` for the terms it multiplies: none gives
+    `G2Infinity`, one `Mult`, more `MultiMultAffine`. -/
+def g2MsmOutput (blst : Blst) : List (G2 × Nat) → List UInt8
+  | [] => List.replicate blsG2Bytes 0
+  | [term] => blst.g2Mul term.1 term.2
+  | terms => blst.g2Msm terms
+
 /-- `Bls12381G2MsmPrecompile.Msm`. -/
 def g2MsmMany (blst : Blst) (items : List (List UInt8 × List UInt8)) : Except Failure (List UInt8) :=
   let kept := items.filter fun item => anyNonzero item.1
   if kept.isEmpty then .ok (List.replicate blsG2Bytes 0)
   else
     kept.mapM (fun item => decodeG2 blst true item.1 >>= fun p => .ok (p, item.2)) >>= fun decoded =>
-      match (decoded.filter fun d => anyNonzero d.2).map fun d => (d.1, ByteOrder.ofBE d.2) with
-      | [] => .ok (List.replicate blsG2Bytes 0)
-      | [term] => .ok (blst.g2Mul term.1 term.2)
-      | terms => .ok (blst.g2Msm terms)
+      .ok (g2MsmOutput blst ((decoded.filter fun d => anyNonzero d.2).map fun d =>
+        (d.1, ByteOrder.ofBE d.2)))
 
 /-- `Bls12381G2MsmPrecompile.Run`. -/
-def g2Msm (blst : Blst) (input : List UInt8) : Except Failure (List UInt8) :=
+def g2MsmCall (blst : Blst) (input : List UInt8) : Except Failure (List UInt8) :=
   if !itemsLengthValid blsG2ItemBytes input.length then .error .invalidInputLength
   else
     match items blsG2ItemBytes blsG2Bytes input with

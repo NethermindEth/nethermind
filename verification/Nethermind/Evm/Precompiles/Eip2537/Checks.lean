@@ -26,9 +26,9 @@ inductive Precompile where
 /-- The transcription of each precompile's `Run`. -/
 def Precompile.run : Precompile → Blst → List UInt8 → Except Failure (List UInt8)
   | .g1add => g1Add
-  | .g1msm => g1Msm
+  | .g1msm => g1MsmCall
   | .g2add => g2Add
-  | .g2msm => g2Msm
+  | .g2msm => g2MsmCall
 
 /-- The transcription of each precompile's `BaseGasCost` plus `DataGasCost`, on a length. -/
 def Precompile.gas : Precompile → Nat → Nat

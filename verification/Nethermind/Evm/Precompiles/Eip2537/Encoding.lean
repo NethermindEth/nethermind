@@ -306,12 +306,16 @@ theorem mapG1Reference_ok {u : Fp} {point : G1}
     (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 u = .ok point) :
     mapG1Reference u = g1Encode point := by
   unfold mapG1Reference
+  -- The encoding stays abstract, so the kernel never unfolds it to compare the two sides.
+  generalize g1Encode = encode
   rw [mapped]
 
 theorem mapG2Reference_ok {u : Fp2} {point : G2}
     (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG2 u = .ok point) :
     mapG2Reference u = g2Encode point := by
   unfold mapG2Reference
+  -- The encoding stays abstract, so the kernel never unfolds it to compare the two sides.
+  generalize g2Encode = encode
   rw [mapped]
 
 /-- A model of blst that meets the contract: EthLib's own checks, group law, maps and pairing. -/
@@ -354,26 +358,29 @@ theorem g2Zero_inSubgroup : G2.inSubgroup (G1.zero : G2) = true := by
   rw [ite_eq_left g2Zero_isInfinity]
 
 /-- The contract is satisfiable. -/
-theorem referenceBlst_valid : referenceBlst.Valid where
-  g1OnCurve_eq _ _ _ := rfl
-  g2OnCurve_eq _ _ _ := rfl
-  g1InGroup_zero := g1Zero_inSubgroup
-  g2InGroup_zero := g2Zero_inSubgroup
-  g1InGroup_eq _ _ _ := rfl
-  g2InGroup_eq _ _ _ := rfl
-  g1IsInf_zero := g1Zero_isInfinity
-  g2IsInf_zero := g2Zero_isInfinity
-  g1IsInf_one x y _ := g1One_isInfinity x y
-  g2IsInf_one x y _ := g2One_isInfinity x y
-  g1Add_eq _ _ _ _ := rfl
-  g2Add_eq _ _ _ _ := rfl
-  g1Mul_eq _ _ _ _ := rfl
-  g2Mul_eq _ _ _ _ := rfl
-  g1Msm_eq _ _ _ := rfl
-  g2Msm_eq _ _ _ := rfl
-  mapG1_eq _ _ mapped := mapG1Reference_ok mapped
-  mapG2_eq _ _ mapped := mapG2Reference_ok mapped
-  pairing_eq _ _ _ := rfl
+theorem referenceBlst_valid : referenceBlst.Valid := by
+  -- Each field reduces by projection, never by unfolding the operations on its two sides.
+  unfold referenceBlst
+  exact {
+    g1OnCurve_eq _ _ _ := rfl
+    g2OnCurve_eq _ _ _ := rfl
+    g1InGroup_zero := g1Zero_inSubgroup
+    g2InGroup_zero := g2Zero_inSubgroup
+    g1InGroup_eq _ _ _ := rfl
+    g2InGroup_eq _ _ _ := rfl
+    g1IsInf_zero := g1Zero_isInfinity
+    g2IsInf_zero := g2Zero_isInfinity
+    g1IsInf_one x y _ := g1One_isInfinity x y
+    g2IsInf_one x y _ := g2One_isInfinity x y
+    g1Add_eq _ _ _ _ := rfl
+    g2Add_eq _ _ _ _ := rfl
+    g1Mul_eq _ _ _ _ := rfl
+    g2Mul_eq _ _ _ _ := rfl
+    g1Msm_eq _ _ _ := rfl
+    g2Msm_eq _ _ _ := rfl
+    mapG1_eq _ _ mapped := mapG1Reference_ok mapped
+    mapG2_eq _ _ mapped := mapG2Reference_ok mapped
+    pairing_eq _ _ _ := rfl }
 
 /-- Lemmas and a value the theorems rely on. EthLib proves the first four in modules that need
     Mathlib, which the pinned EthLib build leaves out:
@@ -548,14 +555,16 @@ theorem readG1_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b : List
     take_append_of_length (value_length la)
   have uy : (a.drop blsFpPadBytes ++ b.drop blsFpPadBytes).drop 48 = b.drop blsFpPadBytes :=
     drop_append_of_length (value_length la)
-  unfold readG1 unpadG1
+  unfold readG1 unpadG1 bytesToG1 g1Outcome
+  -- The curve and subgroup checks stay abstract, so the kernel never evaluates them.
+  generalize (onCurveG1 : Fp → Fp → Bool) = isOn
+  generalize (G1.inSubgroup : G1 → Bool) = isIn
   rw [ta, tb]
   cases pa : padOk a
   · simp [fpsOk, unpadFp_pad pa, pa]
   cases pb : padOk b
   · simp [fpsOk, unpadFp_ok la pa, unpadFp_pad pb, pa, pb]
   simp only [unpadFp_ok la pa, unpadFp_ok lb pb, ok_bind, pure_ok]
-  unfold bytesToG1
   rw [ux, uy]
   cases va : valueOk a
   · simp [fpsOk, field_value va, pa, pb, va]
@@ -565,21 +574,22 @@ theorem readG1_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b : List
   have zx := fromBendian_val_zero lemmas va
   have zy := fromBendian_val_zero lemmas vb
   -- Each step is rewritten, never reduced, so the kernel never evaluates field arithmetic.
-  unfold g1Outcome
   by_cases zero : (valueZero a && valueZero b) = true
   · have both : valueZero a = true ∧ valueZero b = true := by simpa using zero
     rw [ite_eq_left (⟨zx.mpr both.1, zy.mpr both.2⟩ : _ ∧ _), ite_eq_left zero]
     rfl
   · have finite : (valueZero a && valueZero b) = false := by simpa using zero
     rw [ite_eq_right (not_both_zero lemmas va vb finite), ite_eq_right zero]
-    cases oc : onCurveG1 (fromBendian (a.drop blsFpPadBytes)) (fromBendian (b.drop blsFpPadBytes))
+    cases oc : isOn (fromBendian (a.drop blsFpPadBytes)) (fromBendian (b.drop blsFpPadBytes))
     · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false, Bool.and_true,
-        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
-    · cases ig : G1.inSubgroup
+        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, error_bind, ok_bind, toOption_error,
+        pure_ok, toOption_ok]
+    · cases ig : isIn
           ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes), Fp.one⟩ <;>
         cases subgroupCheck <;>
         simp only [ig, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false,
-          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
+          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, error_bind, ok_bind,
+          toOption_error, pure_ok, toOption_ok]
 
 /-- 128 bytes are two padded coordinates. -/
 theorem split_two {raw : List UInt8} (length : raw.length = blsG1Bytes) :
@@ -752,7 +762,10 @@ theorem readG2_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b c d : 
     rw [List.append_assoc, List.append_assoc,
       show (96 : Nat) = (a.drop blsFpPadBytes).length + 48 by omega, drop_append_add,
       drop_append_of_length wb]
-  unfold readG2 unpadG2
+  unfold readG2 unpadG2 bytesToG2 g2Outcome
+  -- The curve and subgroup checks stay abstract, so the kernel never evaluates them.
+  generalize (onCurveG2 : Fp2 → Fp2 → Bool) = isOn
+  generalize (G2.inSubgroup : G2 → Bool) = isIn
   rw [s.t0, s.t1, s.t2, s.t3]
   cases pa : padOk a
   · simp [fpsOk, unpadFp_pad pa, pa]
@@ -765,7 +778,7 @@ theorem readG2_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b c d : 
       pd]
   simp only [unpadFp_ok la pa, unpadFp_ok lb pb, unpadFp_ok lc pc, unpadFp_ok ld pd, ok_bind,
     pure_ok]
-  unfold bytesToG2 bytesToFq2
+  unfold bytesToFq2
   rw [xs, ys, take_append_of_length wa, drop_append_of_length wa, take_append_of_length wc,
     drop_append_of_length wc]
   cases va : valueOk a
@@ -783,7 +796,6 @@ theorem readG2_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b c d : 
   have zb := fromBendian_val_zero lemmas vb
   have zc := fromBendian_val_zero lemmas vc
   have zd := fromBendian_val_zero lemmas vd
-  unfold g2Outcome
   by_cases zero : (valueZero a && valueZero b && valueZero c && valueZero d) = true
   · have all : valueZero a = true ∧ valueZero b = true ∧ valueZero c = true ∧
         valueZero d = true := by
@@ -794,16 +806,18 @@ theorem readG2_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b c d : 
   · have finite : (valueZero a && valueZero b && valueZero c && valueZero d) = false := by
       simpa using zero
     rw [ite_eq_right (not_all_zero lemmas va vb vc vd finite), ite_eq_right zero]
-    cases oc : onCurveG2 ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩
+    cases oc : isOn ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩
         ⟨fromBendian (c.drop blsFpPadBytes), fromBendian (d.drop blsFpPadBytes)⟩
     · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false, Bool.and_true,
-        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
-    · cases ig : G2.inSubgroup
+        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, error_bind, ok_bind, toOption_error,
+        pure_ok, toOption_ok]
+    · cases ig : isIn
           ⟨⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩,
             ⟨fromBendian (c.drop blsFpPadBytes), fromBendian (d.drop blsFpPadBytes)⟩, Fp2.one⟩ <;>
         cases subgroupCheck <;>
         simp only [ig, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false,
-          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
+          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, error_bind, ok_bind,
+          toOption_error, pure_ok, toOption_ok]
 
 /-- 256 bytes are four padded field elements. -/
 theorem split_four {raw : List UInt8} (length : raw.length = blsG2Bytes) :
