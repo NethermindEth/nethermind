@@ -31,6 +31,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -153,7 +154,7 @@ public class Eth68ProtocolHandlerTests
 
         HandleIncomingStatusMessage();
         Action action = () => HandleZeroMessage(msg, Eth68MessageCode.NewPooledTransactionHashes);
-        Assert.That(action, Throws.TypeOf<SubprotocolException>());
+        Assert.That(action, Throws.TypeOf<RlpReaderException>());
     }
 
 

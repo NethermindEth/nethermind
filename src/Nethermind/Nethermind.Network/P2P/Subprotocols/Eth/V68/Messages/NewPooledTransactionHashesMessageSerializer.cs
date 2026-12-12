@@ -31,9 +31,16 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages
             try
             {
                 message.TypeList.AddRange(ctx.DecodeByteArraySpan(TypesRlpLimit));
-                DecodeList(ref ctx, message.SizeList, static (ref RlpReader c) => c.DecodeInt(), SizesRlpLimit);
+                DecodeList(ref ctx, message.SizeList, static (ref RlpReader c) => c.DecodePositiveInt(), SizesRlpLimit);
                 DecodeList(ref ctx, message.HashList, static (ref RlpReader c) => c.DecodeValueKeccakNonNull(), HashesRlpLimit);
                 reader.ExitSequenceIgnoringRest(ctx, itemLength);
+                if (message.TypeList.Count != message.SizeList.Count || message.TypeList.Count != message.HashList.Count)
+                {
+                    throw new RlpReaderException(
+                        $"Mismatched field counts in {nameof(NewPooledTransactionHashesMessage68)}: "
+                        + $"{message.TypeList.Count} types, {message.SizeList.Count} sizes, {message.HashList.Count} hashes.");
+                }
+
                 return message;
             }
             catch
