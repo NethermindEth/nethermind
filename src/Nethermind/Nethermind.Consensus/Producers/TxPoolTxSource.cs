@@ -228,16 +228,19 @@ namespace Nethermind.Consensus.Producers
                         }
 
                         if (!TryResolveBlob(blobTx, spec, out MempoolTransaction? fullBlobTx)
-                            || (validateForkSensitiveState && !IsForkSensitiveStateValid(fullBlobTx.Transaction, spec))
-                            || !FrameTxValidation.CoversRequiredMaxFee(fullBlobTx.Transaction, spec, baseFee, feePerBlobGas))
+                            || (validateForkSensitiveState && !IsForkSensitiveStateValid(fullBlobTx.Transaction, spec)))
                         {
                             rejectedBlobCount += txBlobCount;
-                            if (rejectedBlobCount > maxRejectedBlobsToConsider)
-                            {
-                                break;
-                            }
-
+                            if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
                             Decline(blobTx);
+                            continue;
+                        }
+
+                        if (!FrameTxValidation.CoversRequiredMaxFee(fullBlobTx.Transaction, spec, baseFee, feePerBlobGas))
+                        {
+                            rejectedBlobCount += txBlobCount;
+                            if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
+                            if (!hasInclusionList) Decline(blobTx);
                             continue;
                         }
 

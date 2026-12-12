@@ -621,7 +621,30 @@ public class TxPoolSourceTests
         return blobs ? mempoolTx : tx;
     }
 
-    private static Transaction[] GetMaxFeeFrameTxSelection(ITxPool txPool)
+    [Test]
+    public void Full_frame_fee_rejection_preserves_the_next_nonce_only_with_an_inclusion_list([Values] bool hasInclusionList)
+    {
+        MempoolTransaction head = BuildMaxFeeFrameTx(blobs: true, coversBudget: false, out _);
+        MempoolTransaction next = BuildMaxFeeFrameTx(blobs: true, coversBudget: true, out _);
+        next.Transaction.Nonce = 1;
+        next.Transaction.Hash = next.Transaction.CalculateHash();
+        ITxPool pool = Substitute.For<ITxPool>();
+        SetPendingForProduction(pool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
+        {
+            [head.SenderAddress!] = [new LightTransaction(head), new LightTransaction(next)]
+        }, isRevalidated: true);
+        pool.TryGetPendingBlobTransaction(head.Hash!, out Arg.Any<MempoolTransaction?>())
+            .Returns(call => { call[1] = head; return true; });
+        pool.TryGetPendingBlobTransaction(next.Hash!, out Arg.Any<MempoolTransaction?>())
+            .Returns(call => { call[1] = next; return true; });
+
+        Transaction[] result = GetMaxFeeFrameTxSelection(pool, hasInclusionList);
+
+        pool.Received().TryGetPendingBlobTransaction(head.Hash!, out Arg.Any<MempoolTransaction?>());
+        Assert.That(result, Is.EqualTo(hasInclusionList ? new[] { next.Transaction } : Array.Empty<Transaction>()).UsingTransactionComparer());
+    }
+
+    private static Transaction[] GetMaxFeeFrameTxSelection(ITxPool txPool, bool hasInclusionList = false)
     {
         TestSingleReleaseSpecProvider specProvider = new(BogotaFrames);
         txPool.SupportsBlobs.Returns(true);
@@ -630,7 +653,7 @@ public class TxPoolSourceTests
         TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
             LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
 
-        return txSource.GetTransactions(MaxFeeParent, Build.A.BlockHeader.WithNumber(1).TestObject, long.MaxValue).Select(static tx => tx.Transaction).ToArray();
+        return txSource.GetTransactions(MaxFeeParent, Build.A.BlockHeader.WithNumber(1).TestObject, long.MaxValue, false, null, hasInclusionList).Select(static tx => tx.Transaction).ToArray();
     }
 
     [Test]
