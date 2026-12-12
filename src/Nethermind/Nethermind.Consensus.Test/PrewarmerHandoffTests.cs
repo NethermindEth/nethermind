@@ -1267,6 +1267,27 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
+    public void Repeated_restores_at_the_same_position_keep_one_frame()
+    {
+        FieldInfo count = typeof(FootprintRecorder).GetField("_frameCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        int initialCount = 0;
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            Snapshot start = active.TakeSnapshot();
+            initialCount = (int)count.GetValue(active)!;
+            for (int i = 0; i < 128; i++)
+            {
+                Snapshot snapshot = active.TakeSnapshot();
+                active.Restore(snapshot);
+            }
+            active.Restore(start);
+        }, out FootprintRecorder recorder);
+
+        Assert.That(footprint, Is.Not.Null);
+        Assert.That(count.GetValue(recorder), Is.EqualTo(initialCount));
+    }
+
+    [Test]
     public void A_recorder_reused_after_overflow_keeps_the_next_footprint()
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
