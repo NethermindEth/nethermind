@@ -6,8 +6,8 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
-using NUnit.Framework;
 using Nethermind.Serialization.FluentRlp;
+using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
 {
