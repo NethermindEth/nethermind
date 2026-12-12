@@ -20,8 +20,8 @@ internal static class TimeoutTestHelper
 
     internal static void DisposeIfNotAlreadyObserved(TrackingCancellationTokenSource timeout)
     {
-        // Only a source returned within the flow is held by nobody: one returned from another flow is in the shared pool,
-        // where disposing it would fail the next rent anywhere in the process.
+        // Only a source returned within the flow is held by nobody: a return from another flow already disposed it, and a
+        // source not yet rented can still be rented by a flow forked after the plant.
         if (JsonRpcConfigExtension.EndTimeoutInFlow(timeout) && timeout.DisposeCount == 0)
         {
             timeout.Dispose();
