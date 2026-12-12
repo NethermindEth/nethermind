@@ -261,6 +261,9 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         BlockHeader callHeader = header.Clone();
         bool noBaseFee = !model.ShouldSetBaseFee();
         blockOverrides?.ApplyOverrides(callHeader);
+        // Number overrides clear ParentHash so the full-node path skips EIP-2935. Light-client calls never run
+        // that system call; restore the base parent so BLOCKHASH(base - 1) still resolves.
+        callHeader.ParentHash ??= header.ParentHash;
         // An unpriced call runs at a zero base fee even when the block overrides set one, as on a full node.
         if (noBaseFee && kind != SingleCallKind.TraceCall) callHeader.BaseFeePerGas = 0;
         callHeader.IsPostMerge = true;
