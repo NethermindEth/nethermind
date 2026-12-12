@@ -791,11 +791,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = "Corruption: test corruption",
                     OnFatalShutdown = () => didShutDown = true
@@ -1214,11 +1218,15 @@ namespace Nethermind.Db.Test
             IFileSystem fileSystem = Substitute.For<IFileSystem>();
             fileSystem.File.Returns(file);
 
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsWarn.Returns(true);
+            logger.IsError.Returns(true);
+
             bool exceptionThrown = false;
             bool didShutDown = false;
             try
             {
-                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, LimboLogs.Instance, "test", fileSystem)
+                _ = new TestRocksDbFactory(_rocksdbConfigFactory, config, new OneLoggerLogManager(new ILogger(logger)), "test", fileSystem)
                 {
                     OpenExceptionMessage = exceptionMessage,
                     OnFatalShutdown = () => didShutDown = true
@@ -1229,9 +1237,15 @@ namespace Nethermind.Db.Test
                 exceptionThrown = true;
             }
 
-            Assert.That(exceptionThrown, Is.True);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exceptionThrown, Is.True);
+                Assert.That(didShutDown, Is.True);
+            }
             file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
-            Assert.That(didShutDown, Is.True);
+            logger.Received(1).Warn(Arg.Is<string>(s => s.StartsWith("IO error on DB path ", StringComparison.Ordinal)
+                && s.EndsWith($": {exceptionMessage}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.", StringComparison.Ordinal)));
+            logger.Received(1).Error($"Fast shutdown due to test DB IO error: {exceptionMessage}. Fix the cause (for example, free disk space) and restart Nethermind.", null);
         }
 
         [TestCase(false, TestName = "Repair_does_not_write_repaired_marker_unless_it_persists_until_acknowledge")]
