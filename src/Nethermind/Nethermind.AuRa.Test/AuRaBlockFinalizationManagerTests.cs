@@ -202,6 +202,36 @@ namespace Nethermind.AuRa.Test
             return finalizedBLocks;
         }
 
+        [Test]
+        public void correctly_finalizes_blocks_again_on_reorganisation_to_not_processed_sibling([Values(0, 1, 3)] int ancestorsWithSameSealer)
+        {
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree(genesis);
+            BlockTree blockTree = blockTreeBuilder.TestObject;
+
+            AuRaBlockFinalizationManager finalizationManager = new(blockTree, blockTreeBuilder.ChainLevelInfoRepository, _validatorStore, _logManager);
+            finalizationManager.SetMainBlockBranchProcessor(_blockProcessor);
+            List<(Hash256 Finalized, Hash256 FinalizedBy)> finalizations = [];
+            finalizationManager.BlocksFinalized += (_, args) => finalizations.AddRange(args.FinalizedBlocks.Select(b => (b.Hash!, args.FinalizingBlock.Hash!)));
+
+            Address[] sealers = [.. Enumerable.Repeat(TestItem.AddressA, ancestorsWithSameSealer), TestItem.AddressB];
+            blockTreeBuilder.OfChainLength(out Block head, sealers.Length + 1, blockBeneficiaries: sealers);
+            Block[] chain = Enumerable.Range(0, sealers.Length + 1).Select(i => blockTree.FindBlock((ulong)i, BlockTreeLookupOptions.None)!).ToArray();
+            Block sibling = Build.A.Block.WithParent(chain[^2]).WithBeneficiary(TestItem.AddressC).TestObject;
+            blockTree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+
+            foreach (Block block in chain.Append(sibling))
+            {
+                _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([block]));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+            }
+
+            IEnumerable<(Hash256, Hash256)> expected = chain[1..^1].Select(b => (b.Hash!, head.Hash!))
+                .Concat(chain[1..^1].Select(b => (b.Hash!, sibling.Hash!)))
+                .Prepend((genesis.Hash!, genesis.Hash!));
+            Assert.That(finalizations, Is.EqualTo(expected));
+        }
+
         public static IEnumerable GetLastFinalizedByTests
         {
             get

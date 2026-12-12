@@ -103,7 +103,7 @@ namespace Nethermind.Consensus.AuRa
             void UnFinalizeBlock(BlockHeader blockHeader, BatchWrite batch)
             {
                 (ChainLevelInfo parentLevel, BlockInfo parentBlockInfo)? info = GetBlockInfo(blockHeader);
-                if (info is not null)
+                if (info?.parentBlockInfo.IsFinalized == true)
                 {
                     (ChainLevelInfo chainLevel, BlockInfo blockInfo) = info.Value;
                     blockInfo.IsFinalized = false;
@@ -111,20 +111,22 @@ namespace Nethermind.Consensus.AuRa
                 }
             }
 
-            // rerunning block
             BlockHeader header = e.Blocks[0].Header;
-            if (_blockTree.WasProcessed(header.Number, header.Hash!))
+            if (header.ParentHash != _lastProcessedBlockHash || _blockTree.WasProcessed(header.Number, header.Hash!))
             {
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                // need to un-finalize blocks
                 ulong minSealersForFinalization = GetMinSealersForFinalization(header.Number);
-                for (ulong i = 1UL; i < minSealersForFinalization; i++)
+                HashSet<Address> sealers = [];
+                BlockHeader? ancestor = header;
+                while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
                 {
-                    header = _blockTree.FindParentHeader(header!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-                    if (header is not null)
+                    sealers.Add(ancestor.Beneficiary);
+                    if ((ulong)sealers.Count >= minSealersForFinalization)
                     {
-                        UnFinalizeBlock(header, batch);
+                        break;
                     }
+
+                    UnFinalizeBlock(ancestor, batch);
                 }
 
                 for (int i = 0; i < e.Blocks.Count; i++)
