@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using FastEnumUtility;
 using Microsoft.ClearScript;
@@ -29,6 +30,11 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     private static readonly FrozenDictionary<string, string> ErrorDescriptionsBySubstateError = FastEnum.GetValues<EvmExceptionType>()
         .Where(static type => type.GetEvmExceptionDescription() is not null)
         .ToFrozenDictionary(static type => type.FastToString(), static type => type.GetEvmExceptionDescription()!);
+
+    // The serializer writes host objects and arrays with nested calls, so a host result nests far less than a script result.
+    private const int MaxHostResultDepth = 256;
+
+    private static readonly JsonSerializerOptions HostResultOptions = new(EthereumJsonSerializer.JsonOptions) { MaxDepth = MaxHostResultDepth };
 
     private readonly dynamic _tracer;
     private readonly Log _log = new();
@@ -219,7 +225,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             }
             byte[] json = scriptResult is IJavaScriptObject
                 ? Encoding.UTF8.GetBytes(_engine.StringifyResult(scriptResult, EthereumJsonSerializer.JsonOptions.MaxDepth, out observedNullThrow))
-                : TypeInfoJsonSerializer.SerializeToUtf8Bytes(scriptResult, EthereumJsonSerializer.JsonOptions);
+                : TypeInfoJsonSerializer.SerializeToUtf8Bytes(scriptResult, HostResultOptions);
             if (_captureErrors)
             {
                 _engine.ThrowIfInputFailed();

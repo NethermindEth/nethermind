@@ -2062,6 +2062,30 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                 .With.Message.EqualTo("JavaScript tracer result holds a script value inside more than 16 nested host values (possibly cyclic)"));
     }
 
+    [Test]
+    public void Javascript_result_host_value_limit_holds_after_a_deep_result()
+    {
+        JsonSerializerOptions options = ReflectionOptions(JsonNumberHandling.Strict);
+        using Engine engine = new(Shanghai.Instance);
+        object deep = HostValueResult(engine, "var h = host(); h.Add({x: 1}); var v = {h: h}; for (var i = 0; i < 4000; i++) { v = [v]; } return v;");
+        object inHostLists = HostValueResult(engine, "var v = {x: 1}; for (var i = 0; i < 17; i++) { var h = host(); h.Add(v); v = h; } return v;");
+
+        JsonSerializer.Serialize(deep, options);
+
+        Assert.That(() => JsonSerializer.Serialize(inHostLists, options), Throws.TypeOf<JavaScriptResultDepthException>());
+    }
+
+    private const string HostExceptionData = "function data() { try { toAddress('zz'); } catch (e) { return e.hostException.Data; } }";
+
+    [TestCase("var d = data(); d.Add('k', d); return d;")]
+    [TestCase("var v = data(); for (var i = 0; i < 4000; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
+    public void Javascript_result_nested_too_deep_in_host_values_fails_the_trace(string resultBody)
+    {
+        using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + resultBody, capture: false);
+
+        Assert.That(() => tracer.BuildResult(), Throws.InstanceOf<JsonException>());
+    }
+
     private static object HostValueResult(Engine engine, string resultBody)
     {
         Func<List<object>> host = static () => [];
