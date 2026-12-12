@@ -238,6 +238,12 @@ public class StatelessSchemaTests
             Assert.That(provider.ChainId, Is.EqualTo(chainId));
             Assert.That(spec.Name, Is.EqualTo(Amsterdam.Instance.Name));
             Assert.That(spec, usesGnosisRules ? Is.InstanceOf<AmsterdamGnosis>() : Is.SameAs(Amsterdam.Instance));
+            if (usesGnosisRules)
+            {
+                bool chiado = chainId == BlockchainIds.Chiado;
+                Assert.That(spec.FeeCollector, Is.EqualTo(chiado ? ChiadoSpecProvider.FeeCollector : GnosisSpecProvider.FeeCollector));
+                Assert.That(spec.DepositContractAddress, Is.EqualTo(chiado ? Eip6110Constants.ChiadoDepositContractAddress : Eip6110Constants.GnosisDepositContractAddress));
+            }
         }
     }
 

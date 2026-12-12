@@ -695,8 +695,9 @@ public class ChainSpecBasedSpecProviderTests
         bool checkDifficultyBomb = (compareSpecsOptions & CompareSpecsOptions.CheckDifficultyBomb) != 0;
         bool isGnosis = (compareSpecsOptions & CompareSpecsOptions.IsGnosis) != 0;
 
-        PropertyInfo[] propertyInfos =
-            typeof(IReleaseSpec).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        IEnumerable<PropertyInfo> propertyInfos = typeof(IReleaseSpec).GetInterfaces()
+            .Prepend(typeof(IReleaseSpec))
+            .SelectMany(static type => type.GetProperties(BindingFlags.Public | BindingFlags.Instance));
         foreach (PropertyInfo propertyInfo in propertyInfos
                      .Where(p => p.Name != nameof(IReleaseSpec.Name))
 
@@ -721,8 +722,6 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(propertyInfo.GetValue(actualSpec), Is.EqualTo(propertyInfo.GetValue(expectedSpec)),
                 activation + "." + propertyInfo.Name);
         }
-
-        Assert.That(actualSpec.FeeCollector, Is.EqualTo(expectedSpec.FeeCollector), activation + "." + nameof(IReleaseSpec.FeeCollector));
     }
 
     // GetFinalSpec skips everything above SpecProviderExtensions.LastScheduledForkTimestamp so undated forks
