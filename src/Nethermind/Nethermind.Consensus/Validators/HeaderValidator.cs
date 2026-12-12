@@ -186,10 +186,11 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
-        private static bool ValidateBaseFeeActivation(BlockHeader header, IReleaseSpec spec, ref string? error)
+        private bool ValidateBaseFeeActivation(BlockHeader header, IReleaseSpec spec, ref string? error)
         {
             if (header.BaseFeePerGas.IsZero || spec.IsEip1559Enabled) return true;
 
+            if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - nonzero base fee before EIP-1559");
             error = BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, header.BaseFeePerGas);
             return false;
         }
