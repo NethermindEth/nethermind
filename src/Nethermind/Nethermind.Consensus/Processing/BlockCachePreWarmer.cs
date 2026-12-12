@@ -51,6 +51,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private readonly int _concurrencyLevel;
     // On a CPU with performance and efficiency cores, which workers run where; null elsewhere.
     private readonly PerformanceCores.PrewarmSplit? _coreSplit;
+    // Set by IBlocksConfig.PreWarmThreadNice; null runs the reactive pass on the shared thread pool.
+    private readonly LowPriorityThreadPool? _lowPriorityWorkers;
     // Speculative warming runs in the idle gap alongside RPC, so it is capped below the reactive level to leave cores free.
     private readonly int _speculativeConcurrencyLevel;
     private readonly bool _parallelExecutionBatchRead;
@@ -136,6 +138,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         _blockCodeCache = blockCodeCache;
         // Under All nothing is pinned, and the near workers are sized around where the processing thread is pinned.
         _coreSplit = blocksConfig.PreWarmCoreSplit ? PerformanceCores.PrewarmFor(blocksConfig.ProcessingCores) : null;
+        // One thread for the coordinator plus one per worker.
+        _lowPriorityWorkers = _concurrencyLevel > 1
+            ? LowPriorityThreadPool.Create("Prewarm worker", _concurrencyLevel + 1, blocksConfig.PreWarmThreadNice, _logger)
+            : null;
     }
 
     internal BlockCachePreWarmer(
@@ -254,6 +260,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 blockState.FanOutAfterWorkers = addressWarmer;
             }
             ReadAhead? readAhead = blockState.ReadsAhead ? new ReadAhead(this, blockState, _readAheadColdReads) : null;
+            // The coordinator, and every fan-out nested in it, runs on the threads of this scope's scheduler.
+            using ParallelUnbalancedWork.WorkerScope? lowPriority = _lowPriorityWorkers?.BeginWorkerScope(_concurrencyLevel + 1);
             session.Start(() =>
             {
                 // The coordinator owns the caller slot; all nested fan-outs share the remaining workers.
@@ -1472,6 +1480,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         _warmedTxHashes.Dispose();
         _warmupQueue.Dispose();
         (_envPool as IDisposable)?.Dispose();
+        _lowPriorityWorkers?.Dispose();
     }
 
     private void PreWarmCachesParallel(

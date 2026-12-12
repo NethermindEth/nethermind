@@ -1297,14 +1297,44 @@ public class BlockCachePreWarmerTests
         Assert.That(hint.Calls, Is.EqualTo(1), "the reactive pass must warm the system-contract slots of its own block");
     }
 
+    [Test]
+    public void PreWarmCaches_RunsOnLowPriorityThreads_WhenThreadNiceIsSet([Values(0, 5)] int nice, [Values] bool inWorkerGroup)
+    {
+        ConcurrentBag<string?> threadNames = [];
+        IHasAccessList hint = Substitute.For<IHasAccessList>();
+        hint.GetAccessList(Arg.Any<Block>(), Arg.Any<IReleaseSpec>()).Returns(_ =>
+        {
+            threadNames.Add(Thread.CurrentThread.Name);
+            return null;
+        });
+        using ILifetimeScope hintScope = _processingScope.BeginLifetimeScope(b => b.AddSingleton(hint));
+        using BlockCachePreWarmer preWarmer = CreatePreWarmerWithHints(hintScope, nice);
+        using ManualResetEventSlim coordinatorStarted = new();
+        preWarmer.BeforeTransactionWorkers = coordinatorStarted.Set;
+        BlockHeader parent = BuildParentHeader();
+
+        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+        {
+            // Block processing prewarms inside its worker group.
+            using ParallelUnbalancedWork.WorkerScope? group = inWorkerGroup ? new ParallelUnbalancedWork.WorkerGroup(4).Enter() : null;
+            using IDisposable? session = preWarmer.PreWarmCaches(BuildReactiveWarmBlock(), parent, Osaka.Instance);
+            // A join before the coordinator starts runs it on this thread.
+            Assert.That(coordinatorStarted.Wait(DiscoveryTimeout), Is.True, "the coordinator did not start");
+            ((PrewarmingSession?)session)?.WaitForCompletion();
+        }
+
+        Assert.That(threadNames, Is.Not.Empty);
+        Assert.That(threadNames, nice > 0 ? Is.All.EqualTo("Prewarm worker") : Is.All.Not.EqualTo("Prewarm worker"));
+    }
+
     private const ulong Eip4788HistoryBufferLength = 8191;
 
     private static Block BuildEmptyChild(BlockHeader head, ulong timestamp) =>
         Build.A.Block.WithGasLimit(30_000_000).WithParentHash(head.Hash!).WithTimestamp(timestamp).TestObject;
 
-    private static BlockCachePreWarmer CreatePreWarmerWithHints(ILifetimeScope hintScope) =>
+    private static BlockCachePreWarmer CreatePreWarmerWithHints(ILifetimeScope hintScope, int threadNice = 0) =>
         new(hintScope.Resolve<PrewarmerEnvFactory>(),
-            new BlocksConfig { PreWarming = PreWarmMode.BlockAndMempool, PreWarmStateConcurrency = 2 },
+            new BlocksConfig { PreWarming = PreWarmMode.BlockAndMempool, PreWarmStateConcurrency = 2, PreWarmThreadNice = threadNice },
             hintScope.Resolve<NodeStorageCache>(),
             hintScope.Resolve<PreBlockCaches>(),
             LimboLogs.Instance);

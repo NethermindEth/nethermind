@@ -147,6 +147,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Trie warmer worker count (-1 for the larger of 3/4 of the processor count and 1.5 per processor up to 12, 0 to disable)", DefaultValue = "-1")]
     int TrieWarmerWorkerCount { get; set; }
 
+    [ConfigItem(Description = "Run the trie warmer workers on dedicated threads with this Linux nice value (1-19), so that, on a busy CPU, they take less time from block processing. 0 runs them on the shared thread pool.", DefaultValue = "0", HiddenFromDocs = true)]
+    int TrieWarmerThreadNice { get; set; }
+
     [ConfigItem(Description = "Cache flat account and slot reads across heads in the persistence layer, so a new head does not re-read the working set from the database. `false` reads every persistence miss from the database.", DefaultValue = "true")]
     bool EnableCarryForwardCache { get; set; }
 
