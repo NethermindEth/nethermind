@@ -23,6 +23,8 @@ public sealed class JsonRpcRequestBody : IDisposable
     private byte[]? _buffer;
     private int _initialCapacity = DefaultInitialCapacity;
 
+    internal int Capacity => _buffer?.Length ?? 0;
+
     /// <summary>The number of retained body bytes.</summary>
     public int BytesRead { get; private set; }
 
@@ -104,10 +106,15 @@ public sealed class JsonRpcRequestBody : IDisposable
     }
 
     /// <summary>Collects one request body, checking its limit before retaining bytes.</summary>
+    /// <param name="reserveDeclaredLength">
+    /// Whether to rent the declared <paramref name="contentLength"/> before any body byte arrives. Pass <c>true</c>
+    /// only for trusted callers; otherwise the buffer starts small and grows with the bytes actually received.
+    /// </param>
     public async ValueTask ReadAsync(
         HttpContext context,
         long? contentLength,
         long? maxRequestBodySize,
+        bool reserveDeclaredLength,
         CancellationToken cancellationToken, Action<int>? onRead = null)
     {
         const int MissingContentLengthInitialCapacity = 4096;
@@ -122,7 +129,14 @@ public sealed class JsonRpcRequestBody : IDisposable
         if (contentLength is > 0 and <= int.MaxValue)
         {
             onRead?.Invoke((int)contentLength.Value);
-            EnsureExactCapacity((int)contentLength.Value);
+            if (reserveDeclaredLength)
+            {
+                EnsureExactCapacity((int)contentLength.Value);
+            }
+            else
+            {
+                SetInitialCapacity((int)Math.Min(contentLength.Value, MissingContentLengthInitialCapacity));
+            }
         }
         else if (contentLength is null or > int.MaxValue)
         {

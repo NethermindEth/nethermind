@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.IO.Pipelines;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Nethermind.JsonRpc.Hosting;
+using NUnit.Framework;
+
+namespace Nethermind.JsonRpc.Test;
+
+public class JsonRpcRequestBodyTests
+{
+    private const long DeclaredLength = 16 * 1024 * 1024;
+
+    [Test]
+    public async Task ReadAsync_reserves_declared_length_before_the_body_arrives_only_when_asked([Values] bool reserveDeclaredLength)
+    {
+        Pipe pipe = new();
+        DefaultHttpContext context = new();
+        context.Features.Set<IRequestBodyPipeFeature>(new BodyPipeFeature(pipe.Reader));
+        using JsonRpcRequestBody body = new();
+
+        Task reading = body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, reserveDeclaredLength, CancellationToken.None).AsTask();
+
+        Assert.That(body.Capacity, reserveDeclaredLength ? Is.GreaterThanOrEqualTo(DeclaredLength) : Is.LessThanOrEqualTo(4096));
+
+        byte[] request = Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}""");
+        await pipe.Writer.WriteAsync(request);
+        await pipe.Writer.CompleteAsync();
+        await reading;
+
+        Assert.That(body.Memory.ToArray(), Is.EqualTo(request));
+    }
+
+    private sealed class BodyPipeFeature(PipeReader reader) : IRequestBodyPipeFeature
+    {
+        public PipeReader Reader { get; } = reader;
+    }
+}
