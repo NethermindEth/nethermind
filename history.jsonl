@@ -1426,3 +1426,6 @@
 {"run_id":48853902678,"run_attempt":1,"date":"2026-12-11T19:02:36Z","event":"workflow_run","commit":"2bdae41b0a","network":"gnosis","mode":"Flat","image":"nethermindeth/nethermind:master-2bdae41","source":"ci","job_min":198}
 {"run_id":48853902678,"run_attempt":1,"date":"2026-12-11T19:02:36Z","event":"workflow_run","commit":"2bdae41b0a","network":"mainnet","mode":"Flat","image":"nethermindeth/nethermind:master-2bdae41","source":"ci","job_min":187.6}
 {"run_id":48853902678,"run_attempt":1,"date":"2026-12-11T19:02:36Z","event":"workflow_run","commit":"2bdae41b0a","network":"mainnet","mode":"HalfPath","image":"nethermindeth/nethermind:master-2bdae41","source":"ci","job_min":96}
+{"run_id":48860155341,"run_attempt":1,"date":"2026-12-11T19:37:27Z","event":"workflow_run","commit":"9a3a0e5c98","network":"gnosis","mode":"Flat","image":"nethermindeth/nethermind:master-9a3a0e5","source":"ci","job_min":120.5}
+{"run_id":48860155341,"run_attempt":1,"date":"2026-12-11T19:37:27Z","event":"workflow_run","commit":"9a3a0e5c98","network":"mainnet","mode":"Flat","image":"nethermindeth/nethermind:master-9a3a0e5","source":"ci","job_min":189.1}
+{"run_id":48860155341,"run_attempt":1,"date":"2026-12-11T19:37:27Z","event":"workflow_run","commit":"9a3a0e5c98","network":"mainnet","mode":"HalfPath","image":"nethermindeth/nethermind:master-9a3a0e5","source":"ci","job_min":95.4}
