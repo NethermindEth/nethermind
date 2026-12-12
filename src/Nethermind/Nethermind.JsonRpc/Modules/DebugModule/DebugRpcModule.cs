@@ -212,7 +212,8 @@ public class DebugRpcModule(
             return headerError;
         }
 
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
+        (bool hasJavaScript, bool hasInline) = ClassifyTracer(options?.Tracer, options?.TracerConfig);
+        if (hasInline && !jsonRpcConfig.EnableInlineJsTracers) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
 
         blockParameter = new BlockParameter(header!.Hash!);
 
@@ -260,8 +261,7 @@ public class DebugRpcModule(
             OpcodeStepLimit = options?.Limit ?? 0,
             Limit = 0,
             NoBaseFee = !call.ShouldSetBaseFee(),
-            EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true
-                || ContainsJavaScriptTracer(options?.Tracer, options?.TracerConfig)
+            EnforceExecutionDeadline = options?.EnforceExecutionDeadline == true || hasJavaScript
         };
 
         UInt256? rejectedBlobBaseFee = GetRejectedTraceCallBlobBaseFee(tx, header!, effective);
@@ -386,19 +386,28 @@ public class DebugRpcModule(
         options?.Tracer is { Length: > 0 } tracer && (tracer == "muxTracer" || !GethLikeNativeTracerFactory.IsNativeTracer(tracer));
 
     private bool RejectInlineTracer(GethTraceOptions? options) =>
-        !jsonRpcConfig.EnableInlineJsTracers && options is not null && ContainsJavaScriptTracer(options.Tracer, options.TracerConfig, inlineOnly: true);
+        !jsonRpcConfig.EnableInlineJsTracers && options is not null && ClassifyTracer(options.Tracer, options.TracerConfig).HasInline;
 
     private const string InlineTracerError = "Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.";
 
-    private static bool ContainsJavaScriptTracer(string? tracer, JsonElement? config, bool inlineOnly = false)
+    private static (bool HasJavaScript, bool HasInline) ClassifyTracer(string? tracer, JsonElement? config)
     {
         if (tracer != GethLikeBlockMuxTracer.TracerName)
-            return tracer is { Length: > 0 } && !GethLikeNativeTracerFactory.IsNativeTracer(tracer)
-                && (!inlineOnly || !TracerRuntime.IsShippedTracer(tracer));
-        if (config is not { ValueKind: JsonValueKind.Object }) return false;
+        {
+            if (string.IsNullOrEmpty(tracer) || GethLikeNativeTracerFactory.IsNativeTracer(tracer)) return default;
+            return (true, !TracerRuntime.IsShippedTracer(tracer));
+        }
+
+        if (config is not { ValueKind: JsonValueKind.Object }) return default;
+        bool hasJavaScript = false;
         foreach ((string name, JsonElement child) in GethLikeBlockMuxTracer.ParseConfig(config))
-            if (ContainsJavaScriptTracer(name, child, inlineOnly)) return true;
-        return false;
+        {
+            (bool childHasJavaScript, bool childHasInline) = ClassifyTracer(name, child);
+            if (childHasInline) return (true, true);
+            hasJavaScript |= childHasJavaScript;
+        }
+
+        return (hasJavaScript, false);
     }
 
     private bool CanStreamStructLogs(GethTraceOptions? options)
