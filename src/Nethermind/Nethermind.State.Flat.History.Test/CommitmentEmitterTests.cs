@@ -464,7 +464,7 @@ public class CommitmentEmitterTests
     [Test]
     public void A_storage_trie_writes_rows_only_once_it_has_reached_the_rows_signal_depth()
     {
-        CommitmentDepthPolicy policy = new(intervalLog2: CommitmentDepthPolicy.MinIntervalLog2);
+        CommitmentDepthPolicy policy = new(CommitmentDepthPolicy.MinIntervalLog2, CommitmentDepthPolicy.DefaultAccountExactDepth, CommitmentDepthPolicy.DefaultAccountCheckpointDepth, CommitmentDepthPolicy.DefaultStorageExactDepth, CommitmentDepthPolicy.DefaultStorageCheckpointDepth, CommitmentDepthPolicy.DefaultLargeTrieSignalDepth, storageRowsSignalDepth: 4);
         IDb column = _historyColumns.GetColumnDb(FlatHistoryColumns.StorageCommitments);
         using (CommitmentEmitter walk = CommitmentEmitter.ForWalk(_historyColumns, policy, _metadata))
         {
@@ -492,7 +492,7 @@ public class CommitmentEmitterTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(store.TryGetExact(prefix[..prefixLength], policy.WindowClosingAt(2)), Is.Not.Null, "once the trie is deep enough that a whole rebuild is no longer one cheap scan, its top gets checkpoint rows");
-            Assert.That(store.ReadStorageTrieDepth(StorageAccount), Is.EqualTo(CommitmentDepthPolicy.DefaultStorageRowsSignalDepth), "the depth reached is persisted so the read side and later emitters agree");
+            Assert.That(store.ReadStorageTrieDepth(StorageAccount), Is.EqualTo(policy.StorageRowsSignalDepth), "the depth reached is persisted so the read side and later emitters agree");
         }
     }
 
