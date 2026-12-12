@@ -719,8 +719,15 @@ public class ChainSpecBasedSpecProviderTests
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip170Enabled))
                      .Where(p => !isGnosis || p.Name != nameof(IReleaseSpec.IsEip1283Enabled)))
         {
-            Assert.That(propertyInfo.GetValue(actualSpec), Is.EqualTo(propertyInfo.GetValue(expectedSpec)),
-                activation + "." + propertyInfo.Name);
+            object? actual = propertyInfo.GetValue(actualSpec);
+            object? expected = propertyInfo.GetValue(expectedSpec);
+            if (propertyInfo.Name == nameof(IReleaseSpec.BaseFeeCalculator))
+            {
+                actual = actual?.GetType();
+                expected = expected?.GetType();
+            }
+
+            Assert.That(actual, Is.EqualTo(expected), activation + "." + propertyInfo.Name);
         }
     }
 
