@@ -91,11 +91,10 @@ rerun.
   `ZeroFrameEncoder` writes them: padded and whole-block payloads, a payload at the cap, each
   MAC and each ciphertext changed in one bit, two truncations, an empty frame and one over the
   cap, each decoded whole (decrypted in place) and in 16-byte chunks (copied block by block);
-- 28 Snappy blocks: three from Snappier, literals with each length width and copies of each offset width by hand, a 1-byte offset
-  with high bits in its tag, and
-  malformed ones (truncated, trailing bytes, wrong length, literal or copy past the end or the
-  declared length, copy offset 0 or before the start, unfinished or out-of-range preambles, a
-  declared length over 16 MiB);
+- 28 Snappy blocks: three from Snappier, by hand literals with each length width, copies of each
+  offset width and a 1-byte offset with high bits in its tag, and malformed ones (truncated,
+  trailing bytes, wrong length, literal or copy past the end or the declared length, copy offset 0
+  or before the start, unfinished or out-of-range preambles, a declared length over 16 MiB);
 - `Frame.CalculatePadding` and `SnappyDecoder.IsWithinSizeLimit` on edge values.
 
 ```bash
