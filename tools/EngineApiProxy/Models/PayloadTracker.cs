@@ -16,7 +16,6 @@ public class PayloadTracker(ILogManager logManager)
     private readonly ConcurrentDictionary<Hash256, string> _headBlockToPayloadId = new();
     private readonly ConcurrentDictionary<string, Hash256> _payloadIdToHeadBlock = new();
     private readonly ConcurrentDictionary<Hash256, string> _headBlockToParentBeaconBlockRoot = new();
-    private readonly ConcurrentDictionary<Hash256, string[]> _headBlockToBlobVersionedHashes = new();
 
     /// <summary>
     /// Gets the most recently tracked payload ID
@@ -34,12 +33,10 @@ public class PayloadTracker(ILogManager logManager)
     /// <param name="headBlockHash">The hash of the head block from forkChoiceUpdated.</param>
     /// <param name="payloadId">The Payload ID returned from the execution client.</param>
     /// <param name="parentBeaconBlockRoot">Optional parent beacon block root to store with this head block.</param>
-    /// <param name="blobVersionedHashes">Optional blob versioned hashes to store with this head block.</param>
     public void TrackPayload(
         Hash256 headBlockHash,
         string payloadId,
-        string? parentBeaconBlockRoot = null,
-        string[]? blobVersionedHashes = null)
+        string? parentBeaconBlockRoot = null)
     {
         if (headBlockHash is null || string.IsNullOrEmpty(payloadId))
         {
@@ -55,13 +52,6 @@ public class PayloadTracker(ILogManager logManager)
         {
             _headBlockToParentBeaconBlockRoot[headBlockHash] = parentBeaconBlockRoot;
             _logger.Debug($"Tracking parentBeaconBlockRoot {parentBeaconBlockRoot} for head block {headBlockHash}");
-        }
-
-        // Store the blob versioned hashes if provided
-        if (blobVersionedHashes is not null && blobVersionedHashes.Length > 0)
-        {
-            _headBlockToBlobVersionedHashes[headBlockHash] = blobVersionedHashes;
-            _logger.Debug($"Tracking {blobVersionedHashes.Length} blobVersionedHashes for head block {headBlockHash}");
         }
 
         LastTrackedPayloadId = payloadId;
@@ -120,9 +110,6 @@ public class PayloadTracker(ILogManager logManager)
             // Also remove from parent beacon block root mapping
             _headBlockToParentBeaconBlockRoot.TryRemove(headBlockHash, out _);
 
-            // Also remove from blob versioned hashes mapping
-            _headBlockToBlobVersionedHashes.TryRemove(headBlockHash, out _);
-
             _logger.Debug($"Removed tracking for head block {headBlockHash}");
         }
     }
@@ -135,7 +122,6 @@ public class PayloadTracker(ILogManager logManager)
         _headBlockToPayloadId.Clear();
         _payloadIdToHeadBlock.Clear();
         _headBlockToParentBeaconBlockRoot.Clear();
-        _headBlockToBlobVersionedHashes.Clear();
         _logger.Debug("Cleared all payload tracking");
     }
 
@@ -159,25 +145,6 @@ public class PayloadTracker(ILogManager logManager)
     }
 
     /// <summary>
-    /// Associates a parent beacon block root with a head block hash
-    /// </summary>
-    /// <param name="headBlockHash">The hash of the head block</param>
-    /// <param name="parentBeaconBlockRoot">The parent beacon block root to associate</param>
-    /// <returns>True if the association was successful, false otherwise</returns>
-    public bool AssociateParentBeaconBlockRoot(Hash256 headBlockHash, string parentBeaconBlockRoot)
-    {
-        if (headBlockHash is null || string.IsNullOrEmpty(parentBeaconBlockRoot))
-        {
-            _logger.Error($"Cannot associate null/empty values. Hash: {headBlockHash}, ParentBeaconBlockRoot: {parentBeaconBlockRoot}");
-            return false;
-        }
-
-        _headBlockToParentBeaconBlockRoot[headBlockHash] = parentBeaconBlockRoot;
-        _logger.Debug($"Associated parentBeaconBlockRoot {parentBeaconBlockRoot} with head block {headBlockHash}");
-        return true;
-    }
-
-    /// <summary>
     /// Tries to get the parent beacon block root associated with a head block hash
     /// </summary>
     /// <param name="headBlockHash">The hash of the head block</param>
@@ -191,30 +158,5 @@ public class PayloadTracker(ILogManager logManager)
             return false;
         }
         return _headBlockToParentBeaconBlockRoot.TryGetValue(headBlockHash, out parentBeaconBlockRoot);
-    }
-
-    /// <summary>
-    /// Associates blob versioned hashes with a head block hash
-    /// </summary>
-    /// <param name="headBlockHash">The hash of the head block</param>
-    /// <param name="blobVersionedHashes">The blob versioned hashes to associate</param>
-    /// <returns>True if the association was successful, false otherwise</returns>
-    public bool AssociateBlobVersionedHashes(Hash256 headBlockHash, string[] blobVersionedHashes)
-    {
-        if (headBlockHash is null)
-        {
-            _logger.Error("Cannot associate blob versioned hashes with null head block hash");
-            return false;
-        }
-
-        if (blobVersionedHashes is null || blobVersionedHashes.Length == 0)
-        {
-            _logger.Debug($"Empty or null blobVersionedHashes provided for head block {headBlockHash}, skipping association");
-            return false;
-        }
-
-        _headBlockToBlobVersionedHashes[headBlockHash] = blobVersionedHashes;
-        _logger.Debug($"Associated {blobVersionedHashes.Length} blobVersionedHashes with head block {headBlockHash}");
-        return true;
     }
 }
