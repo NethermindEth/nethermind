@@ -31,7 +31,7 @@ namespace Nethermind.EthStats.Senders
             }
 
             (EmitMessage? emitMessage, string? messageType) = CreateMessage(message, type);
-            bool alwaysSend = typeof(T) == typeof(HelloMessage);
+            bool alwaysSend = message is HelloMessage;
             if (!alwaysSend && IsBackedUp)
             {
                 LogDropped(messageType);
