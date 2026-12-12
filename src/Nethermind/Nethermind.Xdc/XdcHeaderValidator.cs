@@ -19,8 +19,11 @@ public class XdcHeaderValidator(
     IQuorumCertificateManager quorumCertificateManager,
     ISealValidator sealValidator,
     ISpecProvider specProvider,
+    ITimestamper timestamper,
     ILogManager? logManager = null) : HeaderValidator(blockTree, sealValidator, specProvider, logManager)
 {
+    private const ulong AllowedFutureBlockTimeSeconds = 15;
+
     protected override bool Validate<TOrphaned>(BlockHeader header, BlockHeader parent, bool isUncle, out string? error, bool validateHash)
     {
         ArgumentNullException.ThrowIfNull(parent);
@@ -123,8 +126,15 @@ public class XdcHeaderValidator(
     {
         IXdcReleaseSpec xdcSpec = _specProvider.GetXdcSpec((XdcBlockHeader)header); // will throw if no spec found
 
+        ulong now = timestamper.UnixTime.Seconds;
+        if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
+        {
+            error = "Timestamp in header is too far in the future.";
+            return false;
+        }
+
         //TODO check if V2 header
-        if (parent.Timestamp + xdcSpec.MinePeriod > header.Timestamp)
+        if (header.Timestamp < parent.Timestamp || header.Timestamp - parent.Timestamp < xdcSpec.MinePeriod)
         {
             error = "Timestamp in header cannot be lower than ancestor plus slot time.";
             return false;

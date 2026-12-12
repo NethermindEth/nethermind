@@ -102,7 +102,7 @@ public class CliqueSealEngineTests
         int currentSignerIndex = (currentBlock % _signers.Count);
         _currentSigner = _signers[currentSignerIndex];
         _snapshotManager = new SnapshotManager(config, db, _blockTree, ecdsa, LimboLogs.Instance);
-        _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
+        _sealValidator = new CliqueSealValidator(config, _snapshotManager, Timestamper.Default, LimboLogs.Instance);
         _clique = new CliqueSealer(new Signer(BlockchainIds.Sepolia, _currentSigner, LimboLogs.Instance), config,
             _snapshotManager, LimboLogs.Instance);
         return _clique;
@@ -120,6 +120,20 @@ public class CliqueSealEngineTests
             Assert.That(validHeader, Is.True);
             Assert.That(validSeal, Is.True);
         }
+    }
+
+    [TestCase(15UL, true)]
+    [TestCase(16UL, false)]
+    public async Task Validates_timestamp_ahead_of_the_clock_only_within_the_allowance(ulong secondsAhead, bool expected)
+    {
+        const ulong now = 1_800_000_000;
+        CliqueSealValidator validator = new(new CliqueConfig(), _snapshotManager, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(now)), LimboLogs.Instance);
+        Block block6 = CreateBlock(2, 6, _lastBlock);
+        block6.Header.Timestamp = now + secondsAhead;
+        block6.Header.Hash = block6.CalculateHash();
+        Block signed = await _clique.SealBlock(block6, CancellationToken.None);
+
+        Assert.That(validator.ValidateParams(_blockTree.FindHeader(signed.ParentHash, BlockTreeLookupOptions.None), signed.Header), Is.EqualTo(expected));
     }
 
     private Block GetGenesis()

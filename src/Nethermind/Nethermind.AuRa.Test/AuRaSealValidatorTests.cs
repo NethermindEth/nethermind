@@ -35,6 +35,9 @@ namespace Nethermind.AuRa.Test
         private IBlockTree _blockTree;
         private IValidSealerStrategy _validSealerStrategy;
 
+        private const ulong StepDuration = 5;
+        private const ulong NowSeconds = 1_000_000;
+
         [SetUp]
         public void SetUp()
         {
@@ -47,6 +50,7 @@ namespace Nethermind.AuRa.Test
             _ethereumEcdsa = Substitute.For<IEthereumEcdsa>();
             _currentStep = 11UL;
             _auRaStepCalculator.CurrentStep.Returns(_currentStep);
+            _auRaStepCalculator.CurrentStepDuration.Returns(StepDuration);
 
             _reportingValidator = Substitute.For<IReportingValidator>();
             _blockTree = Substitute.For<IBlockTree>();
@@ -58,6 +62,7 @@ namespace Nethermind.AuRa.Test
                 _validSealerStrategy,
                 _ethereumEcdsa,
                 new Lazy<IReportingValidator>(_reportingValidator),
+                new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(NowSeconds)),
                 _logManager);
         }
 
@@ -93,6 +98,15 @@ namespace Nethermind.AuRa.Test
                     bool isValidSealer = true) =>
                     new(parent.TestObject, block.TestObject, paramAction, repeat, parentIsHead, isValidSealer);
 
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 15 + 4 * StepDuration))
+                    .Returns((true, (object)null)).SetName("Timestamp ahead within the step drift.").SetCategory("ValidParams");
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(NowSeconds + 16 + 4 * StepDuration))
+                    .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Future timestamp.").SetCategory("ValidParams");
+
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithTimestamp(ulong.MaxValue))
+                    .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Largest timestamp.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock())
                     .Returns((true, (object)null)).SetName("General valid.").SetCategory("ValidParams");

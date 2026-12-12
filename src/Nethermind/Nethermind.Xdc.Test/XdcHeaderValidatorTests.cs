@@ -25,7 +25,7 @@ public class XdcHeaderValidatorTests
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         BlockHeader header = Build.A.BlockHeader.WithParent(parent).TestObject;
-        XdcHeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<IQuorumCertificateManager>(), Substitute.For<ISealValidator>(), Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+        XdcHeaderValidator validator = new(Substitute.For<IBlockTree>(), Substitute.For<IQuorumCertificateManager>(), Substitute.For<ISealValidator>(), Substitute.For<ISpecProvider>(), Timestamper.Default, Substitute.For<ILogManager>());
 
         Assert.That(() => validator.Validate(header, parent, false, out _), Throws.TypeOf<ArgumentException>());
     }
@@ -113,7 +113,24 @@ public class XdcHeaderValidatorTests
         }
     }
 
-    private static XdcHeaderValidator CreateValidator(bool withdrawalsEnabled, bool beaconRootEnabled)
+    [TestCase(15UL, true)]
+    [TestCase(16UL, false)]
+    public void Validate_HeaderAheadOfTheClock_AcceptsOnlyTheAllowance(ulong secondsAhead, bool expected)
+    {
+        const ulong now = 1_000_000;
+        BlockHeader parent = Build.A.XdcBlockHeader().WithMixHash(Hash256.Zero).WithTimestamp(now).TestObject;
+        BlockHeader header = Build.A.XdcBlockHeader()
+            .WithGeneratedExtraConsensusData()
+            .WithMixHash(Hash256.Zero)
+            .WithParent(parent)
+            .WithTimestamp(now + secondsAhead)
+            .TestObject;
+        XdcHeaderValidator validator = CreateValidator(false, false, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(now)));
+
+        Assert.That(validator.Validate(header, parent, false, out string? error), Is.EqualTo(expected), error);
+    }
+
+    private static XdcHeaderValidator CreateValidator(bool withdrawalsEnabled, bool beaconRootEnabled, ITimestamper? timestamper = null)
     {
         ISealValidator sealValidator = Substitute.For<ISealValidator>();
         sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
@@ -126,6 +143,6 @@ public class XdcHeaderValidatorTests
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
         IQuorumCertificateManager quorumCertificateManager = Substitute.For<IQuorumCertificateManager>();
         quorumCertificateManager.VerifyCertificate(Arg.Any<QuorumCertificate>(), Arg.Any<XdcBlockHeader>(), out _).Returns(true);
-        return new XdcHeaderValidator(Substitute.For<IBlockTree>(), quorumCertificateManager, sealValidator, specProvider, Substitute.For<ILogManager>());
+        return new XdcHeaderValidator(Substitute.For<IBlockTree>(), quorumCertificateManager, sealValidator, specProvider, timestamper ?? Timestamper.Default, Substitute.For<ILogManager>());
     }
 }
