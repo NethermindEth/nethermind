@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -578,11 +579,22 @@ public class ArchiveProofTests
 
         IDb column = _historyColumns.GetColumnDb(FlatHistoryColumns.StorageHistory);
         byte[] account = Keccak.Compute(Contract.Bytes).BytesToArray();
+        IDb commitments = _historyColumns.GetColumnDb(FlatHistoryColumns.StorageCommitments);
+        Span<byte> prefix = stackalloc byte[CommitmentKeyLayout.MaxKeyLength];
+        int length = CommitmentKeyLayout.WriteScopedPathPrefix(prefix, account.AsSpan(0, CommitmentKeyLayout.IdentityLength), TreePath.Empty, exact: true);
+        Span<byte> row = stackalloc byte[CommitmentKeyLayout.MaxKeyLength];
+        int rowLength = CommitmentKeyLayout.WriteRowKey(row, 0, CommitmentKeyLayout.FineTier, prefix[..length], 0);
+        byte[] root = row[..(rowLength - CommitmentKeyLayout.SuffixLength)].ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(commitments.GetAllKeys().Any(k => k.AsSpan().StartsWith(root)), Is.True);
+            Assert.That(_policy.StorageTier(1, 1), Is.EqualTo(CommitmentTier.Checkpoint));
+        }
         byte[] key = AllKeys(column).First(k => k.AsSpan(0, 4).SequenceEqual(account.AsSpan(0, 4)));
         key[4 + Hash256.Size] ^= 1;
         for (int i = 0; i < 2048; i++)
         {
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(4), i);
+            BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(4), i);
             column.PutSpan(key, [1]);
         }
 

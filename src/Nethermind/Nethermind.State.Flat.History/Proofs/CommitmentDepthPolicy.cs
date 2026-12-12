@@ -155,14 +155,15 @@ public sealed class CommitmentDepthPolicy
     internal CommitmentTier StorageTier(int depth, int trieDepthReached) =>
         depth switch
         {
-            _ when StorageTrieHasExactRows(trieDepthReached) && depth <= StorageExactDepth => CommitmentTier.PerChange,
+            0 when StorageTrieHasRows(trieDepthReached) => CommitmentTier.PerChange,
+            _ when trieDepthReached >= LargeTrieSignalDepth && depth <= StorageExactDepth => CommitmentTier.PerChange,
             _ when trieDepthReached >= StorageRowsSignalDepth && depth <= StorageCheckpointDepth => CommitmentTier.Checkpoint,
             _ => CommitmentTier.Recomputed,
         };
 
     public bool StorageTrieHasRows(int trieDepthReached) => trieDepthReached >= StorageRowsSignalDepth;
 
-    public bool StorageTrieHasExactRows(int trieDepthReached) => StorageRowsSignalDepth == 0 || trieDepthReached >= LargeTrieSignalDepth;
+    internal int FirstTrackedStorageDepth => StorageRowsSignalDepth == 0 ? LargeTrieSignalDepth : StorageRowsSignalDepth;
 
     public ulong WindowAtOrBelow(ulong block) => block >> IntervalLog2;
 
@@ -195,5 +196,5 @@ public sealed class CommitmentDepthPolicy
     }
 
     public override string ToString() =>
-        $"K=2^{IntervalLog2}, epoch 2^{EpochLog2}, accounts exact<={AccountExactDepth} (composed at {AccountComposedDepths:b}) checkpoint<={AccountCheckpointDepth}, storage rows once a trie has reached depth {StorageRowsSignalDepth}: exact<={StorageExactDepth} (once depth {(StorageRowsSignalDepth == 0 ? 0 : LargeTrieSignalDepth)}) checkpoint<={StorageCheckpointDepth}";
+        $"K=2^{IntervalLog2}, epoch 2^{EpochLog2}, accounts exact<={AccountExactDepth} (composed at {AccountComposedDepths:b}) checkpoint<={AccountCheckpointDepth}, storage rows once a trie has reached depth {StorageRowsSignalDepth}: exact root, exact<={StorageExactDepth} (once depth {LargeTrieSignalDepth}) checkpoint<={StorageCheckpointDepth}";
 }
