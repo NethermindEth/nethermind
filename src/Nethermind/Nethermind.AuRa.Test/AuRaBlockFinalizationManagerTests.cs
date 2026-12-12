@@ -202,8 +202,11 @@ namespace Nethermind.AuRa.Test
             return finalizedBLocks;
         }
 
-        [Test]
-        public void correctly_finalizes_blocks_again_on_reorganisation_to_not_processed_sibling([Values(0, 1, 3)] int ancestorsWithSameSealer)
+        [TestCase(0, false)]
+        [TestCase(1, false)]
+        [TestCase(3, false)]
+        [TestCase(3, true)]
+        public void correctly_finalizes_blocks_again_on_reorganisation_to_not_processed_sibling(int ancestorsWithSameSealer, bool finalizedPrefix)
         {
             Block genesis = Build.A.Block.Genesis.TestObject;
             BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree(genesis);
@@ -215,6 +218,7 @@ namespace Nethermind.AuRa.Test
             finalizationManager.BlocksFinalized += (_, args) => finalizations.AddRange(args.FinalizedBlocks.Select(b => (b.Hash!, args.FinalizingBlock.Hash!)));
 
             Address[] sealers = [.. Enumerable.Repeat(TestItem.AddressA, ancestorsWithSameSealer), TestItem.AddressB];
+            if (finalizedPrefix) sealers = [TestItem.AddressB, .. sealers];
             blockTreeBuilder.OfChainLength(out Block head, sealers.Length + 1, blockBeneficiaries: sealers);
             Block[] chain = Enumerable.Range(0, sealers.Length + 1).Select(i => blockTree.FindBlock((ulong)i, BlockTreeLookupOptions.None)!).ToArray();
             Block sibling = Build.A.Block.WithParent(chain[^2]).WithBeneficiary(TestItem.AddressC).TestObject;
@@ -226,10 +230,11 @@ namespace Nethermind.AuRa.Test
                 _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
             }
 
-            IEnumerable<(Hash256, Hash256)> expected = chain[1..^1].Select(b => (b.Hash!, head.Hash!))
-                .Concat(chain[1..^1].Select(b => (b.Hash!, sibling.Hash!)))
-                .Prepend((genesis.Hash!, genesis.Hash!));
-            Assert.That(finalizations, Is.EqualTo(expected));
+            Block[] shared = chain[(finalizedPrefix ? 2 : 1)..^1];
+            IEnumerable<(Hash256, Hash256)> expected = shared.Select(b => (b.Hash!, head.Hash!))
+                .Concat(shared.Select(b => (b.Hash!, sibling.Hash!)));
+            if (finalizedPrefix) expected = expected.Prepend((chain[1].Hash!, chain[2].Hash!));
+            Assert.That(finalizations, Is.EqualTo(expected.Prepend((genesis.Hash!, genesis.Hash!))));
         }
 
         public static IEnumerable GetLastFinalizedByTests
