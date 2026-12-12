@@ -93,6 +93,15 @@ public class RpcModuleProviderTests
     }
 
     [Test]
+    public void Log_scans_are_rented_from_the_exclusive_pool(
+        [Values(nameof(IEthRpcModule.eth_getLogs), nameof(IEthRpcModule.eth_getFilterLogs))] string methodName)
+    {
+        _moduleProvider.Register(new SingletonModulePool<IEthRpcModule>(Substitute.For<IEthRpcModule>(), true));
+
+        Assert.That(_moduleProvider.Resolve(methodName)!.ReadOnly, Is.False);
+    }
+
+    [Test]
     public void Returns_politely_when_no_method_found()
     {
         SingletonModulePool<INetRpcModule> pool = new(Substitute.For<INetRpcModule>(), true);
