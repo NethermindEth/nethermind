@@ -350,8 +350,8 @@ namespace Nethermind.Consensus.Producers
             Span<UInt256> dpFees = dpFeesPooled.AsSpan();
 
             int count = candidateTxs.Count;
-            using ArrayPoolListRef<(int Previous, int Blobs, UInt256 Fee)> prefixBuffer = new(count, count);
-            Span<(int Previous, int Blobs, UInt256 Fee)> prefixes = prefixBuffer.AsSpan();
+            using ArrayPoolSpan<(int Previous, int Blobs, UInt256 Fee)> prefixBuffer = new(count);
+            Span<(int Previous, int Blobs, UInt256 Fee)> prefixes = prefixBuffer;
             int tailCount = count;
             using ArrayPoolBitMap hasSuccessor = new(count);
             Dictionary<AddressAsKey, int> tails = [with(count)];
