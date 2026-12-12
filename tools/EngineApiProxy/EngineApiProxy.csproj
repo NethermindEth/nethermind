@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>EngineApiProxy</AssemblyName>
     <RootNamespace>Nethermind.EngineApiProxy</RootNamespace>
+    <DefaultItemExcludes>$(DefaultItemExcludes);EngineApiProxy.Test/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

@@ -218,7 +218,7 @@ public class RequestOrchestrator(
             await Task.Delay(500);
 
             // Get the payload and process it, passing along the parentBeaconBlockRoot
-            JsonRpcResponse response = await GetAndProcessPayload(payloadId, headBlock, parentBeaconBlockRoot, originalHeaders);
+            JsonRpcResponse response = await GetAndProcessPayload(payloadId, parentBeaconBlockRoot, originalHeaders);
 
             // Check if the response indicates success
             if (response.Error is not null)
@@ -253,7 +253,6 @@ public class RequestOrchestrator(
     /// <returns>The get payload response</returns>
     private async Task<JsonRpcResponse> GetAndProcessPayload(
         string payloadId,
-        Hash256 headBlock,
         string? parentBeaconBlockRoot = null,
         IReadOnlyDictionary<string, string>? originalHeaders = null)
     {
@@ -306,14 +305,6 @@ public class RequestOrchestrator(
                     // Extract blobsBundle and compute versioned hashes
                     JsonObject? blobsBundle = payload["blobsBundle"] as JsonObject;
                     JsonArray blobVersionedHashes = _blobHashComputer.ComputeVersionedHashes(blobsBundle);
-
-                    // Store blob versioned hashes in tracker for this head block
-                    if (blobVersionedHashes.Count > 0)
-                    {
-                        string[] hashArray = BlobHashComputer.ToStringArray(blobVersionedHashes);
-                        _payloadTracker.AssociateBlobVersionedHashes(headBlock, hashArray);
-                        _logger.Debug($"Stored {hashArray.Length} blobVersionedHashes for head block {headBlock}");
-                    }
 
                     // Create newPayload request from the payload
                     _logger.Info($"Creating newPayload request from payload with parentBeaconBlockRoot: {parentBeaconBlockRoot}");
@@ -580,7 +571,7 @@ public class RequestOrchestrator(
             }
 
             // Get the payload using the existing method
-            JsonRpcResponse payloadResponse = await GetAndProcessPayload(payloadId, headBlock);
+            JsonRpcResponse payloadResponse = await GetAndProcessPayload(payloadId);
 
             // Extract the block hash from the response
             if (payloadResponse.Result is JsonObject payload)

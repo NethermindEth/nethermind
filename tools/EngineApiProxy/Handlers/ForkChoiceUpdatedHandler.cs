@@ -322,22 +322,6 @@ public class ForkChoiceUpdatedHandler : IDisposable
 
                 _logger.Info($"LH mode: New unique FCU request with payload attributes (fingerprint: {fingerprintShort}...)");
 
-                // Pre-emptively store parentBeaconBlockRoot before we have a payloadId
-                string? extractedParentBeaconBlockRoot = ExtractParentBeaconBlockRoot(request);
-                if (!string.IsNullOrEmpty(headBlockHashStr) && !string.IsNullOrEmpty(extractedParentBeaconBlockRoot))
-                {
-                    try
-                    {
-                        Hash256 headBlockHash = new(Bytes.FromHexString(headBlockHashStr));
-                        _payloadTracker.AssociateParentBeaconBlockRoot(headBlockHash, extractedParentBeaconBlockRoot);
-                        _logger.Debug($"Pre-emptively stored parentBeaconBlockRoot {extractedParentBeaconBlockRoot} for head block {headBlockHash}");
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Error($"Failed to pre-emptively store parentBeaconBlockRoot: {ex.Message}");
-                    }
-                }
-
                 JsonRpcResponse response = await _requestForwarder.ForwardRequestToExecutionClient(request);
 
                 if (TrackPayloadIdFromResponse(response, request, headBlockHashStr, expectPayloadId: true))

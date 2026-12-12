@@ -26,6 +26,7 @@ jobs:
         project:
           - DocGen/DocGen.slnx
           - Bootnode/Bootnode.slnx
+          - EngineApiProxy/EngineApiProxy.slnx
           - EraManifest/EraManifest.slnx
           - Evm/Evm.slnx
           - HiveCompare/HiveCompare.slnx
@@ -58,6 +59,11 @@ jobs:
         if: matrix.project == 'Bootnode/Bootnode.slnx'
         working-directory: tools
         run: dotnet test ./Bootnode/Nethermind.Bootnode.Test/Nethermind.Bootnode.Test.csproj -c ${{ matrix.config }} --no-build
+
+      - name: Test EngineApiProxy
+        if: matrix.project == 'EngineApiProxy/EngineApiProxy.slnx'
+        working-directory: tools
+        run: dotnet test ./EngineApiProxy/EngineApiProxy.Test/EngineApiProxy.Test.csproj -c ${{ matrix.config }} --no-build
 
       - name: Test Evm
         if: matrix.project == 'Evm/Evm.slnx'
