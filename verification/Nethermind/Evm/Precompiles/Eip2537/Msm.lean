@@ -273,7 +273,7 @@ def g1Read (raw : List UInt8) : Option G1 := (readG1 true raw).toOption
 theorem g1Read_zero (lemmas : EthLibLemmas) {raw : List UInt8} (length : raw.length = blsG1Bytes)
     (zero : anyNonzero raw = false) : g1Read raw = some G1.zero := by
   have halves : raw = List.replicate 64 0 ++ List.replicate 64 0 := by
-    rw [(anyNonzero_eq_false_iff raw).mp zero, length, ← List.replicate_add]
+    rw [(anyNonzero_eq_false_iff raw).mp zero, length, List.replicate_append_replicate]
   have ok : fpsOk [List.replicate 64 (0 : UInt8), List.replicate 64 0] = true := by decide +kernel
   have both : (valueZero (List.replicate 64 (0 : UInt8)) && valueZero (List.replicate 64 0)) = true :=
     by decide +kernel
@@ -309,6 +309,7 @@ theorem g1Msm_toOption (pairs : List (List UInt8 × List UInt8)) :
   congr 1
   funext acc pair
   obtain ⟨raw, scalar⟩ := pair
+  dsimp only
   cases bytesToG1 raw true <;> rfl
 
 /-- EthLib's G1MSM, on a call of a valid length with its price paid: the sum over every item. -/
@@ -350,7 +351,12 @@ theorem bls12G1Msm_eq (input : List UInt8) {gas : Nat} (nonempty : input.length 
     unfold item g1Read readG1
     cases unpadG1 (pair.take blsG1Bytes) with
     | error e => rfl
-    | ok u => cases bytesToG1 u true <;> rfl
+    | ok u =>
+      show Option.map (fun p => step acc (p, ByteOrder.ofBE (pair.drop blsG1Bytes)))
+          (bytesToG1 u true).toOption =
+        Option.map (step acc) (Option.map (fun p => (p, ByteOrder.ofBE (pair.drop blsG1Bytes)))
+          (bytesToG1 u true).toOption)
+      cases bytesToG1 u true <;> rfl
   rw [unfolded, toOption_bind, mapM_toOption, option_map_bind]
   simp only [output]
   rw [← option_map_bind, allSome_foldOpt]
@@ -415,7 +421,7 @@ theorem g1MsmMany_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     | cons first rest =>
       have lk : ∀ it ∈ first :: rest, it.1.length = blsG1Bytes := by
         rw [← hk]
-        exact fun it m => lengths it (List.mem_of_mem_filter m)
+        exact fun it m => lengths it ((List.mem_filter.mp m).1)
       simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
       rw [toOption_bind, decoded _ lk, asItems]
       cases allSome (fun it => (g1Read it.1).map fun p => (p, it.2)) (first :: rest) with
@@ -509,8 +515,8 @@ theorem g2Read_zero (lemmas : EthLibLemmas) {raw : List UInt8} (length : raw.len
     (zero : anyNonzero raw = false) : g2Read raw = some G1.zero := by
   have quarters : raw = List.replicate 64 0 ++ (List.replicate 64 0 ++
       (List.replicate 64 0 ++ List.replicate 64 0)) := by
-    rw [(anyNonzero_eq_false_iff raw).mp zero, length, ← List.replicate_add, ← List.replicate_add,
-      ← List.replicate_add]
+    rw [(anyNonzero_eq_false_iff raw).mp zero, length, List.replicate_append_replicate,
+      List.replicate_append_replicate, List.replicate_append_replicate]
   have ok : fpsOk [List.replicate 64 (0 : UInt8), List.replicate 64 0, List.replicate 64 0,
       List.replicate 64 0] = true := by decide +kernel
   have all : (valueZero (List.replicate 64 (0 : UInt8)) && valueZero (List.replicate 64 0) &&
@@ -528,7 +534,10 @@ theorem g2Read_finite (lemmas : EthLibLemmas) {raw : List UInt8} (length : raw.l
   obtain ⟨encoded, rfl | ⟨x, y, _, rfl⟩⟩ := readG2_some lemmas length read
   · rw [g2Encode_inf g2Zero_isInfinity] at encoded
     subst encoded
-    exact absurd nonzero (by decide)
+    have zero : anyNonzero (List.replicate 256 (0 : UInt8)) = false :=
+      (anyNonzero_eq_false_iff _).mpr (by rw [List.length_replicate])
+    rw [zero] at nonzero
+    cases nonzero
   · exact g2One_isInfinity x y
 
 /-- Two points the same up to infinity encode the same. -/
@@ -548,6 +557,7 @@ theorem g2Msm_toOption (pairs : List (List UInt8 × List UInt8)) :
   congr 1
   funext acc pair
   obtain ⟨raw, scalar⟩ := pair
+  dsimp only
   cases bytesToG2 raw true <;> rfl
 
 /-- EthLib's G2MSM, on a call of a valid length with its price paid: the sum over every item. -/
@@ -589,7 +599,12 @@ theorem bls12G2Msm_eq (input : List UInt8) {gas : Nat} (nonempty : input.length 
     unfold item g2Read readG2
     cases unpadG2 (pair.take blsG2Bytes) with
     | error e => rfl
-    | ok u => cases bytesToG2 u true <;> rfl
+    | ok u =>
+      show Option.map (fun p => step acc (p, ByteOrder.ofBE (pair.drop blsG2Bytes)))
+          (bytesToG2 u true).toOption =
+        Option.map (step acc) (Option.map (fun p => (p, ByteOrder.ofBE (pair.drop blsG2Bytes)))
+          (bytesToG2 u true).toOption)
+      cases bytesToG2 u true <;> rfl
   rw [unfolded, toOption_bind, mapM_toOption, option_map_bind]
   simp only [output]
   rw [← option_map_bind, allSome_foldOpt]
@@ -654,7 +669,7 @@ theorem g2MsmMany_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     | cons first rest =>
       have lk : ∀ it ∈ first :: rest, it.1.length = blsG2Bytes := by
         rw [← hk]
-        exact fun it m => lengths it (List.mem_of_mem_filter m)
+        exact fun it m => lengths it ((List.mem_filter.mp m).1)
       simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
       rw [toOption_bind, decoded _ lk, asItems]
       cases allSome (fun it => (g2Read it.1).map fun p => (p, it.2)) (first :: rest) with
