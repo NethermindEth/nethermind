@@ -38,10 +38,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       | (simp [CIL.divideValues, CIL.divideBits, blockRemainder]; rfl)
       | (simp only [CIL.divideValues, CIL.divideBits, blockRemainder,
           show (16#32 : BitVec 32) ≠ 0 by decide, if_false]; rfl)
-  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, remainder]
+  -- The IL's `ldc.i4.s 16` is the literal `16`, not `16#32`.
+  have remainder' : CIL.divideValues true true (.i32 size) (.i32 16) =
+      .ok (.i32 (blockRemainder size)) := remainder
+  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, remainder, remainder']
   iterate 2 (all_goals (try (split <;> first
-    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remainder]
-    | cil_contract_steps (snapshots := frame.snapshots) [remainder])))
+    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remainder, remainder']
+    | cil_contract_steps (snapshots := frame.snapshots) [remainder, remainder'])))
   -- The method has no home, so the caller's memory comes back unchanged.
   all_goals refine ⟨Confined.refl [] memory, _, rfl, ?_⟩
   all_goals try (show _ = calculatePadding _; unfold calculatePadding)

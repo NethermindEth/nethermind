@@ -241,8 +241,8 @@ set_option hygiene false in
     decided by `omega` from the case, and a step that goes on in both meets the induction. -/
 macro "elements_leaf" : tactic => `(tactic| (
   try simp only [List.length_drop, List.length_take, List.drop_drop, List.drop_one] at *
-  try simp (disch := omega) only [if_pos, if_neg, beq_iff_eq, copyBytes_eq_ok, copyBytes_short,
-    Bool.false_eq_true, ↓reduceIte]
+  try simp (disch := omega) only [t, Nat.reduceBEq, beq_self_eq_true, if_pos, if_neg, beq_iff_eq,
+    copyBytes_eq_ok, copyBytes_short, Bool.false_eq_true, ↓reduceIte]
   first
     | rfl
     | (apply ih
@@ -263,7 +263,8 @@ theorem elements_eq (expected : Nat) :
   intro fuel
   induction fuel with
   | zero =>
-    intro rest out written _ _
+    intro rest out written same _
+    subst same
     cases rest <;> simp [elements, decompressElements, Except.toOption]
   | succ fuel ih =>
     intro rest out written same within
