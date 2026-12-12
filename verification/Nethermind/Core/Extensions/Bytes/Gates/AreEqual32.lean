@@ -63,9 +63,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals try first
     | exact Confined.refl _ _
     | exact frameConfined
-    | (simp only [areEqual32, vectorOf]; done)
-    | (simp only [areEqual32, vectorOf, BEq.comm]; done)
-    | (simp [areEqual32, vectorOf, ArgumentView.bytes]; done)
+    | (simp only [contract, areEqual32, vectorOf, beq_iff_eq]; done)
+    | (simp [contract, areEqual32, vectorOf]; done)
 #print axioms correctness
 
 end BytesProof.AreEqual32
