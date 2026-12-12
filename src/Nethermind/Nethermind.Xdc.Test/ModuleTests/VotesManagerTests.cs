@@ -8,6 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Xdc.Spec;
@@ -90,7 +91,7 @@ public class VotesManagerTests
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
 
         VotesManager voteManager = new(context, Substitute.For<ISyncPeerPool>(), blockTree, epochSwitchManager, snapshotManager, quorumCertificateManager,
-            specProvider, signer, forensicsProcessor, NullLogManager.Instance);
+            specProvider, signer, forensicsProcessor, new MemDb(), NullLogManager.Instance);
 
         foreach (Vote v in votes)
             await voteManager.HandleVote(v);
@@ -131,7 +132,7 @@ public class VotesManagerTests
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
 
         VotesManager voteManager = new(context, Substitute.For<ISyncPeerPool>(), blockTree, epochSwitchManager, snapshotManager, quorumCertificateManager,
-            specProvider, signer, forensicsProcessor, NullLogManager.Instance);
+            specProvider, signer, forensicsProcessor, new MemDb(), NullLogManager.Instance);
 
         for (int i = 0; i < keys.Length - 1; i++)
             await voteManager.HandleVote(XdcTestHelper.BuildSignedVote(info, gap: 450, keys[i]));
@@ -213,7 +214,7 @@ public class VotesManagerTests
         IForensicsProcessor forensicsProcessor = Substitute.For<IForensicsProcessor>();
 
         VotesManager voteManager = new(context, Substitute.For<ISyncPeerPool>(), blockTree, epochSwitchManager, snapshotManager, quorumCertificateManager,
-            specProvider, signer, forensicsProcessor, NullLogManager.Instance);
+            specProvider, signer, forensicsProcessor, new MemDb(), NullLogManager.Instance);
 
         await voteManager.OnReceiveVote(vote);
 
@@ -234,23 +235,60 @@ public class VotesManagerTests
         Assert.That(votesManager.VerifyVotingRules(blockInfo, qc, out _), Is.EqualTo(expected));
     }
 
-    [TestCase]
-    public async Task VerifyVotingRules_RoundWasVotedOn_ReturnsFalse()
+    [Test]
+    public async Task VerifyVotingRules_RoundWasVotedOn_ReturnsFalse([Values] bool restarted)
     {
-        XdcConsensusContext ctx = new() { CurrentRound = 1 };
+        VoteManagerBuilder builder = new() { Context = new XdcConsensusContext { CurrentRound = 1 }, BlockTree = BlockTreeWithAnyHeader() };
+        VotesManager votesManager = builder.Build();
+
+        BlockRoundInfo blockInfo = new(Hash256.Zero, 1, 100);
+        QuorumCertificate qc = new(blockInfo, null, 0);
+        await votesManager.CastVote(blockInfo);
+
+        if (restarted)
+        {
+            votesManager.Dispose();
+            votesManager = builder.Build();
+        }
+
+        Assert.That(votesManager.VerifyVotingRules(blockInfo, qc, out _), Is.False);
+    }
+
+    [Test]
+    public async Task CastVote_StoresVotedRoundBeforeSigning()
+    {
+        MemDb metadataDb = new();
+        int storedEntriesWhenSigning = -1;
+        ISigner signer = Substitute.For<ISigner>();
+        signer.TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>())
+            .Returns(call =>
+            {
+                storedEntriesWhenSigning = metadataDb.Keys.Count;
+                call[1] = new Signature(new byte[65]);
+                return true;
+            });
+        VotesManager votesManager = new VoteManagerBuilder
+        {
+            Context = new XdcConsensusContext { CurrentRound = 1 },
+            BlockTree = BlockTreeWithAnyHeader(),
+            Signer = signer,
+            MetadataDb = metadataDb
+        }.Build();
+
+        await votesManager.CastVote(new BlockRoundInfo(Hash256.Zero, 1, 100));
+
+        Assert.That(storedEntriesWhenSigning, Is.EqualTo(1));
+    }
+
+    private static IBlockTree BlockTreeWithAnyHeader()
+    {
         XdcBlockHeader header = Build.A.XdcBlockHeader().TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree
             .FindHeader(Arg.Any<Hash256>())
             .Returns(header);
         blockTree.Head.Returns(new Block(header));
-        VotesManager votesManager = new VoteManagerBuilder { Context = ctx, BlockTree = blockTree }.Build();
-
-        BlockRoundInfo blockInfo = new(Hash256.Zero, 1, 100);
-        QuorumCertificate qc = new(blockInfo, null, 0);
-        await votesManager.CastVote(blockInfo);
-
-        Assert.That(votesManager.VerifyVotingRules(blockInfo, qc, out _), Is.False);
+        return blockTree;
     }
 
     [Test]
@@ -672,9 +710,10 @@ public class VotesManagerTests
         public ISigner Signer { get; set; } = DefaultSigner();
         public IForensicsProcessor ForensicsProcessor { get; set; } = Substitute.For<IForensicsProcessor>();
         public ISyncPeerPool SyncPeerPool { get; set; } = Substitute.For<ISyncPeerPool>();
+        public IDb MetadataDb { get; set; } = new MemDb();
 
         public VotesManager Build() => new(Context, SyncPeerPool, BlockTree, EpochSwitchManager,
-            SnapshotManager, QuorumCertificateManager, SpecProvider, Signer, ForensicsProcessor, NullLogManager.Instance);
+            SnapshotManager, QuorumCertificateManager, SpecProvider, Signer, ForensicsProcessor, MetadataDb, NullLogManager.Instance);
 
         private static IEpochSwitchManager DefaultEpochSwitchManager()
         {
