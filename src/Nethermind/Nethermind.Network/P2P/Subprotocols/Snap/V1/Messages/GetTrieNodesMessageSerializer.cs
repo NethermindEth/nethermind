@@ -136,9 +136,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
                 message.RequestId = ctx.DecodeLong();
                 message.RootHash = ctx.DecodeKeccak();
 
+                RlpReader paths = ctx;
                 rawPaths = RlpItemList.DecodeList(ref ctx, owner, data);
                 memoryOwner = null;
                 ValidatePathGroups(rawPaths);
+                ValidatePathsAreByteStrings(paths);
                 message.Paths = new RlpPathGroupList(rawPaths);
                 rawPaths = null;
 
@@ -171,6 +173,21 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
                 {
                     ThrowPathsPerGroupLimitExceeded(group.Count);
                 }
+            }
+        }
+
+        private static void ValidatePathsAreByteStrings(RlpReader paths)
+        {
+            RlpReader groups = paths.EnterSequence(out _);
+            while (groups.HasNext)
+            {
+                RlpReader group = groups.EnterSequence(out int groupLength);
+                while (group.HasNext)
+                {
+                    group.ReadBytes();
+                }
+
+                groups.ExitSequence(in group, groupLength);
             }
         }
 

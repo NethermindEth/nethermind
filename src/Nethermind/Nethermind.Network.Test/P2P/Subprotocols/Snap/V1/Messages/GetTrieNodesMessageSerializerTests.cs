@@ -193,5 +193,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 Assert.That(firstBytes.ToHexString(), Is.EqualTo(expectedData));
             }
         }
+
+        [TestCase("e701a00000000000000000000000000000000000000000000000000000000000000000c3c2c1010a", TestName = "Deserialize_rejects_a_list_as_trie_path")]
+        public void Deserialize_rejects_a_nested_list_entry(string hex)
+        {
+            GetTrieNodesMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(Bytes.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
+        }
     }
 }

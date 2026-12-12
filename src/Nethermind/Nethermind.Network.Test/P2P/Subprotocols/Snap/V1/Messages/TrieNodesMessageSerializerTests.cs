@@ -7,6 +7,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
 using NUnit.Framework;
+using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
 {
@@ -47,5 +48,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 static message => message.Nodes.Count,
                 nodeCount,
                 shouldThrow);
+
+        [TestCase("c401c2c101", TestName = "Deserialize_rejects_a_list_as_trie_node")]
+        public void Deserialize_rejects_a_nested_list_entry(string hex)
+        {
+            TrieNodesMessageSerializer serializer = new();
+
+            Assert.That(() => serializer.Deserialize(Bytes.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
+        }
     }
 }
