@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| SSZ basic types | `Nethermind.Serialization.Ssz.SszBasicTypeConverters` | [Nethermind/Serialization/Ssz](Nethermind/Serialization/Ssz/README.md) |
 
 ## Pins
 
