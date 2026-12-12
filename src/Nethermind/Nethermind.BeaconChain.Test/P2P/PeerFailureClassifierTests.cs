@@ -17,6 +17,10 @@ public class PeerFailureClassifierTests
         Assert.That(PeerFailureClassifier.Classify(new PeerSessionClosedException("disconnected")), Is.EqualTo(PeerFailureReason.SessionClosed));
 
     [Test]
+    public void A_request_refused_by_the_rate_limit_is_not_blamed_on_the_peer() =>
+        Assert.That(PeerFailureClassifier.Classify(new PeerRequestBudgetExhaustedException("over limit")), Is.EqualTo(PeerFailureReason.RequestNotBlamed));
+
+    [Test]
     public void An_aggregate_without_inner_exceptions_is_a_plain_request_failure() =>
         Assert.That(PeerFailureClassifier.Classify(new AggregateException()), Is.EqualTo(PeerFailureReason.RequestFailed));
 

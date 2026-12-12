@@ -2697,7 +2697,7 @@ public class BeaconPeerTransportTests
         internal bool CanDial(string address)
         {
             object history = typeof(PeerManager).GetField("_dialHistory", Flags)!.GetValue(Manager)!;
-            return (bool)history.GetType().GetMethod("CanDial", Flags)!.Invoke(history, [address])!;
+            return (bool)history.GetType().GetMethod("CanDial", Flags, [typeof(string)])!.Invoke(history, [address])!;
         }
 
         public async ValueTask DisposeAsync()
