@@ -246,7 +246,7 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
         simpa [bothFinite] using (List.mem_filter.mp m).2
       show some _ = some (boolWord (pairingCheck pairs.toArray))
       -- `show` leaves the C# output as a beta-redex; the case split below needs it reduced.
-      beta_reduce
+      dsimp only
       rw [pairingCheck_filter pairs]
       revert fin
       cases pairs.filter bothFinite with
