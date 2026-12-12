@@ -104,6 +104,7 @@ namespace Nethermind.Consensus.Processing
         private long _startStateRootTime;
         private long _startBloomsTime;
         private long _startReceiptsRootTime;
+        private Evm.TrieCommitMetrics.Counters _startTrieCommit;
         private double _chunkMGas;
         private long _chunkProcessingMicroseconds;
         private long _chunkTx;
@@ -187,6 +188,12 @@ namespace Nethermind.Consensus.Processing
             {
                 PerTxTimingCollector.SetEnabled(true);
             }
+
+            // The commit-time trie counters follow the SlowBlocks logger's Warn level. A negative threshold returns above,
+            // leaving them as they were; nothing turns them off at the end of the window.
+            Evm.TrieCommitMetrics.SetEnabled(_slowBlockLogger.IsWarn);
+            Evm.TrieCommitMetrics.BeginWindow();
+            _startTrieCommit = Evm.TrieCommitMetrics.Read();
 
             // Read MainThread* to exclude background prewarmer activity from per-block deltas
             // (cross-client metrics must reflect only the block-processing flow's reads/writes).
@@ -299,6 +306,7 @@ namespace Nethermind.Consensus.Processing
                 blockData.DeltaStateRootTime = Evm.Metrics.MainThreadStateRootTime - _startStateRootTime;
                 blockData.DeltaBloomsTime = Evm.Metrics.MainThreadBloomsTime - _startBloomsTime;
                 blockData.DeltaReceiptsRootTime = Evm.Metrics.MainThreadReceiptsRootTime - _startReceiptsRootTime;
+                blockData.TrieCommit = Evm.TrieCommitMetrics.Read().Since(in _startTrieCommit);
 
                 // Snapshot per-tx timing (rents a pooled list for ThreadPool use, null when disabled).
                 // The list is disposed (returning its array to the pool) in BlockDataPolicy.Return.
@@ -772,6 +780,8 @@ namespace Nethermind.Consensus.Processing
                     writer.WriteNumber("cached_contracts_used", data.CurrentCachedContractsUsed - data.StartCachedContractsUsed);
                     writer.WriteEndObject();
 
+                    WriteCommitTrie(writer, in data.TrieCommit);
+
                     // Per-transaction timing breakdown (when enabled).
                     ArrayPoolList<long>? perTxTicks = data.PerTxTicks;
                     if (perTxTicks is not null && perTxTicks.Count > 0 && txs.Length > 0)
@@ -824,6 +834,40 @@ namespace Nethermind.Consensus.Processing
                 if (repeatHits is not null) writer.WriteNumber("repeat_hits", repeatHits.Value);
                 writer.WriteEndObject();
             }
+
+            // Filled by FlatDb, all zeros when no FlatDb producer runs in the process. Load times are summed over the threads
+            // that made the lookups.
+            static void WriteCommitTrie(Utf8JsonWriter writer, in Evm.TrieCommitMetrics.Counters trie)
+            {
+                writer.WriteStartObject("commit_trie");
+                writer.WriteNumber("write_batches", trie.WriteBatches);
+                writer.WriteNumber("outstanding_warmups", trie.OutstandingWarmups);
+                writer.WriteNumber("state_bulk_set_ms", TicksToMs(trie.StateBulkSetTicks));
+                writer.WriteStartObject("sync_loads");
+                writer.WriteNumber("state", trie.StateLoads);
+                writer.WriteNumber("state_ms", TicksToMs(trie.StateLoadTicks));
+                writer.WriteNumber("storage", trie.StorageLoads);
+                writer.WriteNumber("storage_ms", TicksToMs(trie.StorageLoadTicks));
+                writer.WriteNumber("main_thread_ms", TicksToMs(trie.MainThreadLoadTicks));
+                writer.WriteEndObject();
+                writer.WriteStartObject("late_hints");
+                writer.WriteNumber("accounts", trie.LateAccountHints);
+                writer.WriteNumber("slots", trie.LateSlotHints);
+                writer.WriteNumber("replayed_mempool", trie.LateReplayedMempool);
+                writer.WriteNumber("replayed_block", trie.LateReplayedBlock);
+                writer.WriteNumber("executed", trie.LateExecuted);
+                writer.WriteNumber("tail", trie.LateTail);
+                writer.WriteEndObject();
+                writer.WriteStartObject("early_apply");
+                writer.WriteNumber("applied", trie.EarlyApplied);
+                writer.WriteNumber("reused", trie.EarlyReused);
+                writer.WriteNumber("restored", trie.EarlyRestored);
+                writer.WriteNumber("abandoned", trie.EarlyAbandoned);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+
+            static double TicksToMs(long ticks) => Math.Round(ticks / (double)TimeSpan.TicksPerMillisecond, 3);
         }
 
         private static double CalculateHitRate(long hits, long misses)
@@ -899,6 +943,7 @@ namespace Nethermind.Consensus.Processing
                 data.DeltaStateRootTime = 0;
                 data.DeltaBloomsTime = 0;
                 data.DeltaReceiptsRootTime = 0;
+                data.TrieCommit = default;
 
                 return true;
             }
@@ -963,6 +1008,7 @@ namespace Nethermind.Consensus.Processing
             public long DeltaStateRootTime;
             public long DeltaBloomsTime;
             public long DeltaReceiptsRootTime;
+            public Evm.TrieCommitMetrics.Counters TrieCommit;
             public ArrayPoolList<long>? PerTxTicks;
         }
     }

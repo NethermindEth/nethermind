@@ -5,6 +5,7 @@ using Nethermind.Int256;
 using System;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -36,10 +37,13 @@ public class SlowBlockIntegrationTests
     private EvmTestHarness _harness = null!;
     private WaitableTestLogger _slowBlockLogger = null!;
     private ProcessingStats _stats = null!;
+    private bool _trieCommitWasEnabled;
 
     [SetUp]
     public void Setup()
     {
+        // Every capture of _stats turns the process-wide commit-time trie switch on; the teardown puts it back.
+        _trieCommitWasEnabled = TrieCommitMetrics.IsEnabled;
         _harness = new EvmTestHarness();
 
         IStateReader stateReader = Substitute.For<IStateReader>();
@@ -49,7 +53,11 @@ public class SlowBlockIntegrationTests
     }
 
     [TearDown]
-    public void TearDown() => _harness.Dispose();
+    public void TearDown()
+    {
+        TrieCommitMetrics.SetEnabled(_trieCommitWasEnabled);
+        _harness.Dispose();
+    }
 
     private SlowBlockLogEntry Execute(Transaction tx, Block block)
     {
@@ -277,6 +285,88 @@ public class SlowBlockIntegrationTests
 
         SlowBlockLogEntry clearLog = Execute(clearTx, _harness.CreateBlock(clearTx));
         Assert.That(clearLog.StateWrites.Eip7702DelegationsCleared, Is.EqualTo(1));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Commit_trie_counters_are_switched_by_each_capture_and_reported_as_window_deltas()
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        ILogger logger = new(new TestLogger());
+        bool[] switched = new bool[4];
+        TrieCommitMetrics.SetEnabled(false);
+        new ProcessingStats(stateReader, logger, logger, slowBlockThresholdMs: 0).CaptureStartStats();
+        switched[0] = TrieCommitMetrics.IsEnabled;
+        new ProcessingStats(stateReader, logger).CaptureStartStats();
+        switched[1] = TrieCommitMetrics.IsEnabled;
+        new ProcessingStats(stateReader, logger, NullLogger.Instance, slowBlockThresholdMs: 0).CaptureStartStats();
+        switched[2] = TrieCommitMetrics.IsEnabled;
+        new ProcessingStats(stateReader, logger).CaptureStartStats();
+        switched[3] = TrieCommitMetrics.IsEnabled;
+        // Threshold 0 with the SlowBlocks logger at Warn: on; threshold -1: as it was; threshold 0 below Warn: off.
+        Assert.That(switched, Is.EqualTo(new[] { true, true, false, false }));
+
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        bool wasProcessingThread = ProcessingThread.IsBlockProcessingThread;
+        ProcessingThread.IsBlockProcessingThread = true;
+        try
+        {
+            _stats.Start();
+            _stats.CaptureStartStats();
+            Assert.That(TrieCommitMetrics.IsEnabled, Is.True);
+            TrieCommitMetrics.ReportWriteBatchStart(11);
+            TrieCommitMetrics.ReportWriteBatchStart(14);
+            TrieCommitMetrics.AddStateBulkSetTicks(4_000);
+            for (int i = 0; i < 3; i++) TrieCommitMetrics.AddSyncLoad(storage: false, 5_000);
+            for (int i = 0; i < 4; i++) TrieCommitMetrics.AddSyncLoad(storage: true, 6_000);
+            Task.Run(static () => TrieCommitMetrics.AddSyncLoad(storage: true, 7_000)).Wait();
+            TrieCommitMetrics.IncrementLateAccountHint();
+            Transaction(TrieCommitMetrics.HintSource.ReplayedMempool, accounts: 0, slots: 6);
+            Transaction(TrieCommitMetrics.HintSource.ReplayedBlock, accounts: 7, slots: 0);
+            Transaction(TrieCommitMetrics.HintSource.Executed, accounts: 0, slots: 8);
+            TrieCommitMetrics.IncrementLateAccountHint();
+            TrieCommitMetrics.IncrementLateAccountHint();
+            TrieCommitMetrics.AddEarlyApply(applied: 41, reused: 37, restored: 4, abandoned: 9);
+            SlowBlockLogEntry.CommitTrieInfo filled = Report(1);
+
+            _stats.CaptureStartStats();
+            SlowBlockLogEntry.CommitTrieInfo empty = Report(2);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Numbers(filled), Is.EqualTo(new[] { 2, 25, 0.4, 3, 1.5, 5, 3.1, 3.9, 10, 14, 6, 7, 8, 23, 41, 37, 4, 9 }));
+                Assert.That(Numbers(empty), Is.All.Zero, "the next block starts from zero");
+            }
+        }
+        finally
+        {
+            ProcessingThread.IsBlockProcessingThread = wasProcessingThread;
+        }
+
+        static void Transaction(TrieCommitMetrics.HintSource source, int accounts, int slots)
+        {
+            long mark = TrieCommitMetrics.MarkTransactionStart();
+            for (int i = 0; i < accounts; i++) TrieCommitMetrics.IncrementLateAccountHint();
+            for (int i = 0; i < slots; i++) TrieCommitMetrics.IncrementLateSlotHint();
+            TrieCommitMetrics.AddTransactionLateHints(mark, source);
+        }
+
+        SlowBlockLogEntry.CommitTrieInfo Report(int entries)
+        {
+            _stats.UpdateStats(new[] { block }, Build.A.BlockHeader.TestObject, blockProcessingTimeInMicros: 100_000);
+            Assert.That(() => { lock (_slowBlockLogger.LogList) return _slowBlockLogger.LogList.Count; }, Is.EqualTo(entries).After(5000, 10));
+            SlowBlockLogEntry.CommitTrieInfo? commitTrie = JsonSerializer.Deserialize<SlowBlockLogEntry>(_slowBlockLogger.LogList[entries - 1])!.CommitTrie;
+            Assert.That(commitTrie, Is.Not.Null, "commit_trie is written with every record");
+            return commitTrie!;
+        }
+
+        static double[] Numbers(SlowBlockLogEntry.CommitTrieInfo c) =>
+        [
+            c.WriteBatches, c.OutstandingWarmups, c.StateBulkSetMs,
+            c.SyncLoads.State, c.SyncLoads.StateMs, c.SyncLoads.Storage, c.SyncLoads.StorageMs, c.SyncLoads.MainThreadMs,
+            c.LateHints.Accounts, c.LateHints.Slots, c.LateHints.ReplayedMempool, c.LateHints.ReplayedBlock, c.LateHints.Executed, c.LateHints.Tail,
+            c.EarlyApply.Applied, c.EarlyApply.Reused, c.EarlyApply.Restored, c.EarlyApply.Abandoned
+        ];
     }
 
     [Test]
