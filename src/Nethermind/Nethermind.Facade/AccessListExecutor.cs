@@ -23,7 +23,7 @@ internal static class AccessListExecutor
 {
     private const int MaxIterations = 32;
 
-    // Convergence loop: mirrors Geth's AccessList() — run with the current AL, discover touched
+    // Run with the current AL, discover touched
     // slots, repeat until the AL stabilizes. Gas and error come from the final (warm) run, so
     // cold-read overcounting is eliminated and OOG due to AL intrinsic cost is surfaced.
     // Starts from the caller-supplied AL so user-provided entries are preserved and counted.
