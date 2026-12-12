@@ -20,24 +20,45 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
 
     public Address[] GetPenalties(XdcBlockHeader header) => epochSwitchManager.GetEpochSwitchInfo(header)?.Penalties ?? [];
 
+    /// <summary>
+    /// Returns the penalties recorded at the epoch switch <paramref name="limit"/> epochs before the epoch of
+    /// <paramref name="currentHash"/>, or none when that epoch has no switch block on this branch.
+    /// </summary>
+    /// <remarks>
+    /// Walks back across epoch switches from <paramref name="currentHash"/> rather than searching from the chain
+    /// head, so the result does not depend on how far the head is from the block being validated. An epoch whose
+    /// rounds were all missed has no switch block and yields no penalties, as in XDPoSChain's
+    /// <c>GetPreviousPenaltyByHash</c>.
+    /// </remarks>
     private Address[] GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong limit)
     {
-        EpochSwitchInfo currentEpochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(currentHash);
-        if (currentEpochSwitchInfo is null) return [];
+        EpochSwitchInfo epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(currentHash);
+        if (epochSwitchInfo is null) return [];
 
-        if (limit == 0) return currentEpochSwitchInfo.Penalties;
+        if (limit == 0) return epochSwitchInfo.Penalties;
 
-        ulong epochNumber = spec.SwitchEpoch + currentEpochSwitchInfo.EpochSwitchBlockInfo.Round / spec.EpochLength;
+        ulong epochNumber = GetEpochNumber(epochSwitchInfo, spec);
         if (epochNumber < limit) return [];
 
-        BlockRoundInfo results = epochSwitchManager.GetBlockByEpochNumber(epochNumber - limit);
-        if (results is null) return [];
+        ulong targetEpoch = epochNumber - limit;
+        while (epochNumber > targetEpoch)
+        {
+            BlockRoundInfo switchBlock = epochSwitchInfo.EpochSwitchBlockInfo;
+            if (switchBlock.BlockNumber <= spec.SwitchBlock
+                || tree.FindHeader(switchBlock.Hash, switchBlock.BlockNumber) is not { ParentHash: { } switchParentHash })
+                return [];
 
-        XdcBlockHeader header = (XdcBlockHeader)tree.FindHeader(results.Hash, results.BlockNumber);
-        if (header?.PenaltiesAddress is null) return [];
+            epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(switchParentHash);
+            if (epochSwitchInfo is null) return [];
 
-        return [.. header.PenaltiesAddress];
+            epochNumber = GetEpochNumber(epochSwitchInfo, spec);
+        }
+
+        return epochNumber == targetEpoch ? epochSwitchInfo.Penalties : [];
     }
+
+    private static ulong GetEpochNumber(EpochSwitchInfo epochSwitchInfo, IXdcReleaseSpec spec) =>
+        spec.SwitchEpoch + epochSwitchInfo.EpochSwitchBlockInfo.Round / spec.EpochLength;
 
     public Address[] HandlePenalties(ulong number, Hash256 parentHash, Address[] candidates)
     {
@@ -65,7 +86,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
         }
 
         XdcBlockHeader header = (XdcBlockHeader)tree.FindHeader(parentHash, number - 1);
-        IXdcReleaseSpec currentSpec = specProvider.GetXdcSpec(header!);
+        // The V2 config follows the parent's round, while the penalty upgrade is active from the new block's number.
+        IXdcReleaseSpec currentSpec = specProvider.GetXdcSpec(number, header!.ExtraConsensusData?.BlockRound ?? 0);
         Address[] preMasternodes = epochSwitchManager.GetEpochSwitchInfo(parentHash)!.Masternodes;
         HashSet<Address> penalties = [];
 
