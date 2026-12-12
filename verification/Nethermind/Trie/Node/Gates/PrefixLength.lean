@@ -45,7 +45,9 @@ theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
   have spanned'' := spanFromReference_table [] (256 : BitVec 32) tableSize
     (by decide +kernel) (by decide +kernel) valid
   have referenceFormed := binding.reference_valid
-  cil_contract_steps [dataIndex.found, resolved, spanned, spanned', spanned'', referenceFormed]
+  have valid' : SpanView.validate ⟨.address ref, 256, 1, false⟩ after = .ok () := valid
+  cil_contract_steps [dataIndex.found, resolved, spanned, spanned', spanned'', referenceFormed,
+    valid, valid', afterFormed, checkedValue_span after _ valid, checkedValue_span after _ valid']
   first
     | (refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
           (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
