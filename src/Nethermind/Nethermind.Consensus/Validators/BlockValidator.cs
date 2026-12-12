@@ -621,8 +621,18 @@ public class BlockValidator(
     public static bool ValidateUnclesHashMatches(Block block, out Hash256 unclesHash) =>
         ValidateUnclesHashMatches(block.Header, block.Body, out unclesHash);
 
-    public static bool ValidateUnclesHashMatches(BlockHeader header, BlockBody body, out Hash256 unclesHash) =>
-        (unclesHash = UnclesHash.Calculate(body.Uncles)) == header.UnclesHash;
+    public static bool ValidateUnclesHashMatches(BlockHeader header, BlockBody body, out Hash256 unclesHash)
+    {
+        unclesHash = UnclesHash.Calculate(body.Uncles);
+        if (unclesHash != header.UnclesHash) return false;
+
+        foreach (BlockHeader uncle in body.Uncles)
+        {
+            if (!HeaderValidator.ValidateHash(uncle)) return false;
+        }
+
+        return true;
+    }
 
     public static bool ValidateWithdrawalsHashMatches(Block block, out Hash256? withdrawalsRoot) =>
         ValidateWithdrawalsHashMatches(block.Header, block.Body, out withdrawalsRoot);

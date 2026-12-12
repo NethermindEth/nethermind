@@ -51,6 +51,25 @@ public class BlockValidatorTests
     /// The header hash is the one check <c>validateHashes</c> turns off, so an inverted branch on the way to the
     /// header validator would silently disable it on every path, sync included.
     /// </summary>
+    [Test]
+    public void Body_validation_checks_each_uncle_header_hash()
+    {
+        BlockHeader first = Build.A.BlockHeader.WithNumber(1).TestObject;
+        BlockHeader second = Build.A.BlockHeader.WithNumber(2).TestObject;
+        Block block = Build.A.Block.WithUncles(first, second).TestObject;
+        Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body), Is.True);
+
+        second.Hash = Keccak.Zero;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_blockValidator.ValidateBodyAgainstHeader(block.Header, block.Body, out string? error), Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidUnclesHash));
+            Assert.That(BlockValidator.ValidateUnclesHashMatches(block, out Hash256 calculated), Is.False);
+            Assert.That(calculated, Is.EqualTo(block.Header.UnclesHash));
+        }
+    }
+
     [TestCase(true, false, TestName = "ValidateSuggestedBlock_ValidatingHashes_RejectsAMismatchedHeaderHash")]
     [TestCase(false, true, TestName = "ValidateSuggestedBlock_SkippingHashes_AcceptsAMismatchedHeaderHash")]
     public void ValidateSuggestedBlock_CarriesValidateHashesToTheHeaderValidator(bool validateHashes, bool expectedValid)
