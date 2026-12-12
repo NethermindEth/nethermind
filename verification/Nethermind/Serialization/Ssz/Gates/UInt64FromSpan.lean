@@ -56,21 +56,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     SpanView.validate_of_read wellFormed (by simpa using loaded) (by decide) small
   obtain ⟨_, enter⟩ := entry.checked memory _ wellFormed valid rfl rfl
   have frame := enter.frame []
-  have readField : read memory base uint64Bytes 1 = .ok bytes := by
-    have h := loaded
-    rwa [sized] at h
-  have bound := byteNumber_lt bytes
-  rw [sized] at bound
-  have fits : byteNumber bytes < 2 ^ (8 * uint64Bytes) := Nat.lt_of_lt_of_le bound (by decide)
-  have encoded : numberBytes (byteNumber bytes) uint64Bytes = bytes := by
-    have back := numberBytes_byteNumber bytes
-    rwa [sized] at back
-  have field : read memory base uint64Bytes 1 =
-      .ok (numberBytes (BitVec.ofNat (8 * uint64Bytes) (byteNumber bytes)).toNat uint64Bytes) := by
-    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, encoded]
-    exact readField
-  have loadedField := load_scalar_of_read (by decide : ScalarWidth uint64Bytes) field
-  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
+  have loadedField := load_field (by rw [sized]; decide) loaded
+  rw [sized] at loadedField
   have transfer (rest : List Value) :
       memoryInstruction (.binaryRead uint64Bytes false false false)
         (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) memory =
@@ -80,13 +67,25 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       CIL.Value.hasUnspecified, valid, checkedAt, loadedField, numericOfWidth, endianValue,
       Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure] <;>
       simp [sized]
-  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, readField,
-    small, loadedField, transfer]
+  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, small,
+    loadedField, transfer]
   all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
     | exact Confined.refl _ _
     | exact frameConfined
     | rfl
 #print axioms correctness
+
+/-- The value `correctness` returns is EthLib's `uint64` of the field. -/
+theorem returns_deserialize (bytes : List (BitVec 8)) (sized : bytes.length = uint64Bytes) :
+    EthLib.Serialization.Ssz.deserialize (.uint uint64Bytes) (toSsz bytes) =
+      .ok (.uint (BitVec.ofNat 64 (byteNumber bytes)).toNat) := by
+  have fits := byteNumber_fits bytes
+  rw [sized] at fits
+  have wordFits : byteNumber bytes < 2 ^ 64 :=
+    Nat.lt_of_lt_of_le fits (by decide : 2 ^ (8 * uint64Bytes) ≤ 2 ^ 64)
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt wordFits, ← sized]
+  exact deserialize_toSsz bytes
+#print axioms returns_deserialize
 
 end SszProof.UInt64FromSpan

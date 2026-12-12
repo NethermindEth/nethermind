@@ -3,6 +3,7 @@
 
 import CIL.Safety.ByteRoundTrip
 import CIL.Safety.ByteEncoding
+import CIL.Safety.WordMemory
 import EthLib.Serialization.Proofs.Ssz.Codec.Table
 import EthLib.Serialization.Proofs.Ssz.Packing
 
@@ -56,6 +57,19 @@ theorem byteNumber_fits (bytes : List (BitVec 8)) : byteNumber bytes < 2 ^ (8 * 
   have bound := byteNumber_lt bytes
   rw [show (256 : Nat) = 2 ^ 8 from rfl, ← Nat.pow_mul] at bound
   exact bound
+
+/-- Loading a field of `bytes.length` readable bytes gives them read little-endian. -/
+theorem load_field {memory : Memory} {base : Reference} {bytes : List (BitVec 8)}
+    (scalar : ScalarWidth bytes.length) (loaded : read memory base bytes.length 1 = .ok bytes) :
+    loadValue memory (.address base) bytes.length =
+      .ok (numericOfWidth bytes.length (byteNumber bytes)) := by
+  have field : read memory base bytes.length 1 =
+      .ok (numberBytes (BitVec.ofNat (8 * bytes.length) (byteNumber bytes)).toNat
+        bytes.length) := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (byteNumber_fits bytes), numberBytes_byteNumber]
+    exact loaded
+  have loadedField := load_scalar_of_read scalar field
+  rwa [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (byteNumber_fits bytes)] at loadedField
 
 /-- The bytes of a field, read little-endian, are EthLib's `uintN` of them: the value `FromSpan`
     returns. -/
