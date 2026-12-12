@@ -76,10 +76,14 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     | rfl
 #print axioms correctness
 
-/-- The value `correctness` returns is EthLib's `uint32` of the field. -/
-theorem returns_deserialize (bytes : List (BitVec 8)) (sized : bytes.length = uint32Bytes) :
+/-- A value meeting `contract.post` is EthLib's `uint32` of the field. -/
+theorem returns_deserialize {base : Reference} {bytes : List (BitVec 8)}
+    {initial final : Memory} {r : BitVec 32} (sized : bytes.length = uint32Bytes)
+    (returned : contract.post (base, bytes) initial final r) :
     EthLib.Serialization.Ssz.deserialize (.uint uint32Bytes) (toSsz bytes) =
-      .ok (.uint (BitVec.ofNat 32 (byteNumber bytes)).toNat) := by
+      .ok (.uint r.toNat) := by
+  dsimp only [contract] at returned
+  subst returned
   have fits := byteNumber_fits bytes
   rw [sized] at fits
   have wordFits : byteNumber bytes < 2 ^ 32 :=
