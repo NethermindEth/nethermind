@@ -38,8 +38,10 @@ theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have spanned' := spanCreate_static [] binding (256#32) tableSize
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have spanned'' := spanCreate_static [] binding (256 : BitVec 32) tableSize
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have referenceFormed := binding.reference_valid
-  cil_contract_steps [dataIndex.found, resolved, spanned, spanned', referenceFormed]
+  cil_contract_steps [dataIndex.found, resolved, spanned, spanned', spanned'', referenceFormed]
   first
     | (refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
           (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
