@@ -1240,6 +1240,45 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Disposing_tx_pool_waits_for_blob_warm_up_to_finish()
+        {
+            using BlockingReadBlobTxStorage storage = new();
+            TxPoolConfig config = new()
+            {
+                BlobsSupport = BlobsSupportMode.Storage,
+                BlobCacheSize = 2,
+                PersistentBlobStorageSize = 4
+            };
+            _txPool = CreatePool(config, GetOsakaSpecProvider(), txStorage: storage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressC, UInt256.MaxValue);
+
+            foreach (PrivateKey sender in new[] { TestItem.PrivateKeyA, TestItem.PrivateKeyB, TestItem.PrivateKeyC })
+            {
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state fail-fast.
+                Assert.That(_txPool.SubmitTx(CreateBlobTx(sender, releaseSpec: Osaka.Instance), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+            }
+
+            storage.BlockNextRead();
+            await AddEmptyBlock();
+            Assert.That(storage.WaitForBlockedRead(TimeSpan.FromSeconds(5)), Is.True);
+
+            Task disposal = _txPool.DisposeAsync().AsTask();
+            try
+            {
+                await Task.Yield();
+                Assert.That(disposal.IsCompleted, Is.False);
+            }
+            finally
+            {
+                storage.ReleaseBlockedRead();
+                await disposal;
+            }
+        }
+
+        [Test]
         public void should_avoid_repeated_full_sidecar_reads_when_getting_blob_tx_without_blobs([Values] bool legacyRecord)
         {
             (CountingBlobTxStorage blobTxStorage, PersistentBlobTxDistinctSortedPool blobPool, MempoolTransaction target) =
