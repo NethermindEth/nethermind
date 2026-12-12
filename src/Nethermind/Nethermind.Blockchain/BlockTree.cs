@@ -1525,20 +1525,42 @@ namespace Nethermind.Blockchain
             {
                 ulong highest = head + Math.Min(LevelReadChunk, upperBound - head);
                 using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(highest, head);
+                bool found = false;
                 for (int k = levels.Count - 1; k >= 0; k--)
                 {
-                    ChainLevelInfo? level = levels[k];
-                    if (level is null) return;
-
                     head++;
-                    for (int i = 0; i < level.BlockInfos.Length; i++)
-                    {
-                        level.BlockInfos[i].Metadata &= ~BlockMetadata.BeaconMainChain;
-                    }
+                    if (levels[k] is not { } level) continue;
+                    found = true;
+                    ClearBeaconMarker(head, level, batch);
+                }
 
-                    _chainLevelInfoRepository.PersistLevel(head, level, batch);
+                if (!found && upperBound - head > LevelReadChunk)
+                {
+                    foreach (byte[] key in _blockInfoDb.GetAllKeys())
+                    {
+                        if (key.Length is 0 or > sizeof(ulong) || key[0] == 0) continue;
+                        ulong number = key.ToULongFromBigEndianByteArrayWithoutLeadingZeros();
+                        if (number > head && number <= upperBound && _chainLevelInfoRepository.LoadLevel(number) is { } stored)
+                        {
+                            ClearBeaconMarker(number, stored, batch);
+                        }
+                    }
+                    return;
                 }
             }
+        }
+
+        private void ClearBeaconMarker(ulong number, ChainLevelInfo level, BatchWrite batch)
+        {
+            bool changed = false;
+            foreach (BlockInfo info in level.BlockInfos)
+            {
+                if (!info.IsBeaconMainChain) continue;
+                info.Metadata &= ~BlockMetadata.BeaconMainChain;
+                changed = true;
+            }
+
+            if (changed) _chainLevelInfoRepository.PersistLevel(number, level, batch);
         }
 
         /// <summary>

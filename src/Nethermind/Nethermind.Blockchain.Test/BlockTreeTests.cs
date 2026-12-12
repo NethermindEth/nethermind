@@ -3189,24 +3189,24 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Beacon_reorg_stops_at_the_first_missing_level()
+    public void Beacon_reorg_clears_stored_levels_across_gaps([Values(7UL, 4097UL)] ulong high)
     {
         BlockTree tree = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead.TestObject;
         Block previous = SuggestProcessedPostMergeChain(tree)[^1];
         Block block5 = Build.A.Block.WithParent(previous).WithNumber(5).WithDifficulty(0).TestObject;
         Block block6 = Build.A.Block.WithParent(block5).WithNumber(6).WithDifficulty(0).TestObject;
-        Block block7 = Build.A.Block.WithParent(block6).WithNumber(7).WithDifficulty(0).TestObject;
+        Block later = Build.A.Block.WithParent(block6).WithNumber(high).WithDifficulty(0).TestObject;
         const BlockTreeInsertHeaderOptions options = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
         tree.Insert(block5, BlockTreeInsertBlockOptions.SaveHeader, options);
-        tree.Insert(block7, BlockTreeInsertBlockOptions.SaveHeader, options);
-        Assert.That(tree.FindLevel(7)!.BlockInfos[0].IsBeaconMainChain, Is.True);
+        tree.Insert(later, BlockTreeInsertBlockOptions.SaveHeader, options);
+        Assert.That(tree.FindLevel(high)!.BlockInfos[0].IsBeaconMainChain, Is.True);
 
-        tree.UpdateBeaconMainChain([new BlockInfo(previous.Hash!, previous.TotalDifficulty.GetValueOrDefault()) { BlockNumber = previous.Number }], 8);
+        tree.UpdateBeaconMainChain([new BlockInfo(previous.Hash!, previous.TotalDifficulty.GetValueOrDefault()) { BlockNumber = previous.Number }], high);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.FindLevel(5)!.BlockInfos[0].IsBeaconMainChain, Is.False);
-            Assert.That(tree.FindLevel(7)!.BlockInfos[0].IsBeaconMainChain, Is.True);
+            Assert.That(tree.FindLevel(high)!.BlockInfos[0].IsBeaconMainChain, Is.False);
         }
     }
 
