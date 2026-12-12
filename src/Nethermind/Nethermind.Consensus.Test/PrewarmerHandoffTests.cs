@@ -1283,8 +1283,11 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             active.Restore(start);
         }, out FootprintRecorder recorder);
 
-        Assert.That(footprint, Is.Not.Null);
-        Assert.That(count.GetValue(recorder), Is.EqualTo(initialCount));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(footprint, Is.Not.Null);
+            Assert.That(count.GetValue(recorder), Is.EqualTo(initialCount));
+        }
     }
 
     [Test]
