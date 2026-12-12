@@ -61,6 +61,32 @@ namespace Nethermind.AuRa.Test
                 _logManager);
         }
 
+        [Test]
+        public void Only_near_future_steps_wait([Values(10UL, 11UL, 12UL, 15UL, 16UL, ulong.MaxValue)] ulong step)
+        {
+            BlockHeader header = Build.A.BlockHeader.WithAura(step, []).TestObject;
+            TimeSpan delay = TimeSpan.FromSeconds(1);
+            _auRaStepCalculator.TimeToStep(step).Returns(delay);
+            Assert.That(_sealValidator.GetDelay(header), Is.EqualTo(step is 12 or 15 ? delay : TimeSpan.Zero));
+            header.IsPostMerge = true;
+            Assert.That(_sealValidator.GetDelay(header), Is.EqualTo(TimeSpan.Zero));
+        }
+
+        [Test]
+        public void Near_future_block_becomes_valid_without_a_report()
+        {
+            BlockHeader parent = Build.A.BlockHeader.WithAura(11, []).TestObject;
+            BlockHeader header = Build.A.BlockHeader.WithAura(12, [])
+                .WithDifficulty(AuraDifficultyCalculator.CalculateDifficulty(11, 12)).TestObject;
+            _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), Arg.Any<Address>(), Arg.Any<ulong>(), out _).Returns(true);
+            _auRaStepCalculator.TimeToStep(12).Returns(TimeSpan.FromSeconds(1));
+
+            Assert.That(_sealValidator.ValidateParams(parent, header), Is.False);
+            _reportingValidator.DidNotReceive().ReportBenign(Arg.Any<Address>(), Arg.Any<ulong>(), Arg.Any<IReportingValidator.BenignCause>());
+            _auRaStepCalculator.CurrentStep.Returns(12UL);
+            Assert.That(_sealValidator.ValidateParams(parent, header), Is.True);
+        }
+
         public enum Repeat
         {
             No,
