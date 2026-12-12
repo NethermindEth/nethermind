@@ -369,11 +369,11 @@ public class PowForwardHeaderProvider(
             cancellation.ThrowIfCancellationRequested();
             headers = FilterPosHeader(headers);
 
-            // Consistency must be checked before seals: ValidateSeals force-validates the last header, and
+            // Consistency must be checked before seals: ValidateSeals force-validates each header, and
             // its peer-chosen Number picks the Ethash epoch, whose cache is then built synchronously
             // (gigabytes, or billions of seed-hash rounds) before anything else could reject the response.
             ValidateBatchConsistency(peer, headers.AsSpan(), currentNumber);
-            ValidateSeals(headers, cancellation);
+            ValidateSeals(headers, cancellation, forceAll: true);
             return headers;
         }
         catch
@@ -410,12 +410,12 @@ public class PowForwardHeaderProvider(
         }
     }
 
-    protected void ValidateSeals(IReadOnlyList<BlockHeader?> headers, CancellationToken cancellation)
+    protected void ValidateSeals(IReadOnlyList<BlockHeader?> headers, CancellationToken cancellation, bool forceAll = false)
     {
         if (_logger.IsTrace) _logger.Trace("Starting seal validation");
         HintBatchRange(headers);
         ConcurrentQueue<Exception> exceptions = new();
-        int randomNumberForValidation = _rnd.Next(Math.Max(0, headers.Count - 2));
+        int randomNumberForValidation = forceAll ? -1 : _rnd.Next(Math.Max(0, headers.Count - 2));
         Parallel.For(0, headers.Count, (i, state) =>
         {
             if (cancellation.IsCancellationRequested)
@@ -436,11 +436,11 @@ public class PowForwardHeaderProvider(
                 bool lastBlock = i == headers.Count - 1;
                 // PoSSwitcher can't determine if a block is a terminal block if TD is missing due to another
                 // problem. In theory, this should not be a problem, but additional seal check does no harm.
-                bool terminalBlock = !lastBlock
+                bool terminalBlock = !forceAll && !lastBlock
                                      && headers.Count > 1
                                      && headers[i + 1].Difficulty == 0
                                      && headers[i].Difficulty != 0;
-                bool forceValidation = lastBlock || i == randomNumberForValidation || terminalBlock;
+                bool forceValidation = forceAll || lastBlock || i == randomNumberForValidation || terminalBlock;
                 if (!sealValidator.ValidateSeal(header, forceValidation))
                 {
                     if (_logger.IsTrace) _logger.Trace("One of the seals is invalid");
