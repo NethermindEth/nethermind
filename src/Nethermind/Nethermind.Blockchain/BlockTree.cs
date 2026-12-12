@@ -1534,18 +1534,33 @@ namespace Nethermind.Blockchain
                     ClearBeaconMarker(head, level, batch);
                 }
 
-                if (!found && upperBound - head > LevelReadChunk)
+                if (!found && upperBound - head > LevelReadChunk && upperBound - head > (ulong)Math.Max(0, _blockInfoDb.EstimatedCount))
                 {
-                    foreach (byte[] key in _blockInfoDb.GetAllKeys())
-                    {
-                        if (key.Length is 0 or > sizeof(ulong) || key[0] == 0) continue;
-                        ulong number = key.ToULongFromBigEndianByteArrayWithoutLeadingZeros();
-                        if (number > head && number <= upperBound && _chainLevelInfoRepository.LoadLevel(number) is { } stored)
-                        {
-                            ClearBeaconMarker(number, stored, batch);
-                        }
-                    }
+                    ClearStoredBeaconLevels(head, upperBound, batch);
                     return;
+                }
+            }
+        }
+
+        private void ClearStoredBeaconLevels(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            if (_blockInfoDb is ISortedKeyValueStore sorted)
+            {
+                using ISortedView view = sorted.GetViewBetween([1], [255, 255, 255, 255, 255, 255, 255, 255, 0], ReadFlags.HintCacheMiss);
+                while (view.MoveNext()) Visit(view.CurrentKey);
+            }
+            else
+            {
+                foreach (byte[] key in _blockInfoDb.GetAllKeys()) Visit(key);
+            }
+
+            void Visit(ReadOnlySpan<byte> key)
+            {
+                if (key.Length is 0 or > sizeof(ulong) || key[0] == 0) return;
+                ulong number = key.ToULongFromBigEndianByteArrayWithoutLeadingZeros();
+                if (number > head && number <= upperBound && _chainLevelInfoRepository.LoadLevel(number) is { } stored)
+                {
+                    ClearBeaconMarker(number, stored, batch);
                 }
             }
         }
