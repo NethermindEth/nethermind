@@ -16,7 +16,6 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
-using Nethermind.Core.Messages;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
@@ -266,9 +265,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             if (block.Header.IsGenesis && block.Hash != _blockTree.Genesis?.Hash)
             {
-                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {BlockErrorMessages.InvalidBlockNumber}"));
+                if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, "orphaned block is invalid: block number 0 is reserved for genesis"));
                 RecordBadBlock(block);
-                return NewPayloadV1Result.Invalid(null, $"Invalid block without parent: {BlockErrorMessages.InvalidBlockNumber}.");
+                return NewPayloadV1Result.Invalid(null, "Invalid block without parent: block number 0 is reserved for genesis.");
             }
 
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.

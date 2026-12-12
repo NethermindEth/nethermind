@@ -26,7 +26,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
-using Nethermind.Core.Messages;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Core.Test.Threading;
@@ -536,9 +535,9 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(newPayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
-            Assert.That(newPayloadResult.Data.ValidationError, Does.Contain(BlockErrorMessages.InvalidBlockNumber));
+            Assert.That(newPayloadResult.Data.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
             Assert.That(forkchoiceResult.ErrorCode, Is.EqualTo(ErrorCodes.None));
-            Assert.That(forkchoiceResult.Data.PayloadStatus.Status, Is.Not.EqualTo(PayloadStatus.Valid));
+            Assert.That(forkchoiceResult.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
         }
     }
 

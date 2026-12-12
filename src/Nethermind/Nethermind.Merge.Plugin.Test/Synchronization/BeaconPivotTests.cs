@@ -78,8 +78,11 @@ public class BeaconPivotTests
         IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
         BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithParentHash(TestItem.KeccakA).TestObject;
 
-        Assert.DoesNotThrow(() => pivot.EnsurePivot(header));
-        Assert.That(pivot.BeaconPivotExists(), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.DoesNotThrow(() => pivot.EnsurePivot(header));
+            Assert.That(pivot.BeaconPivotExists(), Is.False);
+        }
     }
 
     [Test]
