@@ -62,7 +62,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IBlockchainBridgeFactory>(),
                 filterStore,
                 new FilterManager(filterStore, Substitute.For<IMainProcessingContext>(), txPool, Substitute.For<IReceiptMonitor>(),
-                    LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig(), NullBlockTimestampMsProvider.Instance),
+                    LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig(), NullRpcBlockFieldsProvider.Instance),
                 Substitute.For<ISpecProvider>(),
                 Substitute.For<IReceiptStorage>(),
                 Substitute.For<IGasPriceOracle>(),
@@ -78,10 +78,10 @@ namespace Nethermind.JsonRpc.Test.Modules
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance),
                 new HashesOnlyBlockReader(new MemDb(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree, Substitute.For<ISpecProvider>()),
                 Substitute.For<IReceiptStorage>(),
-                NullBlockTimestampMsProvider.Instance);
+                NullRpcBlockFieldsProvider.Instance);
             return Task.CompletedTask;
         }
 

@@ -37,7 +37,7 @@ public class RegisterRpcModules(
     IPeerPool peerPool,
     IRlpxHost rlpxHost,
     IBlockForRpcFactory blockForRpcFactory,
-    IBlockTimestampMsProvider blockTimestampMsProvider,
+    IRpcBlockFieldsProvider rpcBlockFieldsProvider,
     IBlocksConfig blocksConfig,
     ILogManager logManager
 ) : IStep
@@ -68,7 +68,7 @@ public class RegisterRpcModules(
             rlpxHost,
             blockForRpcFactory,
             blocksConfig.SecondsPerSlot,
-            blockTimestampMsProvider);
+            rpcBlockFieldsProvider);
 
         // the following line needs to be called in order to make sure that the CLI library is referenced from runner and built alongside
         ILogger logger = logManager.GetClassLogger<RegisterRpcModules>();

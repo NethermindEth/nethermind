@@ -2151,7 +2151,7 @@ public class RpcBackendTests
         header.ReceiptsRoot = ReceiptTrie.CalculateRoot(spec, [receipt], new ReceiptMessageDecoder());
         ExecutionPeerTransport.VerifyReceipts(header, [receipt], specs);
         Bloom authenticatedBloom = receipt.Bloom;
-        using ExecutionData data = new(provider, specs, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData data = new(provider, specs, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
 
         JsonElement projected = single
             ? JsonElement.Parse((await data.FindTransactionAsync(header, transaction.Hash, ExecutionData.TransactionResult.Receipt, CancellationToken.None))!.Value.Utf8Json)
@@ -2173,7 +2173,7 @@ public class RpcBackendTests
     public async Task Warm_block_reads_reuse_the_transaction_index()
     {
         using Provider provider = ReceiptProjectionProvider();
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
         BoundedMemoryCache index = TransactionIndex(data);
         object key = (provider.Header.Hash!, "transactions");
         Hash256 hash = provider.Transactions[1].Hash!;
@@ -2204,7 +2204,7 @@ public class RpcBackendTests
         [Values(0, 1, 2)] int index, [Values] bool warm)
     {
         using Provider provider = ReceiptProjectionProvider();
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
         Hash256 hash = provider.Transactions[index].Hash!;
         if (warm) await data.FindTransactionAsync(provider.Header, hash, ExecutionData.TransactionResult.Receipt, CancellationToken.None);
 
@@ -2240,7 +2240,7 @@ public class RpcBackendTests
             provider.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec(provider.Header),
                 provider.Receipts, new ReceiptMessageDecoder());
         }
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
 
         Assert.That(async () => await data.FindTransactionAsync(provider.Header, provider.Transactions[1].Hash!,
             ExecutionData.TransactionResult.Receipt, CancellationToken.None), Throws.TypeOf<InvalidDataException>());
@@ -2253,7 +2253,7 @@ public class RpcBackendTests
         provider.Receipts = provider.Receipts[..2];
         provider.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec(provider.Header),
             provider.Receipts, new ReceiptMessageDecoder());
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
 
         Assert.That(async () => await data.FindTransactionAsync(provider.Header, provider.Transactions[1].Hash!,
             ExecutionData.TransactionResult.Receipt, CancellationToken.None), Throws.TypeOf<InvalidDataException>());
@@ -2544,7 +2544,7 @@ public class RpcBackendTests
         older.ReceiptsRoot = provider.Header.ReceiptsRoot;
         older.GasLimit = provider.Header.GasLimit;
         older.GasUsed = provider.Header.GasUsed;
-        using ExecutionData execution = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+        using ExecutionData execution = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
 
         JsonElement one = JsonElement.Parse((await execution.GetLogsAsync([provider.Header], null, [], CancellationToken.None)).Utf8Json);
         Assert.That(one.GetArrayLength(), Is.EqualTo(3));

@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Facade.Filters;
@@ -64,7 +65,7 @@ namespace Nethermind.Facade
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
-        IBlockTimestampMsProvider blockTimestampMsProvider,
+        IRpcBlockFieldsProvider rpcBlockFieldsProvider,
         ICallTransactionProcessorDecorator callProcessorDecorator)
         : IBlockchainBridge
     {
@@ -177,14 +178,14 @@ namespace Nethermind.Facade
             }
         }
 
-        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash)
+        public (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, IDictionary<string, JsonElement>? ExtraFields) GetTxReceiptInfo(Hash256 txHash)
         {
             if (TryGetCanonicalTransaction(txHash, out Transaction? tx, out TxReceipt? txReceipt, out BlockHeader? header, out int blockLogIndexStart))
             {
                 IReleaseSpec spec = specProvider.GetSpec(header);
                 // EIP-8116: logIndex counts within the receipt.
                 int logIndexStart = spec.IsEip8116Enabled ? 0 : blockLogIndexStart;
-                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart, blockTimestampMsProvider.GetTimestampMs(header));
+                return (txReceipt, header.Timestamp, tx.GetGasInfo(spec, header), logIndexStart, rpcBlockFieldsProvider.GetFields(header)?.Contents);
             }
 
             return (null, 0, null, 0, null);
@@ -204,7 +205,7 @@ namespace Nethermind.Facade
                     receipt: txReceipt,
                     spec: specProvider.GetSpec(header),
                     excessBlobGas: header.ExcessBlobGas,
-                    blockTimestampMs: blockTimestampMsProvider.GetTimestampMs(header));
+                    extraFields: rpcBlockFieldsProvider.GetFields(header)?.Contents);
 
 
                 result = new TransactionLookupResult(tx, extraData, null);

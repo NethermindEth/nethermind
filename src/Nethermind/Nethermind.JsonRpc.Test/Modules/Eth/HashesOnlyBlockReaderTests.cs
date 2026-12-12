@@ -50,13 +50,13 @@ public class HashesOnlyBlockReaderTests
     {
         foreach ((string name, Block block) in BlockShapes())
         {
-            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
+            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance)).SetArgDisplayNames(name);
         }
 
         AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).WithDifficulty(3).WithTotalDifficulty(15L).TestObject);
         aura.AuRaStep = 42;
         aura.AuRaSignature = Enumerable.Repeat((byte)7, Signature.Size).ToArray();
-        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(NullBlockTimestampMsProvider.Instance))
+        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(NullRpcBlockFieldsProvider.Instance))
             .SetArgDisplayNames("aura");
     }
 
@@ -148,7 +148,7 @@ public class HashesOnlyBlockReaderTests
     public void Find_BlockBelowTheHeadWindow_ServesTheBlockTreeResponse(bool byHash)
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader) = BuildChain();
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(NullRpcBlockFieldsProvider.Instance);
         ulong windowStart = blockTree.Head!.Number - HeadWindow;
         Assert.That(windowStart, Is.EqualTo((ulong)(HeadNumber - HeadWindow)), "precondition: blocks below the window exist");
 
@@ -244,7 +244,7 @@ public class HashesOnlyBlockReaderTests
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder);
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(NullRpcBlockFieldsProvider.Instance);
 
         for (ulong number = 1; number < blockTree.Head!.Number - HeadWindow; number++)
         {
@@ -298,7 +298,7 @@ public class HashesOnlyBlockReaderTests
         Block decoded = blockTree.FindBlock(new BlockParameter(block.Hash!))!;
         Assert.That(decoded.TotalDifficulty, Is.Null, "precondition: the block tree leaves an unknown total difficulty unset");
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(NullRpcBlockFieldsProvider.Instance);
         string expected = BlockForRpcWireFormatTests.Serialize(factory.Create(decoded, false, specProvider));
 
         HashesOnlyBlock miss = reader.Find(blockTree, new BlockParameter(2UL))!;
@@ -408,11 +408,11 @@ public class HashesOnlyBlockReaderTests
     [Test]
     public async Task eth_getBlockByNumber_BlockBelowTheHeadWindow_ReturnsTheBlockTreeResponse([Values] bool withTimestampMsProvider)
     {
-        IBlockTimestampMsProvider provider = NullBlockTimestampMsProvider.Instance;
+        IRpcBlockFieldsProvider provider = NullRpcBlockFieldsProvider.Instance;
         if (withTimestampMsProvider)
         {
-            provider = Substitute.For<IBlockTimestampMsProvider>();
-            provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+            provider = Substitute.For<IRpcBlockFieldsProvider>();
+            provider.GetFields(Arg.Any<BlockHeader>()).Returns(static call => MillisecondRpcFields.Of(call.Arg<BlockHeader>().Number * 1_000 + 600));
         }
 
         using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow(provider);
@@ -524,10 +524,10 @@ public class HashesOnlyBlockReaderTests
         }
     }
 
-    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow(IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow(IRpcBlockFieldsProvider? rpcBlockFieldsProvider = null)
     {
         TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
-            .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
+            .AddSingleton(rpcBlockFieldsProvider ?? NullRpcBlockFieldsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
                 static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree, specProvider) => new HashesOnlyBlockReader(
                     dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, specProvider, headWindow: 0, CacheBudget)));

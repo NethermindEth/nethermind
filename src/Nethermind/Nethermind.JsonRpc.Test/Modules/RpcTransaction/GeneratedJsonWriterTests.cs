@@ -46,6 +46,11 @@ public class GeneratedJsonWriterTests
                 .SetArgDisplayNames($"{name}, mined");
         }
 
+        (string firstName, Transaction first) = Transactions().First();
+        yield return new TestCaseData(TransactionForRpc.FromTransaction(first, new TransactionForRpcContext(BlockchainIds.Mainnet, TestItem.KeccakB, 25_000_000, 7, 1_700_000_000, 10 * Unit.GWei,
+                Eip8141Prototype.Instance, extraFields: ExtraFields.Contents)))
+            .SetArgDisplayNames($"{firstName}, mined, extra fields");
+
         yield return new TestCaseData(new LegacyTransactionForRpc()).SetArgDisplayNames("legacy, all null");
         yield return new TestCaseData(new AccessListTransactionForRpc()).SetArgDisplayNames("access list, all null");
         yield return new TestCaseData(new EIP1559TransactionForRpc()).SetArgDisplayNames("1559, all null");
@@ -64,10 +69,16 @@ public class GeneratedJsonWriterTests
             yield return new TestCaseData(new BlockForRpc(block, includeFullTransactionData: false, MainnetSpecProvider.Instance)).SetArgDisplayNames($"{name}, hashes");
         }
 
+        (string blockName, Block firstBlock) = Blocks().First();
+        yield return new TestCaseData(new BlockForRpc(firstBlock, includeFullTransactionData: true, MainnetSpecProvider.Instance, fields: ExtraFields))
+            .SetArgDisplayNames($"{blockName}, full, extra fields");
+
         yield return new TestCaseData(new FilterLog(3, 25_000_000, 1_700_000_000, TestItem.KeccakA, 2, TestItem.KeccakB, TestItem.AddressA, [1, 2, 3], [TestItem.KeccakC, TestItem.KeccakD], removed: true))
             .SetArgDisplayNames("log, removed");
         yield return new TestCaseData(new FilterLog(0, 0, 0, null!, 0, null!, null!, null!, null!)).SetArgDisplayNames("log, nulls");
         yield return new TestCaseData(new FilterLog(0, 1, 2, TestItem.KeccakA, 0, TestItem.KeccakB, TestItem.AddressA, [], [])).SetArgDisplayNames("log, empty");
+        yield return new TestCaseData(new FilterLog(0, 1, 2, TestItem.KeccakA, 0, TestItem.KeccakB, TestItem.AddressA, [], [], extraFields: ExtraFields.Contents))
+            .SetArgDisplayNames("log, extra fields");
 
         yield return new TestCaseData(new ReceiptForRpc()).SetArgDisplayNames("receipt, all default");
         foreach ((string name, ReceiptForRpc receipt) in Receipts())
@@ -78,7 +89,11 @@ public class GeneratedJsonWriterTests
         yield return new TestCaseData(new LogEntryForRpc()).SetArgDisplayNames("receipt log, all default");
         yield return new TestCaseData(new LogEntryForRpc { Removed = false, LogIndex = 4, TransactionIndex = 2, TransactionHash = TestItem.KeccakA, BlockHash = TestItem.KeccakB, BlockNumber = 25_000_000, BlockTimestamp = 1_700_000_000, Address = TestItem.AddressA, Data = [1, 2], Topics = [TestItem.KeccakC] })
             .SetArgDisplayNames("receipt log");
+        yield return new TestCaseData(new LogEntryForRpc { LogIndex = 4, BlockNumber = 25_000_000, Address = TestItem.AddressA, Data = [1, 2], Topics = [], ExtraFields = ExtraFields.Contents })
+            .SetArgDisplayNames("receipt log, extra fields");
     }
+
+    private static readonly RpcBlockFields ExtraFields = MillisecondRpcFields.Of(1_700_000_000_600);
 
     [TestCaseSource(nameof(Values))]
     public void Generated_writer_writes_the_metadata_path_bytes(object value)

@@ -19,12 +19,12 @@ namespace Nethermind.JsonRpc.Data
         {
         }
 
-        /// <param name="blockTimestampMs">The <see cref="LogEntryForRpc.BlockTimestampMs"/> of the receipt's logs.</param>
-        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0, ulong? blockTimestampMs = null) =>
-            Populate(txHash, receipt, blockTimestamp, gasInfo, logIndexStart, blockTimestampMs);
+        /// <param name="extraFields">The <see cref="LogEntryForRpc.ExtraFields"/> of the receipt's logs.</param>
+        public ReceiptForRpc(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart = 0, IDictionary<string, JsonElement>? extraFields = null) =>
+            Populate(txHash, receipt, blockTimestamp, gasInfo, logIndexStart, extraFields);
 
         /// <summary>Sets the fields the constructor sets, so a writer can refill one instance per receipt.</summary>
-        protected internal void Populate(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart, ulong? blockTimestampMs)
+        protected internal void Populate(Hash256 txHash, TxReceipt receipt, ulong blockTimestamp, TxGasInfo gasInfo, int logIndexStart, IDictionary<string, JsonElement>? extraFields)
         {
             TransactionHash = txHash;
             TransactionIndex = receipt.Index;
@@ -38,8 +38,8 @@ namespace Nethermind.JsonRpc.Data
             From = receipt.Sender;
             To = receipt.Recipient;
             ContractAddress = receipt.ContractAddress;
-            if (Logs is ReceiptLogsForRpc logs) logs.Reset(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
-            else Logs = logs = new(receipt, blockTimestamp, blockTimestampMs, logIndexStart);
+            if (Logs is ReceiptLogsForRpc logs) logs.Reset(receipt, blockTimestamp, extraFields, logIndexStart);
+            else Logs = logs = new(receipt, blockTimestamp, extraFields, logIndexStart);
             LogsBloom = receipt.Bloom;
             Root = receipt.PostTransactionState;
             Status = receipt.PostTransactionState is null ? receipt.StatusCode : null;

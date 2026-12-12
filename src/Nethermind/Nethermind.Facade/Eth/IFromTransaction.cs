@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
+using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -20,7 +22,7 @@ public readonly record struct TransactionForRpcContext
     public Hash256? BlockHash { get; }
     public ulong? BlockNumber { get; }
     public ulong? BlockTimestamp { get; }
-    public ulong? BlockTimestampMs { get; }
+    public IDictionary<string, JsonElement>? ExtraFields { get; }
 
     public int? TxIndex { get; }
     public UInt256? BaseFee { get; }
@@ -40,7 +42,7 @@ public readonly record struct TransactionForRpcContext
         BlockHash = null;
         BlockNumber = null;
         BlockTimestamp = null;
-        BlockTimestampMs = null;
+        ExtraFields = null;
         TxIndex = null;
         BaseFee = null;
         Receipt = null;
@@ -63,13 +65,13 @@ public readonly record struct TransactionForRpcContext
         IReleaseSpec spec,
         TxReceipt? receipt = null,
         ulong? excessBlobGas = null,
-        ulong? blockTimestampMs = null)
+        IDictionary<string, JsonElement>? extraFields = null)
     {
         ChainId = chainId;
         BlockHash = blockHash;
         BlockNumber = blockNumber;
         BlockTimestamp = blockTimestamp;
-        BlockTimestampMs = blockTimestampMs;
+        ExtraFields = extraFields;
         TxIndex = txIndex;
         BaseFee = baseFee;
         Receipt = receipt;

@@ -95,7 +95,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             SubscriptionFactory subscriptionFactory = new();
 
             // Register the standard subscription types in the dictionary
-            subscriptionFactory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, _receiptCanonicalityMonitor, _filterStore, _txPool, _ethSyncingInfo, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance), new BlocksConfig().SecondsPerSlot, NullBlockTimestampMsProvider.Instance);
+            subscriptionFactory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, _receiptCanonicalityMonitor, _filterStore, _txPool, _ethSyncingInfo, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance), new BlocksConfig().SecondsPerSlot, NullRpcBlockFieldsProvider.Instance);
 
             _jsonRpcConfig = new JsonRpcConfig();
             _subscriptionManager = new SubscriptionManager(
@@ -135,7 +135,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             IReceiptMonitor monitor = Substitute.For<IReceiptMonitor>();
             SubscriptionFactory factory = new();
             factory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, monitor, _filterStore,
-                _txPool, _ethSyncingInfo, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance), new BlocksConfig().SecondsPerSlot, NullBlockTimestampMsProvider.Instance);
+                _txPool, _ethSyncingInfo, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance), new BlocksConfig().SecondsPerSlot, NullRpcBlockFieldsProvider.Instance);
             object source = kind switch
             {
                 "logs" or "transactionReceipts" => monitor,
@@ -171,7 +171,7 @@ namespace Nethermind.JsonRpc.Test.Modules
 
         private JsonRpcResult GetBlockAddedToMainResult(BlockReplacementEventArgs blockReplacementEventArgs, out string subscriptionId, TransactionsOption? options = null, bool shouldReceiveResult = true)
         {
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance), options);
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance), options);
 
             JsonRpcResult jsonRpcResult = new();
 
@@ -478,7 +478,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 .WithSpecProvider(specProvider)
                 .TestObject;
 
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
             ConcurrentQueue<JsonRpcResult> jsonRpcResult = new();
 
             Block block0 = Build.A.Block.Genesis.WithTotalDifficulty(0L).TestObject;
@@ -532,7 +532,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 .WithSpecProvider(specProvider)
                 .TestObject;
 
-            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+            NewHeadSubscription newHeadSubscription = new(_jsonRpcDuplexClient, blockTree, _logManager, specProvider, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
             ConcurrentQueue<JsonRpcResult> jsonRpcResult = new();
 
             Block block0 = Build.A.Block.Genesis.WithDifficulty(0).WithTotalDifficulty(0L).TestObject;
@@ -1010,11 +1010,11 @@ namespace Nethermind.JsonRpc.Test.Modules
             Block block = Build.A.Block.WithNumber(55555).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
             _receiptStorage.Get(block).Returns([Build.A.Receipt.WithBlockNumber(block.Number).WithTransactionHash(block.Transactions[0].Hash)
                 .WithLogs(Build.A.LogEntry.TestObject, Build.A.LogEntry.TestObject).TestObject]);
-            IBlockTimestampMsProvider provider = NullBlockTimestampMsProvider.Instance;
+            IRpcBlockFieldsProvider provider = NullRpcBlockFieldsProvider.Instance;
             if (withProvider)
             {
-                provider = Substitute.For<IBlockTimestampMsProvider>();
-                provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(timestampMs);
+                provider = Substitute.For<IRpcBlockFieldsProvider>();
+                provider.GetFields(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(MillisecondRpcFields.Of(timestampMs));
             }
 
             SubscriptionFactory factory = new();
@@ -1059,7 +1059,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             }
 
             // Once per block event for each of newHeads, logs and transactionReceipts, however many logs the block has.
-            if (withProvider) provider.Received(3).GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash));
+            if (withProvider) provider.Received(3).GetFields(Arg.Is<BlockHeader>(h => h.Hash == block.Hash));
         }
 
         [Test]
@@ -1069,8 +1069,8 @@ namespace Nethermind.JsonRpc.Test.Modules
             Block block = Build.A.Block.WithNumber(55555).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
             _receiptStorage.Get(block).Returns([Build.A.Receipt.WithBlockNumber(block.Number).WithTransactionHash(block.Transactions[0].Hash)
                 .WithLogs(Build.A.LogEntry.TestObject).TestObject]);
-            IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(timestampMs);
+            IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+            provider.GetFields(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns(MillisecondRpcFields.Of(timestampMs));
             SubscriptionFactory factory = new();
             factory.RegisterTransactionReceiptsSubscription(_receiptCanonicalityMonitor, _blockTree, _specProvider, _logManager, provider);
             JToken? receipts = null;
@@ -1098,9 +1098,9 @@ namespace Nethermind.JsonRpc.Test.Modules
             Block replacement = Build.A.Block.WithNumber(55555).WithExtraData([1]).TestObject;
             _receiptStorage.Get(removed).Returns([Build.A.Receipt.WithBlockNumber(removed.Number).WithLogs(Build.A.LogEntry.TestObject).TestObject]);
             _receiptStorage.Get(replacement).Returns([Build.A.Receipt.WithBlockNumber(replacement.Number).WithLogs(Build.A.LogEntry.TestObject).TestObject]);
-            IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
-            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == removed.Hash)).Returns(1_000UL);
-            provider.GetTimestampMs(Arg.Is<BlockHeader>(h => h.Hash == replacement.Hash)).Returns(2_000UL);
+            IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+            provider.GetFields(Arg.Is<BlockHeader>(h => h.Hash == removed.Hash)).Returns(MillisecondRpcFields.Of(1_000UL));
+            provider.GetFields(Arg.Is<BlockHeader>(h => h.Hash == replacement.Hash)).Returns(MillisecondRpcFields.Of(2_000UL));
             SubscriptionFactory factory = new();
             factory.RegisterLogsSubscription(_receiptCanonicalityMonitor, _filterStore, _blockTree, _logManager, provider);
             ConcurrentQueue<JToken> logs = new();
@@ -1117,6 +1117,29 @@ namespace Nethermind.JsonRpc.Test.Modules
             Assert.That(received.Wait(AllDeliveriesTimeout), Is.True);
             (bool Removed, string? BlockTimestampMs)[] fields = [.. logs.Select(static log => ((bool)log["removed"]!, (string?)log["blockTimestampMs"]))];
             Assert.That(fields, Is.EqualTo(new (bool, string?)[] { (true, 1_000UL.ToHexString(true)), (false, 2_000UL.ToHexString(true)) }));
+        }
+
+        [Test]
+        public void Subscriptions_read_the_millisecond_timestamp_only_for_a_matching_event([Values] bool logs, [Values] bool matches)
+        {
+            LogEntry log = Build.A.LogEntry.WithAddress(TestItem.AddressA).TestObject;
+            Block block = Build.A.Block.WithNumber(55555).WithBloom(new Bloom([log]))
+                .WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
+            TxReceipt receipt = Build.A.Receipt.WithBlockNumber(block.Number).WithTransactionHash(block.Transactions[0].Hash).WithLogs(log).TestObject;
+            IReceiptMonitor monitor = Substitute.For<IReceiptMonitor>();
+            IRpcBlockFieldsProvider provider = Substitute.For<IRpcBlockFieldsProvider>();
+            SubscriptionFactory factory = new();
+            factory.RegisterLogsSubscription(monitor, _filterStore, _blockTree, _logManager, provider);
+            factory.RegisterTransactionReceiptsSubscription(monitor, _blockTree, _specProvider, _logManager, provider);
+            string args = logs
+                ? $$"""{"address":"{{(matches ? TestItem.AddressA : TestItem.AddressB)}}"}"""
+                : $$"""{"transactionHashes":["{{(matches ? block.Transactions[0].Hash : TestItem.KeccakH)}}"]}""";
+
+            using Subscription subscription = factory.CreateSubscription(_jsonRpcDuplexClient,
+                logs ? SubscriptionType.EthSubscription.Logs : SubscriptionType.EthSubscription.TransactionReceipts, args);
+            monitor.ReceiptsInserted += Raise.EventWith(new object(), new ReceiptsEventArgs(block, [receipt]));
+
+            provider.Received(matches ? 1 : 0).GetFields(Arg.Any<BlockHeader>());
         }
 
         [Test]
@@ -1473,7 +1496,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                         blockTree: blockTree,
                         specProvider: new TestSpecProvider(new ReleaseSpec()),
                         logManager: LimboLogs.Instance,
-                        blockForRpcFactory: new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance)
+                        blockForRpcFactory: new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance)
                     );
 
                 for (int i = 0; i < messages; i++)
@@ -1585,7 +1608,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
             client.SendJsonRpcResult(Arg.Any<JsonRpcResult>()).Returns(new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously).Task);
-            using NewHeadSubscription subscription = new(client, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance));
+            using NewHeadSubscription subscription = new(client, _blockTree, _logManager, _specProvider, new BlockForRpcFactory(NullRpcBlockFieldsProvider.Instance));
 
             (WeakReference queuedBlock, WeakReference previousBlock) = RaiseBlockAddedToMainEvents();
             GC.Collect();

@@ -74,6 +74,9 @@ internal enum GeneratedJsonPropertyKind : byte
 
     /// <summary>The property carries <c>[JsonIgnore]</c> with <see cref="JsonIgnoreCondition.Always"/>.</summary>
     Ignored,
+
+    /// <summary>The property carries <c>[JsonExtensionData]</c>; the writer writes its entries after every other property.</summary>
+    ExtensionData,
 }
 
 /// <summary>One entry of the metadata contract a generated writer was emitted for, in contract order.</summary>
@@ -337,9 +340,9 @@ internal static class GeneratedJsonWriters
 
             if (property.PropertyType != expected.PropertyType ||
                 !IsExpectedConverter(property.CustomConverter, expected) ||
-                property.IsExtensionData ||
+                property.IsExtensionData != (expected.Kind == GeneratedJsonPropertyKind.ExtensionData) ||
                 property.NumberHandling is not null ||
-                (expected.Kind == GeneratedJsonPropertyKind.Written && property.Get is null) ||
+                (expected.Kind is GeneratedJsonPropertyKind.Written or GeneratedJsonPropertyKind.ExtensionData && property.Get is null) ||
                 (expected.Kind == GeneratedJsonPropertyKind.NotWritten && property.Get is not null))
             {
                 return null;

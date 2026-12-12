@@ -138,6 +138,12 @@ internal static class JsonWriterEmitter
             }
         }
 
+        // The metadata path writes extension data after every other property, wherever it is declared.
+        foreach (PropertyModel p in type.Contract)
+        {
+            if (p.Kind == ContractKind.ExtensionData) EmitExtensionData(sb, p);
+        }
+
         sb.AppendLine("        writer.WriteEndObject();");
         if (type.HasOnSerialized) sb.Append("        ((").Append(Stj).AppendLine(".Serialization.IJsonOnSerialized)value).OnSerialized();");
         sb.AppendLine("    }");
@@ -179,6 +185,21 @@ internal static class JsonWriterEmitter
             sb.AppendLine("                }");
         }
 
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+    }
+
+    private static void EmitExtensionData(StringBuilder sb, PropertyModel p)
+    {
+        sb.AppendLine("        {");
+        sb.Append("            ").Append(p.TypeName).Append(" extensionData = ((").Append(p.DeclaringTypeName).Append(")value).@").Append(p.MemberName).AppendLine(";");
+        sb.AppendLine("            if (extensionData is not null)");
+        sb.AppendLine("            {");
+        sb.Append("                foreach (global::System.Collections.Generic.KeyValuePair<string, ").Append(Stj).AppendLine(".JsonElement> entry in extensionData)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    writer.WritePropertyName(entry.Key);");
+        sb.AppendLine("                    entry.Value.WriteTo(writer);");
+        sb.AppendLine("                }");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
     }

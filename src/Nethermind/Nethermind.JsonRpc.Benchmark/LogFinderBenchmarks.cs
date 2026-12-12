@@ -49,7 +49,7 @@ public class LogFinderBenchmarks
 
         _logFinder = new LogFinder(_blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new Crypto.EthereumEcdsa(_blockTree.ChainId), MainnetSpecProvider.Instance),
-            MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
+            MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance);
 
         Address address = ManyLogs ? TestItem.AddressA : TestItem.AddressB;
         _filter = new LogFilter(0, BlockParameter.Earliest, BlockParameter.Latest, new AddressFilter(address), SequenceTopicsFilter.AnyTopic);

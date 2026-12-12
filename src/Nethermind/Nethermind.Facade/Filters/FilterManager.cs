@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Threading;
 using Collections.Pooled;
 using Nethermind.Blockchain;
@@ -57,7 +58,7 @@ namespace Nethermind.Facade.Filters
         private readonly FilterStore _filterStore;
         private readonly ITxPool _txPool;
         private readonly Eip8116Schedule _eip8116;
-        private readonly IBlockTimestampMsProvider _blockTimestampMsProvider;
+        private readonly IRpcBlockFieldsProvider _rpcBlockFieldsProvider;
 
         public FilterManager(
             FilterStore filterStore,
@@ -68,9 +69,9 @@ namespace Nethermind.Facade.Filters
             ISpecProvider specProvider,
             IBlockTree blockTree,
             IReceiptConfig receiptConfig,
-            IBlockTimestampMsProvider blockTimestampMsProvider)
+            IRpcBlockFieldsProvider rpcBlockFieldsProvider)
         {
-            _blockTimestampMsProvider = blockTimestampMsProvider;
+            _rpcBlockFieldsProvider = rpcBlockFieldsProvider;
             _eip8116 = new Eip8116Schedule(specProvider);
             _filterStore = filterStore ?? throw new ArgumentNullException(nameof(filterStore));
             _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
@@ -153,7 +154,7 @@ namespace Nethermind.Facade.Filters
             {
                 if (_blocks.IsTracking)
                 {
-                    BlockEvent item = new(header.Timestamp, _blockTimestampMsProvider.GetTimestampMs(header), header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
+                    BlockEvent item = new(header.Timestamp, _rpcBlockFieldsProvider.GetFields(header)?.Contents, header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
                     _blocks.Append(item, (Cache: receiptCache, Hash: hash.ValueHash256, Receipts: receipts),
                         static state => state.Cache.AddCanonical(state.Hash, state.Receipts));
                 }
@@ -232,7 +233,7 @@ namespace Nethermind.Facade.Filters
         {
             if (_blocks.IsTracking && e.TxReceipts is { Length: > 0 } receipts)
             {
-                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _blockTimestampMsProvider.GetTimestampMs(e.BlockHeader), e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
+                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _rpcBlockFieldsProvider.GetFields(e.BlockHeader)?.Contents, e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
             }
         }
 
@@ -342,7 +343,7 @@ namespace Nethermind.Facade.Filters
 
                     for (int i = 0; i < entries.Length; i++)
                     {
-                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.TimestampMs, blockEvent.Removed);
+                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.ExtraFields, blockEvent.Removed);
                         if (filterLog is not null)
                         {
                             result.Add(filterLog);
@@ -353,7 +354,7 @@ namespace Nethermind.Facade.Filters
             return result;
         }
 
-        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, ulong? blockTimestampMs, bool removed = false)
+        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, IDictionary<string, JsonElement>? extraFields, bool removed = false)
         {
             if (logFilter.FromBlock.Type == BlockParameterType.BlockNumber &&
                 logFilter.FromBlock.BlockNumber > txReceipt.BlockNumber)
@@ -376,11 +377,11 @@ namespace Nethermind.Facade.Filters
                 return null;
             }
 
-            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed, blockTimestampMs);
+            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed, extraFields);
         }
 
         /// <param name="LogIndexPerReceipt">EIP-8116: logIndex counts within the receipt.</param>
-        private sealed record BlockEvent(ulong Timestamp, ulong? TimestampMs, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
+        private sealed record BlockEvent(ulong Timestamp, IDictionary<string, JsonElement>? ExtraFields, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
 
         private readonly record struct PendingTransaction(Hash256 Hash, TxType Type);
 

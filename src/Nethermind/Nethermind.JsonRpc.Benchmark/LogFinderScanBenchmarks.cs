@@ -42,7 +42,7 @@ public class LogFinderScanBenchmarks
         InMemoryReceiptStorage receiptStorage = new();
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(BlockchainIds.Mainnet), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
-            NullBlockTimestampMsProvider.Instance);
+            NullRpcBlockFieldsProvider.Instance);
         _filter = new LogFilter(0, new BlockParameter(1UL), new BlockParameter((ulong)Blocks), new AddressFilter(TestItem.AddressA), new SequenceTopicsFilter());
     }
 

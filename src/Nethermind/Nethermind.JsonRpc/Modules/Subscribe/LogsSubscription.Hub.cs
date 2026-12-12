@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Numerics;
+using System.Text.Json;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -19,17 +20,17 @@ public partial class LogsSubscription
 {
     private readonly record struct Location(int Receipt, int Log, int Position);
 
-    private sealed class MatchedLogs(ReceiptsEventArgs e, Location first, ulong? blockTimestampMs)
+    private sealed class MatchedLogs(ReceiptsEventArgs e, Location first, IDictionary<string, JsonElement>? extraFields)
     {
         public readonly ReceiptsEventArgs Event = e;
         public readonly Location First = first;
-        public readonly ulong? BlockTimestampMs = blockTimestampMs;
+        public readonly IDictionary<string, JsonElement>? ExtraFields = extraFields;
         public List<Location>? Locations;
     }
 
     /// <summary>Dispatches a block's matching logs to each subscriber.</summary>
     /// <remarks>Each subscriber queues one entry per matching block, regardless of log count. Blocks without matches use no queue capacity.</remarks>
-    internal sealed class Hub(IReceiptMonitor monitor, IBlockTimestampMsProvider blockTimestampMsProvider) : SubscriptionHub<LogsSubscription, Hub.Index>
+    internal sealed class Hub(IReceiptMonitor monitor, IRpcBlockFieldsProvider rpcBlockFieldsProvider) : SubscriptionHub<LogsSubscription, Hub.Index>
     {
         private const int MaxIndexKeysPerGroup = 64;
         // Bound queued match metadata when many overlapping filters accept every log in a block.
@@ -98,7 +99,8 @@ public partial class LogsSubscription
         {
             if (e.TxReceipts.Length == 0) return;
             Index index = Snapshot();
-            ulong? blockTimestampMs = blockTimestampMsProvider.GetTimestampMs(e.BlockHeader);
+            bool extraFieldsResolved = false;
+            IDictionary<string, JsonElement>? extraFields = null;
             if (index.Single is { } single)
             {
                 LogsSubscription sub = single.First;
@@ -108,7 +110,7 @@ public partial class LogsSubscription
                     // The send loop can finish a lone subscriber's scan without holding up canonical receipt dispatch.
                     foreach (Location first in sub.StreamMatches(e, default))
                     {
-                        Dispatch(single, new(e, first, blockTimestampMs));
+                        Dispatch(single, new(e, first, ExtraFields()));
                         break;
                     }
                     return;
@@ -122,7 +124,7 @@ public partial class LogsSubscription
                 for (int r = 0; r < e.TxReceipts.Length; r++)
                 {
                     if (e.TxReceipts[r].Logs is not { Length: > 0 }) continue;
-                    Dispatch(index.Members[all], new(e, new(r, 0, 0), blockTimestampMs));
+                    Dispatch(index.Members[all], new(e, new(r, 0, 0), ExtraFields()));
                     break;
                 }
             }
@@ -186,7 +188,7 @@ public partial class LogsSubscription
             {
                 matched ??= [];
                 if (!matched.TryGetValue(group, out MatchedLogs? matches))
-                    matched.Add(group, matches = new(e, location, blockTimestampMs));
+                    matched.Add(group, matches = new(e, location, ExtraFields()));
                 if (remaining == 0)
                 {
                     matches.Locations = null;
@@ -195,6 +197,17 @@ public partial class LogsSubscription
                 remaining--;
                 (matches.Locations ??= []).Add(location);
                 return true;
+            }
+
+            IDictionary<string, JsonElement>? ExtraFields()
+            {
+                if (!extraFieldsResolved)
+                {
+                    extraFields = rpcBlockFieldsProvider.GetFields(e.BlockHeader)?.Contents;
+                    extraFieldsResolved = true;
+                }
+
+                return extraFields;
             }
         }
 

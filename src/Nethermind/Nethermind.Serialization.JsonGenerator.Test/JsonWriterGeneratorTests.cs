@@ -57,7 +57,9 @@ public class JsonWriterGeneratorTests
         yield return Case("NJW003", "public field", "[GenerateJsonWriter] public class Target { public int A; }");
         yield return Case("NJW003", "public field in base", "public class Base { public int A; } [GenerateJsonWriter] public class Target : Base { public int B { get; set; } }");
         yield return Case("NJW003", "included non-public property", "[GenerateJsonWriter] public class Target { [JsonInclude] internal int A { get; set; } }");
-        yield return Case("NJW003", "extension data", "[GenerateJsonWriter] public class Target { [JsonExtensionData] public Dictionary<string, object> A { get; set; } }");
+        yield return Case("NJW003", "extension data of another type", "[GenerateJsonWriter] public class Target { [JsonExtensionData] public Dictionary<string, object> A { get; set; } }");
+        yield return Case("NJW003", "extension data with an ignore condition",
+            "[GenerateJsonWriter] public class Target { [JsonExtensionData, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IDictionary<string, JsonElement> A { get; set; } }");
         yield return Case("NJW003", "number handling on property", "[GenerateJsonWriter] public class Target { [JsonNumberHandling(JsonNumberHandling.WriteAsString)] public int A { get; set; } }");
         yield return Case("NJW003", "WhenWritingNull on a value type", "[GenerateJsonWriter] public class Target { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int A { get; set; } }");
         yield return Case("NJW003", "converter for the underlying type of a nullable", """
@@ -180,6 +182,28 @@ public class JsonWriterGeneratorTests
             {
                 public override object Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => null;
                 public override void Write(Utf8JsonWriter writer, object value, JsonSerializerOptions options) => writer.WriteStringValue("converted");
+            }
+            """);
+
+        yield return Case("extension data declared before other properties", """
+            [GenerateJsonWriter]
+            public class Target
+            {
+                public int Before { get; set; } = 1;
+                [JsonExtensionData] public IDictionary<string, JsonElement> Extra { get; set; } = new Dictionary<string, JsonElement>
+                {
+                    ["timestampMs"] = JsonDocument.Parse("\"0x1\"").RootElement,
+                    ["UpperCase"] = JsonDocument.Parse("{\"nested\":[1,null]}").RootElement,
+                };
+                public int After { get; set; } = 2;
+            }
+            """);
+        yield return Case("null extension data", """
+            [GenerateJsonWriter]
+            public class Target
+            {
+                public int A { get; set; } = 1;
+                [JsonExtensionData] public IDictionary<string, JsonElement> Extra { get; set; }
             }
             """);
 

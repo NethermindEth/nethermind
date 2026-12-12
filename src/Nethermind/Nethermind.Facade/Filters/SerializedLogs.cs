@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -77,7 +78,7 @@ public sealed class SerializedLogs : IBufferWriter<byte>, IDisposable
         long logIndex,
         ulong blockNumber,
         ulong blockTimestamp,
-        ulong? blockTimestampMs,
+        IDictionary<string, JsonElement>? extraFields,
         Hash256 blockHash,
         long transactionIndex,
         ReadOnlySpan<byte> transactionHash,
@@ -101,11 +102,6 @@ public sealed class SerializedLogs : IBufferWriter<byte>, IDisposable
             NumericConverterHelper.Write(writer, blockNumber);
             writer.WritePropertyName("blockTimestamp"u8);
             NumericConverterHelper.Write(writer, blockTimestamp);
-            if (blockTimestampMs is { } timestampMs)
-            {
-                writer.WritePropertyName("blockTimestampMs"u8);
-                NumericConverterHelper.Write(writer, timestampMs);
-            }
             writer.WritePropertyName("data"u8);
             WriteData(writer, log);
             writer.WritePropertyName("logIndex"u8);
@@ -119,6 +115,16 @@ public sealed class SerializedLogs : IBufferWriter<byte>, IDisposable
             HexWriter.WriteFixed32HexRawValue(writer, transactionHash);
             writer.WritePropertyName("transactionIndex"u8);
             NumericConverterHelper.Write(writer, transactionIndex);
+            if (extraFields is not null)
+            {
+                // Last, where FilterLog's [JsonExtensionData] puts them, so both log paths write the same object.
+                foreach (KeyValuePair<string, JsonElement> field in extraFields)
+                {
+                    writer.WritePropertyName(field.Key);
+                    field.Value.WriteTo(writer);
+                }
+            }
+
             writer.WriteEndObject();
             CompleteLog(writer);
         }

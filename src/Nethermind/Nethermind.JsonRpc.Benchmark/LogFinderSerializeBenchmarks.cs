@@ -47,7 +47,7 @@ public class LogFinderSerializeBenchmarks
 
         _logFinder = new LogFinder(blockTree, receiptStorage, receiptStorage, NullLogManager.Instance,
             new ReceiptsRecovery(new EthereumEcdsa(blockTree.ChainId), MainnetSpecProvider.Instance), MainnetSpecProvider.Instance,
-            NullBlockTimestampMsProvider.Instance);
+            NullRpcBlockFieldsProvider.Instance);
         _filter = new LogFilter(0, BlockParameter.Earliest, BlockParameter.Latest, new AddressFilter(TestItem.AddressA), SequenceTopicsFilter.AnyTopic);
         _to = blockTree.Head!.Header;
         _from = blockTree.FindHeader(_to.Number - (ulong)Range + 1)!;

@@ -324,8 +324,8 @@ public class LogIndexReorgTests
     private static void AssertIndexedLogsMatchScan(BlockTree tree, InMemoryReceiptStorage receipts, LogIndexStorage storage)
     {
         IReceiptsRecovery recovery = Substitute.For<IReceiptsRecovery>();
-        IndexedLogFinder indexed = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, storage, NullBlockTimestampMsProvider.Instance);
-        LogFinder scan = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
+        IndexedLogFinder indexed = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, storage, NullRpcBlockFieldsProvider.Instance);
+        LogFinder scan = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, NullRpcBlockFieldsProvider.Instance);
         BlockHeader from = tree.FindHeader(0, BlockTreeLookupOptions.None)!;
         BlockHeader to = tree.Head!.Header;
 
