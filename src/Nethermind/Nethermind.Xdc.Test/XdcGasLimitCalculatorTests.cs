@@ -113,6 +113,21 @@ public class XdcGasLimitCalculatorTests
     }
 
     [Test]
+    public void GetGasLimit_UsesOverrideOnlyAfterActivation([Values] bool active)
+    {
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IXdcReleaseSpec spec = CreateXdcSpec(active);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        IBlocksConfig blocksConfig = Substitute.For<IBlocksConfig>();
+        blocksConfig.TargetBlockGasLimit.Returns(84_000_001UL);
+        XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
+
+        ulong result = calculator.GetGasLimit(CreateParentHeader(1), 83_999_999UL);
+
+        Assert.That(result, Is.EqualTo(active ? 83_999_999UL : 84_000_001UL));
+    }
+
+    [Test]
     public void GetGasLimit_RespectsParentBoundAcrossFork([Values] bool dynamicBlockActive, [Values] bool increase)
     {
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
