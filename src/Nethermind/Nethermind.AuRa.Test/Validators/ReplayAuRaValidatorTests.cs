@@ -116,15 +116,13 @@ public sealed class ReplayAuRaValidatorTests
         AssertFinalizeChange(true, expectSystemAccount: false);
     }
 
-    private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators)
-    {
-        return new ReplayAuRaValidator(
+    private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators) =>
+        new(
             new AuRaChainSpecEngineParameters { ValidatorsJson = validators },
             _validatorStore,
             _finalizationManager,
             _worldState,
             _transactionProcessor);
-    }
 
     private void AssertFinalizeChange(bool expectFinalizeChange, bool expectSystemAccount)
     {
