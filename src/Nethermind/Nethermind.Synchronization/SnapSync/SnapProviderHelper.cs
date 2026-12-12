@@ -63,10 +63,10 @@ namespace Nethermind.Synchronization.SnapSync
             IByteArrayList? proofs = null
         )
         {
-            using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
-
             if (ContainsEmptyValue(slots))
-                return (AddRangeResult.InvalidProof, true, tree.RootHash, false);
+                return (AddRangeResult.InvalidProof, true, Keccak.EmptyTreeHash, false);
+
+            using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
 
             ValueHash256 effectiveLimitHash = limitHash ?? Keccak.MaxValue;
             ValueHash256 effectiveStartingHash = startingHash ?? ValueKeccak.Zero;
@@ -111,10 +111,10 @@ namespace Nethermind.Synchronization.SnapSync
             in ValueHash256 limitHash,
             IByteArrayList proofs)
         {
-            using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
             if (ContainsEmptyValue(slots))
                 return AddRangeResult.InvalidProof;
 
+            using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
             AddRangeResult result = BuildAndVerifyRoot(
                 tree, slots, startingHash, limitHash, account.Account.StorageRoot, keepLeftLeaf: false, proofs).result;
             if (result == AddRangeResult.OK) tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue);

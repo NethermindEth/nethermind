@@ -101,19 +101,21 @@ namespace Nethermind.Synchronization.Test.SnapSync
             Assert.That(result, Is.EqualTo(AddRangeResult.OK));
         }
 
-        [TestCase(0, "0000000000000000000000000000000000000000000000000000000001101233")]
-        [TestCase(1, "0000000000000000000000000000000000000000000000000000000001101235")]
-        [TestCase(6, "0000000000000000000000000000000000000000000000000000000001123458")]
-        public void AddStorageRange_SlotWithEmptyValue_Rejected(int index, string path)
+        [Test]
+        public void AddStorageRange_SlotWithEmptyValue_Rejected([Values(0, 1, 6)] int index, [Values] bool reconstructProofNodes)
         {
             Hash256 rootHash = _inputStorageTree!.RootHash;
-            PathWithStorageSlot[] slots = [.. TestItem.Tree.SlotsWithPaths[..index], new(new Hash256(path), []), .. TestItem.Tree.SlotsWithPaths[index..]];
+            PathWithStorageSlot[] validSlots = TestItem.Tree.SlotsWithPaths;
+            ValueHash256 path = index == 0 ? validSlots[0].Path.DecrementPath() : validSlots[index - 1].Path.IncrementPath();
+            PathWithStorageSlot[] slots = [.. validSlots[..index], new(path, []), .. validSlots[index..]];
 
             using IContainer container = CreateContainer();
             SnapProvider snapProvider = container.Resolve<SnapProvider>();
 
             StorageRange storageRange = PrepareStorageRequest(TestItem.Tree.AccountAddress0, rootHash, Keccak.Zero);
-            AddRangeResult result = snapProvider.AddStorageRangeForAccount(storageRange, 0, slots);
+            AddRangeResult result = reconstructProofNodes
+                ? SnapProviderHelper.ReconstructStorageProofNodes(container.Resolve<ISnapTrieFactory>(), storageRange.Accounts[0], slots, Keccak.Zero, Keccak.MaxValue, EmptyByteArrayList.Instance)
+                : snapProvider.AddStorageRangeForAccount(storageRange, 0, slots);
 
             Assert.That(result, Is.EqualTo(AddRangeResult.InvalidProof));
         }
