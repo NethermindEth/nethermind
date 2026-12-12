@@ -20,6 +20,12 @@ open SszProof
 
 namespace SszProof.UInt16FromSpan
 
+bind_entry entry (memory : Memory) (view : SpanView)
+    (wellFormed : memory.WellFormed) (valid : view.validate memory = .ok ()) (width : view.width = 1)
+    (readOnly : view.writable = false) := Extracted.method0
+  with [.bufferSpan view] from memory allocating wellFormed
+  simplifying [valid, width, readOnly]
+
 /-- The span `FromSpan` receives: the caller's bytes, read-only. -/
 def view (base : Reference) (bytes : List (BitVec 8)) : SpanView :=
   ⟨.address base, bytes.length, 1, false⟩
@@ -44,8 +50,16 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have small : bytes.length < 2 ^ 31 := by rw [sized]; decide
   have valid : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ memory = .ok () :=
     SpanView.validate_of_read wellFormed (by simpa using loaded) (by decide) small
-  have readField : read memory base uint16Bytes 1 = .ok bytes := by
-    have h := loaded
+  obtain ⟨entered, enter⟩ := entry.checked memory _ wellFormed valid rfl rfl
+  have frame := enter.frame []
+  have old := SpanView.allocation_below valid wellFormed rfl
+  have kept := enter.entryMemory.kept
+  have validEntered : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ entered = .ok () := by
+    rw [kept.spanView_validate old]; exact valid
+  have readEntered : read entered base bytes.length 1 = .ok bytes := by
+    rw [kept.read base old]; exact loaded
+  have readField : read entered base uint16Bytes 1 = .ok bytes := by
+    have h := readEntered
     rwa [sized] at h
   have bound := byteNumber_lt bytes
   rw [sized] at bound
@@ -53,42 +67,38 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have encoded : numberBytes (byteNumber bytes) uint16Bytes = bytes := by
     have back := numberBytes_byteNumber bytes
     rwa [sized] at back
-  have field : read memory base uint16Bytes 1 =
+  have field : read entered base uint16Bytes 1 =
       .ok (numberBytes (BitVec.ofNat (8 * uint16Bytes) (byteNumber bytes)).toNat uint16Bytes) := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, encoded]
     exact readField
   have loadedField := load_scalar_of_read (by decide : ScalarWidth uint16Bytes) field
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
-  have narrow : ((BitVec.ofNat 32 (byteNumber bytes)).setWidth 16).zeroExtend 32 =
+  have fitsWord : byteNumber bytes < 65536 := by simpa using fits
+  have wide : BitVec.setWidth 32 (BitVec.ofNat 16 (byteNumber bytes)) =
       BitVec.ofNat 32 (byteNumber bytes) := by
-    have fitsWord : byteNumber bytes < 65536 := by simpa using fits
     apply BitVec.eq_of_toNat_eq
-    simp [BitVec.toNat_setWidth]
-    omega
+    simp [BitVec.toNat_setWidth] <;> omega
+  have extended : CIL.NarrowKind.unsigned16.extend (BitVec.ofNat 32 (byteNumber bytes)) =
+      BitVec.ofNat 32 (byteNumber bytes) := by
+    apply BitVec.eq_of_toNat_eq
+    simp [CIL.NarrowKind.extend, BitVec.toNat_setWidth] <;> omega
   have transfer (rest : List Value) :
       memoryInstruction (.binaryRead uint16Bytes false false false)
-        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) memory =
-      .ok (memory, .scalar (.i32 (BitVec.ofNat 32 (byteNumber bytes))) :: rest) := by
+        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) entered =
+      .ok (entered, .scalar (.i32 (BitVec.ofNat 32 (byteNumber bytes))) :: rest) := by
     simp only [memoryInstruction, binaryTransferInstruction, loadTransfer]
     simp [unspecifiedOperands, CIL.MemoryOp.argumentCount, CIL.Safety.Value.hasUnspecified,
-      CIL.Value.hasUnspecified, valid, checkedAt, loadedField, numericOfWidth, endianValue,
-      Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure, narrow] <;>
+      CIL.Value.hasUnspecified, validEntered, checkedAt, loadedField, numericOfWidth, endianValue,
+      Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure, wide, extended] <;>
       simp [sized]
-  have entered : enterFrame Extracted.method0 [.bufferSpan ⟨.address base, bytes.length, 1, false⟩]
-      memory = .ok (⟨memory.nextIdentity,
-        [.span 1 false (some ⟨.address base, bytes.length, 1, false⟩)], [], 0, []⟩, memory) := by
-    simp [enterFrame, Extracted.method0, makeLocals, makeParameterHomes, makeLocal, storeLocal,
-      CIL.Safety.Value.hasUnspecified, valid, checkedAt, Except.mapError, Bind.bind, Except.bind,
-      Pure.pure, Except.pure]
-  refine MethodContract.Holds.intro (c := contract) (input := (base, bytes)) memory
-    (BitVec.ofNat 32 (byteNumber bytes)) ?_ (Confined.refl _ _) rfl
-  cil_supply_fuel
-  dsimp only [contract, view]
-  simp only [CIL.Safety.invoke_eq, Extracted.program_method0]
-  simp [checkedValue, numericValue, valid, entered, checkedAt, Except.mapError, Bind.bind,
-    Except.bind, Pure.pure, Except.pure, List.mapM_cons, List.mapM_nil]
-  cil_checked_steps [Extracted.program_method0, makeParameterHomes, makeLocal, storeLocal,
-    loadLocal, valid, loadedField, readField, small, numericOfWidth, fits, transfer, narrow]
+  cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, small,
+    loadedField, transfer, wide, extended]
+  all_goals refine ⟨.ofMemoryBelow kept (Nat.le_refl _) enter.entryMemory.grown, _, rfl, ?_⟩
+  all_goals first
+    | rfl
+    | (apply BitVec.eq_of_toNat_eq
+       simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+       omega)
 #print axioms correctness
 
 end SszProof.UInt16FromSpan

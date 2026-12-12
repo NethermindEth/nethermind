@@ -20,6 +20,12 @@ open SszProof
 
 namespace SszProof.UInt32FromSpan
 
+bind_entry entry (memory : Memory) (view : SpanView)
+    (wellFormed : memory.WellFormed) (valid : view.validate memory = .ok ()) (width : view.width = 1)
+    (readOnly : view.writable = false) := Extracted.method0
+  with [.bufferSpan view] from memory allocating wellFormed
+  simplifying [valid, width, readOnly]
+
 /-- The span `FromSpan` receives: the caller's bytes, read-only. -/
 def view (base : Reference) (bytes : List (BitVec 8)) : SpanView :=
   ⟨.address base, bytes.length, 1, false⟩
@@ -44,8 +50,16 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have small : bytes.length < 2 ^ 31 := by rw [sized]; decide
   have valid : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ memory = .ok () :=
     SpanView.validate_of_read wellFormed (by simpa using loaded) (by decide) small
-  have readField : read memory base uint32Bytes 1 = .ok bytes := by
-    have h := loaded
+  obtain ⟨entered, enter⟩ := entry.checked memory _ wellFormed valid rfl rfl
+  have frame := enter.frame []
+  have old := SpanView.allocation_below valid wellFormed rfl
+  have kept := enter.entryMemory.kept
+  have validEntered : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ entered = .ok () := by
+    rw [kept.spanView_validate old]; exact valid
+  have readEntered : read entered base bytes.length 1 = .ok bytes := by
+    rw [kept.read base old]; exact loaded
+  have readField : read entered base uint32Bytes 1 = .ok bytes := by
+    have h := readEntered
     rwa [sized] at h
   have bound := byteNumber_lt bytes
   rw [sized] at bound
@@ -53,7 +67,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have encoded : numberBytes (byteNumber bytes) uint32Bytes = bytes := by
     have back := numberBytes_byteNumber bytes
     rwa [sized] at back
-  have field : read memory base uint32Bytes 1 =
+  have field : read entered base uint32Bytes 1 =
       .ok (numberBytes (BitVec.ofNat (8 * uint32Bytes) (byteNumber bytes)).toNat uint32Bytes) := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, encoded]
     exact readField
@@ -61,28 +75,21 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
   have transfer (rest : List Value) :
       memoryInstruction (.binaryRead uint32Bytes false false false)
-        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) memory =
-      .ok (memory, .scalar (.i32 (BitVec.ofNat 32 (byteNumber bytes))) :: rest) := by
+        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) entered =
+      .ok (entered, .scalar (.i32 (BitVec.ofNat 32 (byteNumber bytes))) :: rest) := by
     simp only [memoryInstruction, binaryTransferInstruction, loadTransfer]
     simp [unspecifiedOperands, CIL.MemoryOp.argumentCount, CIL.Safety.Value.hasUnspecified,
-      CIL.Value.hasUnspecified, valid, checkedAt, loadedField, numericOfWidth, endianValue,
+      CIL.Value.hasUnspecified, validEntered, checkedAt, loadedField, numericOfWidth, endianValue,
       Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure] <;>
       simp [sized]
-  have entered : enterFrame Extracted.method0 [.bufferSpan ⟨.address base, bytes.length, 1, false⟩]
-      memory = .ok (⟨memory.nextIdentity,
-        [.span 1 false (some ⟨.address base, bytes.length, 1, false⟩)], [], 0, []⟩, memory) := by
-    simp [enterFrame, Extracted.method0, makeLocals, makeParameterHomes, makeLocal, storeLocal,
-      CIL.Safety.Value.hasUnspecified, valid, checkedAt, Except.mapError, Bind.bind, Except.bind,
-      Pure.pure, Except.pure]
-  refine MethodContract.Holds.intro (c := contract) (input := (base, bytes)) memory
-    (BitVec.ofNat 32 (byteNumber bytes)) ?_ (Confined.refl _ _) rfl
-  cil_supply_fuel
-  dsimp only [contract, view]
-  simp only [CIL.Safety.invoke_eq, Extracted.program_method0]
-  simp [checkedValue, numericValue, valid, entered, checkedAt, Except.mapError, Bind.bind,
-    Except.bind, Pure.pure, Except.pure, List.mapM_cons, List.mapM_nil]
-  cil_checked_steps [Extracted.program_method0, makeParameterHomes, makeLocal, storeLocal,
-    loadLocal, valid, loadedField, readField, small, numericOfWidth, fits, transfer]
+  cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, small,
+    loadedField, transfer]
+  all_goals refine ⟨.ofMemoryBelow kept (Nat.le_refl _) enter.entryMemory.grown, _, rfl, ?_⟩
+  all_goals first
+    | rfl
+    | (apply BitVec.eq_of_toNat_eq
+       simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+       omega)
 #print axioms correctness
 
 end SszProof.UInt32FromSpan
