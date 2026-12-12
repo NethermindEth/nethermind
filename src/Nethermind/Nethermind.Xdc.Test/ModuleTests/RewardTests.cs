@@ -4,6 +4,7 @@
 using System;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -102,7 +103,8 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState)
+            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState),
+            chain.Container.Resolve<IReadOnlyTxProcessingEnvFactory>()
         );
 
         XdcBlockHeader head = (XdcBlockHeader)chain.BlockTree.Head!.Header;
@@ -247,7 +249,8 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState)
+            CreateXdcTransactionProcessor(chain.SpecProvider, masternodeVotingContract, chain.MainWorldState),
+            chain.Container.Resolve<IReadOnlyTxProcessingEnvFactory>()
         );
 
         XdcBlockHeader head = (XdcBlockHeader)chain.BlockTree.Head!.Header;
@@ -426,7 +429,7 @@ public class RewardTests
             .Returns(ci => ci.ArgAt<Address>(1));
 
         SigningTxCache signingTxCache = new(tree, specProvider);
-        XdcRewardCalculator rewardCalculator = new(epochSwitchManager, specProvider, tree, votingContract, Substitute.For<IMintedRecordContract>(), signingTxCache, CreateXdcTransactionProcessor(specProvider, votingContract));
+        XdcRewardCalculator rewardCalculator = new(epochSwitchManager, specProvider, tree, votingContract, Substitute.For<IMintedRecordContract>(), signingTxCache, CreateXdcTransactionProcessor(specProvider, votingContract), CreateParentStateFactory());
         BlockReward[] rewards = rewardCalculator.CalculateRewards(blocks.Last());
 
         Assert.That(rewards, Has.Length.EqualTo(3));
@@ -596,7 +599,8 @@ public class RewardTests
             votingContract,
             mintedRecordContract,
             signingTxCache,
-            transactionProcessor);
+            transactionProcessor,
+            CreateParentStateFactory());
 
         BlockReward[] rewards = rewardCalculator.CalculateRewards(blocks[(int)checkpointNumber]);
 
@@ -695,7 +699,8 @@ public class RewardTests
             votingContract,
             mintedRecordContract,
             signingTxCache,
-            CreateXdcTransactionProcessor(specProvider, votingContract));
+            CreateXdcTransactionProcessor(specProvider, votingContract),
+            CreateParentStateFactory());
 
         XdcBlockHeader checkpointHeader = blockHeaders[checkpointNumber];
         Block block = new(checkpointHeader);
@@ -733,7 +738,8 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract));
+            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract),
+            CreateParentStateFactory());
 
         UInt256 totalReward = UInt256.Parse("171000000000000000000");
         ulong totalSigner = 177, sign = 59;
@@ -747,7 +753,7 @@ public class RewardTests
         Assert.That(ok, Is.True);
         Address foundationWalletAddr = Address.FromNumber(0x68);
         masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), signer!).Returns(signer!);
-        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(signer!, expectedReward, foundationWalletAddr);
+        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer!, expectedReward, foundationWalletAddr, isTieredReward: false);
 
         using (Assert.EnterMultipleScope())
         {
@@ -756,8 +762,11 @@ public class RewardTests
         }
     }
 
-    [Test]
-    public void DistributeRewards_OwnerIsFoundation_MatchesReferenceOverwriteBehavior()
+    // The reference client overwrites the owner's 90% with the foundation's 10% before the tiered reward fork, and
+    // credits the sum of both from it.
+    [TestCase(false, "66666666666666663")]
+    [TestCase(true, "666666666666666632")]
+    public void DistributeRewards_OwnerIsFoundation_MatchesReferenceBehavior(bool isTieredReward, string expectedOwnerReward)
     {
         IMasternodeVotingContract masternodeVotingContract = Substitute.For<IMasternodeVotingContract>();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -770,20 +779,20 @@ public class RewardTests
             masternodeVotingContract,
             Substitute.For<IMintedRecordContract>(),
             signingTxCache,
-            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract));
+            CreateXdcTransactionProcessor(specProvider, masternodeVotingContract),
+            CreateParentStateFactory());
 
         Address signer = new("0x80b329b66ddfe2180904d6ae737283a3f1860b83");
         Address foundationWalletAddr = new("0x5cb041be27deb4a506ad63d082c6043b4a5c6898");
         UInt256 reward = UInt256.Parse("666666666666666633");
-        UInt256 expectedFoundationReward = UInt256.Parse("66666666666666663");
         masternodeVotingContract.GetCandidateOwner(Arg.Any<IWorldState>(), signer).Returns(foundationWalletAddr);
 
-        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(signer, reward, foundationWalletAddr);
+        (BlockReward holderReward, UInt256 foundationWalletReward) = rewardCalculator.DistributeRewards(Substitute.For<IWorldState>(), signer, reward, foundationWalletAddr, isTieredReward);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(holderReward.Address, Is.EqualTo(foundationWalletAddr));
-            Assert.That(holderReward.Value, Is.EqualTo(expectedFoundationReward));
+            Assert.That(holderReward.Value, Is.EqualTo(UInt256.Parse(expectedOwnerReward)));
             Assert.That(foundationWalletReward, Is.EqualTo(UInt256.Zero));
         }
     }
@@ -813,8 +822,8 @@ public class RewardTests
         IMintedRecordContract mintedRecordContract = Substitute.For<IMintedRecordContract>();
         ISigningTxCache signingTxCache = Substitute.For<ISigningTxCache>();
         return isSubnet
-            ? new XdcSubnetRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor)
-            : new XdcRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor);
+            ? new XdcSubnetRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor, CreateParentStateFactory())
+            : new XdcRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor, CreateParentStateFactory());
     }
 
     [Test]
@@ -836,7 +845,8 @@ public class RewardTests
                 votingContract,
                 ctx.Resolve<IMintedRecordContract>(),
                 ctx.Resolve<ISigningTxCache>(),
-                ctx.Resolve<ITransactionProcessor>()))));
+                ctx.Resolve<ITransactionProcessor>(),
+                ctx.Resolve<IReadOnlyTxProcessingEnvFactory>()))));
         chain.ChangeReleaseSpec(spec =>
         {
             spec.EpochLength = epochLength;
@@ -870,6 +880,62 @@ public class RewardTests
                     .Where(r => (string?)r["action"]!["author"] == spec.FoundationWallet.ToString())
                     .Select(r => new UInt256(Bytes.FromHexString((string)r["action"]!["value"]!), isBigEndian: true)),
                 Is.EqualTo(new[] { foundationReward }), traceResponse);
+        }
+    }
+
+    // A resigned signer re-proposed by another owner inside the checkpoint block must still pay the owner it had
+    // before the block's transactions, as the reference client reads owners from parentState. A transfer in the
+    // checkpoint block stands in for the re-propose: the stubbed contract reports the new owner once it is applied.
+    [Test]
+    public async Task CheckpointReward_PaysTheOwnerFromTheParentState()
+    {
+        const ulong epochLength = 50;
+        const ulong checkpoint = 3 * epochLength;
+        Address parentStateOwner = TestItem.AddressE;
+        Address postTransactionsOwner = TestItem.AddressF;
+        UInt256 balanceBeforeCheckpoint = UInt256.MaxValue;
+        IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
+        votingContract.GetCandidateOwner(Arg.Any<IWorldState>(), Arg.Any<Address>()).Returns(ci =>
+            ci.ArgAt<IWorldState>(0).GetBalance(XdcTestBlockchain.AccountB) > balanceBeforeCheckpoint ? postTransactionsOwner : parentStateOwner);
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(configurer: builder => builder
+            .AddScoped<IRewardCalculator>(ctx => new FromBlockRewardCalculator(checkpoint, new XdcRewardCalculator(
+                ctx.Resolve<IEpochSwitchManager>(),
+                ctx.Resolve<ISpecProvider>(),
+                ctx.Resolve<IBlockTree>(),
+                votingContract,
+                ctx.Resolve<IMintedRecordContract>(),
+                ctx.Resolve<ISigningTxCache>(),
+                ctx.Resolve<ITransactionProcessor>(),
+                ctx.Resolve<IReadOnlyTxProcessingEnvFactory>()))));
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.EpochLength = epochLength;
+            spec.MergeSignRange = 5;
+        });
+        IXdcReleaseSpec spec = chain.SpecProvider.GetXdcSpec((XdcBlockHeader)chain.BlockTree.Head!.Header, chain.XdcContext.CurrentRound);
+
+        await chain.AddBlocks(spec.EpochLength + spec.MergeSignRange - chain.BlockTree.Head!.Number);
+        BlockHeader signedHeader = chain.BlockTree.Head!.Header;
+        await chain.AddBlock(BuildSigningTx(spec, signedHeader.Number, signedHeader.Hash!, chain.Signer.Key!,
+            chain.ReadOnlyState.GetNonce(chain.Signer.Address)));
+        await chain.AddBlocks(checkpoint - 1 - chain.BlockTree.Head!.Number);
+
+        balanceBeforeCheckpoint = chain.ReadOnlyState.GetBalance(XdcTestBlockchain.AccountB);
+        Block checkpointBlock = await chain.AddBlock(chain.CreateTransactionBuilder()
+            .WithValue(1)
+            .WithNonce(chain.ReadOnlyState.GetNonce(TestItem.AddressA))
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject);
+
+        BlockHeader parentHeader = chain.BlockTree.FindHeader(checkpoint - 1)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(checkpointBlock.Number, Is.EqualTo(checkpoint));
+            Assert.That(chain.StateReader.GetBalance(checkpointBlock.Header, XdcTestBlockchain.AccountB), Is.GreaterThan(balanceBeforeCheckpoint),
+                "precondition: the checkpoint block changes the owner");
+            Assert.That(chain.StateReader.GetBalance(checkpointBlock.Header, parentStateOwner)
+                - chain.StateReader.GetBalance(parentHeader, parentStateOwner), Is.Not.EqualTo(UInt256.Zero));
+            Assert.That(chain.StateReader.GetBalance(checkpointBlock.Header, postTransactionsOwner), Is.EqualTo(UInt256.Zero));
         }
     }
 
@@ -920,6 +986,21 @@ public class RewardTests
             Substitute.For<ICodeInfoRepository>(),
             LimboLogs.Instance,
             masternodeVotingContract);
+
+    private static IReadOnlyTxProcessingEnvFactory CreateParentStateFactory()
+    {
+        IReadOnlyTxProcessingScope scope = Substitute.For<IReadOnlyTxProcessingScope>();
+        IReadOnlyTxProcessorSource source = Substitute.For<IReadOnlyTxProcessorSource>();
+        source.TryBuildAtTarget(Arg.Any<BlockHeader>(), out Arg.Any<IReadOnlyTxProcessingScope?>())
+            .Returns(ci =>
+            {
+                ci[1] = scope;
+                return true;
+            });
+        IReadOnlyTxProcessingEnvFactory factory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
+        factory.Create().Returns(source);
+        return factory;
+    }
 
     private static UInt256 ReadStorageUInt256(IWorldState worldState, Address address, in UInt256 slot)
     {
