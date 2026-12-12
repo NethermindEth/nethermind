@@ -518,6 +518,30 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task executePayloadV1_orphan_numbered_as_genesis_is_invalid()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        await ProduceBranchV1(rpc, chain, 1, CreateParentBlockRequestOnHead(chain.BlockTree), setHead: true);
+        ExecutionPayload payload = await BuildAndGetPayloadResult(chain, rpc);
+        payload.ParentHash = TestItem.KeccakF;
+        payload.BlockNumber = 0;
+        TryCalculateHash(payload, out Hash256? hash);
+        payload.BlockHash = hash!;
+
+        ResultWrapper<PayloadStatusV1> newPayloadResult = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoiceResult = await rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(hash!, Keccak.Zero, Keccak.Zero));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newPayloadResult.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(newPayloadResult.Data.ValidationError, Does.Contain("block number 0 is reserved for genesis"));
+            Assert.That(forkchoiceResult.ErrorCode, Is.EqualTo(ErrorCodes.None));
+            Assert.That(forkchoiceResult.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+        }
+    }
+
+    [Test]
     public async Task invalid_chain_response_waits_for_queued_ancestor([Values] bool invalidParent)
     {
         using MergeTestBlockchain chain = await CreateBlockchain();

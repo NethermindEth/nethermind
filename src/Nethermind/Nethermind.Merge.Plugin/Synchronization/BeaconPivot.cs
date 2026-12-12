@@ -101,6 +101,12 @@ namespace Nethermind.Merge.Plugin.Synchronization
         {
             if (blockHeader is null || (updateOnlyIfNull && BeaconPivotExists())) return;
 
+            if (blockHeader.IsGenesis)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Ignoring beacon pivot {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)} numbered as genesis.");
+                return;
+            }
+
             lock (_headerSyncLock)
             {
                 SetPivot(blockHeader, updateOnlyIfNull);
