@@ -47,6 +47,12 @@ public class TransactionExtensionsTests
         }
     }
 
+    [TestCase(TxType.Legacy, ExpectedResult = true)]
+    [TestCase(TxType.EIP1559, ExpectedResult = true)]
+    [TestCase(TxType.FrameTx, ExpectedResult = false)]
+    public bool IsSystem_for_system_user_sender(TxType type) =>
+        new Transaction { Type = type, SenderAddress = Address.SystemUser }.IsSystem();
+
     [Test]
     public void CalculateEffectiveGasPrice_can_handle_overflow_scenario_with_max_priority()
     {
