@@ -229,30 +229,26 @@ public class TxPoolSourceTests
             [TestItem.AddressA] = [first, second]
         }, isRevalidated: true);
         txPool.SupportsBlobs.Returns(true);
-        (MempoolTransaction, ulong)[] expected = null!;
+        MempoolTransaction[] expected = null!;
         ITxFilterPipeline filter = Substitute.For<ITxFilterPipeline>();
         filter.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>())
             .Returns(call =>
             {
                 if (ReferenceEquals(call.Arg<Transaction>(), first)) return true;
-                Assert.That(expected[0].Item1.Transaction, Is.SameAs(first));
+                Assert.That(expected[0].Transaction, Is.SameAs(first));
                 throw new InvalidOperationException();
             });
-        using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule(Osaka.Instance))
-            .AddSingleton(txPool)
-            .AddSingleton(filter)
-            .AddSingleton<TxPoolTxSource>()
-            .Build();
-        ITxSource source = container.Resolve<TxPoolTxSource>();
+        TestSingleReleaseSpecProvider specProvider = new(Osaka.Instance);
+        TxPoolTxSource source = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
+            LimboLogs.Instance, filter, new BlocksConfig { BlockProductionBlobLimit = 4 }, CreateSpecChangeTxValidator(specProvider));
         BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject;
         BlockHeader target = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
-        System.Buffers.ArrayPool<(MempoolTransaction, ulong)> pool = System.Buffers.ArrayPool<(MempoolTransaction, ulong)>.Shared;
+        System.Buffers.ArrayPool<MempoolTransaction> pool = System.Buffers.ArrayPool<MempoolTransaction>.Shared;
         expected = pool.Rent(16);
         pool.Return(expected, clearArray: true);
 
         Assert.Throws<InvalidOperationException>(() => source.GetTransactions(parent, target, long.MaxValue).ToArray());
-        (MempoolTransaction, ulong)[] actual = pool.Rent(16);
+        MempoolTransaction[] actual = pool.Rent(16);
         try
         {
             Assert.That(actual, Is.SameAs(expected));
