@@ -326,8 +326,8 @@ namespace Nethermind.Consensus.Producers
         {
             int maxCapacity = leftoverCapacity + 1;
             // The maximum total fee achievable with capacity
-            using ArrayPoolListRef<ulong> dpFeesPooled = new(maxCapacity, maxCapacity);
-            Span<ulong> dpFees = dpFeesPooled.AsSpan();
+            using ArrayPoolListRef<UInt256> dpFeesPooled = new(maxCapacity, maxCapacity);
+            Span<UInt256> dpFees = dpFeesPooled.AsSpan();
 
             using ArrayPoolBitMap isChosen = new(candidateTxs.Count * maxCapacity);
 
@@ -355,7 +355,7 @@ namespace Nethermind.Consensus.Producers
                 // Use actual gas used (SpentGas) when available as the tx may be using over-estimated gaslimit
                 ulong spentGas = tx.SpentGas;
                 watermark?.RecordBlobScore(tx.Hash, spentGas);
-                ulong feeValue = (ulong)premiumPerGas * spentGas;
+                if (UInt256.MultiplyOverflow(premiumPerGas, spentGas, out UInt256 feeValue)) feeValue = UInt256.MaxValue;
 
                 int dependencyIndex = -1;
                 // If dependencies, look back for the one direct predecessor tx.
@@ -398,7 +398,7 @@ namespace Nethermind.Consensus.Producers
                     // because the dpFees index represents total blobs used;
                     // dependencies are "paid for" by only allowing this path
                     // if dependencyIndex was chosen at the smaller capacity.
-                    ulong candidateFee = dpFees[previousCapacity] + feeValue;
+                    if (UInt256.AddOverflow(dpFees[previousCapacity], feeValue, out UInt256 candidateFee)) candidateFee = UInt256.MaxValue;
                     // If this improves the max fee at [capacity], record it
                     if (candidateFee >= dpFees[capacity])
                     {
