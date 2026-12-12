@@ -267,7 +267,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: false);
                 return NewPayloadV1Result.Invalid(null, $"Invalid block without parent: {error}.");
             }
 
@@ -378,7 +378,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
                 return NewPayloadV1Result.Invalid(null, error);
             }
 
@@ -631,7 +631,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// Pre-process rejection sites (failed orphan validation, failed suggested-block
     /// validation) previously skipped these two.
     /// </remarks>
-    private void RecordBadBlock(Block block)
+    private void RecordBadBlock(Block block, bool parentExecuted)
     {
         if (block.Hash is null) return;
 
@@ -641,7 +641,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Nethermind.Blockchain.Metrics.BadBlocksByNethermindNodes++;
         }
 
-        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash);
+        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash, parentExecuted);
         _blockTree.ReportBadBlock(block);
     }
 
