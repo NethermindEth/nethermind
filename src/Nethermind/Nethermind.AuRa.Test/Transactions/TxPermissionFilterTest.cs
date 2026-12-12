@@ -93,6 +93,27 @@ public class TxPermissionFilterTest
         Assert.That((bool)isAllowed, Is.False);
     }
 
+    [Test]
+    public async Task Cached_permissions_distinguish_recipients([Values] bool contractFirst)
+    {
+        using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxPermissionFilterTest>(nameof(V1));
+        chain.TxPermissionFilterCache.Permissions.Clear();
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        TxFilterContext context = new(parent, chain.SpecProvider.GetSpec(parent));
+        Test sender = new() { SenderKey = GetPrivateKey(3), To = _contractAddress, ContractPermissions = ITransactionPermissionContract.TxPermissions.Basic };
+        Transaction transfer = CreateV1Transaction(sender, ITransactionPermissionContract.TxPermissions.Basic).TestObject;
+        Transaction call = CreateV1Transaction(sender, ITransactionPermissionContract.TxPermissions.Call).TestObject;
+
+        bool first = chain.PermissionBasedTxFilter.IsAllowed(contractFirst ? call : transfer, context);
+        bool second = chain.PermissionBasedTxFilter.IsAllowed(contractFirst ? transfer : call, context);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(!contractFirst));
+            Assert.That(second, Is.EqualTo(contractFirst));
+        }
+    }
+
     public static IEnumerable<TestCaseData> V2Tests()
     {
         IList<Test> tests =
@@ -217,7 +238,7 @@ public class TxPermissionFilterTest
         Block? head = chain.BlockTree.Head;
         AcceptTxResult isAllowed = chain.PermissionBasedTxFilter.IsAllowed(tx, new TxFilterContext(head.Header, chain.SpecProvider.GetSpec(head.Header)));
         Assert.That(chain.TransactionPermissionContractVersions.Get(head.Header.Hash), Is.EqualTo(version));
-        return (isAllowed, chain.TxPermissionFilterCache.Permissions.Contains((head.Hash, tx.SenderAddress)));
+        return (isAllowed, chain.TxPermissionFilterCache.Permissions.Contains((head.Hash, tx.SenderAddress, tx.To)));
     }
 
     private static IEnumerable<TestCaseData> GetTestCases(IEnumerable<Test> tests, string testsName, Func<Test, ITransactionPermissionContract.TxPermissions, TransactionBuilder<Transaction>> transactionBuilder)
