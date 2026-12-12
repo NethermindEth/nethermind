@@ -27,6 +27,7 @@ namespace Nethermind.Blockchain.Visitors
 
         private ChainLevelInfo _currentLevel;
         private ulong _currentLevelNumber;
+        private ulong _expectedVisitedBlocksCount;
         private ulong _blocksCheckedInCurrentLevel;
         private ulong _bodiesInCurrentLevel;
 
@@ -78,12 +79,14 @@ namespace Nethermind.Blockchain.Visitors
 
             _currentLevelNumber++;
             _currentLevel = chainLevelInfo;
+            _expectedVisitedBlocksCount = (ulong)(chainLevelInfo?.BlockInfos.Length ?? 0);
 
             _progress.Update(_currentLevelNumber - StartLevelInclusive);
 
             if (_gapStart is not null)
             {
                 _currentLevel = null;
+                _expectedVisitedBlocksCount = 0;
                 return Task.FromResult(LevelVisitOutcome.DeleteLevel);
             }
 
@@ -169,17 +172,16 @@ namespace Nethermind.Blockchain.Visitors
         Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelEnd(ChainLevelInfo chainLevelInfo, ulong levelNumber,
             CancellationToken cancellationToken)
         {
-            ulong expectedVisitedBlocksCount = (ulong)(_currentLevel?.BlockInfos.Length ?? 0);
-            if (_blocksCheckedInCurrentLevel != expectedVisitedBlocksCount)
+            if (_blocksCheckedInCurrentLevel != _expectedVisitedBlocksCount)
             {
                 throw new InvalidDataException(
-                    $"Some blocks have not been visited at level {_currentLevelNumber}: {_blocksCheckedInCurrentLevel}/{expectedVisitedBlocksCount}");
+                    $"Some blocks have not been visited at level {_currentLevelNumber}: {_blocksCheckedInCurrentLevel}/{_expectedVisitedBlocksCount}");
             }
 
-            if (_bodiesInCurrentLevel > expectedVisitedBlocksCount)
+            if (_bodiesInCurrentLevel > _expectedVisitedBlocksCount)
             {
                 throw new InvalidOperationException(
-                    $"Invalid bodies count at level {_currentLevelNumber}: {_bodiesInCurrentLevel}/{expectedVisitedBlocksCount}");
+                    $"Invalid bodies count at level {_currentLevelNumber}: {_bodiesInCurrentLevel}/{_expectedVisitedBlocksCount}");
             }
 
             if (_gapStart is not null)

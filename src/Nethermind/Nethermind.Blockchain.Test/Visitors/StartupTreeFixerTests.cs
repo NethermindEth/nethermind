@@ -216,10 +216,13 @@ public class StartupTreeFixerTests
         using IBlockTreeVisitor fixer = new StartupBlockTreeFixer(new SyncConfig(), tree, testRpc.StateReader, NoErrorLimboLogs.Instance, 5);
         await fixer.VisitLevelStart(level, mainChainBlock.Number, CancellationToken.None);
         BlockVisitOutcome siblingOutcome = await fixer.VisitBlock(sibling, CancellationToken.None);
+        level.BlockInfos = [level.BlockInfos[0]];
         BlockVisitOutcome mainChainOutcome = await fixer.VisitBlock(mainChainBlock, CancellationToken.None);
+        LevelVisitOutcome end = await fixer.VisitLevelEnd(level, mainChainBlock.Number, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(end, Is.EqualTo(LevelVisitOutcome.None));
             Assert.That(siblingOutcome, Is.EqualTo(BlockVisitOutcome.None));
             Assert.That(mainChainOutcome, Is.EqualTo(BlockVisitOutcome.Suggest));
         }
