@@ -17,8 +17,6 @@ namespace Nethermind.Evm.Precompiles;
 /// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
 public sealed partial class LeanSphincsProtocolVerifier(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsProtocolVerifier>
 {
-    // EIP8141-ISSUE: the spec's 32-byte key and msg predate leanSPHINCS's 36-byte ones: key = keccak256(pk), msg gets four
-    // zero bytes, and the gas is that hash plus one verify, 830 permutations x 25.5, rounded up to a multiple of 100.
     private const int PublicKeyOffset = 2 * 32;
     private const int SignatureOffset = PublicKeyOffset + Eip8141Constants.LeanSphincsPublicKeySize;
     private const int InputLength = SignatureOffset + Eip8141Constants.LeanSphincsSignatureSize;
