@@ -1305,6 +1305,41 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
         }
     }
 
+    [Test]
+    public void Slot_mismatch_skips_accounts_first_read_after_the_slot([Values] bool changed)
+    {
+        IWorldState state = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = state.BeginScope(Parent);
+        StorageCell cell = new(TestItem.AddressA, 42);
+        TransactionFootprint? footprint = RecordEffects(state, new FootprintRecorder(state), recorder =>
+        {
+            recorder.Get(cell, out _);
+            recorder.GetNonce(TestItem.AddressB);
+        });
+        Assert.That(footprint, Is.Not.Null);
+        if (changed) state.Set(cell, UInt256.One);
+        NonceReads reads = new(state);
+
+        bool matched = footprint!.Matches(reads);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(matched, Is.EqualTo(!changed));
+            Assert.That(reads.Addresses, Is.EqualTo(changed ? new[] { TestItem.AddressA } : new[] { TestItem.AddressA, TestItem.AddressB }));
+        }
+    }
+
+    private sealed class NonceReads(IWorldState state) : WorldStateDecorator(state)
+    {
+        public List<Address> Addresses { get; } = [];
+
+        public override ulong GetNonce(Address address)
+        {
+            Addresses.Add(address);
+            return base.GetNonce(address);
+        }
+    }
+
     private TransactionFootprint? RecordEffects(Action<FootprintRecorder> run, out FootprintRecorder recorder)
     {
         IWorldState worldState = ProcessingScope.Resolve<IWorldState>();
