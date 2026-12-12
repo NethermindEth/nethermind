@@ -20,6 +20,7 @@ using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Engine;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Core.Crypto;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
@@ -70,14 +71,19 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v1/node/peers/{peerId} json",
         "GET /eth/v1/node/syncing json",
         "GET /eth/v1/node/version json",
+        "GET /eth/v1/validator/attestation_data ssz+json",
         "GET /eth/v1/validator/{**path} none",
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
         "GET /eth/v2/beacon/blocks/{blockId}/attestations json",
         "GET /eth/v2/debug/beacon/states/{stateId} ssz+json",
+        "GET /eth/v2/validator/duties/proposer/{epoch} json",
         "POST /eth/v1/beacon/states/{stateId}/validator_balances json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validator_identities ssz+json body:*/*",
         "POST /eth/v1/beacon/states/{stateId}/validators json body:*/*",
+        "POST /eth/v1/validator/duties/attester/{epoch} json body:*/*",
+        "POST /eth/v1/validator/duties/sync/{epoch} json body:*/*",
         "POST /eth/v1/validator/{**path} none",
+        "POST /eth/v2/beacon/pool/attestations json body:*/*",
     ];
 
     /// <summary>A handler that is not public, lacks its attribute or whose service is not mapped is otherwise only a 404.</summary>
@@ -167,18 +173,36 @@ public class BeaconApiHostTests : BeaconApiFixture
         Assert.That(response.StatusCode, Is.EqualTo(expected));
     }
 
-    [Test]
-    public async Task Health_reports_200_when_caught_up_and_206_when_behind()
+    [TestCase(0, false)]
+    [TestCase(2, false)]
+    [TestCase(32, false)]
+    [TestCase(33, true)]
+    [TestCase(100, true)]
+    public async Task Health_and_syncing_count_a_head_within_an_epoch_of_the_wall_clock_as_caught_up(int distance, bool syncing)
     {
         Hash256 root = TestRoot(1);
         _host.StatusHolder.ExecutionInSync = true;
         _host.StatusHolder.CurrentStatus = new StatusMessageV2 { ForkDigest = [], FinalizedRoot = root, HeadRoot = root, HeadSlot = _host.Clock.CurrentSlot };
-        HttpResponseMessage caughtUp = await _host.Client.GetAsync("/eth/v1/node/health");
-        Assert.That(caughtUp.StatusCode, Is.EqualTo(HttpStatusCode.OK), "distance 0 is ready");
+        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * (ulong)distance));
 
-        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * 100));
-        HttpResponseMessage behind = await _host.Client.GetAsync("/eth/v1/node/health");
-        Assert.That(behind.StatusCode, Is.EqualTo((HttpStatusCode)206), "far behind the wall clock is partial content");
+        using HttpResponseMessage health = await _host.Client.GetAsync("/eth/v1/node/health");
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/node/syncing");
+        using JsonDocument body = await ReadJsonAsync(response);
+        JsonElement data = body.RootElement.GetProperty("data");
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(Spec.SlotsPerEpoch, Is.EqualTo(32));
+        Assert.That(health.StatusCode, Is.EqualTo(syncing ? (HttpStatusCode)206 : HttpStatusCode.OK));
+        Assert.That(data.GetProperty("sync_distance").GetString(), Is.EqualTo(distance.ToString()));
+        Assert.That(data.GetProperty("is_syncing").GetBoolean(), Is.EqualTo(syncing));
+    }
+
+    [Test]
+    public async Task Syncing_reports_syncing_before_any_head_is_known([Values(0, 5)] int wallSlot)
+    {
+        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * (ulong)wallSlot));
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/node/syncing");
+        using JsonDocument body = await ReadJsonAsync(response);
+        Assert.That(body.RootElement.GetProperty("data").GetProperty("is_syncing").GetBoolean(), Is.True);
     }
 
     [Test]
@@ -307,7 +331,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/validator/duties/proposer/12345");
         Assert.That(response.StatusCode, Is.EqualTo((HttpStatusCode)501));
         JsonDocument body = await ReadJsonAsync(response);
-        Assert.That(body.RootElement.GetProperty("message").GetString(), Does.Contain("non-attesting"));
+        Assert.That(body.RootElement.GetProperty("message").GetString(), Does.Contain("not served"));
     }
 
     [Test]
@@ -491,7 +515,7 @@ public class BeaconApiHostTests : BeaconApiFixture
     {
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
         BeaconApiHost host = new(apiConfig, Spec, _host.StatusHolder, _host.Clock, _host.Store,
-            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, committees: new());
+            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();

@@ -24,7 +24,9 @@ using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -42,7 +44,7 @@ namespace Nethermind.BeaconChain.P2P;
 /// <summary>Hosts beacon libp2p TCP/Noise with yamux or mplex, optional QUIC, eth2 req/resp and gossipsub, exposing typed requests and topics.</summary>
 /// <remarks>Persisted secp256k1 identity survives restarts and supplies the discv5 ENR key. Uses eth2 StrictNoSign, Eth2MessageId,
 /// D=8/D_low=6/D_high=12/D_lazy=6, 700 ms heartbeat and two-epoch seen TTL (p2p-interface.md).</remarks>
-public sealed class BeaconP2P : IAsyncDisposable
+public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
 {
     internal static readonly TimeSpan IdentifyTimeout = TimeSpan.FromSeconds(5);
     internal const int MaxIdentifyProtocols = 64;
@@ -280,6 +282,7 @@ public sealed class BeaconP2P : IAsyncDisposable
         [
             .. GossipTopics.SubscribedTopicNames,
             .. GossipTopics.GloasTopicNames,
+            .. GossipTopics.BeaconAttestationTopicNames,
             GossipTopics.LightClientFinalityUpdate,
             GossipTopics.LightClientOptimisticUpdate,
             .. Enumerable.Range(0, (int)Eip7594DasConstants.DataColumnSidecarSubnetCount).Select(static subnet => GossipTopics.DataColumnSidecarTopicName((ulong)subnet)),
@@ -413,6 +416,8 @@ public sealed class BeaconP2P : IAsyncDisposable
 
     internal void Publish(string topicId, byte[] data) =>
         (_router ?? throw new InvalidOperationException($"{nameof(BeaconP2P)} is not started")).Publish(topicId, data);
+
+    void IGossipPublisher.Publish(string topicId, byte[] data) => Publish(topicId, data);
 
     /// <summary>Feeds known peer addresses to the peer store so the pubsub router connects to them.</summary>
     public void Discover(Multiaddress[] addresses) => _serviceProvider.GetRequiredService<PeerStore>().Discover(addresses);
@@ -554,11 +559,11 @@ public sealed class BeaconP2P : IAsyncDisposable
         {
             // The candidate can be the session this dial lost, not yet dropped, so it is handed back only once its identify completes.
             if (await WhenIdentifiedAsync(_sessionInfo, raced, token) is { } identified) return identified;
-            if (e is OperationCanceledException or AggregateException { InnerExceptions.Count: 0 }) throw new PeerConnectionException($"Session with {address} closed before it was established", e);
+            if (e is OperationCanceledException or ChannelClosedException or AggregateException { InnerExceptions.Count: 0 }) throw new PeerConnectionException($"Session with {address} closed before it was established", e);
             throw;
         }
-        // Closing a session cancels the connection independently of the caller's cancellation.
-        catch (Exception e) when (!token.IsCancellationRequested && e is OperationCanceledException or AggregateException { InnerExceptions.Count: 0 })
+        // Closing a session cancels the connection independently of the caller's cancellation, or fails its identify negotiation with a closed channel.
+        catch (Exception e) when (!token.IsCancellationRequested && e is OperationCanceledException or ChannelClosedException or AggregateException { InnerExceptions.Count: 0 })
         {
             throw new PeerConnectionException($"Session with {address} closed before it was established", e);
         }
@@ -817,6 +822,13 @@ public sealed class BeaconP2P : IAsyncDisposable
         catch (Exception e) when (!token.IsCancellationRequested && NameFailure(e, session, cts, timing, Stopwatch.GetElapsedTime(startedAt)) is { } named)
         {
             throw named;
+        }
+        finally
+        {
+            if (Metrics.BeaconChainReqRespOutboundMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainReqRespOutboundMicros, startedAt, StableStringLabel.Get(typeof(TProtocol).Name));
+            }
         }
     }
 

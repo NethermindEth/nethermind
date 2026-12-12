@@ -16,6 +16,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Facade.Eth;
 using Nethermind.Logging;
 using Nethermind.TxPool;
 
@@ -52,9 +53,11 @@ namespace Nethermind.Facade.Filters
 
         private Hash256? _lastBlockHash;
         private Hash256? _canonicalTip;
+        private Hash256? _canonicalHashTip;
         private readonly FilterStore _filterStore;
         private readonly ITxPool _txPool;
         private readonly Eip8116Schedule _eip8116;
+        private readonly IBlockTimestampMsProvider _blockTimestampMsProvider;
 
         public FilterManager(
             FilterStore filterStore,
@@ -64,8 +67,10 @@ namespace Nethermind.Facade.Filters
             ILogManager logManager,
             ISpecProvider specProvider,
             IBlockTree blockTree,
-            IReceiptConfig receiptConfig)
+            IReceiptConfig receiptConfig,
+            IBlockTimestampMsProvider blockTimestampMsProvider)
         {
+            _blockTimestampMsProvider = blockTimestampMsProvider;
             _eip8116 = new Eip8116Schedule(specProvider);
             _filterStore = filterStore ?? throw new ArgumentNullException(nameof(filterStore));
             _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
@@ -75,6 +80,8 @@ namespace Nethermind.Facade.Filters
             _blocks = new FilterEventLog<BlockEvent>(filterStore, _unstoredReceipts is { } receipts ? receipts.ClearCanonical : null);
             _blockHashes = new FilterEventLog<Hash256>(filterStore);
             _pendingTransactions = new FilterEventLog<PendingTransaction>(filterStore);
+            blockTree.BlockAddedToMain += OnBlockHashAddedToMain;
+            blockTree.BlockRemovedFromMain += OnBlockHashRemovedFromMain;
             if (_unstoredReceipts is null)
             {
                 receiptMonitor.ReceiptsInserted += OnCanonicalReceiptsInserted;
@@ -83,8 +90,8 @@ namespace Nethermind.Facade.Filters
             {
                 blockTree.BlockAddedToMain += OnBlockAddedToMain;
                 blockTree.BlockRemovedFromMain += OnBlockRemovedFromMain;
+                mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             }
-            mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             _filterStore.FilterSaved += OnFilterSaved;
             _filterStore.FilterRemoved += OnFilterRemoved;
             txPool.NewPending += OnNewPendingTransaction;
@@ -129,13 +136,10 @@ namespace Nethermind.Facade.Filters
 
         private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
         {
-            Block block = e.Block;
-            Hash256 blockHash = block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
-            _lastBlockHash = blockHash;
-            _blockHashes.Append(blockHash);
-            if (_unstoredReceipts is { } unstoredReceipts && e.TxReceipts.Length != 0)
+            if (e.TxReceipts.Length != 0)
             {
-                unstoredReceipts.AddPending(blockHash.ValueHash256, e.TxReceipts);
+                Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
+                _unstoredReceipts!.AddPending(blockHash.ValueHash256, e.TxReceipts);
             }
         }
 
@@ -149,7 +153,7 @@ namespace Nethermind.Facade.Filters
             {
                 if (_blocks.IsTracking)
                 {
-                    BlockEvent item = new(header.Timestamp, header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
+                    BlockEvent item = new(header.Timestamp, _blockTimestampMsProvider.GetTimestampMs(header), header.Bloom, receipts, false, _eip8116.IsEnabled(header.Number, header.Timestamp));
                     _blocks.Append(item, (Cache: receiptCache, Hash: hash.ValueHash256, Receipts: receipts),
                         static state => state.Cache.AddCanonical(state.Hash, state.Receipts));
                 }
@@ -200,11 +204,35 @@ namespace Nethermind.Facade.Filters
             if (TryMoveCanonicalTip(e.BlockHeader, e.WasRemoved)) OnReceiptsInserted(sender, e);
         }
 
+        /// <remarks>
+        /// Block filters report a block when it becomes canonical, not when it is processed, so payloads that fork
+        /// choice never selects are not reported. Blocks removed by a reorg are not reported again.
+        /// The hashes come from the block tree in both receipt storage modes, so they neither wait for nor depend on
+        /// reading the block's receipts.
+        /// </remarks>
+        private void OnBlockHashAddedToMain(object? sender, BlockReplacementEventArgs e)
+        {
+            Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
+            if (blockHash == _canonicalHashTip) return;
+            _canonicalHashTip = blockHash;
+            _lastBlockHash = blockHash;
+            _blockHashes.Append(blockHash);
+        }
+
+        private void OnBlockHashRemovedFromMain(object? sender, BlockHeaderEventArgs e)
+        {
+            BlockHeader header = e.Header;
+            _canonicalHashTip = header.ParentHash;
+            // A rewind re-announces only its new head, which is dropped above as a duplicate,
+            // so the first-poll fallback moves to the parent here
+            if (_lastBlockHash is not null && _lastBlockHash == header.Hash) _lastBlockHash = header.ParentHash;
+        }
+
         private void OnReceiptsInserted(object? sender, ReceiptsEventArgs e)
         {
             if (_blocks.IsTracking && e.TxReceipts is { Length: > 0 } receipts)
             {
-                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
+                _blocks.Append(new BlockEvent(e.BlockHeader.Timestamp, _blockTimestampMsProvider.GetTimestampMs(e.BlockHeader), e.BlockHeader.Bloom, receipts, e.WasRemoved, e.LogIndexPerReceipt));
             }
         }
 
@@ -314,7 +342,7 @@ namespace Nethermind.Facade.Filters
 
                     for (int i = 0; i < entries.Length; i++)
                     {
-                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.Removed);
+                        FilterLog? filterLog = CreateLog(filter, receipt, entries[i], logIndex++, blockEvent.Timestamp, blockEvent.TimestampMs, blockEvent.Removed);
                         if (filterLog is not null)
                         {
                             result.Add(filterLog);
@@ -325,7 +353,7 @@ namespace Nethermind.Facade.Filters
             return result;
         }
 
-        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, bool removed = false)
+        private static FilterLog? CreateLog(LogFilter logFilter, TxReceipt txReceipt, LogEntry logEntry, long index, ulong blockTimestamp, ulong? blockTimestampMs, bool removed = false)
         {
             if (logFilter.FromBlock.Type == BlockParameterType.BlockNumber &&
                 logFilter.FromBlock.BlockNumber > txReceipt.BlockNumber)
@@ -348,25 +376,11 @@ namespace Nethermind.Facade.Filters
                 return null;
             }
 
-            if (logFilter.FromBlock.Type == BlockParameterType.Earliest
-                || logFilter.FromBlock.Type == BlockParameterType.Pending
-                || logFilter.ToBlock.Type == BlockParameterType.Earliest
-                || logFilter.ToBlock.Type == BlockParameterType.Pending)
-            {
-                return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
-            }
-
-            if (logFilter.FromBlock.Type == BlockParameterType.Latest || logFilter.ToBlock.Type == BlockParameterType.Latest)
-            {
-                //TODO: check if is last mined block
-                return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
-            }
-
-            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed);
+            return new FilterLog(index, txReceipt, logEntry, blockTimestamp, removed, blockTimestampMs);
         }
 
         /// <param name="LogIndexPerReceipt">EIP-8116: logIndex counts within the receipt.</param>
-        private sealed record BlockEvent(ulong Timestamp, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
+        private sealed record BlockEvent(ulong Timestamp, ulong? TimestampMs, Bloom? Bloom, TxReceipt[] Receipts, bool Removed, bool LogIndexPerReceipt);
 
         private readonly record struct PendingTransaction(Hash256 Hash, TxType Type);
 

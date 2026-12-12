@@ -12,7 +12,7 @@ namespace Nethermind.Core
     {
         extension(Transaction tx)
         {
-            public bool IsSystem() => tx is SystemTransaction || tx.SenderAddress == Address.SystemUser || tx.IsOPSystemTransaction;
+            public bool IsSystem() => tx is SystemTransaction || tx.SenderAddress == Address.SystemUser || tx.IsSystemTransaction;
 
             public bool IsFree() => tx.IsSystem() || tx.IsServiceTransaction;
 
@@ -57,18 +57,22 @@ namespace Nethermind.Core
             public bool IsAboveInitCode(IReleaseSpec spec) =>
                 tx.IsContractCreation && spec.IsEip3860Enabled && tx.DataLength > spec.MaxInitCodeSize;
 
-            /// <summary>
-            /// Returns the rejection of a priced transaction whose priority fee exceeds its fee cap, otherwise <see langword="null"/>.
-            /// </summary>
+            /// <summary>Whether a priced transaction's priority fee exceeds its fee cap.</summary>
             /// <remarks>
             /// Calls skip transaction validation, and the processor then checks only the fee cap against the base fee.
             /// An EIP-8141 frame transaction has no per-gas fee cap: its <c>max_fee</c> caps the tip.
             /// </remarks>
-            public string? GetTipAboveFeeCapError(IReleaseSpec spec) =>
+            public bool IsTipAboveFeeCap(IReleaseSpec spec) =>
                 spec.IsEip1559Enabled
                 && tx.Type != TxType.FrameTx
                 && !(tx.MaxFeePerGas.IsZero && tx.MaxPriorityFeePerGas.IsZero)
-                && tx.MaxFeePerGas < tx.MaxPriorityFeePerGas
+                && tx.MaxFeePerGas < tx.MaxPriorityFeePerGas;
+
+            /// <summary>
+            /// Returns the rejection of a priced transaction whose priority fee exceeds its fee cap, otherwise <see langword="null"/>.
+            /// </summary>
+            public string? GetTipAboveFeeCapError(IReleaseSpec spec) =>
+                tx.IsTipAboveFeeCap(spec)
                     ? $"{TxErrorMessages.TipAboveFeeCap}: address {tx.SenderAddress!.ToString(withEip55Checksum: true)}, maxPriorityFeePerGas: {tx.MaxPriorityFeePerGas}, maxFeePerGas: {tx.MaxFeePerGas}"
                     : null;
 

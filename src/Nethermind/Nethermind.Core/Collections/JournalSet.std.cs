@@ -8,7 +8,7 @@ namespace Nethermind.Core.Collections;
 
 public sealed partial class JournalSet<T> where T : notnull, IEquatable<T>
 {
-    public partial void Clear()
+    private partial void ClearItems()
     {
         if (Count <= _set.Capacity / CollectionExtensions.SparseClearCapacityDivisor)
         {

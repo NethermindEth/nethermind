@@ -15,7 +15,7 @@ using Nethermind.Serialization.Json;
 namespace Nethermind.Merge.Plugin.Data;
 
 /// <summary>Writes blob/proof V1 results directly into a <see cref="PipeWriter"/>.</summary>
-public sealed class BlobsV1DirectResponse(ArrayPoolList<BlobAndProofV1?> items) : IStreamableResult, IReadOnlyList<BlobAndProofV1?>, IDisposable
+public sealed class BlobsV1DirectResponse(ArrayPoolList<BlobAndProofV1?> items) : IBoundedStreamableResult, IReadOnlyList<BlobAndProofV1?>, IDisposable
 {
     private readonly ArrayPoolList<BlobAndProofV1?> _items = items;
 

@@ -12,7 +12,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
@@ -50,8 +49,6 @@ public class ProtocolHandlerBaseTests
         public override byte ProtocolVersion => 1;
         public override string ProtocolCode => "test";
         public override int MessageIdSpaceSize => 0;
-        public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = delegate { };
-        public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = delegate { };
         public Task StartTimeoutCheck() => CheckProtocolInitTimeout();
         public void SimulateLateInitMessage() => ReceivedProtocolInitMsg(new AckMessage());
         public void ScheduleBackgroundTask(Func<int, CancellationToken, ValueTask> backgroundTask) =>
@@ -66,7 +63,7 @@ public class ProtocolHandlerBaseTests
             BackgroundTaskScheduler.TryScheduleSyncServe<TestProtocolHandler, TestRequestMessage, TestResponseMessage, TestSyncServeRequestHandler>(this, request);
         public void ScheduleTransactionServe(GetPooledTransactionsMessage request) =>
             BackgroundTaskScheduler.TryScheduleSyncServe(request, static (_, _) => ValueTask.FromResult(new TestResponseMessage()));
-        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(data);
+        public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(new Packet(data));
         public void HandleProjectionFailure(MessageDictionary<ProjectionRequestMessage, int> requests, IByteBuffer content) =>
             HandleCorrelatedResponse<ProjectionRequestMessage, ProjectionResponseMessage, int>(
                 requests,
@@ -76,7 +73,7 @@ public class ProtocolHandlerBaseTests
         public override void Init() { }
         public override void Dispose() { }
         public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
-        public override void HandleMessage(Packet msg) { }
+        public override void HandleMessage(ZeroPacket msg) { }
     }
 
     private class ImmediateBackgroundTaskScheduler(CancellationToken cancellationToken) : IBackgroundTaskScheduler
@@ -444,7 +441,7 @@ public class ProtocolHandlerBaseTests
     {
         Exception exception = limitExceeded ? new RlpLimitException("limit") : new RlpReaderException("invalid");
         IMessageSerializationService serializationService = Substitute.For<IMessageSerializationService>();
-        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ArraySegment<byte>>()).Returns(_ => throw exception);
+        serializationService.Deserialize<TestRequestMessage>(Arg.Any<ZeroPacket>()).Returns(_ => throw exception);
         TestLogger logger = new() { IsTrace = false };
         TestProtocolHandler handler = new(
             Substitute.For<ISession>(),

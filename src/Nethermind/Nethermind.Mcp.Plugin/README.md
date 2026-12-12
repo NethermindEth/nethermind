@@ -547,8 +547,8 @@ whenever another tool returns `unavailable`.
   max fee is exempt. Blob replacements of the same wrapper version require twice each fee cap and cannot
   carry fewer blobs. `recommended` adds inclusion headroom: max fee is at least 2 × next base fee + p50 tip,
   and priority fee is at least p50, subject to the replacement minimums. Type-0 and type-1 advice names
-  the original type and quotes `gasPrice`; it does not suggest dynamic priority-fee fields. Blob advice uses at least twice the next blob base fee or twice the old cap, whichever is larger;
-  if only the head value is available, it adds 12.5% headroom to that value. All amounts include wei and gwei.
+  the original type and quotes `gasPrice`; it does not suggest dynamic priority-fee fields. Blob advice uses at least twice the next blob base fee or twice the old cap, whichever is larger.
+  All amounts include wei and gwei.
   The tool cannot sign or send.
 - A missing hash may have been sped up or cancelled: diagnose the sender address to find replacements.
   Hash lookup history can be shorter than stored block/receipt history. Both diagnosis and explanation report

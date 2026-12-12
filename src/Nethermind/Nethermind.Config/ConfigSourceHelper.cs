@@ -135,7 +135,7 @@ namespace Nethermind.Config
 
         private static bool TryFromHex(Type type, string itemValue, out object? value)
         {
-            if (!itemValue.StartsWith("0x", StringComparison.Ordinal))
+            if (!itemValue.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             {
                 value = null;
                 return false;
@@ -143,11 +143,18 @@ namespace Nethermind.Config
 
             if (typeof(IConvertible).IsAssignableFrom(type) && type != typeof(string))
             {
-                object baseValue = type == typeof(ulong)
-                    ? Convert.ToUInt64(itemValue, 16) // Use UInt64 parsing for unsigned types to avoid overflow
-                    : Convert.ToInt64(itemValue, 16); // Default to Int64 parsing for other integer types
-
-                value = Convert.ChangeType(baseValue, type);
+                // Each integer type is read at its own width, so a value with the top bit set is two's complement.
+                value = Type.GetTypeCode(type) switch
+                {
+                    TypeCode.SByte => Convert.ToSByte(itemValue, 16),
+                    TypeCode.Byte => Convert.ToByte(itemValue, 16),
+                    TypeCode.Int16 => Convert.ToInt16(itemValue, 16),
+                    TypeCode.UInt16 => Convert.ToUInt16(itemValue, 16),
+                    TypeCode.Int32 => Convert.ToInt32(itemValue, 16),
+                    TypeCode.UInt32 => Convert.ToUInt32(itemValue, 16),
+                    TypeCode.UInt64 => Convert.ToUInt64(itemValue, 16),
+                    _ => Convert.ChangeType(Convert.ToInt64(itemValue, 16), type)
+                };
                 return true;
             }
 

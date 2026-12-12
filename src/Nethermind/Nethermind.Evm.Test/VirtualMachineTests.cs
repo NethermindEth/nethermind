@@ -36,6 +36,7 @@ using NUnit.Framework;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State;
 
 namespace Nethermind.Evm.Test;
@@ -72,15 +73,18 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("60003b15", 21706UL, 3).SetName("ExtCodeSize_IsZero_at_end"),
     ];
 
-    // Each case runs under both untraced drivers, which adjust a halt in the padding separately.
+    // Each case runs under both untraced drivers and with/without action tracing, covering both OffFlag and ActionTracingFlag tables.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
         foreach (TestCaseData data in JumpCompletionCases.Concat(EndOfCodeCases))
         {
             foreach (bool cancelable in (bool[])[false, true])
             {
-                yield return new TestCaseData([.. data.Arguments, cancelable])
-                    .SetName($"{data.TestName}{(cancelable ? "_cancelable" : string.Empty)}");
+                foreach (bool traceActions in (bool[])[false, true])
+                {
+                    yield return new TestCaseData([.. data.Arguments, cancelable, traceActions])
+                        .SetName($"{data.TestName}{(cancelable ? "_cancelable" : string.Empty)}{(traceActions ? "_actions" : string.Empty)}");
+                }
             }
         }
     }
@@ -101,8 +105,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("7f01" + new string('0', 60) + "22565b", 100000UL, 2, nameof(EvmExceptionType.InvalidJumpDestination)).SetName("Push32_high_byte_jump_destination"),
     ];
 
-    private sealed class NoInstructionTracer : TestAllTracerWithOutput
+    private sealed class NoInstructionTracer(bool traceActions = false) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
     }
 
@@ -113,9 +118,11 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => Pushes.Add(stackItem.ToArray());
     }
 
-    private sealed class CountingCancellationTracer(int cancelAtPoll = int.MaxValue, bool traceInstructions = false) : TestAllTracerWithOutput, ITxTracer
+    private sealed class CountingCancellationTracer(int cancelAtPoll = int.MaxValue, bool traceInstructions = false, bool traceActions = false) : TestAllTracerWithOutput, ITxTracer
     {
         public int PollCount { get; private set; }
+
+        public override bool IsTracingActions => traceActions;
 
         public override bool IsTracingInstructions => traceInstructions;
 
@@ -159,16 +166,22 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             ?? throw new AssertionException("GetExecutionHandlers was renamed or removed.");
         MethodInfo refresh = tableType.GetMethod("RefreshNonTraced")
             ?? throw new AssertionException("RefreshNonTraced was renamed or removed.");
+        MethodInfo refreshActions = tableType.GetMethod("RefreshActions")
+            ?? throw new AssertionException("RefreshActions was renamed or removed.");
         object[] arguments = [SpecProvider.GenesisSpec];
         object before = getHandlers.Invoke(table, arguments)!;
 
         refresh.Invoke(table, arguments);
-        object after = getHandlers.Invoke(table, arguments)!;
+        object afterNonTraced = getHandlers.Invoke(table, arguments)!;
+
+        refreshActions.Invoke(table, null);
+        object afterActions = getHandlers.Invoke(table, arguments)!;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(after, Is.Not.SameAs(before), "refresh must recapture the frame function pointers");
-            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(after), "subsequent transactions reuse the refreshed handlers");
+            Assert.That(afterNonTraced, Is.Not.SameAs(before), "RefreshNonTraced must recapture the frame function pointers");
+            Assert.That(afterActions, Is.Not.SameAs(afterNonTraced), "RefreshActions must recapture the frame function pointers");
+            Assert.That(getHandlers.Invoke(table, arguments), Is.SameAs(afterActions), "subsequent transactions reuse the refreshed handlers");
         }
     }
 
@@ -177,7 +190,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     {
         Type vmType = typeof(VirtualMachine<EthereumGasPolicy>);
         foreach (MethodInfo method in vmType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
-            Assert.That(method.Name, Is.Not.AnyOf("OpcodeHandler", "TerminatingOpcodeHandler", "JumpIfOpcodeHandler", "GetCallHandler", "GetCreateHandler"));
+            Assert.That(method.Name, Is.Not.AnyOf("OpcodeHandler", "RawOpcodeHandler", "TerminatingOpcodeHandler", "JumpIfOpcodeHandler", "GetCallHandler", "GetCreateHandler"));
     }
 
     [Test]
@@ -202,6 +215,281 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(handler.GetMethodImplementationFlags(), Is.EqualTo(template.GetMethodImplementationFlags()));
             Assert.That(handler.GetCustomAttributesData().Select(a => a.AttributeType), Is.EquivalentTo(template.GetCustomAttributesData().Select(a => a.AttributeType)));
         }
+    }
+
+    [Test]
+    public unsafe void Opcode_handlers_are_shared_across_cancelable_and_action_tables([Values] bool traced, [Values] bool eip7979)
+    {
+        ReleaseSpec spec = (ReleaseSpec)Osaka.Instance.Clone();
+        spec.IsEip7979Enabled = eip7979;
+        spec.IsEip5920Enabled = true;
+        spec.IsEip8298Enabled = true;
+
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] regular = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OffFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] cancelable = traced
+            ? VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OnFlag, OnFlag>(spec)
+            : VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers<OffFlag, OnFlag>(spec);
+
+        AssertNonJumpHandlersShared(regular, cancelable, traced, eip7979);
+
+        if (!traced)
+        {
+            Type actionFlag = (typeof(VirtualMachine<>).GetNestedType("ActionTracingFlag", BindingFlags.NonPublic)
+                ?? throw new AssertionException("VirtualMachine.ActionTracingFlag was renamed or removed."))
+                .MakeGenericType(typeof(EthereumGasPolicy));
+            MethodInfo generate = typeof(VirtualMachine<EthereumGasPolicy>).GetMethod(
+                nameof(VirtualMachine<EthereumGasPolicy>.GenerateOpcodeHandlers), BindingFlags.Static | BindingFlags.NonPublic)
+                ?? throw new AssertionException("VirtualMachine.GenerateOpcodeHandlers was renamed or removed.");
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actions =
+                (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
+                generate.MakeGenericMethod(actionFlag, typeof(OffFlag)).Invoke(null, [spec, false])!;
+            delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] actionsCancelable =
+                (delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[])
+                generate.MakeGenericMethod(actionFlag, typeof(OnFlag)).Invoke(null, [spec, false])!;
+
+            AssertNonJumpHandlersShared(actions, actionsCancelable, traced: false, eip7979);
+            using (Assert.EnterMultipleScope())
+            {
+                // Checked opcodes, zero-input opcodes, PUSH2, JUMPI, and ReportsOwnUnderflow (CALL family) reuse warmed OffFlag handlers.
+                foreach (Instruction shared in (Instruction[])
+                [
+                    Instruction.STOP, Instruction.ADD, Instruction.MUL, Instruction.SUB, Instruction.POP,
+                    Instruction.PUSH1, Instruction.PUSH2, Instruction.DUP1, Instruction.SWAP1,
+                    Instruction.JUMPDEST, Instruction.JUMPI, Instruction.CALLDATALOAD, Instruction.GAS,
+                    Instruction.INVALID, Instruction.SELFDESTRUCT, Instruction.PAY, Instruction.SETCODEFROM,
+                    Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL
+                ])
+                {
+                    Assert.That((nint)actions[(int)shared], Is.EqualTo((nint)regular[(int)shared]), $"{shared} should reuse NoTrace handler in Actions");
+                    Assert.That((nint)actionsCancelable[(int)shared], Is.EqualTo((nint)cancelable[(int)shared]), $"{shared} should reuse NoTraceCancelable handler in ActionsCancelable");
+                }
+
+                // Unchecked opcodes whose dispatch emits stack-underflow details keep dedicated ActionTracingFlag handlers.
+                foreach (Instruction dedicated in (Instruction[])
+                [
+                    Instruction.JUMP, Instruction.MLOAD, Instruction.MSTORE, Instruction.MSTORE8,
+                    Instruction.MCOPY, Instruction.SLOAD, Instruction.SSTORE, Instruction.KECCAK256,
+                    Instruction.RETURN, Instruction.REVERT, Instruction.CREATE
+                ])
+                {
+                    Assert.That((nint)actions[(int)dedicated], Is.Not.EqualTo((nint)regular[(int)dedicated]), $"{dedicated} must use ActionTracingFlag handler in Actions");
+                }
+            }
+        }
+    }
+
+    private static unsafe void AssertNonJumpHandlersShared(
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] regular,
+        delegate*<ref EvmStack, ref EthereumGasPolicy, ref VirtualMachine<EthereumGasPolicy>.DispatchState, nint, nint, EvmExceptionType>[] cancelable,
+        bool traced,
+        bool eip7979)
+    {
+        HashSet<int> mayJump = [(int)Instruction.JUMP, (int)Instruction.JUMPI];
+        if (!traced) mayJump.Add((int)Instruction.PUSH2);
+        if (eip7979)
+        {
+            mayJump.Add((int)Instruction.CALLSUB);
+            mayJump.Add((int)Instruction.RETURNSUB);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int opcode = 0; opcode < regular.Length; opcode++)
+            {
+                if (mayJump.Contains(opcode))
+                    Assert.That((nint)cancelable[opcode], Is.Not.EqualTo((nint)regular[opcode]), $"{(Instruction)opcode} must differ for cancellation polling");
+                else
+                    Assert.That((nint)cancelable[opcode], Is.EqualTo((nint)regular[opcode]), $"{(Instruction)opcode} should share one handler across TCancelable");
+            }
+        }
+    }
+
+    private static IEnumerable<(string Name, byte[] Code, string ExpectedDetail)> ActionTracingUnderflowCases()
+    {
+        yield return ("JUMP", [(byte)Instruction.JUMP], "stack underflow (0 <=> 1)");
+        yield return ("MLOAD", [(byte)Instruction.MLOAD], "stack underflow (0 <=> 1)");
+        yield return ("MSTORE", Prepare.EvmCode.PushData(0).Op(Instruction.MSTORE).Done, "stack underflow (1 <=> 2)");
+        yield return ("MSTORE8", [(byte)Instruction.MSTORE8], "stack underflow (0 <=> 2)");
+        yield return ("MCOPY", Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.MCOPY).Done, "stack underflow (2 <=> 3)");
+        yield return ("SLOAD", [(byte)Instruction.SLOAD], "stack underflow (0 <=> 1)");
+        yield return ("SSTORE", Prepare.EvmCode.PushData(0).Op(Instruction.SSTORE).Done, "stack underflow (1 <=> 2)");
+        yield return ("KECCAK256", [(byte)Instruction.KECCAK256], "stack underflow (0 <=> 2)");
+        yield return ("RETURN", [(byte)Instruction.RETURN], "stack underflow (0 <=> 2)");
+        yield return ("REVERT", Prepare.EvmCode.PushData(0).Op(Instruction.REVERT).Done, "stack underflow (1 <=> 2)");
+        yield return ("CREATE", [(byte)Instruction.CREATE], "stack underflow (0 <=> 3)");
+        yield return ("CALL (ReportsOwnUnderflow)", [(byte)Instruction.CALL], "stack underflow (0 <=> 7)");
+        yield return ("STATICCALL (ReportsOwnUnderflow)", [(byte)Instruction.STATICCALL], "stack underflow (0 <=> 6)");
+        yield return ("ADD (FailCheckedOpcode)", Prepare.EvmCode.PushData(1).Op(Instruction.ADD).Done, "stack underflow (1 <=> 2)");
+        yield return ("CALLDATALOAD (FailCheckedOpcode)", [(byte)Instruction.CALLDATALOAD], "stack underflow (0 <=> 1)");
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_reports_underflow_details_without_instruction_callbacks(
+        [ValueSource(nameof(ActionTracingUnderflowCases))] (string Name, byte[] Code, string ExpectedDetail) underflowCase,
+        [Values] bool cancelable)
+    {
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        Execute(tracer, underflowCase.Code, MainnetSpecProvider.CancunActivation);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ActionError, Is.EqualTo(EvmExceptionType.StackUnderflow), underflowCase.Name);
+            Assert.That(tracer.ActionErrorDetails, Is.EqualTo(new[] { underflowCase.ExpectedDetail }), underflowCase.Name);
+        }
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_runs_memory_and_fused_jump_without_instruction_callbacks([Values] bool cancelable)
+    {
+        byte[] prefix = Prepare.EvmCode
+            .PushData(0x42).PushData(0).Op(Instruction.MSTORE)
+            .PushData(0).Op(Instruction.MLOAD).Op(Instruction.POP)
+            .PushData(0x01).PushData(32).Op(Instruction.MSTORE8)
+            .PushData(32).PushData(0).PushData(64).Op(Instruction.MCOPY)
+            .Done;
+        int jumpDest = prefix.Length + 5; // PUSH2 (3) + JUMP (1) + INVALID (1)
+        byte[] code =
+        [
+            .. prefix,
+            (byte)Instruction.PUSH2, (byte)(jumpDest >> 8), (byte)jumpDest,
+            (byte)Instruction.JUMP,
+            (byte)Instruction.INVALID,
+            (byte)Instruction.JUMPDEST,
+            (byte)Instruction.PUSH1, 32,
+            (byte)Instruction.PUSH1, 64,
+            (byte)Instruction.RETURN
+        ];
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        Execute(tracer, code, MainnetSpecProvider.CancunActivation);
+
+        AssertActionReturnWord(tracer, 0x42);
+    }
+
+    [Test]
+    public void Action_tracing_without_instruction_tracing_runs_eip7979_fused_subroutine([Values] bool cancelable)
+    {
+        ReleaseSpec eip7979Spec = (ReleaseSpec)Osaka.Instance.Clone();
+        eip7979Spec.IsEip7979Enabled = true;
+
+        // 0: PUSH2 0x000a  (3B) -> target = 10
+        // 3: CALLSUB       (1B)
+        // 4: PUSH1 32      (2B)
+        // 6: PUSH1 0       (2B)
+        // 8: RETURN        (1B)
+        // 9: INVALID       (1B)
+        // 10: CALLDEST     (1B)
+        // 11: PUSH1 0x79   (2B)
+        // 13: PUSH1 0      (2B)
+        // 15: MSTORE       (1B)
+        // 16: RETURNSUB    (1B)
+        byte[] code =
+        [
+            (byte)Instruction.PUSH2, 0x00, 0x0a,
+            (byte)Instruction.CALLSUB,
+            (byte)Instruction.PUSH1, 32,
+            (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.RETURN,
+            (byte)Instruction.INVALID,
+            (byte)Instruction.CALLDEST,
+            (byte)Instruction.PUSH1, 0x79,
+            (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.MSTORE,
+            (byte)Instruction.RETURNSUB
+        ];
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, code);
+        StrictActionOnlyTracer tracer = new(cancelable);
+
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, eip7979Spec), tracer);
+
+        AssertActionReturnWord(tracer, 0x79);
+    }
+
+    private static void AssertActionReturnWord(StrictActionOnlyTracer tracer, byte expectedLastByte)
+    {
+        byte[] expected = new byte[32];
+        expected[31] = expectedLastByte;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ActionError, Is.Null);
+            Assert.That(tracer.ActionErrorDetails, Is.Empty);
+            Assert.That(tracer.Output, Is.EqualTo(expected));
+        }
+    }
+
+    internal static object GetCachedOpcodeTable(IReleaseSpec spec)
+    {
+        object cache = ReadWarmedOpcodeField(typeof(VirtualMachine<EthereumGasPolicy>), "_opcodeTablesBySpec");
+        object[] args = [spec, null!];
+        MethodInfo tryGetValue = cache.GetType().GetMethod(nameof(ConditionalWeakTable<object, object>.TryGetValue))
+            ?? throw new AssertionException("ConditionalWeakTable.TryGetValue was not found.");
+        Assert.That(tryGetValue.Invoke(cache, args), Is.True);
+        return args[1];
+    }
+
+    [Test]
+    public void Action_tracing_tables_are_built_lazily_on_demand_and_cleared_on_refresh([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, [(byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        // First run without action tracing: Actions / ActionsCancelable must stay null.
+        _processor.CallAndRestore(tx, NullTxTracer.Instance);
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        string actionField = cancelable ? "ActionsCancelable" : "Actions";
+        FieldInfo field = table.GetType().GetField(actionField, BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException($"OpcodeTable.{actionField} was renamed or removed.");
+
+        Assert.That(field.GetValue(table), Is.Null, "untraced runs must not eagerly build action-tracing tables");
+
+        StrictActionOnlyTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        Assert.That(field.GetValue(table), Is.Not.Null, "action-only tracing must build its dispatch table on demand");
+
+        MethodInfo refreshActions = table.GetType().GetMethod("RefreshActions", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.RefreshActions was renamed or removed.");
+        refreshActions.Invoke(table, null);
+
+        Assert.That(field.GetValue(table), Is.Null, "RefreshActions must clear action-tracing tables for lazy rebuild");
+
+        _processor.CallAndRestore(tx, tracer);
+        Assert.That(field.GetValue(table), Is.Not.Null, "action-only tracing must rebuild after RefreshActions");
+
+        MethodInfo refresh = table.GetType().GetMethod("RefreshNonTraced", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.RefreshNonTraced was renamed or removed.");
+        refresh.Invoke(table, [freshSpec]);
+
+        Assert.That(field.GetValue(table), Is.Null, "refreshing non-traced tables must clear action-tracing tables for lazy rebuild");
+    }
+
+    internal sealed class StrictActionOnlyTracer(bool cancelable) : TxTracer, ITxTracer
+    {
+        public override bool IsTracingActions => true;
+        public override bool IsTracingInstructions => false;
+        bool ITxTracer.IsCancelable => cancelable;
+
+        public EvmExceptionType? ActionError { get; private set; }
+        public List<string> ActionErrorDetails { get; } = [];
+        public byte[]? Output { get; private set; }
+
+        public override void ReportActionEnd(ulong gas, ReadOnlyMemory<byte> output) => Output = output.ToArray();
+        public override void ReportActionError(EvmExceptionType exceptionType) => ActionError = exceptionType;
+        public override void ReportActionErrorDetails(string error) => ActionErrorDetails.Add(error);
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            throw new AssertionException("Instruction tracing callback must not be invoked for action-only tracing.");
+        public override void ReportMemoryChange(long offset, in ReadOnlySpan<byte> data) =>
+            throw new AssertionException("ReportMemoryChange must not be invoked when IsTracingInstructions is false.");
+        public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) =>
+            throw new AssertionException("ReportStackPush must not be invoked when IsTracingInstructions is false.");
+        public override void ReportOperationStorageChange(in ReadOnlySpan<byte> key, in ReadOnlySpan<byte> value) =>
+            throw new AssertionException("ReportOperationStorageChange must not be invoked when IsTracingInstructions is false.");
     }
 
     [TestCase(0x1000, false, TestName = "Thin handler is accepted")]
@@ -293,24 +581,15 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             "warmup must populate the entry keyed by the chain provider's spec instance");
         object table = arguments[1];
         object warmedExecutionHandlers = ReadWarmedOpcodeField(table.GetType(), "_executionHandlers", table);
-        string[] tableNames = ["NoTrace", "NoTraceCancelable", "Traced", "TracedCancelable"];
-        object[] warmedTables = new object[tableNames.Length];
-        for (int i = 0; i < tableNames.Length; i++)
-        {
-            warmedTables[i] = ReadWarmedOpcodeField(table.GetType(), tableNames[i], table);
-        }
+        object warmedNoTrace = ReadWarmedOpcodeField(table.GetType(), "NoTrace", table);
+        object warmedNoTraceCancelable = ReadWarmedOpcodeField(table.GetType(), "NoTraceCancelable", table);
+        AssertLazyTablesNull(table);
+
         Machine.SetBlockExecutionContext(new BlockExecutionContext(header, provider.GetSpec(header)));
-        object[] processingTables =
-        [
-            Machine.GetOpcodeHandlers<OffFlag, OffFlag>(),
-            Machine.GetOpcodeHandlers<OffFlag, OnFlag>(),
-            Machine.GetOpcodeHandlers<OnFlag, OffFlag>(),
-            Machine.GetOpcodeHandlers<OnFlag, OnFlag>()
-        ];
         using (Assert.EnterMultipleScope())
         {
-            for (int i = 0; i < tableNames.Length; i++)
-                Assert.That(processingTables[i], Is.SameAs(warmedTables[i]), tableNames[i]);
+            Assert.That(Machine.GetOpcodeHandlers<OffFlag, OffFlag>(), Is.SameAs(warmedNoTrace), "NoTrace");
+            Assert.That(Machine.GetOpcodeHandlers<OffFlag, OnFlag>(), Is.SameAs(warmedNoTraceCancelable), "NoTraceCancelable");
         }
 
         TestAllTracerWithOutput tracer = new();
@@ -326,12 +605,90 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         using (Assert.EnterMultipleScope())
         {
             Assert.That(ReadWarmedOpcodeField(typeof(VirtualMachine<EthereumGasPolicy>), "_executionHandlers", Machine), Is.SameAs(warmedExecutionHandlers));
+            Assert.That(ReadOptionalOpcodeField(table, "Traced"), Is.Not.Null, "first traced tx must build Traced lazily");
+            Assert.That(ReadOptionalOpcodeField(table, "TracedCancelable"), Is.Null, "non-cancelable traced tx must leave TracedCancelable null");
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), "the warmup contract must be valid for the selected fork");
             Assert.That(tracer.ReportedActionErrors, Is.Empty, "the selected fork's precompile gas cost must be covered");
             if (spec.IsEip196Enabled)
                 Assert.That(tracer.Actions, Has.Some.Matches<TestAllTracerWithOutput.ActionTrace>(action =>
                     action.IsPrecompileCall && action.To == BN254AddPrecompile.Address));
         }
+    }
+
+    [Test]
+    public void First_traced_transaction_after_warmup_builds_only_its_requested_table([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        CustomSpecProvider provider = new(((ForkActivation)0, freshSpec));
+        EthereumVirtualMachine.WarmUpEvmInstructions(TestState, CodeInfoRepository, provider, (0UL, 0UL));
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        AssertLazyTablesNull(table);
+
+        (Block block, Transaction tx) = PrepareTx(
+            MainnetSpecProvider.CancunActivation,
+            100_000UL,
+            [(byte)Instruction.PUSH1, 0x01, (byte)Instruction.POP, (byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        CountingInstructionTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        string builtField = cancelable ? "TracedCancelable" : "Traced";
+        string untouchedField = cancelable ? "Traced" : "TracedCancelable";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.OperationsTraced, Is.EqualTo(3), "detailed instruction callbacks must fire on the first traced tx");
+            Assert.That(ReadOptionalOpcodeField(table, builtField), Is.Not.Null, $"{builtField} must be built lazily on demand");
+            Assert.That(ReadOptionalOpcodeField(table, untouchedField), Is.Null, $"{untouchedField} must remain null");
+        }
+    }
+
+    [Test]
+    public void Warm_up_with_traced_handlers_enabled_populates_traced_tables()
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        CustomSpecProvider provider = new(((ForkActivation)0, freshSpec));
+        EthereumVirtualMachine.WarmUpEvmInstructions(TestState, CodeInfoRepository, provider, (0UL, 0UL), warmTracedHandlers: true);
+
+        object table = GetCachedOpcodeTable(freshSpec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadOptionalOpcodeField(table, "NoTrace"), Is.Not.Null, "NoTrace");
+            Assert.That(ReadOptionalOpcodeField(table, "NoTraceCancelable"), Is.Not.Null, "NoTraceCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Traced"), Is.Not.Null, "Traced");
+            Assert.That(ReadOptionalOpcodeField(table, "TracedCancelable"), Is.Not.Null, "TracedCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Actions"), Is.Null, "Actions");
+            Assert.That(ReadOptionalOpcodeField(table, "ActionsCancelable"), Is.Null, "ActionsCancelable");
+            Assert.That(ReadOptionalOpcodeField(table, "Silent"), Is.Null, "Silent");
+            Assert.That(ReadOptionalOpcodeField(table, "SilentCancelable"), Is.Null, "SilentCancelable");
+        }
+    }
+
+    private sealed class CountingInstructionTracer(bool cancelable) : TxTracer, ITxTracer
+    {
+        public int OperationsTraced { get; private set; }
+        public override bool IsTracingInstructions => true;
+        bool ITxTracer.IsCancelable => cancelable;
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) =>
+            OperationsTraced++;
+    }
+
+    private static void AssertLazyTablesNull(object table)
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string lazyTable in (string[])["Traced", "TracedCancelable", "Actions", "ActionsCancelable", "Silent", "SilentCancelable"])
+                Assert.That(ReadOptionalOpcodeField(table, lazyTable), Is.Null, $"{lazyTable} must be built lazily on demand, not during warmup");
+        }
+    }
+
+    private static object? ReadOptionalOpcodeField(object table, string name)
+    {
+        FieldInfo field = table.GetType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new AssertionException($"Opcode cache field {table.GetType().Name}.{name} was renamed or removed.");
+        return field.GetValue(table);
     }
 
     private static object ReadWarmedOpcodeField(Type type, string name, object? instance = null)
@@ -468,6 +825,29 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(tracer.Error, Is.Null, "the jump lands on a valid destination");
             Assert.That(tracer.PollCount, Is.EqualTo(2), "the fused destination completes the 1024-opcode interval");
             Assert.That(Machine.OpCodeCount, Is.EqualTo(1025), "the counter includes the jump, its destination and STOP");
+        }
+    }
+
+    [Test]
+    public void Cancellation_is_polled_only_at_entry_for_plain_push2_and_untaken_fused_jumpi([Values] bool untakenJumpI)
+    {
+        // 1024 JUMPDESTs followed by either plain PUSH2+POP or untaken PUSH1 0 + PUSH2 + JUMPI + STOP:
+        // neither path takes a jump, so cancellation must not poll past the entry check.
+        byte[] suffix = untakenJumpI
+            ? [(byte)Instruction.PUSH1, 0x00, (byte)Instruction.PUSH2, 0x00, 0x00, (byte)Instruction.JUMPI, (byte)Instruction.STOP]
+            : [(byte)Instruction.PUSH2, 0x00, 0x01, (byte)Instruction.POP, (byte)Instruction.STOP];
+        byte[] code = new byte[1024 + suffix.Length];
+        code.AsSpan(0, 1024).Fill((byte)Instruction.JUMPDEST);
+        suffix.CopyTo(code.AsSpan(1024));
+
+        CountingCancellationTracer tracer = new();
+        Execute(tracer, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.Null);
+            Assert.That(tracer.PollCount, Is.EqualTo(1), "fall-through PUSH2 paths must not poll cancellation");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(untakenJumpI ? 1028 : 1027));
         }
     }
 
@@ -847,9 +1227,9 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [TestCaseSource(nameof(UntracedCompletionCases))]
-    public void Untraced_completion_preserves_semantics(string bytecode, ulong expectedGas, int expectedOpCodeCount, bool cancelable)
+    public void Untraced_completion_preserves_semantics(string bytecode, ulong expectedGas, int expectedOpCodeCount, bool cancelable, bool traceActions)
     {
-        TestAllTracerWithOutput receipt = ExecuteUntraced(100000UL, Bytes.FromHexString(bytecode), cancelable: cancelable);
+        TestAllTracerWithOutput receipt = ExecuteUntraced(100000UL, Bytes.FromHexString(bytecode), cancelable: cancelable, traceActions: traceActions);
 
         using (Assert.EnterMultipleScope())
         {
@@ -859,10 +1239,22 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCaseSource(nameof(JumpFailureCases))]
-    public void Untraced_jump_completion_preserves_failure_ordering(string bytecode, ulong gasLimit, int expectedOpCodeCount, string expectedError)
+    private static IEnumerable<TestCaseData> UntracedJumpFailureCases()
     {
-        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode));
+        foreach (TestCaseData data in JumpFailureCases)
+        {
+            foreach (bool traceActions in (bool[])[false, true])
+            {
+                yield return new TestCaseData([.. data.Arguments, traceActions])
+                    .SetName($"{data.TestName}{(traceActions ? "_actions" : string.Empty)}");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(UntracedJumpFailureCases))]
+    public void Untraced_jump_completion_preserves_failure_ordering(string bytecode, ulong gasLimit, int expectedOpCodeCount, string expectedError, bool traceActions)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(gasLimit, Bytes.FromHexString(bytecode), traceActions: traceActions);
 
         using (Assert.EnterMultipleScope())
         {
@@ -887,10 +1279,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false)
+    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false, bool traceActions = false)
     {
         (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: blockGasLimit);
-        TestAllTracerWithOutput tracer = cancelable ? new CountingCancellationTracer() : new NoInstructionTracer();
+        TestAllTracerWithOutput tracer = cancelable
+            ? new CountingCancellationTracer(traceActions: traceActions)
+            : new NoInstructionTracer(traceActions: traceActions);
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
         return tracer;
     }
@@ -1805,10 +2199,42 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
+    private static IEnumerable<TestCaseData> ExpExponentLengthCases()
+    {
+        foreach (bool traced in (bool[])[true, false])
+        {
+            string mode = traced ? "traced" : "untraced";
+            yield return new TestCaseData(UInt256.Zero, 0, traced).SetName($"{{m}}_zero_{mode}");
+            for (int bytes = 1; bytes <= 32; bytes++)
+            {
+                yield return new TestCaseData(UInt256.One << (8 * (bytes - 1)), bytes, traced).SetName($"{{m}}_lowest_{bytes}_bytes_{mode}");
+                yield return new TestCaseData(UInt256.MaxValue >> (256 - 8 * bytes), bytes, traced).SetName($"{{m}}_highest_{bytes}_bytes_{mode}");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(ExpExponentLengthCases))]
+    public void Exp_charges_for_every_exponent_byte(UInt256 exponent, int exponentBytes, bool traced)
+    {
+        // Base 3 is one byte long, so a count taken from the base's slot is wrong for every other length.
+        byte[] code = Prepare.EvmCode.PushData(exponent).PushData(3).Op(Instruction.EXP).Done;
+        TestAllTracerWithOutput tracer = traced ? new TestAllTracerWithOutput() : new NoInstructionTracer();
+
+        Execute(tracer, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.Null);
+            Assert.That(tracer.GasSpent, Is.EqualTo(
+                GasCostOf.Transaction + GasCostOf.VeryLow * 2 + GasCostOf.Exp + GasCostOf.ExpByteEip160 * (ulong)exponentBytes));
+        }
+    }
+
     [TestCase(0, 2, "0x01", TestName = "Exp_ZeroExponent_ReportsOneByteOne")]
     [TestCase(160, 0, "0x00", TestName = "Exp_ZeroBase_ReportsOneByteZero")]
     [TestCase(160, 1, "0x01", TestName = "Exp_OneBase_ReportsOneByteOne")]
     [TestCase(160, 2, "0x0000000000000000000000010000000000000000000000000000000000000000", TestName = "Exp_Computed_ReportsFullWord")]
+    [TestCase(128, 4, "0x0000000000000000000000000000000000000000000000000000000000000000", TestName = "Exp_ComputedZero_ReportsFullWord")]
     public void Exp_WhenTraced_ReportsResultPush(int exponent, int baseValue, string expectedPush)
     {
         byte[] code =
@@ -1848,6 +2274,14 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         yield return new TestCaseData(UInt256.MaxValue).SetName("{m}_base_max");
         yield return new TestCaseData(UInt256.Parse("0x6F1D2C3B4A59687766554433221100FFEEDDCCBBAA99887766554433221100FF")).SetName("{m}_base_wide");
     }
+
+    private static readonly BigInteger ExpModulus = BigInteger.One << 256;
+
+    // BigInteger, not UInt256.Exp: the handler computes EXP with UInt256.Exp, so that method cannot be its own reference.
+    private static UInt256 ExpReference(in UInt256 baseValue, in UInt256 exponent) =>
+        (UInt256)BigInteger.ModPow(ToBigInteger(baseValue), ToBigInteger(exponent), ExpModulus);
+
+    private static BigInteger ToBigInteger(in UInt256 value) => new(value.ToBigEndian(), isUnsigned: true, isBigEndian: true);
 
     private static List<UInt256> ExpExponentsFor(in UInt256 baseValue)
     {
@@ -1897,7 +2331,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
             Assert.That(tracer.Pushes, Has.Count.EqualTo(exponents.Count * 3));
             for (int i = 0; i < exponents.Count; i++)
             {
-                UInt256.Exp(in baseValue, exponents[i], out UInt256 expected);
+                UInt256 expected = ExpReference(baseValue, exponents[i]);
                 Assert.That(new UInt256(tracer.Pushes[i * 3 + 2], isBigEndian: true), Is.EqualTo(expected), $"exponent {exponents[i]}");
             }
         }
@@ -1920,7 +2354,7 @@ public class VirtualMachineTests : VirtualMachineTestsBase
                 .PushData(baseValue)
                 .Op(Instruction.EXP)
                 .Op(Instruction.ADD);
-            UInt256.Exp(in baseValue, exponent, out UInt256 expected);
+            UInt256 expected = ExpReference(baseValue, exponent);
             UInt256.Multiply(expectedFold, multiplier, out expectedFold);
             UInt256.Add(expectedFold, expected, out expectedFold);
         }
@@ -3857,5 +4291,1242 @@ internal class BlockContextReadsTests : VirtualMachineTestsBase
             [(byte)Instruction.TIMESTAMP, (byte)Instruction.GASLIMIT, (byte)Instruction.POP, (byte)Instruction.POP, (byte)Instruction.STOP]);
 
         Assert.That(Machine.BlockContextReads, Is.EqualTo(BlockContextReads.Timestamp | BlockContextReads.GasLimit));
+    }
+}
+
+[Parallelizable(ParallelScope.Self)]
+public sealed class VirtualMachineExtensionHooksTests
+{
+    private static readonly Address Child = new("0x00000000000000000000000000000000000000c7");
+    private static readonly ForkActivation Activation = (0, 1);
+    private const ulong BlockGasLimit = 8_000_000;
+    private IContainer _container = null!;
+    private ILifetimeScope _scope = null!;
+    private IDisposable _stateScope = null!;
+    private IWorldState _worldState = null!;
+    private ISpecProvider _specProvider = null!;
+    private HookedVirtualMachine _hookedMachine = null!;
+    private HookedTransactionProcessor _processor = null!;
+
+    [SetUp]
+    public void Setup()
+    {
+        _container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule(new OverridableReleaseSpec(Prague.Instance) { IsEip7708Enabled = true }))
+            .AddScoped<IVirtualMachine, HookedVirtualMachine>()
+            .AddScoped<ITransactionProcessor, HookedTransactionProcessor>()
+            .AddScoped<CodeResolvingTransactionProcessor>()
+            .Build();
+        _scope = _container.BeginLifetimeScope(builder =>
+            builder.AddSingleton<IWorldStateScopeProvider>(_container.Resolve<IWorldStateManager>().GlobalWorldState));
+        _worldState = _scope.Resolve<IWorldState>();
+        _stateScope = _worldState.BeginScope(IWorldState.PreGenesis);
+        _specProvider = _scope.Resolve<ISpecProvider>();
+        _hookedMachine = (HookedVirtualMachine)_scope.Resolve<IVirtualMachine>();
+        _processor = (HookedTransactionProcessor)_scope.Resolve<ITransactionProcessor>();
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        _stateScope.Dispose();
+        _scope.Dispose();
+        _container.Dispose();
+    }
+
+    [Test]
+    public void Cleared_access_list_makes_precompiles_and_the_recipient_cold_until_accessed()
+    {
+        byte[] code = Prepare.EvmCode
+            .PushData(1).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .PushData(1).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Op(Instruction.ADDRESS).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Done;
+
+        ulong prewarmed = Execute(code).GasSpent;
+        _hookedMachine.ClearTopLevelAccessList = true;
+        ulong cleared = Execute(code).GasSpent;
+
+        Assert.That(cleared - prewarmed, Is.EqualTo(2 * (GasCostOf.ColdAccountAccess - GasCostOf.WarmStateRead)),
+            "the first precompile access and the recipient access are cold, the repeated precompile access is warm");
+    }
+
+    [Test]
+    public void Cleared_access_list_warms_the_recipient_with_its_first_storage_access()
+    {
+        byte[] code = Prepare.EvmCode
+            .PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP)
+            .Op(Instruction.ADDRESS).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Done;
+
+        ulong prewarmed = Execute(code).GasSpent;
+        _hookedMachine.ClearTopLevelAccessList = true;
+        ulong cleared = Execute(code).GasSpent;
+
+        Assert.That(cleared, Is.EqualTo(prewarmed), "the slot read adds the recipient, so its balance read is warm");
+    }
+
+    [Test]
+    public void Cleared_access_list_drops_the_recipient_again_when_its_storage_access_reverts()
+    {
+        // Run through DELEGATECALL, the child reads the recipient's storage and reverts.
+        Deploy(Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP).REVERT(0, 0).Done);
+        byte[] code = Prepare.EvmCode
+            .DelegateCall(Child, 50_000).Op(Instruction.POP)
+            .Op(Instruction.ADDRESS).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Done;
+
+        ulong prewarmed = Execute(code).GasSpent;
+        _hookedMachine.ClearTopLevelAccessList = true;
+        ulong cleared = Execute(code).GasSpent;
+
+        Assert.That(cleared - prewarmed, Is.EqualTo(GasCostOf.ColdAccountAccess - GasCostOf.WarmStateRead),
+            "the revert takes the recipient out with the slot, so its balance read is cold");
+    }
+
+    [Test]
+    public void Nested_success_calls_are_reported_before_the_child_frame_is_merged()
+    {
+        Deploy(Prepare.EvmCode.Op(Instruction.STOP).Done);
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.Initializations, Has.Count.EqualTo(3));
+            Assert.That(_hookedMachine.Completions, Is.EqualTo([(EvmExceptionType.None, false)]));
+        }
+    }
+
+    [Test]
+    public void Nested_reverts_are_observed_before_snapshot_restore()
+    {
+        Deploy(Prepare.EvmCode.SSTORE(0, [1]).REVERT(0, 0).Done);
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+        StorageCell cell = new(Child, UInt256.Zero);
+        _worldState.Get(in cell, out UInt256 valueAfterRestore);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.Completions, Is.EqualTo([(EvmExceptionType.Revert, true)]));
+            Assert.That(_hookedMachine.RevertedStorageBeforeRestore, Is.EqualTo(UInt256.One));
+            Assert.That(valueAfterRestore, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
+    public void Nested_exception_is_reported_without_being_treated_as_fatal()
+    {
+        Deploy([(byte)Instruction.INVALID]);
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.Completions, Is.EqualTo([(EvmExceptionType.BadInstruction, false)]));
+        }
+    }
+
+    [Test]
+    public void Handled_frame_initialization_can_return_each_result_for_regular_or_precompile_child(
+        [Values(EvmExceptionType.None, EvmExceptionType.Revert, EvmExceptionType.BadInstruction)] EvmExceptionType exceptionType,
+        [Values(false, true)] bool isPrecompile)
+    {
+        if (!isPrecompile)
+            Deploy(Prepare.EvmCode.SSTORE(0, [1]).Done);
+
+        _hookedMachine.HandleChildFrame = true;
+        _hookedMachine.HandledChildExceptionType = exceptionType;
+        Address target = isPrecompile ? BN254AddPrecompile.Address : Child;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, target, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+        StorageCell cell = new(target, UInt256.Zero);
+        _worldState.Get(in cell, out UInt256 valueAfterIntercept);
+        bool shouldRevert = exceptionType == EvmExceptionType.Revert;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(_hookedMachine.Completions, Is.EqualTo([(exceptionType, shouldRevert)]));
+            Assert.That(valueAfterIntercept, Is.EqualTo(UInt256.Zero));
+            Assert.That(_hookedMachine.HandledPrecompileFrames, Is.EqualTo(isPrecompile ? 1 : 0));
+        }
+    }
+
+    [Test]
+    public void Intercepted_bad_instruction_precompile_call_returns_failure_without_refunding_child_gas([Values] bool traced)
+    {
+        _hookedMachine.HandleChildFrame = true;
+        _hookedMachine.HandledChildExceptionType = EvmExceptionType.BadInstruction;
+        Address parent = SenderRecipientAndMiner.Default.Recipient;
+        _worldState.CreateAccount(parent, 100.Ether);
+        _worldState.Set(new StorageCell(parent, UInt256.Zero), UInt256.One);
+        _worldState.Set(new StorageCell(parent, UInt256.One), UInt256.One);
+        _worldState.Set(new StorageCell(parent, (UInt256)2), UInt256.One);
+        byte[] code = Prepare.EvmCode
+            .Op(Instruction.GAS).PushData(0).Op(Instruction.MSTORE)
+            .CALL(50_000, BN254AddPrecompile.Address, 0, 0, 0, 0, 0)
+            .Op(Instruction.DUP1).PushData(32).Op(Instruction.MSTORE)
+            .Op(Instruction.GAS).PushData(64).Op(Instruction.MSTORE)
+            .MLOAD(0).PushData(0).Op(Instruction.SSTORE)
+            .MLOAD(32).PushData(1).Op(Instruction.SSTORE)
+            .MLOAD(64).PushData(2).Op(Instruction.SSTORE)
+            .RETURN(0, 96)
+            .Done;
+
+        ExecuteSuccessfully(code, traced);
+
+        StorageCell initialGasCell = new(parent, UInt256.Zero);
+        StorageCell callResultCell = new(parent, UInt256.One);
+        StorageCell finalGasCell = new(parent, (UInt256)2);
+        _worldState.Get(in initialGasCell, out UInt256 initialGas);
+        _worldState.Get(in callResultCell, out UInt256 callResult);
+        _worldState.Get(in finalGasCell, out UInt256 finalGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(callResult, Is.EqualTo(UInt256.Zero));
+            Assert.That(initialGas - finalGas, Is.GreaterThan((UInt256)50_000));
+            Assert.That(initialGas - finalGas, Is.LessThan((UInt256)51_000));
+        }
+
+        Assert.That(_hookedMachine.Completions, Is.EqualTo([(EvmExceptionType.BadInstruction, false)]));
+    }
+
+    [Test]
+    public void Precompile_out_of_gas_is_reported_to_completion_hook([Values] bool traced)
+    {
+        byte[] code = Prepare.EvmCode
+            .CALL(100, BN254AddPrecompile.Address, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        ExecuteSuccessfully(code, traced);
+
+        Assert.That(_hookedMachine.Completions, Is.EqualTo([(EvmExceptionType.OutOfGas, false)]));
+    }
+
+    [Test]
+    public void Intercepted_value_call_preserves_action_trace_transfer_and_balance()
+    {
+        Deploy(Prepare.EvmCode.Op(Instruction.STOP).Done);
+        _hookedMachine.HandleChildFrame = true;
+        _hookedMachine.InterceptChildValueFrame = true;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 7, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        (Block block, Transaction transaction) = PrepareTx(code, value: 0);
+        ActionAndLogTracer tracer = new();
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Error, Is.Null);
+            Assert.That(tracer.Actions, Has.Count.EqualTo(tracer.ActionOutputs.Count));
+            Assert.That(tracer.Actions, Has.Some.Matches<TestAllTracerWithOutput.ActionTrace>(action =>
+                action.To == Child && action.Value == 7 && action.CallType == ExecutionType.CALL));
+            Assert.That(tracer.Logs, Is.EqualTo([
+                TransferLog.CreateTransfer(SenderRecipientAndMiner.Default.Recipient, Child, 7)]).UsingPropertiesComparer());
+            Assert.That(_worldState.GetBalance(Child), Is.EqualTo(1.Ether + 7));
+        }
+    }
+
+    [Test]
+    public void Value_transfer_precheck_runs_before_insufficient_balance_rejection()
+    {
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 101.Ether, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code, transactionValue: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.ValueTransferPrechecks, Is.EqualTo([
+                (SenderRecipientAndMiner.Default.Recipient, Child, (UInt256)101.Ether)]));
+            Assert.That(_hookedMachine.Initializations.Any(static state => !state.IsTopLevel && !state.IsContinuation), Is.False);
+        }
+    }
+
+    [TestCase(Instruction.CALL, 0, false)]
+    [TestCase(Instruction.CALL, 7, true)]
+    [TestCase(Instruction.CALLCODE, 7, false)]
+    [TestCase(Instruction.DELEGATECALL, 7, false)]
+    [TestCase(Instruction.STATICCALL, 7, false)]
+    public void Value_transfer_precheck_is_limited_to_nonzero_call(Instruction instruction, int value, bool expectedNotification)
+    {
+        Prepare code = Prepare.EvmCode;
+        code = instruction switch
+        {
+            Instruction.CALL => code.CALL(50_000, Child, (UInt256)value, 0, 0, 0, 0),
+            Instruction.CALLCODE => code.CALLCODE(50_000, Child, (UInt256)value, 0, 0, 0, 0),
+            Instruction.DELEGATECALL => code.DELEGATECODE(50_000, Child, 0, 0, 0, 0),
+            Instruction.STATICCALL => code.STATICCALL(50_000, Child, 0, 0, 0, 0),
+            _ => throw new ArgumentOutOfRangeException(nameof(instruction), instruction, null),
+        };
+        code.Op(Instruction.POP);
+
+        TestAllTracerWithOutput result = Execute(code.Done, transactionValue: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.ValueTransferPrechecks, Has.Count.EqualTo(expectedNotification ? 1 : 0));
+            if (expectedNotification)
+            {
+                Assert.That(_hookedMachine.ValueTransferPrechecks[0], Is.EqualTo(
+                    (SenderRecipientAndMiner.Default.Recipient, Child, (UInt256)value)));
+            }
+        }
+    }
+
+    [Test]
+    public void Value_transfer_precheck_storage_warmth_is_scoped_to_the_enclosing_frame()
+    {
+        _worldState.CreateAccount(TestItem.AddressF, 1.Ether);
+        Deploy(Prepare.EvmCode
+            .CALL(50_000, TestItem.AddressF, 101.Ether, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .CALL(50_000, TestItem.AddressF, 101.Ether, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .REVERT(0, 0)
+            .Done);
+        _hookedMachine.WarmValueTransferStorage = true;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .CALL(50_000, TestItem.AddressF, 101.Ether, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code, transactionValue: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.ValueTransferStorageWasCold, Is.EqualTo([true, false, true]));
+        }
+    }
+
+    [TestCase(true, 0UL)]
+    [TestCase(false, 0UL)]
+    [TestCase(false, 100UL)]
+    [TestCase(false, ulong.MaxValue)]
+    public void Value_transfer_call_precheck_revert_returns_its_data_and_the_unused_reserved_gas(bool affordable, ulong gasUsed)
+    {
+        const ulong forwardedGas = 5_000;
+        byte[] revertData = [.. Enumerable.Range(1, 36).Select(static i => (byte)i)];
+        _worldState.CreateAccount(TestItem.AddressE, 1.Ether);
+        _worldState.CreateAccount(TestItem.AddressF, 1.Ether);
+        _hookedMachine.RejectedValueTransferTarget = TestItem.AddressE;
+        _hookedMachine.ValueTransferRevertData = revertData;
+        _hookedMachine.ValueTransferRevertGas = gasUsed;
+        UInt256 value = affordable ? 1 : 101.Ether;
+        Prepare code = Prepare.EvmCode.MSTORE(0, [0]);
+        AppendMeasuredOperation(code, static (p, operand) => p.CALL(forwardedGas, TestItem.AddressE, operand, 0, 0, 0, 32), value, 64);
+        code.MLOAD(0).MSTORE(160);
+        AppendMeasuredOperation(code, static (p, operand) => p.CALL(forwardedGas, TestItem.AddressF, operand, 0, 0, 0, 32), value, 192);
+
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "rejected call status");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(ReadWord(output, 5) + Math.Min(gasUsed, forwardedGas + GasCostOf.CallStipend)), "gas spent by the rejected call");
+            Assert.That(ReadWord(output, 2), Is.EqualTo((UInt256)revertData.Length), "rejected call RETURNDATASIZE");
+            Assert.That(output.AsSpan(96, 32).ToArray(), Is.EqualTo(revertData[..32]), "rejected call output window");
+            Assert.That(ReadWord(output, 4), Is.EqualTo(affordable ? UInt256.One : UInt256.Zero), "continued call status");
+            Assert.That(ReadWord(output, 6), Is.EqualTo(UInt256.Zero), "continued call RETURNDATASIZE");
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo([revertData]));
+            Assert.That(_worldState.GetBalance(TestItem.AddressE), Is.EqualTo(1.Ether));
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_sees_the_derived_address_and_can_revert_before_nonce_and_warm_up(
+        [Values] bool salted,
+        [Values] bool reject)
+    {
+        byte[] revertData = [0xde, 0xad];
+        byte[] initCode = [(byte)Instruction.STOP];
+        byte[] salt = new byte[32];
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address contractAddress = salted ? ContractAddress.From(creator, salt, initCode) : ContractAddress.From(creator, UInt256.Zero);
+        _hookedMachine.RejectedValueTransferTarget = reject ? contractAddress : null;
+        _hookedMachine.ValueTransferRevertData = revertData;
+        _hookedMachine.WarmValueTransferStorage = true;
+        UInt256 value = reject ? 1 : 101.Ether;
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        Func<Prepare, UInt256, Prepare> create = salted
+            ? (p, operand) => p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length)
+            : (p, operand) => p.CREATEx(1, operand, 0, (UInt256)initCode.Length);
+        AppendMeasuredOperation(code, create, value, 64);
+        AppendMeasuredOperation(code, create, value, 160);
+        code.GAS().BALANCE(contractAddress).POP().GAS().SWAPx(1).Op(Instruction.SUB).MSTORE(256);
+
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+        // The CREATE itself, its init-code word, the CREATE2 hash word, its operand pushes and the closing GAS.
+        UInt256 createGas = GasCostOf.Create + GasCostOf.InitCodeWord + (salted ? GasCostOf.Sha3Word : 0)
+            + GasCostOf.VeryLow * (salted ? 4UL : 3UL) + GasCostOf.Base;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, contractAddress, value), (creator, contractAddress, value)]));
+            for (int offset = 0; offset < 6; offset += 3)
+            {
+                Assert.That(ReadWord(output, offset), Is.EqualTo(UInt256.Zero), "pushed address");
+                Assert.That(ReadWord(output, offset + 1), Is.EqualTo(createGas), "gas spent by the creation");
+                Assert.That(ReadWord(output, offset + 2), Is.EqualTo(reject ? (UInt256)revertData.Length : UInt256.Zero), "RETURNDATASIZE");
+            }
+
+            Assert.That(ReadWord(output, 6), Is.EqualTo((UInt256)(GasCostOf.ColdAccountAccess + GasCostOf.VeryLow + 2 * GasCostOf.Base)), "BALANCE of the derived address");
+            Assert.That(_hookedMachine.ValueTransferStorageWasCold, Is.EqualTo([true, false]));
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo(reject ? [revertData, revertData] : Array.Empty<byte[]>()));
+            Assert.That(_worldState.GetNonce(creator), Is.Zero);
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_is_limited_to_nonzero_creation([Values] bool salted, [Values(0, 7)] int value)
+    {
+        byte[] initCode = [(byte)Instruction.STOP];
+        Prepare code = salted
+            ? Prepare.EvmCode.Create2(initCode, new byte[32], (UInt256)value)
+            : Prepare.EvmCode.Create(initCode, (UInt256)value);
+
+        TestAllTracerWithOutput result = Execute(code.POP().Done, transactionValue: 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Has.Count.EqualTo(value == 0 ? 0 : 1));
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_allowed_creation_reuses_init_code_and_address([Values] bool transient)
+    {
+        if (transient)
+            ((OverridableReleaseSpec)_specProvider.GetSpec(Activation)).IsEip8360Enabled = true;
+
+        byte[] initCode = [(byte)Instruction.STOP];
+        byte[] salt = new UInt256(7).ToBigEndian();
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address contractAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, initCode)
+            : ContractAddress.From(creator, salt, initCode);
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        AppendMeasuredOperation(code, (p, operand) => transient
+            ? p.PushData(salt).PushSequence((UInt256)initCode.Length, 0, operand).Op(Instruction.TCREATE)
+            : p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length), 7, 64);
+
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+        UInt256 createGas = (transient ? GasCostOf.TCreate : GasCostOf.Create)
+            + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.VeryLow * 4 + GasCostOf.Base
+            + (transient ? GasCostOf.ColdAccountAccess : 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(new UInt256(contractAddress.Bytes, isBigEndian: true)), "returned address");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(createGas), "creation gas");
+            Assert.That(ReadWord(output, 2), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, contractAddress, (UInt256)7)]));
+            Assert.That(_worldState.GetBalance(contractAddress), Is.EqualTo((UInt256)7), "created balance");
+            Assert.That(_worldState.GetNonce(creator), Is.EqualTo(transient ? 0UL : 1UL), "creator nonce");
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_rejects_changed_init_code_target([Values] bool transient)
+    {
+        if (transient)
+            ((OverridableReleaseSpec)_specProvider.GetSpec(Activation)).IsEip8360Enabled = true;
+
+        byte[] initCode = new byte[1025];
+        initCode[0] = (byte)Instruction.STOP;
+        byte[] changedInitCode = (byte[])initCode.Clone();
+        changedInitCode[^1] = (byte)Instruction.ADD;
+        byte[] salt = new UInt256(8).ToBigEndian();
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address originalAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, initCode)
+            : ContractAddress.From(creator, salt, initCode);
+        Address changedAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, changedInitCode)
+            : ContractAddress.From(creator, salt, changedInitCode);
+        _hookedMachine.CreateInitCodeMutation = ((UInt256)(initCode.Length - 1), changedInitCode[^1]);
+
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        AppendMeasuredOperation(code, (p, operand) => transient
+            ? p.PushData(salt).PushSequence((UInt256)initCode.Length, 0, operand).Op(Instruction.TCREATE)
+            : p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length), 7, 64);
+        (Block block, Transaction transaction) prepared = PrepareTx(code.RETURN(64, 224).Done, value: 0);
+        UInt256 creatorBalance = _worldState.GetBalance(creator);
+        TestAllTracerWithOutput result = ExecutePrepared(prepared);
+        byte[] output = result.ReturnValue!;
+
+        ulong initCodeWords = (ulong)((initCode.Length + 31) / 32);
+        UInt256 createGas = (transient ? GasCostOf.TCreate : GasCostOf.Create)
+            + (GasCostOf.InitCodeWord + GasCostOf.Sha3Word) * initCodeWords + GasCostOf.VeryLow * 4 + GasCostOf.Base;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "changed target is rejected");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(createGas), "creation does not reserve child gas");
+            Assert.That(ReadWord(output, 2), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo(UInt256.Zero), "changed target remains untouched");
+            Assert.That(_worldState.GetBalance(originalAddress), Is.EqualTo(UInt256.Zero), "original target remains untouched");
+            Assert.That(_worldState.GetBalance(creator), Is.EqualTo(creatorBalance), "creator balance remains untouched");
+            Assert.That(_worldState.GetNonce(creator), Is.Zero, "creator nonce remains unchanged");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo([Array.Empty<byte>()]), "mismatched target has empty revert data");
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_rejects_creator_nonce_change()
+    {
+        byte[] initCode = [(byte)Instruction.STOP];
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address originalAddress = ContractAddress.From(creator, UInt256.Zero);
+        Address changedAddress = ContractAddress.From(creator, UInt256.One);
+        _hookedMachine.IncrementCreatorNonceOnCreatePrecheck = true;
+
+        byte[] code = Prepare.EvmCode
+            .Create(initCode, 7)
+            .MSTORE(0)
+            .RETURNDATASIZE().MSTORE(32)
+            .RETURN(0, 64)
+            .Done;
+        (Block block, Transaction transaction) prepared = PrepareTx(code, value: 0);
+        UInt256 creatorBalance = _worldState.GetBalance(creator);
+        TestAllTracerWithOutput result = ExecutePrepared(prepared);
+        byte[] output = result.ReturnValue!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "changed target is rejected");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo(UInt256.Zero), "changed target remains untouched");
+            Assert.That(_worldState.GetBalance(originalAddress), Is.EqualTo(UInt256.Zero), "original target remains untouched");
+            Assert.That(_worldState.GetBalance(creator), Is.EqualTo(creatorBalance), "creator balance remains untouched");
+            Assert.That(_worldState.GetNonce(creator), Is.EqualTo(1UL), "the precheck hook increment persists");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo([Array.Empty<byte>()]), "mismatched target has empty revert data");
+        }
+    }
+
+    [Test]
+    public void Creation_rejected_at_the_nonce_limit_has_the_same_outcome_with_and_without_value([Values] bool salted, [Values(0, 7)] int value)
+    {
+        byte[] initCode = [(byte)Instruction.STOP];
+        byte[] salt = new byte[32];
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        _worldState.CreateAccount(creator, 0, ulong.MaxValue);
+        Address contractAddress = salted ? ContractAddress.From(creator, salt, initCode) : ContractAddress.From(creator, ulong.MaxValue);
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        Func<Prepare, UInt256, Prepare> create = salted
+            ? (p, operand) => p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length)
+            : (p, operand) => p.CREATEx(1, operand, 0, (UInt256)initCode.Length);
+        AppendMeasuredOperation(code, create, (UInt256)value, 64);
+
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 96).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+        // As in the precheck test: the creation, its init-code word, the CREATE2 hash word, its operand pushes and the closing GAS.
+        UInt256 createGas = GasCostOf.Create + GasCostOf.InitCodeWord + (salted ? GasCostOf.Sha3Word : 0)
+            + GasCostOf.VeryLow * (salted ? 4UL : 3UL) + GasCostOf.Base;
+        (Address, Address, UInt256)[] expectedPrechecks = value == 0 ? [] : [(creator, contractAddress, (UInt256)value)];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "pushed address");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(createGas), "gas spent by the creation");
+            Assert.That(ReadWord(output, 2), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo(expectedPrechecks));
+            Assert.That(_worldState.GetNonce(creator), Is.EqualTo(ulong.MaxValue));
+            Assert.That(_worldState.AccountExists(contractAddress), Is.False);
+        }
+    }
+
+    [Test]
+    public void Value_transfer_precheck_rejection_is_traced_as_a_reverted_subcall([Values] bool create)
+    {
+        byte[] revertData = [0xde, 0xad];
+        Address target = create ? ContractAddress.From(SenderRecipientAndMiner.Default.Recipient, UInt256.Zero) : TestItem.AddressE;
+        _worldState.CreateAccount(TestItem.AddressE, 1.Ether);
+        _hookedMachine.RejectedValueTransferTarget = target;
+        _hookedMachine.ValueTransferRevertData = revertData;
+        _hookedMachine.ValueTransferRevertGas = 100;
+        Prepare code = create
+            ? Prepare.EvmCode.Create([(byte)Instruction.STOP], UInt256.One)
+            : Prepare.EvmCode.CALL(50_000, TestItem.AddressE, 1, 0, 0, 0, 0);
+        (Block block, Transaction transaction) = PrepareTx(code.POP().Done, value: 0);
+        ParityLikeTxTracer tracer = new(block, transaction, ParityTraceTypes.Trace);
+
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), tracer);
+        ParityTraceAction rejected = tracer.BuildResult().Action!.Subtraces.Single();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected.Type, Is.EqualTo(create ? "create" : "call"));
+            Assert.That(rejected.To, Is.EqualTo(target), "a rejected creation reports its derived address");
+            Assert.That(rejected.Value, Is.EqualTo(UInt256.One));
+            Assert.That(rejected.Error, Is.EqualTo("Reverted"));
+            Assert.That(rejected.Result?.Output, Is.EqualTo(revertData));
+            Assert.That(rejected.Result?.GasUsed, Is.EqualTo(create ? 0UL : 100UL));
+            if (!create)
+            {
+                Assert.That(rejected.Gas, Is.EqualTo(50_000 + GasCostOf.CallStipend));
+            }
+        }
+    }
+
+    /// <summary>Appends an operation bracketed by GAS and stores its result, its gas and RETURNDATASIZE in three words at <paramref name="resultOffset"/>.</summary>
+    private static void AppendMeasuredOperation(Prepare code, Func<Prepare, UInt256, Prepare> operation, UInt256 operand, int resultOffset) =>
+        operation(code.GAS(), operand)
+            .GAS()
+            .SWAPx(1).MSTORE((UInt256)resultOffset)
+            .SWAPx(1).Op(Instruction.SUB).MSTORE((UInt256)(resultOffset + 32))
+            .RETURNDATASIZE().MSTORE((UInt256)(resultOffset + 64));
+
+    private static UInt256 ReadWord(byte[] output, int index) => new(output.AsSpan(index * 32, 32), isBigEndian: true);
+
+    [TestCase((byte)Instruction.STOP, StatusCode.Success)]
+    [TestCase((byte)Instruction.INVALID, StatusCode.Failure)]
+    public void Top_level_completion_does_not_report_child_completion(byte instruction, byte expectedStatus)
+    {
+        TestAllTracerWithOutput result = Execute([instruction]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(expectedStatus));
+            Assert.That(_hookedMachine.Completions, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Selfdestruct_hook_can_replace_standard_execution()
+    {
+        _hookedMachine.HandleSelfDestruct = true;
+        byte[] code = Prepare.EvmCode
+            .PushData(TestItem.AddressA)
+            .Op(Instruction.SELFDESTRUCT)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(_hookedMachine.SelfDestructCalls, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Staticcall_selfdestruct_does_not_invoke_selfdestruct_hook([Values] bool traced)
+    {
+        Deploy(Prepare.EvmCode
+            .PushData(TestItem.AddressA)
+            .Op(Instruction.SELFDESTRUCT)
+            .Done);
+        _hookedMachine.HandleSelfDestruct = true;
+        byte[] code = Prepare.EvmCode
+            .STATICCALL(50_000, Child, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        ExecuteSuccessfully(code, traced);
+
+        Assert.That(_hookedMachine.SelfDestructCalls, Is.Zero);
+    }
+
+    [Test]
+    public void Selfdestruct_hook_observes_gas_after_base_charge()
+    {
+        _hookedMachine.HandleSelfDestruct = true;
+        byte[] code = Prepare.EvmCode
+            .PushData(TestItem.AddressA)
+            .Op(Instruction.SELFDESTRUCT)
+            .Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(_hookedMachine.SelfDestructCalls, Is.EqualTo(1));
+            Assert.That(_hookedMachine.SelfDestructGas, Is.EqualTo([
+                100_000UL - GasCostOf.Transaction - GasCostOf.VeryLow - GasCostOf.SelfDestructEip150]));
+        }
+    }
+
+    [Test]
+    public void Eoa_fast_path_can_be_controlled_by_the_vm([Values] bool skipFastPath)
+    {
+        _hookedMachine.SkipEoaCallFastPath = skipFastPath;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, TestItem.AddressF, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        (Block block, Transaction transaction) = PrepareTx(code);
+        TransactionResult result = _processor.Execute(
+            transaction,
+            new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)),
+            NullTxTracer.Instance);
+        bool nestedFrameEntered = _hookedMachine.Initializations.Any(static state => !state.IsTopLevel && !state.IsContinuation);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(nestedFrameEntered, Is.EqualTo(skipFastPath),
+                $"states: {string.Join(", ", _hookedMachine.Initializations.Select(static state => $"top={state.IsTopLevel}/cont={state.IsContinuation}"))}");
+        }
+    }
+
+    [Test]
+    public void Opcode_hooks_are_not_consulted_by_a_machine_that_does_not_opt_in([Values] bool optIn, [Values] bool traced)
+    {
+        _hookedMachine.OpcodeHooks = optIn;
+        _hookedMachine.SkipEoaCallFastPath = true;
+        _hookedMachine.HandleSelfDestruct = true;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, TestItem.AddressF, 7, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Create([], 7)
+            .Op(Instruction.POP)
+            .PushData(TestItem.AddressA)
+            .Op(Instruction.SELFDESTRUCT)
+            .Done;
+
+        (Block Block, Transaction Transaction) prepared = PrepareTx(code);
+        TransactionResult result = traced ? _processor.Execute(prepared.Transaction,
+                new BlockExecutionContext(prepared.Block.Header, _specProvider.GetSpec(prepared.Block.Header)), new TestAllTracerWithOutput())
+            : ExecutePrepared(prepared, NullTxTracer.Instance);
+        bool eoaFrameEntered = _hookedMachine.Initializations.Count(static state => !state.IsTopLevel && !state.IsContinuation) > 1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(_hookedMachine.ValueTransferPrechecks, Has.Count.EqualTo(optIn ? 1 : 0));
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Has.Count.EqualTo(optIn ? 1 : 0));
+            Assert.That(_hookedMachine.SelfDestructCalls, Is.EqualTo(optIn ? 1 : 0));
+            // A traced run never takes the empty-account fast path, so only an untraced one shows the hook's effect.
+            if (!traced) Assert.That(eoaFrameEntered, Is.EqualTo(optIn), "only an opted-in machine leaves the empty-account fast path");
+        }
+    }
+
+    [Test]
+    public void Machines_with_and_without_opcode_hooks_keep_separate_dispatch_tables()
+    {
+        byte[] code = Prepare.EvmCode.CALL(50_000, TestItem.AddressF, 7, 0, 0, 0, 0).Op(Instruction.POP).Done;
+        Assert.That(ExecutePrepared(PrepareTx(code), NullTxTracer.Instance).TransactionExecuted, Is.True);
+
+        // A second machine on the same spec, opting out, must not pick up the hooked table the first one resolved.
+        HookedVirtualMachine plain = new(_scope.Resolve<IBlockhashProvider>(), _specProvider, LimboLogs.Instance) { OpcodeHooks = false };
+        HookedTransactionProcessor processor = new(_scope.Resolve<ITransactionProcessor.IBlobBaseFeeCalculator>(), _specProvider, _worldState,
+            plain, _scope.Resolve<ICodeInfoRepository>(), LimboLogs.Instance);
+        (Block block, Transaction transaction) = PrepareTx(code);
+        TransactionResult result = processor.Execute(transaction,
+            new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), NullTxTracer.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(plain.ValueTransferPrechecks, Is.Empty);
+            Assert.That(_hookedMachine.ValueTransferPrechecks, Has.Count.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Delegated_code_resolution_hook_is_used()
+    {
+        Address delegatedTarget = Child;
+        _worldState.CreateAccount(delegatedTarget, 1.Ether);
+        _worldState.CreateAccount(TestItem.AddressB, 1.Ether);
+        byte[] delegationCode = [.. Eip7702Constants.DelegationHeader, .. delegatedTarget.Bytes];
+        _worldState.InsertCode(TestItem.AddressB, delegationCode, _specProvider.GenesisSpec);
+        byte[] delegatedCode = Prepare.EvmCode.SSTORE(0, [1]).Done;
+        _worldState.InsertCode(delegatedTarget, delegatedCode, _specProvider.GenesisSpec);
+        _hookedMachine.DelegatedCodeOverride = Prepare.EvmCode.SSTORE(0, [2]).Done;
+
+        byte[] callerCode = Prepare.EvmCode
+            .CALL(50_000, TestItem.AddressB, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+        SenderRecipientAndMiner actors = new() { RecipientKey = TestItem.PrivateKeyC };
+        (Block block, Transaction transaction) = PrepareTx(callerCode, actors);
+        TestAllTracerWithOutput result = new();
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), result);
+
+        StorageCell cell = new(TestItem.AddressB, UInt256.Zero);
+        _worldState.Get(in cell, out UInt256 delegatedStorage);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(delegatedStorage, Is.EqualTo((UInt256)2));
+            Assert.That(_hookedMachine.DelegatedResolutions, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Fatal_execution_exception_escapes_the_vm_loop()
+    {
+        Deploy(Prepare.EvmCode.Op(Instruction.STOP).Done);
+        _hookedMachine.ThrowFatalOnChild = true;
+        byte[] code = Prepare.EvmCode
+            .CALL(50_000, Child, 0, 0, 0, 0, 0)
+            .Op(Instruction.POP)
+            .Done;
+
+        Assert.That(() => Execute(code), Throws.TypeOf<OutOfGasException>());
+        Assert.That(_hookedMachine.Completions, Is.Empty);
+    }
+
+    [Test]
+    public void Transaction_processor_hooks_can_disable_the_simple_transfer_fast_path()
+    {
+        (_, Transaction transaction) = PrepareTx(null, value: 0);
+        TestAllTracerWithOutput result = Execute(transaction);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(_processor.SimpleTransferCandidates, Is.EqualTo(1));
+            Assert.That(_processor.TopLevelCodeResolutions, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Transaction_processor_resolves_overridden_top_level_code_before_simple_transfer_fast_path([Values] bool recipientHasStoredCode)
+    {
+        byte[] storedCode = Prepare.EvmCode.SSTORE(0, [1]).Done;
+        byte[] effectiveCode = Prepare.EvmCode.SSTORE(0, [2]).Done;
+        (Block block, Transaction transaction) = PrepareTx(recipientHasStoredCode ? storedCode : null, value: 0);
+        CodeResolvingTransactionProcessor processor = _scope.Resolve<CodeResolvingTransactionProcessor>();
+        processor.EffectiveCode = effectiveCode;
+        TestAllTracerWithOutput result = new();
+        processor.Execute(transaction, new BlockExecutionContext(block.Header, _specProvider.GetSpec(block.Header)), result);
+        StorageCell cell = new(transaction.To!, UInt256.Zero);
+        _worldState.Get(in cell, out UInt256 value);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(processor.TopLevelCodeResolutions, Is.EqualTo(1));
+            Assert.That(value, Is.EqualTo((UInt256)2));
+        }
+    }
+
+    private void Deploy(byte[] code)
+    {
+        _worldState.CreateAccount(Child, 1.Ether);
+        _worldState.InsertCode(Child, code, _specProvider.GenesisSpec);
+    }
+
+    private TestAllTracerWithOutput Execute(params byte[] code) => ExecutePrepared(PrepareTx(code));
+
+    private TestAllTracerWithOutput Execute(byte[] code, int transactionValue) =>
+        ExecutePrepared(PrepareTx(code, value: transactionValue));
+
+    private TestAllTracerWithOutput Execute(Transaction transaction)
+    {
+        (Block block, _) = PrepareTx(null);
+        return ExecutePrepared((block, transaction));
+    }
+
+    private TestAllTracerWithOutput ExecutePrepared((Block Block, Transaction Transaction) prepared)
+    {
+        TestAllTracerWithOutput tracer = new();
+        _processor.Execute(prepared.Transaction, new BlockExecutionContext(prepared.Block.Header, _specProvider.GetSpec(prepared.Block.Header)), tracer);
+        return tracer;
+    }
+
+    private TransactionResult ExecutePrepared((Block Block, Transaction Transaction) prepared, ITxTracer tracer) =>
+        _processor.Execute(prepared.Transaction, new BlockExecutionContext(prepared.Block.Header, _specProvider.GetSpec(prepared.Block.Header)), tracer);
+
+    /// <summary>Runs <paramref name="code"/> with or without tracing and asserts that the transaction executed.</summary>
+    private void ExecuteSuccessfully(byte[] code, bool traced)
+    {
+        (Block Block, Transaction Transaction) prepared = PrepareTx(code);
+        if (traced)
+            Assert.That(ExecutePrepared(prepared).Error, Is.Null);
+        else
+            Assert.That(ExecutePrepared(prepared, NullTxTracer.Instance).TransactionExecuted, Is.True);
+    }
+
+    private sealed class ActionAndLogTracer : TestAllTracerWithOutput
+    {
+        public override bool IsTracingLogs => true;
+
+        public List<LogEntry> Logs { get; } = [];
+
+        public override void ReportLog(LogEntry log) => Logs.Add(log);
+    }
+
+    private (Block Block, Transaction Transaction) PrepareTx(
+        byte[]? code,
+        SenderRecipientAndMiner? actors = null,
+        int value = 1)
+    {
+        actors ??= SenderRecipientAndMiner.Default;
+        if (!_worldState.AccountExists(actors.Sender))
+            _worldState.CreateAccount(actors.Sender, 100.Ether);
+        else
+            _worldState.AddToBalance(actors.Sender, 100.Ether, _specProvider.GenesisSpec);
+
+        if (!_worldState.AccountExists(actors.Recipient))
+            _worldState.CreateAccount(actors.Recipient, 100.Ether);
+        else
+            _worldState.AddToBalance(actors.Recipient, 100.Ether, _specProvider.GenesisSpec);
+
+        if (code is not null)
+            _worldState.InsertCode(actors.Recipient, code, _specProvider.GenesisSpec);
+
+        _worldState.Commit(_specProvider.GenesisSpec);
+        _worldState.CommitTree(0);
+        EthereumEcdsa ecdsa = new(_specProvider.ChainId);
+        Transaction transaction = Build.A.Transaction
+            .WithGasLimit(100_000)
+            .WithGasPrice(1UL)
+            .WithValue(value)
+            .WithNonce(_worldState.GetNonce(actors.Sender))
+            .To(actors.Recipient)
+            .SignedAndResolved(ecdsa, actors.SenderKey)
+            .TestObject;
+        Block block = Build.A.Block
+            .WithNumber(Activation.BlockNumber)
+            .WithTimestamp(Activation.Timestamp ?? 0)
+            .WithTransactions([transaction])
+            .WithGasLimit(BlockGasLimit)
+            .WithBeneficiary(actors.Miner)
+            .WithBlobGasUsed(0)
+            .WithExcessBlobGas(0)
+            .WithParentBeaconBlockRoot(TestItem.KeccakG)
+            .WithSlotNumber(0)
+            .TestObject;
+        return (block, transaction);
+    }
+
+    private sealed class HookedVirtualMachine(
+        IBlockhashProvider blockHashProvider,
+        ISpecProvider specProvider,
+        ILogManager logManager)
+        : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager), IVirtualMachine
+    {
+        public List<(bool IsTopLevel, bool IsContinuation)> Initializations { get; } = [];
+        public List<(EvmExceptionType ExceptionType, bool ShouldRevert)> Completions { get; } = [];
+        public UInt256? RevertedStorageBeforeRestore { get; private set; }
+        public bool ThrowFatalOnChild { get; set; }
+        public bool HandleChildFrame { get; set; }
+        public bool InterceptChildValueFrame { get; set; }
+        public EvmExceptionType HandledChildExceptionType { get; set; }
+        public bool SkipEoaCallFastPath { get; set; }
+        public bool HandleSelfDestruct { get; set; }
+        public int SelfDestructCalls { get; private set; }
+        public List<ulong> SelfDestructGas { get; } = [];
+        public int DelegatedResolutions { get; private set; }
+        public int HandledPrecompileFrames { get; private set; }
+        public byte[]? DelegatedCodeOverride { get; set; }
+        public List<(Address From, Address To, UInt256 Value)> ValueTransferPrechecks { get; } = [];
+        public List<bool> ValueTransferStorageWasCold { get; } = [];
+        public bool WarmValueTransferStorage { get; set; }
+        public Address? RejectedValueTransferTarget { get; set; }
+        public byte[] ValueTransferRevertData { get; set; } = [];
+        public ulong ValueTransferRevertGas { get; set; }
+        public List<(Address Creator, Address ContractAddress, UInt256 Value)> ValueTransferCreatePrechecks { get; } = [];
+        public (UInt256 Location, byte Value)? CreateInitCodeMutation { get; set; }
+        public bool IncrementCreatorNonceOnCreatePrecheck { get; set; }
+        public bool ClearTopLevelAccessList { get; set; }
+
+        /// <summary>Whether the machine opts in to its opcode hooks; set before the first transaction, which resolves its dispatch table.</summary>
+        public bool OpcodeHooks { get; set; } = true;
+
+        protected override bool HasOpcodeHooks => OpcodeHooks;
+
+        protected override bool TryExecuteFrameInitialization(VmState<EthereumGasPolicy> currentState, out CallResult result)
+        {
+            Initializations.Add((currentState.IsTopLevel, currentState.IsContinuation));
+            result = default;
+            if (ClearTopLevelAccessList && currentState.IsTopLevel && !currentState.IsContinuation)
+            {
+                currentState.AccessTracker.ClearAccessList();
+            }
+
+            if (ThrowFatalOnChild && !currentState.IsTopLevel && !currentState.IsContinuation)
+            {
+                throw new OutOfGasException();
+            }
+
+            if (HandleChildFrame && !currentState.IsTopLevel && !currentState.IsContinuation)
+            {
+                if (currentState.IsPrecompile) HandledPrecompileFrames++;
+                if (IsTracingActions) TraceTransactionActionStart(currentState);
+
+                if (InterceptChildValueFrame && !currentState.Env.Value.IsZero)
+                {
+                    WorldState.AddToBalanceAndCreateIfNotEmpty(
+                        currentState.Env.ExecutingAccount,
+                        currentState.ExecutionType,
+                        in currentState.Env.Value,
+                        Spec);
+                    AddTransferLog(currentState);
+                }
+
+                result = new(
+                    ReadOnlyMemory<byte>.Empty,
+                    precompileSuccess: null,
+                    shouldRevert: HandledChildExceptionType == EvmExceptionType.Revert,
+                    exceptionType: HandledChildExceptionType);
+                return true;
+            }
+
+            return false;
+        }
+
+        protected override bool IsFatalExecutionException(Exception exception) =>
+            ThrowFatalOnChild && exception is OutOfGasException;
+
+        protected internal override CodeInfo ResolveDelegatedCodeInfo(Address codeSource, Address delegated, IReleaseSpec spec)
+        {
+            DelegatedResolutions++;
+            return DelegatedCodeOverride is { } replacement
+                ? new CodeInfo(replacement)
+                : base.ResolveDelegatedCodeInfo(codeSource, delegated, spec);
+        }
+
+        protected internal override bool ShouldSkipEoaCallFastPath(
+            ExecutionType executionType,
+            Address caller,
+            Address target,
+            Address codeSource,
+            in UInt256 value) => SkipEoaCallFastPath;
+
+        protected internal override byte[]? OnValueTransferCallPrecheck(Address from, Address to, in UInt256 value, out ulong gasUsed)
+        {
+            ValueTransferPrechecks.Add((from, to, value));
+            gasUsed = ValueTransferRevertGas;
+            return ObserveValueTransferPrecheck(to);
+        }
+
+        protected internal override byte[]? OnValueTransferCreatePrecheck(Address creator, Address contractAddress, in UInt256 value)
+        {
+            ValueTransferCreatePrechecks.Add((creator, contractAddress, value));
+            if (IncrementCreatorNonceOnCreatePrecheck)
+                WorldState.IncrementNonce(creator);
+
+            if (CreateInitCodeMutation is { } mutation)
+            {
+                UInt256 location = mutation.Location;
+                VmState.Memory.TrySaveByte(in location, mutation.Value);
+            }
+
+            return ObserveValueTransferPrecheck(contractAddress);
+        }
+
+        private byte[]? ObserveValueTransferPrecheck(Address to)
+        {
+            StorageCell cell = new(to, UInt256.One);
+            ValueTransferStorageWasCold.Add(VmState.AccessTracker.IsCold(in cell));
+            if (WarmValueTransferStorage)
+                VmState.AccessTracker.WarmUp(in cell);
+            return to == RejectedValueTransferTarget ? ValueTransferRevertData : null;
+        }
+
+        protected internal override bool TryExecuteSelfDestruct(
+            ref EvmStack stack,
+            ref EthereumGasPolicy gas,
+            out EvmExceptionType result)
+        {
+            SelfDestructCalls++;
+            SelfDestructGas.Add(EthereumGasPolicy.GetRemainingGas(in gas));
+            if (HandleSelfDestruct)
+                ReturnData = Array.Empty<byte>();
+            result = EvmExceptionType.Revert;
+            return HandleSelfDestruct;
+        }
+
+        protected override void OnChildFrameCompleted(
+            VmState<EthereumGasPolicy> childState,
+            EvmExceptionType exceptionType,
+            bool shouldRevert,
+            ReadOnlyMemory<byte> output)
+        {
+            Completions.Add((exceptionType, shouldRevert));
+            if (shouldRevert)
+            {
+                StorageCell cell = new(Child, UInt256.Zero);
+                WorldState.Get(in cell, out UInt256 value);
+                RevertedStorageBeforeRestore = value;
+            }
+        }
+    }
+
+    private sealed class HookedTransactionProcessor(
+        ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator,
+        ISpecProvider specProvider,
+        IWorldState worldState,
+        IVirtualMachine virtualMachine,
+        ICodeInfoRepository codeInfoRepository,
+        ILogManager logManager)
+        : EthereumTransactionProcessorBase(
+            blobBaseFeeCalculator,
+            specProvider,
+            worldState,
+            virtualMachine,
+            codeInfoRepository,
+            logManager)
+    {
+        public int SimpleTransferCandidates { get; private set; }
+        public int TopLevelCodeResolutions { get; private set; }
+
+        protected override bool IsSimpleTransferFastPathCandidate(Transaction tx)
+        {
+            SimpleTransferCandidates++;
+            return false;
+        }
+
+        protected override CodeInfo ResolveTopLevelCodeInfo(
+            ICodeInfoRepository codeInfoRepository,
+            Address codeSource,
+            bool followDelegation,
+            IReleaseSpec spec,
+            out Address? delegationAddress)
+        {
+            TopLevelCodeResolutions++;
+            return base.ResolveTopLevelCodeInfo(codeInfoRepository, codeSource, followDelegation, spec, out delegationAddress);
+        }
+    }
+
+    private sealed class CodeResolvingTransactionProcessor(
+        ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator,
+        ISpecProvider specProvider,
+        IWorldState worldState,
+        IVirtualMachine virtualMachine,
+        ICodeInfoRepository codeInfoRepository,
+        ILogManager logManager)
+        : EthereumTransactionProcessorBase(
+            blobBaseFeeCalculator,
+            specProvider,
+            worldState,
+            virtualMachine,
+            codeInfoRepository,
+            logManager)
+    {
+        public byte[] EffectiveCode { get; set; } = [];
+
+        public int TopLevelCodeResolutions { get; private set; }
+
+        protected override CodeInfo ResolveTopLevelCodeInfo(
+            ICodeInfoRepository codeInfoRepository,
+            Address codeSource,
+            bool followDelegation,
+            IReleaseSpec spec,
+            out Address? delegationAddress)
+        {
+            TopLevelCodeResolutions++;
+            delegationAddress = null;
+            return new CodeInfo(EffectiveCode);
+        }
+    }
+}
+
+/// <summary>Tests that mutate process-wide static opcode-refresh counters, isolated from parallel fixtures.</summary>
+[TestFixture, NonParallelizable]
+public class VirtualMachineRefreshTests : VirtualMachineTestsBase
+{
+    [Test]
+    public void Action_only_refresh_cadence_rebuilds_tables_via_prepare_opcodes([Values] bool cancelable)
+    {
+        ReleaseSpec freshSpec = (ReleaseSpec)Osaka.Instance.Clone();
+        (Block block, Transaction tx) = PrepareTx(MainnetSpecProvider.CancunActivation, 100_000UL, [(byte)Instruction.STOP]);
+        _processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, freshSpec));
+
+        _processor.CallAndRestore(tx, NullTxTracer.Instance);
+        VirtualMachineTests.StrictActionOnlyTracer tracer = new(cancelable);
+        _processor.CallAndRestore(tx, tracer);
+
+        object table = VirtualMachineTests.GetCachedOpcodeTable(freshSpec);
+        string actionField = cancelable ? "ActionsCancelable" : "Actions";
+        FieldInfo actionsFieldInfo = table.GetType().GetField(actionField, BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException($"OpcodeTable.{actionField} was renamed or removed.");
+        FieldInfo noTraceFieldInfo = table.GetType().GetField("NoTrace", BindingFlags.Public | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable.NoTrace was renamed or removed.");
+        FieldInfo executionHandlersFieldInfo = table.GetType().GetField("_executionHandlers", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new AssertionException("OpcodeTable._executionHandlers was renamed or removed.");
+        FieldInfo actionTxCountField = typeof(VirtualMachine<EthereumGasPolicy>).GetField("_actionTxCount", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new AssertionException("VirtualMachine._actionTxCount was renamed or removed.");
+
+        object? actionsBefore = actionsFieldInfo.GetValue(table);
+        object? noTraceBefore = noTraceFieldInfo.GetValue(table);
+        object? executionHandlersBefore = executionHandlersFieldInfo.GetValue(table);
+        long savedCount = (long)actionTxCountField.GetValue(null)!;
+
+        object? actionsBeforeBoundary;
+        object? executionHandlersBeforeBoundary;
+        try
+        {
+            actionTxCountField.SetValue(null, 9_998L);
+            // Transaction 9,999 must reuse both the action table and frame handlers (no per-tx rebuild).
+            _processor.CallAndRestore(tx, tracer);
+            actionsBeforeBoundary = actionsFieldInfo.GetValue(table);
+            executionHandlersBeforeBoundary = executionHandlersFieldInfo.GetValue(table);
+
+            // Transaction 10,000 crosses OpcodeRefreshInterval and must rebuild both.
+            _processor.CallAndRestore(tx, tracer);
+        }
+        finally
+        {
+            actionTxCountField.SetValue(null, savedCount);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actionsBeforeBoundary, Is.SameAs(actionsBefore),
+                "action-only runs between intervals must reuse the cached action table");
+            Assert.That(executionHandlersBeforeBoundary, Is.SameAs(executionHandlersBefore),
+                "action-only runs between intervals must reuse cached frame handlers");
+            Assert.That(actionsFieldInfo.GetValue(table), Is.Not.Null.And.Not.SameAs(actionsBefore),
+                "PrepareOpcodes must rebuild action-tracing tables on the action refresh interval");
+            Assert.That(executionHandlersFieldInfo.GetValue(table), Is.Not.Null.And.Not.SameAs(executionHandlersBefore),
+                "PrepareOpcodes must recapture frame handlers on the action refresh interval");
+            Assert.That(noTraceFieldInfo.GetValue(table), Is.SameAs(noTraceBefore),
+                "action-only refresh must leave ordinary NoTrace tables untouched");
+        }
     }
 }

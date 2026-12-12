@@ -18,7 +18,6 @@ using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
@@ -1469,6 +1468,7 @@ public class DeferredBlockColumnFetchTests
         public void OnFinalized(CheckpointRef finalized) => inner.OnFinalized(finalized);
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => inner.OnGossipAggregate(aggregate);
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => inner.OnGossipAggregate(aggregate);
+        public bool? OnGossipAttestation(Attestation attestation) => inner.OnGossipAttestation(attestation);
         public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => inner.OnGossipAttesterSlashing(slashing);
         public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => inner.OnGossipAttesterSlashing(slashing);
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => inner.OnGossipPayloadAttestation(message);
@@ -1505,7 +1505,7 @@ public class DeferredBlockColumnFetchTests
 
     internal sealed class Fixture : IAsyncDisposable
     {
-        private readonly BeaconChainStore _store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore();
         private BeaconDiscovery _discovery = null!;
         private ManualTimestamper _time = null!;
         private MutablePool _pool = null!;

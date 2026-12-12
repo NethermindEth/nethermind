@@ -14,10 +14,12 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
+using NSubstitute;
 
 using static Nethermind.BeaconChain.Test.Api.BeaconApiTestHost;
 
@@ -47,7 +49,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         ServiceCollection services = new();
         CommitteeCacheLru committees = new();
         BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, committees, headSnapshots: heads);
+            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();
         BeaconApiHead firstView = firstScope.ServiceProvider.GetRequiredService<BeaconApiHead>();

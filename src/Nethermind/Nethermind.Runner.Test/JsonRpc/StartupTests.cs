@@ -7,6 +7,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.IO.Abstractions;
 using System.IO.Pipelines;
 using System.Linq;
@@ -25,15 +26,20 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
 using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Memory;
 using Nethermind.Core.Test;
+using Nethermind.Api;
+using Nethermind.Config;
+using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Exceptions;
@@ -777,6 +783,200 @@ public class StartupTests
     }
 
     [Test]
+    public async Task HttpJsonRpcResponseSink_SendsBoundedStreamableResultWithContentLength([Values] bool isAuthenticated)
+    {
+        bool hasStarted = false;
+        IHttpResponseFeature responseFeature = Substitute.For<IHttpResponseFeature>();
+        responseFeature.Headers.Returns(new HeaderDictionary());
+        responseFeature.HasStarted.Returns(_ => hasStarted);
+        HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: isAuthenticated,
+            responseFeature: responseFeature);
+        fixture.Context.Request.Protocol = "HTTP/1.1";
+        JsonRpcSuccessResponse response = new()
+        {
+            Id = JsonRpcId.FromObject(1),
+            Result = new BoundedFlushingStreamableResult(() => hasStarted = true)
+        };
+
+        await fixture.Sink.WriteSingleAsync(response, new RpcReport(GetBlobsV2Method, 0, true), CancellationToken.None);
+        long bytesWritten = fixture.Sink.BytesWritten;
+
+        Assert.That(fixture.ResponseBody.Length, isAuthenticated ? Is.Zero : Is.GreaterThan(0));
+
+        await fixture.Sink.CompleteAsync(CancellationToken.None);
+        long? expectedContentLength = isAuthenticated ? bytesWritten : null;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fixture.Context.Response.HasStarted, Is.True);
+            Assert.That(fixture.Context.Response.ContentLength, Is.EqualTo(expectedContentLength));
+            Assert.That(Encoding.UTF8.GetString(fixture.ResponseBody.ToArray()), Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[null],\"id\":1}"));
+        }
+    }
+
+    [Test]
+    public void Engine_response_is_eligible_for_buffering(
+        [Values(typeof(BlobsV1DirectResponse), typeof(BlobsV2DirectResponse), typeof(GetPayloadV5DirectResponse), typeof(GetPayloadV6DirectResponse))]
+        Type responseType)
+        => Assert.That(typeof(IBoundedStreamableResult).IsAssignableFrom(responseType), Is.True);
+
+    [Test]
+    public async Task HttpJsonRpcResponseSink_StreamsBlobsV4DirectResponseBeforeCompletion()
+    {
+        BlobCellsAndProofs?[] entries = ArrayPool<BlobCellsAndProofs?>.Shared.Rent(1);
+        byte[] cell = new byte[CkzgLib.Ckzg.BytesPerCell];
+        byte[] proof = new byte[CkzgLib.Ckzg.BytesPerProof];
+        entries[0] = new BlobCellsAndProofs
+        {
+            Available = true,
+            // Four cells put the encoded result above the streaming flush threshold.
+            BlobCells = [cell, cell, cell, cell],
+            Proofs = [proof, proof, proof, proof]
+        };
+
+        BlobsV4DirectResponse result = new(entries, 1);
+        using JsonRpcSuccessResponse response = new()
+        {
+            Id = JsonRpcId.FromObject(1),
+            Result = result
+        };
+        HttpJsonRpcResponseSinkFixture fixture = CreateHttpJsonRpcResponseSink(isAuthenticated: true);
+        fixture.Context.Request.Protocol = "HTTP/1.1";
+
+        await fixture.Sink.WriteSingleAsync(response, new RpcReport("engine_getBlobsV4", 0, true), CancellationToken.None);
+
+        long responseBodyLengthBeforeCompletion = fixture.ResponseBody.Length;
+
+        await fixture.Sink.CompleteAsync(CancellationToken.None);
+
+        Assert.That(responseBodyLengthBeforeCompletion, Is.GreaterThan(0));
+
+        using JsonDocument document = JsonDocument.Parse(fixture.ResponseBody.ToArray());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(document.RootElement.GetProperty("jsonrpc").GetString(), Is.EqualTo("2.0"));
+            Assert.That(document.RootElement.GetProperty("result")[0].GetProperty("blob_cells").GetArrayLength(), Is.EqualTo(4));
+            Assert.That(document.RootElement.GetProperty("result")[0].GetProperty("proofs").GetArrayLength(), Is.EqualTo(4));
+            Assert.That(document.RootElement.GetProperty("id").GetInt64(), Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task HttpJsonRpcResponseSink_LimitsConcurrentForcedBuffering()
+    {
+        bool fallbackHasStarted = false;
+        HttpJsonRpcResponseSinkFixture first = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: true,
+            responseFeature: CreateResponseFeature(() => false));
+        HttpJsonRpcResponseSinkFixture second = CreateHttpJsonRpcResponseSink(
+            isAuthenticated: true,
+            responseFeature: CreateResponseFeature(() => false));
+        first.Context.Request.Protocol = "HTTP/1.1";
+        second.Context.Request.Protocol = "HTTP/1.1";
+        HttpJsonRpcResponseSinkFixture afterCompletion = default;
+        HttpJsonRpcResponseSinkFixture afterAbort = default;
+
+        try
+        {
+            await first.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(1), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            await second.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(2), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first.Context.Response.HasStarted, Is.False);
+                Assert.That(first.Context.Response.ContentLength, Is.Null);
+                Assert.That(first.ResponseBody.Length, Is.Zero);
+                Assert.That(second.Context.Response.HasStarted, Is.False);
+                Assert.That(second.Context.Response.ContentLength, Is.Null);
+                Assert.That(second.ResponseBody.Length, Is.Zero);
+            }
+
+            HttpJsonRpcResponseSinkFixture fallback = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => fallbackHasStarted));
+            fallback.Context.Request.Protocol = "HTTP/1.1";
+            await fallback.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse
+                {
+                    Id = JsonRpcId.FromObject(3),
+                    Result = new BoundedFlushingStreamableResult(() => fallbackHasStarted = true)
+                },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            long fallbackBytes = fallback.Sink.BytesWritten;
+            await fallback.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(fallback.Context.Response.HasStarted, Is.True);
+                Assert.That(fallback.Context.Response.ContentLength, Is.Null);
+                Assert.That(fallback.ResponseBody.Length, Is.EqualTo(fallbackBytes));
+            }
+
+            long firstBytes = first.Sink.BytesWritten;
+            await first.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first.Context.Response.HasStarted, Is.False);
+                Assert.That(first.Context.Response.ContentLength, Is.EqualTo(firstBytes));
+                Assert.That(first.ResponseBody.Length, Is.EqualTo(firstBytes));
+            }
+
+            afterCompletion = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => false));
+            afterCompletion.Context.Request.Protocol = "HTTP/1.1";
+            await afterCompletion.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(4), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterCompletion.Context.Response.HasStarted, Is.False);
+                Assert.That(afterCompletion.Context.Response.ContentLength, Is.Null);
+                Assert.That(afterCompletion.ResponseBody.Length, Is.Zero);
+            }
+
+            second.Sink.Abort(abortTransport: false);
+            afterAbort = CreateHttpJsonRpcResponseSink(
+                isAuthenticated: true,
+                responseFeature: CreateResponseFeature(() => false));
+            afterAbort.Context.Request.Protocol = "HTTP/1.1";
+            await afterAbort.Sink.WriteSingleAsync(
+                new JsonRpcSuccessResponse { Id = JsonRpcId.FromObject(5), Result = new BoundedFlushingStreamableResult() },
+                new RpcReport(GetBlobsV2Method, 0, true),
+                CancellationToken.None);
+            Assert.That(afterAbort.ResponseBody.Length, Is.Zero);
+            long afterAbortBytes = afterAbort.Sink.BytesWritten;
+            await afterAbort.Sink.CompleteAsync(CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(afterAbort.Context.Response.HasStarted, Is.False);
+                Assert.That(afterAbort.Context.Response.ContentLength, Is.EqualTo(afterAbortBytes));
+                Assert.That(afterAbort.ResponseBody.Length, Is.EqualTo(afterAbortBytes));
+            }
+        }
+        finally
+        {
+            first.Sink.Abort(abortTransport: false);
+            second.Sink.Abort(abortTransport: false);
+            afterCompletion.Sink?.Abort(abortTransport: false);
+            afterAbort.Sink?.Abort(abortTransport: false);
+        }
+    }
+
+    [Test]
     [NonParallelizable]
     public async Task HttpJsonRpcResponseSink_ReportsStreamableFlushCount()
     {
@@ -822,7 +1022,7 @@ public class StartupTests
     [Test]
     public void IsTrustedSource_AcceptsAdditionalTrustedNetworks()
     {
-        Startup.TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], nameof(IJsonRpcConfig.AdditionalTrustedNetworks), LimboLogs.Instance.GetClassLogger<StartupTests>());
+        TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], nameof(IJsonRpcConfig.AdditionalTrustedNetworks), LimboLogs.Instance.GetClassLogger<StartupTests>());
 
         using (Assert.EnterMultipleScope())
         {
@@ -872,6 +1072,345 @@ public class StartupTests
         bool usesFastLane = Startup.TryGetTrustedHttpJsonRpcUrl(ctx, new TestJsonRpcUrlCollection(jsonRpcUrl), [], out _);
 
         Assert.That(usesFastLane, Is.EqualTo(expected));
+    }
+
+    [TestCase("gzip")]
+    [TestCase("x-gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    [TestCase("GZIP")]
+    [TestCase(" gzip ")]
+    public async Task ProcessJsonRpcRequest_DecompressesBodyWhenEnabled(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] compressed = Compress(CreateJsonRpcRequest(), contentEncoding.Trim());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [TestCase(false, "identity")]
+    [TestCase(true, "identity")]
+    [TestCase(false, "")]
+    [TestCase(true, "")]
+    [TestCase(false, "gzip")]
+    [TestCase(false, "zstd")]
+    public async Task ProcessJsonRpcRequest_ContentEncoding_IsNotDecoded(bool decompressionEnabled, string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = decompressionEnabled });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_CompressedBodyWhenDisabled_UsesLegacyParseError()
+    {
+        byte[] compressed = Compress(CreateJsonRpcRequest(), "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip");
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        AssertErrorCodeResponse(response, ErrorCodes.ParseError);
+    }
+
+    [TestCase("zstd")]
+    [TestCase("compress")]
+    [TestCase("gzip, br")]
+    public async Task ProcessJsonRpcRequest_UnsupportedContentEncoding_ReturnsUnsupportedMediaType(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
+        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_CompressedBodyWithoutSizeLimit_RequiresConfiguredSizeLimit()
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
+            RequestDecompressionEnabled = true
+        });
+        byte[] compressed = Compress(CreateJsonRpcRequest(), "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, startup: startup,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip",
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
+        AssertJsonResponse(response, static root =>
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(root.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidRequest));
+                Assert.That(root.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo("Compressed request bodies require a configured size limit."));
+            }
+        });
+    }
+
+    [TestCase("")]
+    [TestCase("identity")]
+    public async Task ProcessJsonRpcRequest_UncompressedBodyWithoutSizeLimit_IsAccepted(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
+            RequestDecompressionEnabled = true
+        });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [TestCase("gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    public async Task ProcessJsonRpcRequest_DecompressedBodyOverMaxRequestBodySize_ReturnsPayloadTooLarge(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        // Whitespace compresses to almost nothing, so the compressed body is well under the limit that the decompressed one exceeds.
+        string request = CreateJsonRpcRequest() + new string(' ', 64 * 1024);
+        byte[] compressed = Compress(request, contentEncoding);
+        const long maxRequestBodySize = 16 * 1024;
+        Assert.That(compressed.Length, Is.LessThan(maxRequestBodySize));
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, maxRequestBodySize, startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status413PayloadTooLarge));
+        AssertErrorCodeResponse(response, ErrorCodes.LimitExceeded);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_DecompressedBodyAtMaxRequestBodySize_IsAccepted()
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        string request = CreateJsonRpcRequest();
+        byte[] compressed = Compress(request, "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, Encoding.UTF8.GetByteCount(request), startup,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip",
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [TestCase("gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    public async Task ProcessJsonRpcRequest_CorruptCompressedBody_ReturnsBadRequest(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] corrupt = Compress(CreateJsonRpcRequest(), contentEncoding);
+        for (int i = 2; i < corrupt.Length; i++) corrupt[i] ^= 0x5A;
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(corrupt), corrupt.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+    }
+
+    [TestCase(false, TestName = "trusted fast lane")]
+    [TestCase(true, TestName = "ordinary routed request")]
+    public async Task StartupConfigure_Kestrel_CompressedRequestBody_IsDecompressed(bool routed)
+    {
+        JsonRpcConfig config = new()
+        {
+            Enabled = true,
+            EnabledModules = [ModuleType.Engine],
+            RequestDecompressionEnabled = true,
+            CorsOrigins = [AllowedOrigin]
+        };
+        await using StartupConfiguredKestrelHost host = await StartupConfiguredKestrelHost.StartAsync(config);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+
+        (int statusCode, string body) = await host.PostCompressedAsync(
+            Compress(CreateJsonRpcRequest(), "gzip"), "gzip", routed ? AllowedOrigin : null, cts.Token);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertJsonResponse(body, static root => Assert.That(root.GetProperty("result").GetString(), Is.EqualTo("ok")));
+        Assert.That(host.RequestBody, Is.EqualTo(CreateJsonRpcRequest()));
+    }
+
+    [TestCase(false, TestName = "trusted fast lane")]
+    [TestCase(true, TestName = "ordinary routed request")]
+    public async Task StartupConfigure_Kestrel_CompressedRequestBody_UsesPerPortLimit(bool routed)
+    {
+        const long maxRequestBodySize = 1024;
+        JsonRpcConfig config = new()
+        {
+            Enabled = true,
+            EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
+            RequestDecompressionEnabled = true,
+            CorsOrigins = [AllowedOrigin]
+        };
+        await using StartupConfiguredKestrelHost host = await StartupConfiguredKestrelHost.StartAsync(config, maxRequestBodySize);
+        string request = CreateJsonRpcRequest() + new string(' ', 8 * 1024);
+        byte[] compressed = Compress(request, "gzip");
+        Assert.That(compressed.Length, Is.LessThan(maxRequestBodySize));
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+        (int statusCode, string body) = await host.PostCompressedAsync(compressed, "gzip", routed ? AllowedOrigin : null, cts.Token);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status413PayloadTooLarge));
+        AssertErrorCodeResponse(body, ErrorCodes.LimitExceeded);
+    }
+
+    [Test]
+    public async Task StartupConfigure_Kestrel_AuthenticatedRequestRejectsBeforeDecompression()
+    {
+        IRpcAuthentication authentication = Substitute.For<IRpcAuthentication>();
+        authentication.Authenticate(Arg.Any<string>()).Returns(Task.FromResult(false));
+        JsonRpcConfig config = new()
+        {
+            Enabled = true,
+            EnabledModules = [ModuleType.Engine],
+            RequestDecompressionEnabled = true
+        };
+        await using StartupConfiguredKestrelHost host = await StartupConfiguredKestrelHost.StartAsync(config, isAuthenticated: true, authentication: authentication);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+
+        (int statusCode, string body) = await host.PostCompressedAsync([0x1, 0x2, 0x3], "gzip", null, cts.Token);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status401Unauthorized));
+        AssertErrorCodeResponse(body, ErrorCodes.InvalidRequest);
+        await authentication.Received(1).Authenticate(Arg.Any<string>());
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Kestrel_ResponseCompressionHonorsTrustedResponseOption(bool compressTrustedResponses)
+    {
+        JsonRpcConfig config = new() { Enabled = true, CompressTrustedResponses = compressTrustedResponses };
+        await using StartupConfiguredKestrelHost host = await StartupConfiguredKestrelHost.StartAsync(config);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+        (HttpStatusCode statusCode, bool isGzip, byte[] body) = await host.PostAsync(CreateJsonRpcRequest(), cts.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(statusCode, Is.EqualTo(HttpStatusCode.OK));
+            if (compressTrustedResponses)
+            {
+                Assert.That(isGzip, Is.True);
+            }
+            else
+            {
+                Assert.That(isGzip, Is.False);
+            }
+        }
+
+        string decoded;
+        if (compressTrustedResponses)
+        {
+            using MemoryStream compressedBody = new(body);
+            using GZipStream decoder = new(compressedBody, CompressionMode.Decompress);
+            using StreamReader reader = new(decoder);
+            decoded = await reader.ReadToEndAsync(cts.Token);
+        }
+        else
+        {
+            decoded = Encoding.UTF8.GetString(body);
+        }
+
+        AssertJsonResponse(decoded, static root => Assert.That(root.GetProperty("result").GetString(), Is.EqualTo("ok")));
+    }
+
+    [TestCase(null, false)]
+    [TestCase("", false)]
+    [TestCase("identity", false)]
+    [TestCase("gzip", true)]
+    [TestCase("br", true)]
+    [TestCase("GZip", true)]
+    [TestCase("deflate", false)]
+    [TestCase("*", true)]
+    [TestCase("gzip;q=0", false)]
+    [TestCase("gzip;q=0, br;q=0.5", true)]
+    [TestCase("gzip, deflate, br, zstd", true)]
+    public void AcceptsCompressedResponse_RecognizesProvidedCodings(string? acceptEncoding, bool expected) =>
+        Assert.That(Startup.AcceptsCompressedResponse(acceptEncoding), Is.EqualTo(expected));
+
+    [TestCase(false, false, "gzip", true, TestName = "Without the option, trusted clients keep the fast lane")]
+    [TestCase(true, false, "gzip", false, TestName = "With the option, a client accepting gzip leaves the fast lane")]
+    [TestCase(true, false, null, true, TestName = "With the option, a client not accepting compression keeps the fast lane")]
+    [TestCase(true, true, "gzip", true, TestName = "With the option, authenticated URLs keep the fast lane")]
+    public void TrustedHttpFastLane_LeavesCompressibleRequestsToThePipeline(bool compressTrustedResponses, bool isAuthenticated, string? acceptEncoding, bool expected)
+    {
+        JsonRpcUrl jsonRpcUrl = CreateUrl(isAuthenticated: isAuthenticated);
+        DefaultHttpContext ctx = CreateFastLaneContext(jsonRpcUrl.Port, remoteIp: IPAddress.Parse("10.1.2.3"));
+        ctx.Request.Headers.AcceptEncoding = acceptEncoding;
+
+        bool usesFastLane = Startup.TryGetTrustedHttpJsonRpcUrl(ctx, new TestJsonRpcUrlCollection(jsonRpcUrl), [], out _, compressTrustedResponses);
+
+        Assert.That(usesFastLane, Is.EqualTo(expected));
+    }
+
+    [TestCase("127.0.0.1", false, false, false)]
+    [TestCase("127.0.0.1", false, true, true)]
+    [TestCase("127.0.0.6", false, true, true)]
+    [TestCase("8.8.8.8", false, false, true)]
+    [TestCase("8.8.8.8", true, false, false)]
+    [TestCase("127.0.0.1", true, true, false)]
+    public void ShouldCompressResponse_SkipsLoopbackUnlessEnabledAndAlwaysAuthenticatedUrls(string remoteIp, bool isAuthenticated, bool compressTrustedResponses, bool expected)
+    {
+        JsonRpcUrl jsonRpcUrl = CreateUrl(isAuthenticated: isAuthenticated);
+        DefaultHttpContext ctx = CreateFastLaneContext(jsonRpcUrl.Port, remoteIp: IPAddress.Parse(remoteIp));
+
+        Assert.That(Startup.ShouldCompressResponse(ctx, new TestJsonRpcUrlCollection(jsonRpcUrl), compressTrustedResponses), Is.EqualTo(expected));
+    }
+
+    private static byte[] Compress(string request, string contentEncoding)
+    {
+        MemoryStream output = new();
+        using (Stream compressor = contentEncoding.ToLowerInvariant() switch
+        {
+            "gzip" or "x-gzip" => new System.IO.Compression.GZipStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            "deflate" => new System.IO.Compression.ZLibStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            "br" => new System.IO.Compression.BrotliStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(contentEncoding), contentEncoding, null)
+        })
+        {
+            compressor.Write(Encoding.UTF8.GetBytes(request));
+        }
+
+        return output.ToArray();
     }
 
     [Test]
@@ -1097,7 +1636,8 @@ public class StartupTests
         Startup? startup = null,
         bool isAuthenticated = false,
         Action<DefaultHttpContext>? configureContext = null,
-        string[]? enabledModules = null)
+        string[]? enabledModules = null,
+        bool useRequestDecompressionMiddleware = false)
     {
         DefaultHttpContext ctx = new()
         {
@@ -1116,9 +1656,29 @@ public class StartupTests
         ctx.Features.Set<IHttpResponseBodyFeature>(new StreamResponseBodyFeature(responseBody));
 
         JsonRpcUrl url = new("http", "127.0.0.1", 0, RpcEndpoint.Http, isAuthenticated, enabledModules ?? [ModuleType.Engine], maxRequestBodySize);
-        await (startup ?? Startup).ProcessJsonRpcRequestCoreAsync(ctx, url);
+        Startup requestStartup = startup ?? Startup;
+        if (useRequestDecompressionMiddleware)
+        {
+            await ProcessThroughRequestDecompressionMiddleware(ctx, requestStartup, url);
+        }
+        else
+        {
+            await requestStartup.ProcessJsonRpcRequestCoreAsync(ctx, url);
+        }
 
         return (Encoding.UTF8.GetString(responseBody.ToArray()), ctx.Response.StatusCode);
+    }
+
+    private static async Task ProcessThroughRequestDecompressionMiddleware(DefaultHttpContext context, Startup startup, JsonRpcUrl url)
+    {
+        ServiceCollection services = new();
+        services.AddLogging();
+        Startup.AddJsonRpcRequestDecompression(services);
+        using ServiceProvider provider = services.BuildServiceProvider();
+        ApplicationBuilder app = new(provider);
+        startup.ConfigureRequestDecompression(app);
+        app.Run(ctx => startup.ProcessJsonRpcRequestCoreAsync(ctx, url));
+        await app.Build()(context);
     }
 
     [Test]
@@ -1357,7 +1917,7 @@ public class StartupTests
     [Test]
     public Task ProcessJsonRpcRequest_ClientsBeyondTheParsedXForwardedForLengthAreNotUsed()
     {
-        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", UnsentResponseCounter.MaxForwardedForLength / 10 + 1));
+        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", ClientAddressResolver.MaxForwardedForLength / 10 + 1));
         return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", $"198.51.100.1, {trustedHops}", $"198.51.100.2, {trustedHops}", secondRefused: true);
     }
 
@@ -1369,8 +1929,23 @@ public class StartupTests
     public Task ProcessJsonRpcRequest_CountsTheSeparatorBetweenXForwardedForHeaderLines()
     {
         string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", 49)) + ", 10.1.22.44";
-        Assert.That("198.51.100.1".Length + trustedHops.Length, Is.EqualTo(UnsentResponseCounter.MaxForwardedForLength), "precondition: the lines fit only without the separator");
+        Assert.That("198.51.100.1".Length + trustedHops.Length, Is.EqualTo(ClientAddressResolver.MaxForwardedForLength), "precondition: the lines fit only without the separator");
         return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", new StringValues(["198.51.100.1", trustedHops]), new StringValues(["198.51.100.2", trustedHops]), secondRefused: true);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_KeysTheClientBehindATrustedProxyByTheForwardedAddress()
+    {
+        IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+        JsonRpcContext? context = null;
+        processor.ProcessAsync(default, null!, null!, default, default)
+            .ReturnsForAnyArgs(call => { context = call.Arg<JsonRpcContext>(); return ValueTask.CompletedTask; });
+        Startup startup = new(processor, Substitute.For<IJsonRpcService>(), Substitute.For<IJsonRpcLocalStats>(), new EthereumJsonSerializer(), new JsonRpcConfig());
+        (DefaultHttpContext http, _) = CreateUnreadContext(remoteAddress: IPAddress.Loopback, forwardedFor: "198.51.100.1");
+
+        await startup.ProcessJsonRpcRequestCoreAsync(http, UnauthenticatedEngineUrl);
+
+        Assert.That(context?.ClientKey, Is.EqualTo(new JsonRpcContext(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("198.51.100.1") }.ClientKey));
     }
 
     private static async Task AssertAddressShareOfSecondResponse(string peer, string? trustedProxyNetwork, StringValues firstForwardedFor, StringValues secondForwardedFor, bool secondRefused)
@@ -1827,6 +2402,14 @@ public class StartupTests
         return new(sink, ctx, responseBody, jsonRpcLocalStats);
     }
 
+    private static IHttpResponseFeature CreateResponseFeature(Func<bool> hasStarted)
+    {
+        IHttpResponseFeature responseFeature = Substitute.For<IHttpResponseFeature>();
+        responseFeature.Headers.Returns(new HeaderDictionary());
+        responseFeature.HasStarted.Returns(_ => hasStarted());
+        return responseFeature;
+    }
+
     private readonly record struct HttpJsonRpcResponseSinkFixture(HttpJsonRpcResponseSink Sink, DefaultHttpContext Context, MemoryStream ResponseBody, IJsonRpcLocalStats LocalStats);
 
     private static string CreateBlobsBatchRequest(int count)
@@ -1915,6 +2498,12 @@ public class StartupTests
         }
     }
 
+    private sealed class BoundedFlushingStreamableResult(Action? onFlushed = null) : IBoundedStreamableResult
+    {
+        public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
+            new FlushingStreamableResult(onFlushed).WriteToAsync(writer, cancellationToken);
+    }
+
     private sealed class ThrowingReadStream(Exception exception) : Stream
     {
         public override bool CanRead => true;
@@ -1930,6 +2519,117 @@ public class StartupTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class StartupConfiguredKestrelHost : IAsyncDisposable
+    {
+        private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
+        private readonly WebApplication _app;
+        private readonly int _port;
+        private readonly RequestCapture _requestCapture;
+
+        private StartupConfiguredKestrelHost(WebApplication app, int port, RequestCapture requestCapture)
+        {
+            _app = app;
+            _port = port;
+            _requestCapture = requestCapture;
+        }
+
+        public string? RequestBody => _requestCapture.Body;
+
+        public static async Task<StartupConfiguredKestrelHost> StartAsync(
+            JsonRpcConfig config,
+            long? maxRequestBodySize = null,
+            bool isAuthenticated = false,
+            IRpcAuthentication? authentication = null)
+        {
+            TestJsonRpcUrlCollection urls = new();
+            RequestCapture requestCapture = new();
+            IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+            processor.ProcessAsync(
+                    Arg.Any<ReadOnlyMemory<byte>>(),
+                    Arg.Any<JsonRpcContext>(),
+                    Arg.Any<IJsonRpcResponseSink>(),
+                    Arg.Any<JsonRpcProcessingOptions>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    requestCapture.Body = Encoding.UTF8.GetString(call.Arg<ReadOnlyMemory<byte>>().Span);
+                    return call.Arg<IJsonRpcResponseSink>().WriteSingleAsync(
+                        new JsonRpcSuccessResponse { Result = "ok" }, new RpcReport(GetBlobsV1Method, 0, true), call.Arg<CancellationToken>());
+                });
+
+            IJsonRpcService jsonRpcService = Substitute.For<IJsonRpcService>();
+            jsonRpcService.GetErrorResponse(Arg.Any<int>(), Arg.Any<string>())
+                .Returns(call => new JsonRpcErrorResponse
+                {
+                    Error = new Error { Code = call.ArgAt<int>(0), Message = call.ArgAt<string>(1) }
+                });
+
+            WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+            builder.Services.AddLogging();
+            builder.Services.AddSingleton<IConfigProvider>(new ConfigProvider(config, new InitConfig { WebSocketsEnabled = false }, new HealthChecksConfig()));
+            builder.Services.AddSingleton<IJsonRpcUrlCollection>(urls);
+            if (authentication is not null) builder.Services.AddSingleton(authentication);
+            builder.Services.AddRouting();
+            builder.Services.AddCors(options => options.AddDefaultPolicy(Startup.CreateCorsPolicy(config)));
+            builder.Services.AddResponseCompression(options => options.Providers.Add<GzipCompressionProvider>());
+            Startup.AddJsonRpcRequestDecompression(builder.Services);
+            builder.WebHost.UseKestrelCore().ConfigureKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = config.MaxRequestBodySize;
+                options.Listen(IPAddress.Loopback, 0);
+            });
+
+            WebApplication app = builder.Build();
+            new Startup().Configure(
+                app,
+                app.Environment,
+                processor,
+                jsonRpcService,
+                Substitute.For<IJsonRpcLocalStats>(),
+                new EthereumJsonSerializer(),
+                new ApplicationLifetime(Substitute.For<Microsoft.Extensions.Logging.ILogger<ApplicationLifetime>>()));
+
+            using CancellationTokenSource cts = new(ResponseTimeout);
+            await app.StartAsync(cts.Token);
+            int port = ServerUri(app).Port;
+            urls.Add(port, new JsonRpcUrl("http", "127.0.0.1", port, RpcEndpoint.Http, isAuthenticated, [ModuleType.Engine], maxRequestBodySize));
+            return new StartupConfiguredKestrelHost(app, port, requestCapture);
+        }
+
+        public async Task<(int StatusCode, string Body)> PostCompressedAsync(byte[] body, string contentEncoding, string? origin, CancellationToken cancellationToken)
+        {
+            using HttpClient client = new() { Timeout = ResponseTimeout };
+            using HttpRequestMessage request = new(HttpMethod.Post, $"http://127.0.0.1:{_port}/");
+            using ByteArrayContent content = new(body);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            content.Headers.ContentEncoding.Add(contentEncoding);
+            request.Content = content;
+            if (origin is not null) request.Headers.TryAddWithoutValidation("Origin", origin);
+            using HttpResponseMessage response = await client.SendAsync(request, cancellationToken);
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+        }
+
+        public async Task<(HttpStatusCode StatusCode, bool IsGzip, byte[] Body)> PostAsync(string body, CancellationToken cancellationToken)
+        {
+            using HttpClient client = new() { Timeout = ResponseTimeout };
+            client.DefaultRequestHeaders.AcceptEncoding.Add(new System.Net.Http.Headers.StringWithQualityHeaderValue("gzip"));
+            using StringContent content = new(body, Encoding.UTF8, "application/json");
+            using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{_port}/", content, cancellationToken);
+            return (response.StatusCode, response.Content.Headers.ContentEncoding.Contains("gzip"), await response.Content.ReadAsByteArrayAsync(cancellationToken));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+
+        private sealed class RequestCapture
+        {
+            public string? Body { get; set; }
+        }
     }
 
     /// <summary>
@@ -1966,6 +2666,16 @@ public class StartupTests
 
         public async Task<string> PostAsync(string request, CancellationToken cancellationToken) =>
             (await PostWithStatusAsync(request, cancellationToken)).Body;
+
+        public async Task<(int StatusCode, string Body)> PostCompressedAsync(byte[] body, string contentEncoding, CancellationToken cancellationToken)
+        {
+            using HttpClient client = new() { Timeout = ResponseTimeout };
+            using ByteArrayContent content = new(body);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            content.Headers.ContentEncoding.Add(contentEncoding);
+            using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{port}/", content, cancellationToken);
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+        }
 
         public async Task<(int StatusCode, string Body)> PostWithStatusAsync(string request, CancellationToken cancellationToken)
         {

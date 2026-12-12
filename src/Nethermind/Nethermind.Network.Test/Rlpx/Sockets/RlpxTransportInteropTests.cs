@@ -51,8 +51,9 @@ public class RlpxTransportInteropTests
     public async Task Nodes_exchange_messages_and_deliver_a_disconnect_reason(RlpxTransport serverTransport, RlpxTransport clientTransport)
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA, serverTransport);
-        IContainer client = CreateNode(TestItem.PrivateKeyB, clientTransport);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, serverTransport, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, clientTransport, clientPort);
         try
         {
             await StartNetwork(server);
@@ -95,8 +96,9 @@ public class RlpxTransportInteropTests
     public async Task Socket_host_stops_with_the_node()
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA, RlpxTransport.Sockets);
-        IContainer client = CreateNode(TestItem.PrivateKeyB, RlpxTransport.Sockets);
+        (int serverPort, int clientPort) = GetDistinctAvailablePorts();
+        IContainer server = CreateNode(TestItem.PrivateKeyA, RlpxTransport.Sockets, serverPort);
+        IContainer client = CreateNode(TestItem.PrivateKeyB, RlpxTransport.Sockets, clientPort);
         try
         {
             await StartNetwork(server);
@@ -126,10 +128,10 @@ public class RlpxTransportInteropTests
         }
     }
 
-    private static IContainer CreateNode(PrivateKey nodeKey, RlpxTransport transport)
+    private static IContainer CreateNode(PrivateKey nodeKey, RlpxTransport transport, int port)
     {
         ConfigProvider configProvider = new(
-            new NetworkConfig { P2PPort = GetAvailablePort(), FilterPeersByRecentIp = false, RlpxTransport = transport },
+            new NetworkConfig { P2PPort = port, FilterPeersByRecentIp = false, RlpxTransport = transport },
             new SyncConfig());
 
         ChainSpec chainSpec = new()
@@ -195,10 +197,17 @@ public class RlpxTransportInteropTests
         }
     }
 
-    private static int GetAvailablePort()
+    /// <summary>Picks two free loopback ports that differ from each other.</summary>
+    /// <remarks>
+    /// Both listeners stay open until both ports are read. A port is free again once its listener closes, and the nodes
+    /// bind only later, so two separate picks can return the same port and the second node then fails to bind.
+    /// </remarks>
+    private static (int First, int Second) GetDistinctAvailablePorts()
     {
-        using TcpListener listener = new(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        using TcpListener first = new(IPAddress.Loopback, 0);
+        using TcpListener second = new(IPAddress.Loopback, 0);
+        first.Start();
+        second.Start();
+        return (((IPEndPoint)first.LocalEndpoint).Port, ((IPEndPoint)second.LocalEndpoint).Port);
     }
 }

@@ -37,7 +37,7 @@ public class CheckpointSyncTests
     public async Task Live_checkpoint_sync_verifies_anchor_and_resumes_from_store_without_http()
     {
         TestLogManager logManager = new(LogLevel.Info);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         store.EnsureSchemaVersion();
         BeaconChainConfig config = new() { CheckpointSyncUrl = "https://beaconstate.ethstaker.cc" };
 
@@ -231,7 +231,7 @@ public class CheckpointSyncTests
     {
         BeaconChainSpec spec = noDefault ? BeaconChainSpec.Mainnet with { CheckpointSyncUrl = null } : BeaconChainSpec.Mainnet;
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = configured }, spec,
-            new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), LimboLogs.Instance);
+            BeaconTestServices.CreateBeaconChainStore(), LimboLogs.Instance);
 
         Assert.That(sync.CheckpointSyncUrlForLog, Is.EqualTo(expected));
     }
@@ -287,10 +287,11 @@ public class CheckpointSyncTests
     }
 
     [Test]
-    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted()
+    public async Task A_gloas_checkpoint_from_another_network_is_refused_before_anything_is_persisted([Values] bool sameValidatorsRoot)
     {
         BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
-        state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
+        if (sameValidatorsRoot) state.GenesisTime += GloasCheckpointFiles.Spec.SecondsPerSlot;
+        else state.GenesisValidatorsRoot = GloasTestFixtures.Hash(0x5A);
         using GloasCheckpointFiles files = GloasCheckpointFiles.Write(state, null);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointStateFile = files.StateFile }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);

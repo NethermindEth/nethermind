@@ -13,6 +13,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -20,6 +21,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -139,6 +141,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _lastBlockGasLimit = block.Header.GasLimit;
     }
 
+    internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
+        (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(hash);
+
     /// <summary>A payload's <c>Received</c> line held back until its block is handed to the processing queue, or until the request first has to wait.</summary>
     /// <remarks>Written at most once: by <see cref="Write"/> at the first of those, or on dispose by a request that ends before either.</remarks>
     private sealed class ReceivedLine(NewPayloadHandler handler, string requestStr, Block block) : IDisposable
@@ -179,16 +184,19 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// <returns></returns>
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
-        // Every wait this request takes comes out of one budget, taken here.
-        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
+        using ExecutionPayloadPreparation preparation = new(request, GetCommittedTransactions(request.BlockHash));
+        return await HandleAsync(request, preparation);
+    }
 
-        using ExecutionPayloadPreparation preparation = new(request);
-        using CancellationTokenSource senderRecoveryCancellation = new();
+    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
+    {
+        using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
+        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;
-        using (preparation.Workers.Enter())
+        using (preparation.Enter())
         {
             // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
-            StartSenderRecovery(request, senderRecoveryCancellation.Token);
+            if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
             decodingResult = preparation.TryGetBlock(_poSSwitcher.FinalTotalDifficulty);
         }
         if (decodingResult.IsError)
@@ -225,10 +233,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
             // Let an ancestor already answered VALID finish committing within this request's budget.
-            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
             {
                 bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(lastValidHash, RemainingBudget(deadline), _timeProvider));
-                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
                     return NewPayloadV1Result.Syncing;
             }
 
@@ -289,6 +297,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             block.BlockAccessList = blockAccessList;
         }
+
+        preparation.StatePrefetch?.Attach(block, parentHeader);
 
         if (_simulateBlockProduction)
         {
@@ -519,7 +529,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // max(execution, state) carries them back, so without what execution recorded this would answer on a
         // coarser gas rule than the processing path and could report real censorship as absent.
         block.Header.GasUsedPerDimension = RecordedGasDimensions(hash);
-        bool? satisfied = IsInclusionListSatisfied(block, block.InclusionListTransactions!);
+        bool? satisfied = IsInclusionListSatisfied(block);
         if (satisfied is null) return null;
 
         ValidationResult result = satisfied.Value ? ValidationResult.Valid : ValidationResult.InclusionListUnsatisfied;
@@ -542,19 +552,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         // Undecodable entries are dropped rather than failing the answer: a censoring proposer must not be
         // able to escape the check by having one bad entry gossiped into the aggregate.
-        return IsInclusionListSatisfied(block, TxsDecoder.DecodeTxs(inclusionListTransactions, skipErrors: true).Transactions);
+        TransactionDecodingResult decoded = TxsDecoder.DecodeTxsBorrowingBuffers(inclusionListTransactions, skipErrors: true);
+        block.InclusionListTransactions = decoded.Transactions;
+        block.EncodedInclusionListTransactions = decoded.Encodings;
+        return IsInclusionListSatisfied(block);
     }
 
-    private bool? IsInclusionListSatisfied(Block block, Transaction[] inclusionList)
+    private bool? IsInclusionListSatisfied(Block block)
     {
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
-        _senderRecovery.RecoverData(inclusionList, spec, skipErrors: true);
+        _senderRecovery.RecoverInclusionList(block, spec);
 
         InclusionListCommittedState state = new(new SpecificBlockReadOnlyStateProvider(_stateReader, block.Header),
             (uint)block.Transactions.Length + 1, ReadList, ReadParent);
-        bool? satisfied = spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null
-            ? EvaluateWithUnknownGasDimensions(block, inclusionList, state, spec)
-            : InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator);
+        bool? satisfied = InclusionListValidator.EvaluateFromState(block, state, spec, _txValidator);
         return state.Available ? satisfied : null;
 
         ReadOnlyBlockAccessList? ReadList()
@@ -578,29 +589,6 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             BlockHeader? parent = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
             return parent is not null && _stateReader.HasStateForBlock(parent)
                 ? new SpecificBlockReadOnlyStateProvider(_stateReader, parent) : null;
-        }
-    }
-
-    /// <summary>Answers only when every possible gas-dimension assignment gives the same verdict.</summary>
-    /// <remarks>Account reads are shared across the gas bounds.</remarks>
-    private bool? EvaluateWithUnknownGasDimensions(Block block, Transaction[] inclusionList, IReadOnlyStateProvider state, IReleaseSpec spec)
-    {
-        // EIP-8037 stores max(execution, state). Appendability decreases as either used dimension increases.
-        try
-        {
-            block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return false;
-
-            block.Header.GasUsedPerDimension = (block.GasUsed, 0);
-            if (!InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator)) return null;
-
-            block.Header.GasUsedPerDimension = (0, block.GasUsed);
-            return InclusionListValidator.IsSatisfied(block, inclusionList, state, spec, _txValidator) ? true : null;
-        }
-        finally
-        {
-            // Bounds must never escape as recorded execution totals, including through the payload cache.
-            block.Header.GasUsedPerDimension = null;
         }
     }
 
@@ -712,7 +700,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
     private const ulong NearHeadRecoveryDistance = 8;
 
-    private void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
+    internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
@@ -790,8 +778,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return (cachedResult.Result, cachedResult.Message);
         }
 
-        // Validate
-        if (!ValidateWithBlockValidator(block, parent, out validationMessage))
+        if (!ValidateWhileRecoveringInclusionList(block, parent, workers, out validationMessage))
         {
             return (TryCacheResult(ValidationResult.Invalid, validationMessage), validationMessage);
         }
@@ -827,7 +814,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 if (verdict is null)
                 {
                     Task removed = WaitForEarlierCopiesAsync(block.Hash!);
-                    if (await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) == timeoutTask) throw new TimeoutException();
+                    // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
+                    if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
                 }
             }
 
@@ -1018,6 +1006,20 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         ProcessingResult.Exception => throw new BlockchainException(verdict.Exception?.Message ?? "Block processing threw exception.", verdict.Exception),
         _ => (null, null)
     };
+
+    private bool ValidateWhileRecoveringInclusionList(Block block, BlockHeader parent, ParallelUnbalancedWork.WorkerGroup workers, out string? message)
+    {
+        if (block.InclusionListTransactions is not { Length: > 0 } il || workers.Concurrency == 1
+            || block.MatchingInclusionListPrefix(il) == il.Length)
+            return ValidateWithBlockValidator(block, parent, out message);
+
+        using ParallelUnbalancedWork.WorkerScope scope = workers.Enter();
+        using ParallelUnbalancedWork.BackgroundWork recovery = ParallelUnbalancedWork.BackgroundFor(0, 1,
+            ParallelUnbalancedWork.DefaultOptions, _ => _senderRecovery.RecoverInclusionList(block, _specProvider.GetSpec(block.Header)));
+        if (!ValidateWithBlockValidator(block, parent, out message)) return false;
+        recovery.WaitForCompletion();
+        return true;
+    }
 
     private bool ValidateWithBlockValidator(Block block, BlockHeader parent, out string? error)
     {

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading.Channels;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
@@ -17,8 +18,10 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Hashing;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
@@ -52,7 +55,8 @@ public sealed class BeaconSyncOrchestrator(
     ExecutionPayloadEnvelopePool? envelopePool = null,
     HeadSnapshotHolder? headSnapshots = null,
     ColumnBackfill? columnBackfill = null,
-    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null)
+    ForkChoiceSnapshotHolder? forkChoiceSnapshots = null,
+    AttestationSubnets? attestationSubnets = null)
 {
     private const int MaxBackfillDepth = 32;
 
@@ -100,6 +104,10 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The most gossip votes and slashings verified per worker pass, so a flood of them delays queued blocks by one batch at most.</summary>
     internal const int VotesPerPass = 64;
 
+    /// <summary>The most attestations from joined subnets queued for fork choice per wall slot, so they cannot take the room of aggregates.</summary>
+    /// <remarks>Each costs the worker a second signature check against its target state; one past the budget still reaches fork choice in the aggregates that include it.</remarks>
+    internal const int SubnetAttestationsPerSlot = VoteQueueCapacity / 4;
+
     private const int WorkItemsPerPass = 64;
 
     private const int HeadStepImportInterval = 64;
@@ -124,6 +132,12 @@ public sealed class BeaconSyncOrchestrator(
     // Each queued vote costs a BLS verify and a forged one is never penalized, so votes wait apart: a flood of them must not fill _work and drop gossip blocks.
     private readonly Channel<QueuedVote> _votes = Channel.CreateBounded<QueuedVote>(
         new BoundedChannelOptions(VoteQueueCapacity) { SingleReader = true });
+
+    private readonly PerSlotBudget _subnetAttestations = new(SubnetAttestationsPerSlot);
+
+    // Keep early local attestations separate so they wait for their slot without blocking current votes.
+    private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
+        new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
 
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
@@ -284,6 +298,9 @@ public sealed class BeaconSyncOrchestrator(
     internal sealed record GossipAttesterSlashingItem(AttesterSlashing Slashing, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipGloasAttesterSlashingItem(AttesterSlashingGloas Slashing, GossipVerdict? Verdict = null) : WorkItem;
     internal sealed record GossipPayloadAttestationItem(PayloadAttestationMessage Message, GossipVerdict? Verdict = null) : WorkItem;
+
+    /// <summary>An unaggregated attestation already checked as <c>beacon_attestation_{subnet_id}</c> gossip and published; only fork choice is left.</summary>
+    internal sealed record GossipAttestationItem(Attestation Attestation) : WorkItem;
     internal sealed record SlotTickItem(ulong Slot) : WorkItem;
     internal sealed record PrepareSlotItem(ulong Slot) : WorkItem;
 
@@ -350,6 +367,8 @@ public sealed class BeaconSyncOrchestrator(
     internal ValueTask<bool> WaitForWorkAsync(CancellationToken token) => _work.Reader.WaitToReadAsync(token);
     /// <summary>The work items queued and not yet taken; for tests.</summary>
     internal int QueuedWorkCount => _work.Reader.Count;
+    /// <summary>The votes queued and not yet taken; for tests.</summary>
+    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count;
     /// <summary>The by-root column fetches running off the worker; for tests.</summary>
     internal int ColumnFetchesInFlight => _columnFetchesInFlight.Count;
     /// <summary>The by-root ancestor fetches running off the worker, bounded by <see cref="MaxConcurrentAncestorFetches"/>; for tests.</summary>
@@ -404,6 +423,8 @@ public sealed class BeaconSyncOrchestrator(
         token.ThrowIfCancellationRequested();
 
         Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorBlock, anchorRoot);
+        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
+        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
 
         // Engine kick: point the execution layer at the anchor payload so it starts beacon/snap
         // syncing toward it; SYNCING is the expected (successful) answer here.
@@ -609,6 +630,7 @@ public sealed class BeaconSyncOrchestrator(
             }
 
             long startMs = Environment.TickCount64;
+            long startedAt = Stopwatch.GetTimestamp();
             if (block.ParentRoot != expectedParent || await _importThread.RunAsync(() => importer.Import(block, root, verifySignatures: false)) != BlockImportResult.Imported)
             {
                 break;
@@ -616,6 +638,10 @@ public sealed class BeaconSyncOrchestrator(
 
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get("Replay"));
+            }
 
             if (block is ForkedSignedBeaconBlock.OfGloas && TryReadStoredEnvelope(root, out SignedExecutionPayloadEnvelope? envelope))
             {
@@ -675,7 +701,9 @@ public sealed class BeaconSyncOrchestrator(
     internal async Task ProcessQueuedAsync(CancellationToken token)
     {
         // Votes first, so one queued before a slot tick is not checked against the next slot, but none queued after a tick the worker has not reached (gloas/fork-choice.md on_payload_attestation_message).
-        for (int i = 0; i < VotesPerPass && TryReadVoteBefore(Volatile.Read(ref _reachedSlotTick) + 1, out QueuedVote vote); i++)
+        for (int i = 0; i < VotesPerPass &&
+            (TryReadVoteBefore(_votes.Reader, _reachedSlotTick + 1, out QueuedVote vote) ||
+             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote)); i++)
         {
             await ProcessVoteAsync(vote, token);
         }
@@ -684,7 +712,7 @@ public sealed class BeaconSyncOrchestrator(
         {
             if (item is SlotTickItem tick)
             {
-                while (TryReadVoteBefore(tick.Slot, out QueuedVote vote))
+                while (TryReadVoteBefore(_votes.Reader, tick.Slot, out QueuedVote vote))
                 {
                     await ProcessVoteAsync(vote, token);
                 }
@@ -693,6 +721,13 @@ public sealed class BeaconSyncOrchestrator(
             }
 
             await ProcessItemAsync(item, token);
+            if (item is SlotTickItem reachedTick)
+            {
+                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote))
+                {
+                    await ProcessVoteAsync(vote, token);
+                }
+            }
         }
 
         // Queued work already guarantees another pass and may still contain the wake. Once empty, rearm
@@ -700,7 +735,8 @@ public sealed class BeaconSyncOrchestrator(
         if (!_work.Reader.TryPeek(out _))
         {
             Interlocked.Exchange(ref _voteWakeQueued, 0);
-            if (_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick)
+            if ((_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick) ||
+                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick))
                 WakeForVotes();
         }
 
@@ -721,9 +757,9 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    private bool TryReadVoteBefore(ulong tickSlot, out QueuedVote vote)
+    private bool TryReadVoteBefore(ChannelReader<QueuedVote> reader, ulong tickSlot, out QueuedVote vote)
     {
-        if (!(_votes.Reader.TryPeek(out vote) && vote.NewestSlotTick < tickSlot && _votes.Reader.TryRead(out vote)))
+        if (!(reader.TryPeek(out vote) && vote.NewestSlotTick < tickSlot && reader.TryRead(out vote)))
         {
             return false;
         }
@@ -871,6 +907,9 @@ public sealed class BeaconSyncOrchestrator(
                 }
 
                 Settle(payloadAttestation.Verdict, voteAccepted);
+                break;
+            case GossipAttestationItem attestation:
+                _importer!.OnGossipAttestation(attestation.Attestation);
                 break;
             // on_tick steps through every skipped slot, so only the newest tick of a backlog needs the per-slot work;
             // each older one would send another forkchoiceUpdated for the same head.
@@ -1173,6 +1212,7 @@ public sealed class BeaconSyncOrchestrator(
     {
         Hash256 root = knownRoot ?? block.ComputeMessageRoot();
         long startMs = Environment.TickCount64;
+        long startedAt = Stopwatch.GetTimestamp();
         // Provenance follows the exact signed block: a copy from gossip under the same message root may carry another signature.
         bool isQueued = _pendingRetry.TryGetValue(root, out PendingRetry queued) && IsSameSignedBlock(queued.Block, block);
         HeldFetchedBlock? heldFetched = _heldFetched.TryGet(root, out HeldFetchedBlock? held) && IsSameSignedBlock(held.Block, block) ? held : null;
@@ -1212,6 +1252,10 @@ public sealed class BeaconSyncOrchestrator(
         {
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get(origin.ToString()));
+            }
             _importMsSinceProgressLog += Metrics.BeaconChainLastBlockImportMs;
             _pendingRetry.Remove(root);
             RemoveRetryCopies(root);
@@ -2800,7 +2844,7 @@ public sealed class BeaconSyncOrchestrator(
         }
 
         // Needs a pre-Gloas head from this run, so a restart past the fork does not show it again.
-        if (_lastHead is { } priorHead && spec.GetEpoch(priorHead.HeadSlot) < spec.GloasForkEpoch && spec.GetEpoch(head.HeadSlot) >= spec.GloasForkEpoch && _logger.IsInfo)
+        if (_lastHead is { } priorHead && !spec.IsGloasSlot(priorHead.HeadSlot) && spec.IsGloasSlot(head.HeadSlot) && _logger.IsInfo)
         {
             _logger.Info(GloasForkBanner.Render(head.HeadSlot, spec.GetEpoch(head.HeadSlot)));
         }
@@ -2904,7 +2948,9 @@ public sealed class BeaconSyncOrchestrator(
     {
         token.ThrowIfCancellationRequested();
         Hash256 finalized = head.FinalizedExecutionHash ?? _anchorExecutionHash;
-        ForkchoiceHashes sent = new(headExec, head.SafeExecutionHash ?? finalized, finalized);
+        // A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.
+        Hash256 sentHead = headExec == Hash256.Zero && head.HeadRoot == _anchorRoot ? _anchorExecutionHash : headExec;
+        ForkchoiceHashes sent = new(sentHead, head.SafeExecutionHash ?? finalized, finalized);
         long now = slotClock.UnixMilliseconds;
         if (_lastForkchoice is { } last && last.Hashes == sent && last.Status.Status != PayloadStatus.Invalid
             && now - last.SentAtMs < (long)ForkchoiceResendInterval.TotalMilliseconds)
@@ -2990,6 +3036,8 @@ public sealed class BeaconSyncOrchestrator(
         {
             TryStartColumnGossip();
             ReconcileGossipDigests(epoch);
+            // After the digests are joined, so a subnet is advertised only once its topics are.
+            attestationSubnets?.Update(slot);
         }
 
         await DrainPendingRetriesAsync(token);
@@ -3022,6 +3070,12 @@ public sealed class BeaconSyncOrchestrator(
                 verdict.Complete(MessageValidity.Throttled);
             }
         };
+        // Already accepted and forwarded on its subnet, so a vote fork choice cannot take now is dropped without a verdict to give.
+        // One the full vote queue refuses still counts against the slot's budget: the worker is behind as it is.
+        gossipRouter.AttestationReceived += attestation =>
+        {
+            if (_subnetAttestations.TryTake(slotClock.CurrentSlot)) QueueGossipAttestation(attestation);
+        };
 
         static void ThrottleUnless(bool queued, GossipVerdict verdict)
         {
@@ -3032,16 +3086,22 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    private bool QueueVote(WorkItem vote)
+    /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
+    /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
+    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
+
+    private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
     {
         ulong newestTick = Volatile.Read(ref _newestSlotTick);
+        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? _pendingAttestations : _votes;
+        newestTick = Math.Max(newestTick, notBeforeSlot);
         // A vote stamped with a tick the worker has not reached cannot be read until then, so a tick stuck behind a full work channel must not let them fill the queue.
         bool ahead = newestTick > Volatile.Read(ref _reachedSlotTick);
         if (ahead && Interlocked.Increment(ref _votesAheadOfTick) > MaxVotesAheadOfTick)
         {
             Interlocked.Decrement(ref _votesAheadOfTick);
         }
-        else if (_votes.Writer.TryWrite(new QueuedVote(vote, newestTick, ahead)))
+        else if (queue.Writer.TryWrite(new QueuedVote(vote, newestTick, ahead)))
         {
             WakeForVotes();
             return true;
@@ -3593,10 +3653,12 @@ public sealed class BeaconSyncOrchestrator(
         public Task<T> RunAsync<T>(Func<T> work)
         {
             TaskCompletionSource<T> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            long enqueuedAt = Stopwatch.GetTimestamp();
             lock (_gate)
             {
                 _queue.Enqueue(() =>
                 {
+                    Metrics.ObserveMicros(Metrics.BeaconChainImportQueueWaitMicros, enqueuedAt);
                     try
                     {
                         completion.SetResult(work());
