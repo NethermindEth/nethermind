@@ -9,6 +9,9 @@ EELS must be importable with its dependencies (ethereum_types, py_ecc). Vectors.
 vector, for `dotnet run Vectors.cs` to check against the compiled code; Vectors.lean checks the
 transcriptions on the vectors whose arithmetic the Lean interpreter runs quickly. A line is
 `<precompile> <input hex or -> <gas> <output hex or fail>`.
+
+It is Python, not a C# file-based app, because it calls EELS and py_ecc directly; `Vectors.cs` then
+checks its output against the C#.
 """
 
 import importlib

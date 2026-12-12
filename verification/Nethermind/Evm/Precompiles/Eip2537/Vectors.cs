@@ -31,7 +31,7 @@ foreach (string line in File.ReadLines("Vectors.txt"))
     };
     ulong gas = precompile.BaseGasCost(Osaka.Instance) + precompile.DataGasCost(input, Osaka.Instance);
     Result<byte[]> result = precompile.Run(input, Osaka.Instance);
-    string outcome = result.Error is not null ? "fail" : Convert.ToHexStringLower(result.Data!);
+    string outcome = result.Error is null && result.Data is { } data ? Convert.ToHexStringLower(data) : "fail";
     checkedCount++;
     // A failure consumes all the gas, so the price is compared on success only.
     if (outcome != fields[3] || (outcome != "fail" && gas.ToString() != fields[2]))
