@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -12,6 +13,15 @@ namespace Nethermind.Evm.Precompiles;
 
 public unsafe partial class ModExpPrecompile
 {
+    /// <summary>
+    /// The largest operand, in bytes, computed with the per-thread GMP scratch. Larger operands use
+    /// short-lived integers, so that a single large input does not keep a large buffer alive on the thread.
+    /// </summary>
+    private const uint ScratchMaxOperandBytes = 128;
+
+    [ThreadStatic]
+    private static GmpScratch? _scratch;
+
     public static Address Address { get; } = Address.FromNumber(5);
 
     public partial Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
@@ -44,38 +54,47 @@ public unsafe partial class ModExpPrecompile
             return inverse;
         }
 
+        if (baseLength <= ScratchMaxOperandBytes && expLength <= ScratchMaxOperandBytes && modulusLength <= ScratchMaxOperandBytes)
+            return RunWithScratch(inputSpan, baseLength, expLength, modulusLength, expStart, modulusStart);
+
+        using mpz_t baseInt = mpz_t.Create();
+        using mpz_t expInt = mpz_t.Create();
         using mpz_t modulusInt = mpz_t.Create();
+        using mpz_t powmResult = mpz_t.Create();
+        return Compute(
+            inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
+            modulusLength, baseInt, expInt, modulusInt, powmResult);
+    }
 
-        ReadOnlySpan<byte> modulusDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength);
+    private static byte[] RunWithScratch(ReadOnlySpan<byte> inputSpan, uint baseLength, uint expLength, uint modulusLength, uint expStart, uint modulusStart)
+    {
+        GmpScratch scratch = _scratch ??= new GmpScratch();
+        return Compute(
+            inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength),
+            inputSpan.SliceWithZeroPaddingEmptyOnError(modulusStart, modulusLength),
+            modulusLength, scratch.Base, scratch.Exp, scratch.Modulus, scratch.Result);
+    }
 
-        if (modulusDataSpan.Length > 0)
-        {
-            fixed (byte* modulusData = &MemoryMarshal.GetReference(modulusDataSpan))
-                Gmp.mpz_import(modulusInt, modulusLength, 1, 1, 1, nuint.Zero, modulusData);
-        }
+    private static byte[] Compute(
+        ReadOnlySpan<byte> baseDataSpan,
+        ReadOnlySpan<byte> expDataSpan,
+        ReadOnlySpan<byte> modulusDataSpan,
+        uint modulusLength,
+        in mpz_t baseInt,
+        in mpz_t expInt,
+        in mpz_t modulusInt,
+        in mpz_t powmResult)
+    {
+        Import(modulusInt, modulusDataSpan);
 
         if (Gmp.mpz_sgn(modulusInt) == 0)
             return new byte[modulusLength];
 
-        using mpz_t baseInt = mpz_t.Create();
-        using mpz_t expInt = mpz_t.Create();
-        using mpz_t powmResult = mpz_t.Create();
-
-        ReadOnlySpan<byte> baseDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(96U, baseLength);
-
-        if (baseDataSpan.Length > 0)
-        {
-            fixed (byte* baseData = &MemoryMarshal.GetReference(baseDataSpan))
-                Gmp.mpz_import(baseInt, baseLength, 1, 1, 1, nuint.Zero, baseData);
-        }
-
-        ReadOnlySpan<byte> expDataSpan = inputSpan.SliceWithZeroPaddingEmptyOnError(expStart, expLength);
-
-        if (expDataSpan.Length > 0)
-        {
-            fixed (byte* expData = &MemoryMarshal.GetReference(expDataSpan))
-                Gmp.mpz_import(expInt, expLength, 1, 1, 1, nuint.Zero, expData);
-        }
+        Import(baseInt, baseDataSpan);
+        Import(expInt, expDataSpan);
 
         // Reduce the base before exponentiating. EIP-198 leaves the result unchanged, but a base that
         // falls to 0 or 1 makes the whole ladder constant, and the adversarial vectors in the execution-spec
@@ -101,5 +120,71 @@ public unsafe partial class ModExpPrecompile
             Gmp.mpz_export(ptr + offset, out _, 1, 1, 1, nuint.Zero, powmResult);
 
         return result;
+    }
+
+    /// <remarks>
+    /// Sets an empty span to zero explicitly, as the target may hold a value from an earlier call.
+    /// </remarks>
+    private static void Import(in mpz_t target, ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty)
+        {
+            Gmp.mpz_set_ui(target, nuint.Zero);
+            return;
+        }
+
+        fixed (byte* ptr = &MemoryMarshal.GetReference(data))
+            Gmp.mpz_import(target, (nuint)data.Length, 1, 1, 1, nuint.Zero, ptr);
+    }
+
+    /// <summary>
+    /// Per-thread GMP integers reused across calls, to avoid <c>mpz_init</c>/<c>mpz_clear</c> on each call.
+    /// </summary>
+    /// <remarks>
+    /// Only the owning thread references an instance, so the finalizer runs after that thread has exited
+    /// and cannot race with a computation.
+    /// </remarks>
+    private sealed class GmpScratch
+    {
+        private MpzStorage _base;
+        private MpzStorage _exp;
+        private MpzStorage _modulus;
+        private MpzStorage _result;
+
+        public GmpScratch()
+        {
+            Gmp.mpz_init(Base);
+            Gmp.mpz_init(Exp);
+            Gmp.mpz_init(Modulus);
+            Gmp.mpz_init(Result);
+        }
+
+        ~GmpScratch()
+        {
+            Gmp.mpz_clear(Base);
+            Gmp.mpz_clear(Exp);
+            Gmp.mpz_clear(Modulus);
+            Gmp.mpz_clear(Result);
+        }
+
+        public ref mpz_t Base => ref Unsafe.As<MpzStorage, mpz_t>(ref _base);
+        public ref mpz_t Exp => ref Unsafe.As<MpzStorage, mpz_t>(ref _exp);
+        public ref mpz_t Modulus => ref Unsafe.As<MpzStorage, mpz_t>(ref _modulus);
+        public ref mpz_t Result => ref Unsafe.As<MpzStorage, mpz_t>(ref _result);
+    }
+
+    /// <summary>
+    /// Heap-storable mirror of the <see cref="mpz_t"/> layout, which as a ref struct cannot be a class field.
+    /// </summary>
+    /// <remarks>
+    /// The fields must match <c>__mpz_struct</c> (<c>int _mp_alloc</c>, <c>int _mp_size</c>, <c>mp_limb_t* _mp_d</c>),
+    /// as <see cref="GmpScratch"/> reinterprets this struct as <see cref="mpz_t"/>.
+    /// </remarks>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MpzStorage
+    {
+        private int _alloc;
+        private int _size;
+        private nint _limbs;
     }
 }

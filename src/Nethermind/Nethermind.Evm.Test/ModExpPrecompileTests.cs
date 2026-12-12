@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
+using System.Numerics;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Specs.Forks;
@@ -50,6 +53,57 @@ public class ModExpPrecompileTests : PrecompileTests<ModExpPrecompile, ModExpPre
     [TestCaseSource(nameof(OversizedLengths))]
     public void TestOversizedLengths(string input, string expectedOutput, bool status) =>
         RunTest(input, expectedOutput, status, Prague.Instance);
+
+    [Test]
+    public void Reused_thread_scratch_gives_same_results_after_large_and_empty_operands()
+    {
+        // Operands above 128 bytes skip the per-thread scratch; empty operands must not see values left by earlier calls
+        (int BaseLength, int ExpLength, int ModulusLength)[] shapes =
+        [
+            (32, 32, 32),
+            (300, 3, 300),
+            (32, 32, 32),
+            (0, 32, 64),
+            (64, 0, 64),
+            (128, 2, 128),
+            (129, 2, 129),
+            (16, 200, 16),
+            (0, 0, 0),
+            (16, 16, 16),
+        ];
+        Random random = new(42);
+
+        foreach ((int baseLength, int expLength, int modulusLength) in shapes)
+        {
+            byte[] baseBytes = RandomBytes(random, baseLength);
+            byte[] expBytes = RandomBytes(random, expLength);
+            byte[] modulusBytes = RandomBytes(random, modulusLength);
+            if (modulusLength > 0)
+                modulusBytes[^1] |= 1;
+
+            byte[] input = Bytes.Concat(
+                new BigInteger(baseLength).ToBigEndianByteArray(32),
+                new BigInteger(expLength).ToBigEndianByteArray(32),
+                new BigInteger(modulusLength).ToBigEndianByteArray(32),
+                baseBytes, expBytes, modulusBytes);
+
+            BigInteger modulus = ToBigInteger(modulusBytes);
+            byte[] expected = modulus.IsZero
+                ? new byte[modulusLength]
+                : BigInteger.ModPow(ToBigInteger(baseBytes), ToBigInteger(expBytes), modulus).ToBigEndianByteArray(modulusLength);
+
+            Assert.That(Instance.Run(input, Prague.Instance).Data, Is.EqualTo(expected), $"shape {baseLength}/{expLength}/{modulusLength}");
+        }
+
+        static byte[] RandomBytes(Random random, int length)
+        {
+            byte[] bytes = new byte[length];
+            random.NextBytes(bytes);
+            return bytes;
+        }
+
+        static BigInteger ToBigInteger(byte[] bytes) => new(bytes, isUnsigned: true, isBigEndian: true);
+    }
 
     static IEnumerable<(string file, IReleaseSpec spec)> IPrecompileTests.TestFilesWithSpec()
     {
