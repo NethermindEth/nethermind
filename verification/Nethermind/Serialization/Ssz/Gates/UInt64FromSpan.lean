@@ -84,6 +84,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       simp [sized]
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered,
     readEntered, readField, small, loadedField, transfer]
+  all_goals fail "remaining goal"
   all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
     | exact Confined.refl _ _
