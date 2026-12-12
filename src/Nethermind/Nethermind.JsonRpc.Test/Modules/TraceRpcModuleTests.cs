@@ -844,20 +844,29 @@ public class TraceRpcModuleTests
         }
     }
 
+    public enum MissingTransaction { Unknown, Pending, ReorgedOut }
+
     [Test]
-    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] bool pending)
+    public async Task Transaction_lookups_return_null_for_missing_transaction([Values] bool streaming, [Values] MissingTransaction missing)
     {
         Context context = new();
-        await context.Build();
+        IReceiptFinder? receipts = missing == MissingTransaction.ReorgedOut ? Substitute.For<IReceiptFinder>() : null;
+        await context.Build(configurer: receipts is null ? null : builder => builder.AddSingleton<IReceiptFinder>(receipts));
         using TestRpcBlockchain blockchain = context.Blockchain;
         blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
         Hash256 txHash = TestItem.KeccakA;
-        if (pending)
+        if (missing == MissingTransaction.Pending)
         {
             Transaction transaction = Build.A.Transaction.WithNonce(blockchain.ReadOnlyState.GetNonce(TestItem.AddressB))
                 .WithTo(TestItem.AddressC).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
             Assert.That(blockchain.TxPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             txHash = transaction.Hash!;
+        }
+        else if (receipts is not null)
+        {
+            // A height-only lookup can point to the replacement block after a reorg.
+            receipts.FindBlockHash(txHash).Returns(blockchain.BlockTree.Head!.Hash);
+            receipts.FindTransactionIndex(Arg.Any<Block>(), txHash).Returns(-1);
         }
 
         const string expected = "{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}";
