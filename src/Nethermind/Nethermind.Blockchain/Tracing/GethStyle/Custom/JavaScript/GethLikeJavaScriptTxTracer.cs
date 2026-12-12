@@ -35,7 +35,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
     // The serializer writes host objects and arrays with nested calls, so a host result nests far less than a script result.
     private const int MaxHostResultDepth = 256;
 
-    private static readonly JsonSerializerOptions HostResultOptions = new(EthereumJsonSerializer.JsonOptions) { MaxDepth = MaxHostResultDepth };
+    private static HostResultOptionsCopy? _hostResultOptions;
 
     private readonly dynamic _tracer;
     private readonly Log _log = new();
@@ -194,13 +194,27 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         return result;
     }
 
+    private static JsonSerializerOptions GetHostResultOptions()
+    {
+        JsonSerializerOptions source = EthereumJsonSerializer.JsonOptions;
+        HostResultOptionsCopy? copy = Volatile.Read(ref _hostResultOptions);
+        if (copy is null || !ReferenceEquals(copy.Source, source))
+        {
+            copy = new HostResultOptionsCopy(source, new JsonSerializerOptions(source) { MaxDepth = MaxHostResultDepth });
+            Volatile.Write(ref _hostResultOptions, copy);
+        }
+
+        return copy.Options;
+    }
+
     private static byte[] SerializeHostResult(object scriptResult)
     {
+        JsonSerializerOptions options = GetHostResultOptions();
         ArrayBufferWriter<byte> buffer = new();
-        using Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { Encoder = HostResultOptions.Encoder, MaxDepth = MaxHostResultDepth });
+        using Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { Encoder = options.Encoder, MaxDepth = MaxHostResultDepth });
         try
         {
-            TypeInfoJsonSerializer.Serialize(writer, scriptResult, HostResultOptions);
+            TypeInfoJsonSerializer.Serialize(writer, scriptResult, options);
         }
         catch (JsonException exception) when (exception is not JavaScriptResultDepthException && writer.CurrentDepth >= MaxHostResultDepth)
         {
@@ -749,4 +763,6 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         postStep = 32,
         setup = 64
     }
+
+    private sealed record HostResultOptionsCopy(JsonSerializerOptions Source, JsonSerializerOptions Options);
 }
