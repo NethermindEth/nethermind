@@ -41,15 +41,13 @@ namespace Nethermind.Consensus.AuRa
 
         private IReportingValidator ReportingValidator => _reportingValidator.Value;
 
-        public TimeSpan GetDelay(BlockHeader header)
+        public bool ShouldDefer(BlockHeader header)
         {
-            if (header is not AuRaBlockHeader { IsPostMerge: false } aura) return TimeSpan.Zero;
+            if (header is not AuRaBlockHeader { IsPostMerge: false } aura) return false;
 
             ulong current = _stepCalculator.CurrentStep;
             ulong step = aura.AuRaStep;
-            return step > current && step - current <= MaxStepDrift
-                ? _stepCalculator.TimeToStep(step)
-                : TimeSpan.Zero;
+            return step > current && step - current <= MaxStepDrift;
         }
 
         public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
@@ -108,8 +106,9 @@ namespace Nethermind.Consensus.AuRa
                 return false;
             }
 
-            if (step > currentStep && _stepCalculator.TimeToStep(step) > TimeSpan.Zero)
+            if (step > currentStep)
             {
+                if (_logger.IsDebug) _logger.Debug($"Block {header.Number} arrived before step {step}. Current step is {currentStep}.");
                 return false;
             }
 

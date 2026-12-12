@@ -42,7 +42,7 @@ namespace Nethermind.Synchronization.Blocks
 
         private static readonly IRlpDecoder<TxReceipt> _receiptEncoder = Rlp.GetDecoder<TxReceipt>() ?? throw new InvalidOperationException();
 
-        private readonly IBlockAdmissionDelay? _admissionDelay;
+        private readonly IBlockAdmissionDelay _admissionDelay;
         private readonly IBlockTree _blockTree;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
@@ -100,8 +100,8 @@ namespace Nethermind.Synchronization.Blocks
             IBlockProcessingQueue processingQueue,
             ISyncConfig syncConfig,
             BlockAccessListServingWindow balServingWindow,
-            ILogManager logManager,
-            IBlockAdmissionDelay? admissionDelay = null)
+            IBlockAdmissionDelay admissionDelay,
+            ILogManager logManager)
         {
             _admissionDelay = admissionDelay;
             _blockTree = blockTree;
@@ -549,7 +549,7 @@ namespace Nethermind.Synchronization.Blocks
                     if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
                     if (ShouldDownloadReceipts(blockHeader, shouldProcess, shouldDownloadReceipt) && !blockEntry.HasReceipt) break;
 
-                    if (_admissionDelay?.GetDelay(blockEntry.Block.Header) > TimeSpan.Zero) break;
+                    if (_admissionDelay.ShouldDefer(blockEntry.Block.Header)) break;
 
                     satisfiedEntry.Add(blockEntry);
                     _downloadRequests.Remove(blockHeader.Hash, out _);

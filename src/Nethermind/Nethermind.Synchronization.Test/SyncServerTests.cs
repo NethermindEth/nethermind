@@ -387,6 +387,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Block? remoteBestBlock = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None);
@@ -615,6 +616,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
         ctx.SpecProvider = testSpecProvider;
         ctx.LocalBlockTree = localBlockTree;
@@ -662,7 +664,7 @@ public class SyncServerTests
         BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
         Block block = Build.A.BlockTree().OfChainLength(10).TestObject.Head!;
         IBlockAdmissionDelay admission = Substitute.For<IBlockAdmissionDelay>();
-        admission.GetDelay(block.Header).Returns(TimeSpan.FromSeconds(1), TimeSpan.Zero);
+        admission.ShouldDefer(block.Header).Returns(true, false);
         using SyncServer server = ctx.CreateSyncServer(local, admissionDelay: admission);
 
         server.AddNewBlock(block, ctx.NodeWhoSentTheBlock);
@@ -921,6 +923,7 @@ public class SyncServerTests
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance,
             Substitute.For<ISyncPointers>());
 
@@ -1062,6 +1065,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Hash256 nodeKey = TestItem.KeccakA;
@@ -1214,6 +1218,7 @@ public class SyncServerTests
             Policy.FullGossip,
             historyPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance))
         {
             BlockHeader oldest = blockTree.Genesis!;
@@ -1575,6 +1580,7 @@ public class SyncServerTests
                 gossipPolicy ?? Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
                 SyncPointers);
         }
@@ -1623,9 +1629,9 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 specProvider ?? MainnetSpecProvider.Instance,
+                admissionDelay ?? NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
-                chainLevelInfoRepository: chainLevelInfoRepository,
-                admissionDelay: admissionDelay);
+                chainLevelInfoRepository: chainLevelInfoRepository);
 
         public SyncServer CreateSyncServer(IBlockAccessListStore blockAccessListStore) =>
             new(
@@ -1645,6 +1651,7 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance);
     }
 }
