@@ -21,31 +21,35 @@ bind_callee dataIndex dataBody := call 0 from Extracted.method0
     `table prefixLength`. -/
 def dataContract : MethodContract Unit Reference where
   args _ := []
-  results reference := [.span (.address reference) tableSize]
+  results reference := [.bufferSpan (tableView reference tableSize)]
   pre _ memory := memory.WellFormed ∧
     StaticWorldValid (programStaticDescriptors Extracted.program) memory
   footprint _ := []
   post _ _ final reference := final.WellFormed ∧
     StaticWorldValid (programStaticDescriptors Extracted.program) final ∧
-    read final reference tableSize 1 = .ok (table prefixLength)
+    read final reference tableSize 1 = .ok (table prefixLength) ∧
+    (tableView reference tableSize).validate final = .ok ()
 
 theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
   rintro ⟨⟩ memory ⟨formed, world⟩
   have sites := program_static_sites_valid Extracted.program dataIndex dataBody dataIndex.found
   obtain ⟨after, ref, resolved, nextWorld, binding⟩ := staticReference_valid_result _ _ memory formed
     world (sites _ (List.mem_of_getElem? (i := 0) rfl)) (by intro h; cases h)
-  have spanned := spanCreate_static [] binding (BitVec.ofInt 32 tableSize) tableSize
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  have spanned' := spanCreate_static [] binding (256#32) tableSize
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  have spanned'' := spanCreate_static [] binding (256 : BitVec 32) tableSize
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have afterFormed := staticReference_preserves_wellFormed _ _ _ _ formed resolved
+  have valid : (tableView ref tableSize).validate after = .ok () :=
+    binding.spanView_validate_of_length afterFormed (by decide +kernel) (by decide)
+  have spanned := spanFromReference_table [] (BitVec.ofInt 32 tableSize) tableSize
+    (by decide +kernel) (by decide +kernel) valid
+  have spanned' := spanFromReference_table [] (256#32) tableSize
+    (by decide +kernel) (by decide +kernel) valid
+  have spanned'' := spanFromReference_table [] (256 : BitVec 32) tableSize
+    (by decide +kernel) (by decide +kernel) valid
   have referenceFormed := binding.reference_valid
   cil_contract_steps [dataIndex.found, resolved, spanned, spanned', spanned'', referenceFormed]
   first
     | (refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
           (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
-        staticReference_preserves_wellFormed _ _ _ _ formed resolved, nextWorld, ?_⟩
+        afterFormed, nextWorld, ?_, valid⟩
        exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel))
     | done
 #print axioms data_holds
@@ -71,8 +75,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have worldE := enter.staticWorld _ formed world
   cil_contract_steps (snapshots := frame.snapshots) [enter.setup, data_holds, worldE]
   have tableFormed := lastCall.post.1
-  have tableRead := lastCall.post.2.2
-  have spanned := spanReference_formed [] tableSize (read_reference_valid _ _ _ _ _ tableRead)
+  have tableRead := lastCall.post.2.2.1
+  have spanned := spanReference_table [] tableSize lastCall.post.2.2.2
+    (read_reference_valid _ _ _ _ _ tableRead)
   have moved := element_reference [] tableFormed tableRead byte bound
   have added := element_add tableFormed tableRead byte bound
   have loaded := entry_load tableFormed tableRead byte.toNat bound _

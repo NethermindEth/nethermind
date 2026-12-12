@@ -11,31 +11,36 @@ import Nethermind.Trie.Node.Model
 namespace TrieNodeProof.StaticTable
 open CIL.Safety
 
-/-- `new ReadOnlySpan<byte>(void*, int)` over a whole static field spans its bytes. -/
-theorem spanCreate_static {memory : Memory} {descriptor : CIL.StaticDescriptor}
-    {reference : Reference} (rest : List Value) (valid : StaticBindingValid memory descriptor reference)
-    (length : BitVec 32) (count : Nat) (counted : length.toNat = count)
-    (sized : descriptor.bytes.length = count) (fits : ¬length.toInt < 0) :
-    memoryInstruction .spanCreate (.scalar (.i32 length) :: .reference (.address reference) :: rest)
-        memory = .ok (memory, .span (.address reference) count :: rest) := by
-  have formed := valid.reference_valid
-  obtain ⟨offset, allocation, present, live, kind, size, -, -⟩ := valid
-  subst counted
-  simp [memoryInstruction, unspecifiedOperands, Value.hasUnspecified, CIL.Value.hasUnspecified,
-    staticSpanInstruction, checkedAt, liveAllocation, present, live, kind, size, sized, offset, fits,
-    formValue, formed, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure,
-    CIL.MemoryOp.argumentCount]
-#print axioms spanCreate_static
+/-- The read-only byte view of a table of `count` entries at `reference`. -/
+abbrev tableView (reference : Reference) (count : Nat) : SpanView :=
+  ⟨.address reference, count, 1, false⟩
 
-/-- `MemoryMarshal.GetReference` of a span over a reference that forms is that reference. -/
-theorem spanReference_formed {memory : Memory} {reference : Reference} (rest : List Value)
-    (count : Nat) (formed : form memory reference = .ok reference) :
-    memoryInstruction .spanReference (.span (.address reference) count :: rest) memory =
-      .ok (memory, .reference (.address reference) :: rest) := by
+/-- `new ReadOnlySpan<byte>(void*, int)`, which LeanCIL runs as a span from a reference, views
+    `length` bytes from that reference when they are readable. -/
+theorem spanFromReference_table {memory : Memory} {reference : Reference} (rest : List Value)
+    (length : BitVec 32) (count : Nat) (counted : length.toNat = count) (fits : ¬length.toInt < 0)
+    (valid : (tableView reference count).validate memory = .ok ()) :
+    memoryInstruction (.spanFromReference 1 false)
+        (.scalar (.i32 length) :: .reference (.address reference) :: rest) memory =
+      .ok (memory, .bufferSpan (tableView reference count) :: rest) := by
+  subst counted
+  simp only [tableView] at valid ⊢
   simp [memoryInstruction, otherMemoryInstruction, unspecifiedOperands, Value.hasUnspecified,
-    formValue, formed, checkedAt, Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure,
-    CIL.MemoryOp.argumentCount]
-#print axioms spanReference_formed
+    CIL.Value.hasUnspecified, fits, valid, Nat.mul_one, checkedAt, Except.mapError, Bind.bind,
+    Except.bind, Pure.pure, Except.pure, CIL.MemoryOp.argumentCount]
+#print axioms spanFromReference_table
+
+/-- `MemoryMarshal.GetReference` of a valid read-only view is a read-only reference to its start. -/
+theorem spanReference_table {memory : Memory} {reference : Reference} (rest : List Value)
+    (count : Nat) (valid : (tableView reference count).validate memory = .ok ())
+    (formed : form memory reference = .ok reference) :
+    memoryInstruction .spanReference (.bufferSpan (tableView reference count) :: rest) memory =
+      .ok (memory, .readOnlyReference (.address reference) :: rest) := by
+  simp only [tableView] at valid ⊢
+  simp [memoryInstruction, otherMemoryInstruction, unspecifiedOperands, Value.hasUnspecified,
+    valid, formValue, formed, checkedAt, Except.mapError, Bind.bind, Except.bind, Pure.pure,
+    Except.pure, CIL.MemoryOp.argumentCount]
+#print axioms spanReference_table
 
 /-- A non-negative `int` index converts to the same native offset. -/
 theorem ofInt_index (index : BitVec 32) (small : index.toNat < tableSize) :
@@ -54,15 +59,15 @@ theorem element_add {memory : Memory} {reference : Reference} {table : List (Bit
   exact add_slice_of_read formed loaded 1 index.toNat (by decide) (by omega)
 #print axioms element_add
 
-/-- The `int`-indexed `Unsafe.Add` step on a table reference. -/
+/-- The `int`-indexed `Unsafe.Add` step on a read-only table reference. -/
 theorem element_reference {memory : Memory} {reference : Reference} {table : List (BitVec 8)}
     (rest : List Value) (formed : memory.WellFormed)
     (loaded : read memory reference tableSize 1 = .ok table) (index : BitVec 32)
     (bound : index.toNat < tableSize) :
-    memoryInstruction (.add 1 true) (.scalar (.i32 index) :: .reference (.address reference) :: rest)
-        memory =
-      .ok (memory, .reference (.address { reference with offset := reference.offset + 1 * index.toNat })
-        :: rest) := by
+    memoryInstruction (.add 1 true)
+        (.scalar (.i32 index) :: .readOnlyReference (.address reference) :: rest) memory =
+      .ok (memory, .readOnlyReference
+        (.address { reference with offset := reference.offset + 1 * index.toNat }) :: rest) := by
   simp [memoryInstruction, unspecifiedOperands, Value.hasUnspecified, CIL.Value.hasUnspecified,
     referenceAddInstruction, CIL.offsetValue, displaceReference, referenceAt,
     element_add formed loaded index bound, checkedAt, Except.mapError, Bind.bind, Except.bind,
