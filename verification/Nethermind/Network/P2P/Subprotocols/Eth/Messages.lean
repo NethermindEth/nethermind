@@ -369,6 +369,21 @@ theorem reads_announcement : Reads readAnnouncement announcementItem := by
 def newBlockHashes : Item → Except ReadError (List (Hash32 × UInt64)) :=
   listOf maxHashesFetch readAnnouncement
 
+/-- EthLib's codec of an announcement is lawful. EthLib proves it in
+    `EthLib.Execution.Proofs.Network.Blocks`, which does not build at the pinned EthLib on Lean 4.35. -/
+instance : LawfulCodec BlockAnnouncement where
+  ofItem_toItem a := by
+    show BlockAnnouncement.ofItem (BlockAnnouncement.toItem a) = _
+    simp_fixed_list_roundtrip BlockAnnouncement.ofItem BlockAnnouncement.toItem
+  toItem_of_ofItem {item a} h := by
+    change BlockAnnouncement.ofItem item = .ok a at h
+    obtain ⟨items, rfl, hlen, hrest⟩ := Item.fields_bind_eq_ok.mp h
+    rcases items with _ | ⟨x, _ | ⟨y, _ | ⟨_, _⟩⟩⟩ <;> simp at hlen
+    obtain ⟨u, rfl, h1⟩ := Item.field_bind_eq_ok.mp hrest
+    obtain ⟨v, rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    cases h2
+    rfl
+
 /-- An entry as EthLib's announcement. -/
 def toAnnouncement (a : Hash32 × UInt64) : BlockAnnouncement := ⟨a.1, a.2.toNat⟩
 
@@ -400,7 +415,7 @@ theorem request_hashList_eq_ok_iff {limit : Nat} {item : Item} {i : UInt64}
     {hashes : List Hash32} :
     request (hashList limit) item = .ok (i, hashes) ↔
       Message.readEnvelope item = .ok (i, hashes) ∧ hashes.length ≤ limit := by
-  rw [request_eq_ok_iff, Message.readEnvelope_eq_ok_iff]
+  rw [request_eq_ok_iff, readEnvelope_eq_ok_iff]
   simp only [hashList_eq_ok_iff, Message.envelope]
   constructor
   · rintro ⟨p, rfl, rfl, hl⟩
@@ -468,6 +483,6 @@ theorem serializeRequest_eq (i : UInt64) (hashes : List Hash32) :
 theorem request_hashList_serialize {limit : Nat} (i : UInt64) {hashes : List Hash32}
     (h : hashes.length ≤ limit) :
     request (hashList limit) (serializeRequest i hashes) = .ok (i, hashes) :=
-  request_hashList_eq_ok_iff.mpr ⟨Message.readEnvelope_envelope i hashes, h⟩
+  request_hashList_eq_ok_iff.mpr ⟨envelope_readEnvelope i hashes, h⟩
 
 end WireProof

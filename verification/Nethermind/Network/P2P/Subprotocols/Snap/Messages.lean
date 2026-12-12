@@ -119,23 +119,31 @@ theorem getAccountRange_serialize (m : GetAccountRangeMessage) :
     getAccountRange m.serialize = .ok m.normalize :=
   getAccountRange_fieldsWith _ _ _ _ _ []
 
+/-- EthLib reads its item of a GetAccountRange back on either snap version. EthLib proves this as
+    `SnapMessage.ofItem_toItem`, in a module that does not build at the pinned EthLib on Lean 4.35. -/
+theorem ofItem_getAccountRange (version : SnapVersion) (i : UInt64) (r s l : Hash32) (b : Nat)
+    (data : ByteArray) :
+    SnapMessage.ofItem version getAccountRangeId (SnapMessage.getAccountRange i r s l b).toItem
+      data = .ok (.getAccountRange i r s l b) := by
+  cases version <;>
+    simp [SnapMessage.ofItem, SnapMessage.usesId, SnapMessage.toItem, Item.toItems,
+      Item.field_toItem, bind, Except.bind, pure, Except.pure, Except.mapError]
+
 /-- A request Nethermind writes, EthLib reads on either snap version as the same request. -/
 theorem spec_getAccountRange (version : SnapVersion) (m : GetAccountRangeMessage)
-    {data : ByteArray} (hd : EthLib.Serialization.Rlp.encode m.serialize = .ok data) :
+    (data : ByteArray) :
     SnapMessage.ofItem version getAccountRangeId m.serialize data = .ok m.toSpec := by
-  rw [GetAccountRangeMessage.serialize_eq] at hd ⊢
-  exact SnapMessage.ofItem_toItem (by cases version <;> rfl)
-    (fun e he => by simp [GetAccountRangeMessage.toSpec, SnapMessage.kept] at he) hd
+  rw [GetAccountRangeMessage.serialize_eq]
+  exact ofItem_getAccountRange version m.requestId m.rootHash m.startingHash m.wireLimit
+    m.wireBytes.toNat data
 
-/-- Every GetAccountRange EthLib reads whose budget fits 64 bits, Nethermind reads as the same
-    request. -/
-theorem getAccountRange_of_spec {version : SnapVersion} {item : Item} {data : ByteArray}
-    (hd : EthLib.Serialization.Rlp.encode item = .ok data) {i : UInt64} {r s l : Hash32}
-    {b : UInt64}
-    (h : SnapMessage.ofItem version getAccountRangeId item data =
-      .ok (.getAccountRange i r s l b.toNat)) :
-    getAccountRange item = .ok ⟨i, r, s, some l, b⟩ := by
-  obtain ⟨-, -, rfl, -⟩ := (SnapMessage.ofItem_eq_ok_iff hd).mp h
-  exact getAccountRange_fieldsWith i r s l b []
+/-- Nethermind reads the item of every GetAccountRange of EthLib whose budget fits 64 bits, as the
+    same request. EthLib's `SnapMessage.ofItem_eq_ok_iff`, that this item is the only one it reads
+    as the request, is in `EthLib.Execution.Proofs.Network.Snap`, which does not build at the pinned
+    EthLib on Lean 4.35. -/
+theorem getAccountRange_spec_toItem (i : UInt64) (r s l : Hash32) (b : UInt64) :
+    getAccountRange (SnapMessage.getAccountRange i r s l b.toNat).toItem =
+      .ok ⟨i, r, s, some l, b⟩ :=
+  getAccountRange_fieldsWith i r s l b []
 
 end WireProof

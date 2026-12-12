@@ -40,8 +40,11 @@ each one:
 - The serializer writes EthLib's item (`serialize_eq`, `announcements_eq`, `serializeRequest_eq`).
 - Agreement with EthLib: Nethermind reads every message EthLib reads whose fields fit the C# types,
   as the same message (`status_of_spec`, `status69_of_spec`, `blockRangeUpdate_of_spec`,
-  `newBlockHashes_eq_ok_iff`, the request iffs, `getAccountRange_of_spec`); and EthLib reads what
-  Nethermind writes (`spec_status`, `spec_status69`, `spec_getAccountRange`).
+  `newBlockHashes_eq_ok_iff`, the request iffs); and EthLib reads what Nethermind writes
+  (`spec_status`, `spec_status69`, `spec_getAccountRange`). For GetAccountRange,
+  `getAccountRange_spec_toItem` says Nethermind reads EthLib's item of every request whose budget
+  fits 64 bits; that EthLib reads no other item as the request is EthLib's own theorem, in a module
+  that does not build at the pin (see below).
 - Limits before allocation (`listOf_over_limit`, `request_hashList_over_limit`,
   `length_le_of_listOf`): a sequence of more items than its limit is rejected by its count alone,
   before any item is decoded and before the array is allocated, and every list returned fits the
@@ -57,6 +60,16 @@ fork id, which EthLib rejects; `ProtocolValidator` then disconnects the peer. `s
 states it.
 
 Axioms: `propext`, `Classical.choice`, `Quot.sound`.
+
+## EthLib modules
+
+EthLib's network proofs (`EthLib.Execution.Proofs.Network.Message`, `.Snap`, `.Blocks`) do not
+build at the pinned EthLib on Lean 4.35: they import `EthLib.Serialization.Proofs.Rlp.Encodings`,
+which needs Batteries, and `EthLib.Execution.Proofs.Trie.Root`. So these proofs import EthLib's
+network definitions, its RLP codec proofs and its Status proofs, and prove again the three EthLib
+lemmas they need from the rest: the envelope round trip and its converse (`envelope_readEnvelope`,
+`readEnvelope_eq_ok_iff`), the lawful codec of `BlockAnnouncement`, and GetAccountRange reading
+back (`ofItem_getAccountRange`).
 
 ## Model of the reader
 

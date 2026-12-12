@@ -1,8 +1,9 @@
 -- SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 -- SPDX-License-Identifier: LGPL-3.0-only
 
-import EthLib.Execution.Proofs.Network.Message
-import EthLib.Execution.Proofs.Network.Snap
+import EthLib.Execution.Network.Message
+import EthLib.Execution.Proofs.Network.Status
+import EthLib.Serialization.Proofs.Rlp.Codec
 import EthLib.Serialization.Proofs.Rlp.RoundTrip
 
 /-!
@@ -30,7 +31,7 @@ The model rejects with `ReadError`, which stands for the `RlpReaderException` (`
 -/
 
 namespace WireProof
-open EthLib.Base EthLib.Serialization.Rlp
+open EthLib.Base EthLib.Serialization.Rlp EthLib.Execution.Network
 
 /-- Why a deserializer rejects its input: `rlp` for an `RlpReaderException`, `limit` for the
     `RlpLimitException` of `CountItems` when a sequence holds more than `limit` items. -/
@@ -167,6 +168,30 @@ def request {α : Type} (inner : Item → Except ReadError α) : Item → Except
     return (requestId, x)
   | .list items => .error (.rlp (.wrongFieldCount 2 items.length))
   | .bytes _ => .error (.rlp .bytesAsList)
+
+/-! EthLib proves the next two in `EthLib.Execution.Proofs.Network.Message`, which does not build at
+    the pinned EthLib on Lean 4.35, so they are proved again here. -/
+
+/-- EthLib's envelope reads back as its request ID and payload. -/
+theorem envelope_readEnvelope {α : Type} [Codec α] [LawfulCodec α] (i : UInt64) (x : α) :
+    Message.readEnvelope (Message.envelope i (Codec.toItem x)) = .ok (i, x) := by
+  simp [Message.readEnvelope, Message.envelope, Item.fields, Item.toItems, Item.field_toItem, bind,
+    Except.bind, pure, Except.pure]
+
+/-- EthLib reads a request ID and payload exactly from their envelope. -/
+theorem readEnvelope_eq_ok_iff {α : Type} [Codec α] [LawfulCodec α] {item : Item} {i : UInt64}
+    {x : α} :
+    Message.readEnvelope item = .ok (i, x) ↔ item = Message.envelope i (Codec.toItem x) := by
+  constructor
+  · intro h
+    obtain ⟨items, rfl, hlen, hrest⟩ := Item.fields_bind_eq_ok.mp h
+    rcases items with _ | ⟨a, _ | ⟨b, _ | ⟨_, _⟩⟩⟩ <;> simp at hlen
+    obtain ⟨y, rfl, h₁⟩ := Item.field_bind_eq_ok.mp hrest
+    obtain ⟨z, rfl, h₂⟩ := Item.field_bind_eq_ok.mp h₁
+    cases h₂
+    rfl
+  · rintro rfl
+    exact envelope_readEnvelope i x
 
 theorem request_eq_ok_iff {α : Type} {inner : Item → Except ReadError α} {item : Item}
     {i : UInt64} {x : α} :
