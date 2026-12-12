@@ -238,9 +238,10 @@ public class TxPoolSourceTests
                 Assert.That(expected[0].Transaction, Is.SameAs(first));
                 throw new InvalidOperationException();
             });
-        TestSingleReleaseSpecProvider specProvider = new(Osaka.Instance);
+        OverridableReleaseSpec spec = new(Osaka.Instance) { MaxBlobCount = 32 };
+        TestSingleReleaseSpecProvider specProvider = new(spec);
         TxPoolTxSource source = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
-            LimboLogs.Instance, filter, new BlocksConfig { BlockProductionBlobLimit = 4 }, CreateSpecChangeTxValidator(specProvider));
+            LimboLogs.Instance, filter, new BlocksConfig(), CreateSpecChangeTxValidator(specProvider));
         BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject;
         BlockHeader target = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
         System.Buffers.ArrayPool<MempoolTransaction> pool = System.Buffers.ArrayPool<MempoolTransaction>.Shared;
