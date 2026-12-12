@@ -635,6 +635,17 @@ public partial class EngineModuleTests
             Assert.That(result.Data.LatestValidHash, Is.EqualTo(commitWithinBudget ? parent.Hash : null));
             Assert.That(chain.BlockTree.WasProcessed(parent.Number, parent.Hash!), Is.True);
         }
+
+        ResultWrapper<PayloadStatusV1> afterCommit = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterCommit.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(afterCommit.Data.LatestValidHash, Is.EqualTo(parent.Hash));
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.EqualTo(parent.Hash));
+        }
     }
 
     [Test]
