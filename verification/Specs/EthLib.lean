@@ -7,9 +7,12 @@ import EthLib.Execution.Evm.Precompiles.Blake2f
 import EthLib.Execution.Evm.Precompiles.Bls12381.Encoding
 import EthLib.Execution.Evm.Precompiles.Modexp.Core
 import EthLib.Execution.Proofs.Blocks.BlockAccessList
+import EthLib.Execution.Proofs.Network.Message
+import EthLib.Execution.Proofs.Network.Snap
 import EthLib.Execution.Transactions.Inclusion
 import EthLib.Execution.Transactions.Settlement
 import EthLib.Serialization.Proofs.Rlp.Item
+import EthLib.Serialization.Proofs.Rlp.RoundTrip
 import EthLib.Serialization.Proofs.Rlp.Strict
 import EthLib.Serialization.Rlp.Decode
 import EthLib.Serialization.Rlp.Encode
