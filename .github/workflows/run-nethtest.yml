@@ -136,9 +136,9 @@ env:
   # means Amsterdam plus EIP-7805; nothing inside a fixture
   # separates the two, so the lane names the fork it means through the runner's --forkAlias.
   FRAMES_VERSION: ${{ inputs.frames_version || 'tests-bogota-devnet@v2.0.0' }}
-  # Minimum cases the pinned release ships across the frame lanes, set to the exact counts it holds.
+  # Minimum cases the pinned release runs across the frame lanes, set to the exact counts left after the known-failure exclusions.
   # Asserted so a scope resolving to nothing, or to fewer cases, fails rather than reporting a clean run.
-  FRAME_MIN_CASES: '1391'
+  FRAME_MIN_CASES: '1284'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
   # nethtest runs with the server GC from its project. A workstation GC + GCConserveMemory=9 override spent more
@@ -649,6 +649,35 @@ jobs:
               )
             fi
           fi
+          if { [ "$TEST_TYPE" = "frameTest" ] || [ "$TEST_TYPE" = "frameBlockTest" ]; } && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
+            KNOWN_FAILURES+=(
+              # EIP-8298 SETCODEFROM v1 fixtures: v2 defers the code write to the end of the top-level
+              # frame and checks the frame runs the account's own code. Remove when v2 fixtures ship.
+              'test_migrated_eoa_withheld_from_ecrecover\[fork_Bogota-'
+              'test_adopt_code_owner\[fork_Bogota-'
+              'test_initcode_reentrant_call_sees_adopted_code\[fork_Bogota-'
+              'test_initcode_return_data_ignored\[fork_Bogota-'
+              'test_initcode_return_data_not_in_caller_buffer\[fork_Bogota-'
+              'test_initcode_revert_after_adopt\[fork_Bogota-'
+              'test_initcode_self_inspection\[fork_Bogota-'
+              'test_initcode_self_inspection_create_opcodes\[fork_Bogota-'
+              'test_system_contract_as_current_account\[fork_Bogota-'
+              'test_initcode_adoption_gas\[fork_Bogota-'
+              'test_adopted_account_as_delegation_target\[fork_Bogota-'
+              'test_created_adopter_selfdestructed\[fork_Bogota-'
+              'test_inner_adoption_reverts_outer_kept\[fork_Bogota-'
+              'test_later_call_runs_adopted_code\[fork_Bogota-'
+              'test_parent_revert\[fork_Bogota-'
+              'test_reentrant_adoption\[fork_Bogota-'
+              'test_revert_after_adopt\[fork_Bogota-'
+              'test_revert_restores_same_tx_delegation\[fork_Bogota-'
+              'test_self_inspection_after_adopt\[fork_Bogota-'
+              'test_system_contract_source\[fork_Bogota-'
+              'test_transitive_adopt_same_tx\[fork_Bogota-'
+              'test_two_adoptions_same_frame\[fork_Bogota-'
+              'test_call_opcodes\[fork_Bogota-call_opcode_(CALLCODE|DELEGATECALL)-'
+            )
+          fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"
             echo "extra_filter=(?!(?:$EXCLUSIONS)).*" >> "$GITHUB_OUTPUT"
@@ -670,6 +699,7 @@ jobs:
           FORK_ALIAS: ${{ steps.fixtures.outputs.fork_alias }}
         run: |
           # An explicit `filter` input wins; otherwise fall back to the known-failure exclusions.
+          EXPLICIT_FILTER="$FILTER"
           [ -z "$FILTER" ] && FILTER="$EXTRA_FILTER"
           FILTER_ARG=""
           if [ -n "$FILTER" ]; then
@@ -973,13 +1003,13 @@ jobs:
             fi
 
             # A scope that resolved to nothing reports no failures, so the narrowed lanes assert they
-            # actually ran their fixtures. Only an unfiltered, single-chunk run has a known count.
+            # actually ran their fixtures. Only a single-chunk run without an explicit filter has a known count.
             MIN_CASES=""
             case "$TEST_TYPE" in
               frameTest|frameBlockTest) MIN_CASES="$FRAME_MIN_CASES" ;;
               frameTxTest)              MIN_CASES="$FRAME_TX_MIN_CASES" ;;
             esac
-            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$FILTER" ] && [ $rc -eq 0 ]; then
+            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$EXPLICIT_FILTER" ] && [ $rc -eq 0 ]; then
               RAN=$(jq 'length' "$RESULTS_FILE" 2>/dev/null || echo 0)
               if [ "$RAN" -lt "$MIN_CASES" ]; then
                 echo "::error::$TEST_TYPE ran $RAN cases, fewer than the $MIN_CASES expected; the fixture scope or the release pin has moved"
