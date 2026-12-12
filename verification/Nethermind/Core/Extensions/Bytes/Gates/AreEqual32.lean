@@ -60,11 +60,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     [enter.setup, loadedA, loadedB, checked_equalsAll256, eval_equalsAll256]
   all_goals refine ⟨?_, _, rfl, ?_⟩
   -- No bare `rfl` on the result: a mismatch would make it evaluate the bytes read from memory.
-  all_goals first
+  all_goals try first
     | exact Confined.refl _ _
     | exact frameConfined
     | (simp only [areEqual32, vectorOf]; done)
     | (simp only [areEqual32, vectorOf, BEq.comm]; done)
+    | (simp [areEqual32, vectorOf, ArgumentView.bytes]; done)
 #print axioms correctness
 
 end BytesProof.AreEqual32
