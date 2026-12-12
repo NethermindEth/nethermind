@@ -355,7 +355,7 @@ namespace Nethermind.Consensus.Producers
             using ArrayPoolListRef<int> choices = new(count * maxCapacity, count * maxCapacity);
             Span<int> chosen = choices.AsSpan();
             using ArrayPoolBitMap hasSuccessor = new(count);
-            Dictionary<AddressAsKey, int> tails = new(count);
+            Dictionary<AddressAsKey, int> tails = [with(count)];
 
             for (int i = 0; i < count; i++)
             {
