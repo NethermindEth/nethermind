@@ -183,8 +183,6 @@ public class DebugRpcModule(
 
     public ResultWrapper<GethLikeTxTrace> debug_traceCall(TransactionForRpc call, BlockParameter? blockParameter = null, GethTraceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
-
         if (RejectNegativeOpcodeStepLimit<GethLikeTxTrace>(options) is { } limitError)
             return limitError;
 
@@ -213,6 +211,8 @@ public class DebugRpcModule(
             }
             return headerError;
         }
+
+        if (RejectInlineTracer(options)) return ResultWrapper<GethLikeTxTrace>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
 
         blockParameter = new BlockParameter(header!.Hash!);
 
@@ -839,8 +839,6 @@ public class DebugRpcModule(
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
-        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
-
         if (RejectNegativeOpcodeStepLimit<IReadOnlyCollection<GethLikeTxTrace>>(options) is { } limitError)
             return limitError;
 
@@ -870,6 +868,8 @@ public class DebugRpcModule(
         {
             return MissingTraceBlock($"block #{blockNumber.BlockNumber ?? header.Number} not found", header.Number);
         }
+
+        if (RejectInlineTracer(options)) return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(InlineTracerError, ErrorCodes.InvalidParams);
 
         if (header.Number == 0)
         {
