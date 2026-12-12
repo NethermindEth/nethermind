@@ -486,7 +486,7 @@ theorem mapFpToG1_ethlib (len : input.length = 64) (notLess : ¬gas < GAS_G1MAP)
     (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) = some (g1Encode point) := by
   rw [bls12MapFpToG1_entry len notLess, unpadFp_ok len pad, ok_bind, field_ok value, ok_bind]
   generalize EthLib.Cryptography.Bls.MapToCurve.mapToG1 (fromBendian (input.drop blsFpPadBytes)) =
-    m at mapped
+    m at mapped ⊢
   subst mapped
   simp only [Except.mapError, ok_bind, pure_ok, toOption_ok, map_some', data_mk, g1Encode]
 
