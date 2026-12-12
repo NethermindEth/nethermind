@@ -52,7 +52,7 @@ namespace Nethermind.JsonRpc.Test.Modules
     public class TestRpcBlockchain : TestBlockchain
     {
 
-        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig() { Timeout = -1 };
+        public IJsonRpcConfig RpcConfig { get; private set; } = new JsonRpcConfig { Timeout = -1, EnableInlineJsTracers = true };
         public IEthRpcModule EthRpcModule { get; private set; } = null!;
         public IDebugRpcModule DebugRpcModule => Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         public ITraceRpcModule TraceRpcModule => Container.Resolve<IRpcModuleFactory<ITraceRpcModule>>().Create();
@@ -239,7 +239,6 @@ namespace Nethermind.JsonRpc.Test.Modules
             {
                 builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Berlin.Instance));
                 if (SealEngineType == Core.SealEngineType.AuRa) builder.AddModule(new AuRaHeaderModule());
-                RpcConfig.EnableInlineJsTracers = true;
                 builder.AddSingleton<IJsonRpcConfig>(RpcConfig);
                 configurer?.Invoke(builder);
             });
