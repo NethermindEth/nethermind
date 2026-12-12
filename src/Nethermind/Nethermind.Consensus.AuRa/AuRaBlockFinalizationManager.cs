@@ -116,10 +116,16 @@ namespace Nethermind.Consensus.AuRa
             {
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
                 List<(ulong Required, HashSet<Address> Sealers)> quorums = [];
+                ValidatorInfo? validatorInfo = null;
 
                 bool FinalizedOnSharedBranch(BlockHeader ancestor)
                 {
-                    ulong required = GetMinSealersForFinalization(ancestor.Number);
+                    if (validatorInfo is null || ancestor.Number <= validatorInfo.FinalizingBlockNumber)
+                    {
+                        validatorInfo = _validatorStore.GetValidatorsInfo(ancestor.Number);
+                    }
+
+                    ulong required = validatorInfo.Validators.MinSealersForFinalization(ancestor.Number >= twoThirdsMajorityTransition);
                     if (quorums.Count == 0 || required < quorums[^1].Required)
                     {
                         quorums.Add((required, []));

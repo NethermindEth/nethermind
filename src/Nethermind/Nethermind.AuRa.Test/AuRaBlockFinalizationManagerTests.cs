@@ -33,7 +33,13 @@ namespace Nethermind.AuRa.Test
             _validatorStore = Substitute.For<IValidatorStore>();
             _logManager = LimboLogs.Instance;
 
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns([TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+            SetValidators([TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+        }
+
+        private void SetValidators(Address[] validators)
+        {
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(validators);
+            _validatorStore.GetValidatorsInfo(Arg.Any<ulong?>()).Returns(new ValidatorInfo(0, 0, validators));
         }
 
         [Test]
@@ -114,7 +120,7 @@ namespace Nethermind.AuRa.Test
         [TestCaseSource(nameof(FinalizingTests))]
         public void correctly_finalizes_blocks_in_chain(int chainLength, ulong twoThirdsMajorityTransition, Address[] blockCreators, int notFinalizedExpectedCount)
         {
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(blockCreators);
+            SetValidators(blockCreators);
 
             BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree();
             HashSet<BlockHeader> finalizedBlocks = [];
@@ -165,7 +171,7 @@ namespace Nethermind.AuRa.Test
         [TestCase(4, 5, ExpectedResult = new[] { 1, 3, 1, 0, 0 })]
         public int[] correctly_finalizes_blocks_on_reorganisations(int validators, int chainLength)
         {
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(TestItem.Addresses.Take(validators).ToArray());
+            SetValidators(TestItem.Addresses.Take(validators).ToArray());
 
             void ProcessBlock(BlockTreeBuilder blockTreeBuilder1, int level, int index)
             {
@@ -231,7 +237,11 @@ namespace Nethermind.AuRa.Test
             Process(parent);
             Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
             Process(head);
+            _validatorStore.GetValidatorsInfo(3UL).Returns(new ValidatorInfo(2, 0, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]));
+            _validatorStore.ClearReceivedCalls();
             Process(sibling);
+            _validatorStore.Received(repeatB ? 2 : 1).GetValidatorsInfo(Arg.Any<ulong?>());
+            _validatorStore.Received(1).GetValidatorsInfo(2UL);
             Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
         }
 
@@ -299,7 +309,7 @@ namespace Nethermind.AuRa.Test
         private void SetupValidators(int minForFinalization, params Address[] beneficiaries)
         {
             Address[] validators = beneficiaries.Union(TestItem.Addresses.TakeLast(Math.Max(0, minForFinalization - 1) * 2 - beneficiaries.Length)).ToArray();
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(validators);
+            SetValidators(validators);
         }
 
         public static IEnumerable GetFinalizationLevelTests
@@ -351,7 +361,7 @@ namespace Nethermind.AuRa.Test
         public void correctly_de_finalizes_blocks_on_block_reprocessing(int chainLength, int rerun, int validatorCount, bool twoThirdsMajorityTransition)
         {
             Address[] blockCreators = TestItem.Addresses.Take(validatorCount).ToArray();
-            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(blockCreators);
+            SetValidators(blockCreators);
 
             BlockTreeBuilder blockTreeBuilder = Build.A.BlockTree();
             AuRaBlockFinalizationManager finalizationManager = new(
