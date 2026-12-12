@@ -72,6 +72,17 @@ public class BeaconPivotTests
     }
 
     [Test]
+    public void Beacon_pivot_ignores_a_header_numbered_as_genesis()
+    {
+        IBlockTree blockTree = Build.A.BlockTree().OfChainLength(3).TestObject;
+        IBeaconPivot pivot = new BeaconPivot(_syncConfig, new MemDb(), blockTree, AlwaysPoS.Instance, LimboLogs.Instance);
+        BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithParentHash(TestItem.KeccakA).TestObject;
+
+        Assert.DoesNotThrow(() => pivot.EnsurePivot(header));
+        Assert.That(pivot.BeaconPivotExists(), Is.False);
+    }
+
+    [Test]
     public void Forkchoice_can_restart_beacon_sync_from_a_lower_header()
     {
         using MemDb db = new();
