@@ -347,9 +347,11 @@ public class BlockInvalidTxExecutorZkTests
         txProcessor.DidNotReceive().Execute(subsequent, Arg.Any<ITxTracer>());
     }
 
-    [TestCase(10UL, false, 1)]
-    [TestCase(11UL, true, 0)]
-    public void ZkGasLimit_Removes_only_the_first_user_transaction_that_cannot_fit(ulong limit, bool includeEarlierTx, int removals)
+    [TestCase(10UL, false, 0UL, 1)]
+    [TestCase(10UL, true, 0UL, 1)]
+    [TestCase(11UL, true, 1UL, 1)]
+    [TestCase(11UL, true, 0UL, 0)]
+    public void ZkGasLimit_Removes_only_transactions_exceeding_the_post_anchor_budget(ulong limit, bool includeEarlierTx, ulong extraGas, int removals)
     {
         Transaction anchor = MakeTx(0);
         Transaction earlier = MakeTx(1);
@@ -370,6 +372,7 @@ public class BlockInvalidTxExecutorZkTests
         txProcessor.Execute(overLimit, Arg.Any<ITxTracer>()).Returns(ci =>
         {
             meter.ChargeTxIntrinsic();
+            meter.ChargeOpcode(0x01, extraGas);
             return TransactionResult.Ok;
         });
 

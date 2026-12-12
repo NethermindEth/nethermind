@@ -47,6 +47,10 @@ public class ZkGasMeter(
 
     /// <summary>In-flight ZK gas accumulated for the currently executing transaction.</summary>
     private ulong _txZkGasUsed;
+    private UInt128 _rejectedGas;
+
+    internal bool ExceedsBudgetAfterAnchor(ulong anchorGas) =>
+        _rejectedGas + _txZkGasUsed + anchorGas > _blockZkGasLimit;
 
     /// <summary>The block ZK gas ceiling enforced by this meter.</summary>
     public ulong BlockZkGasLimit => _blockZkGasLimit;
@@ -61,7 +65,11 @@ public class ZkGasMeter(
     public ulong TxZkGasUsed => _txZkGasUsed;
 
     /// <summary>Resets the in-flight ZK gas for the current transaction.</summary>
-    public void ResetTransaction() => _txZkGasUsed = 0;
+    public void ResetTransaction()
+    {
+        _txZkGasUsed = 0;
+        _rejectedGas = 0;
+    }
 
     /// <summary>
     /// Clears all per-block accounting so the meter can be reused for the next block
@@ -70,7 +78,7 @@ public class ZkGasMeter(
     public void ResetBlock()
     {
         _blockZkGasUsed = 0;
-        _txZkGasUsed = 0;
+        ResetTransaction();
         IsLimitExceeded = false;
     }
 
@@ -116,7 +124,7 @@ public class ZkGasMeter(
     /// </summary>
     public void CancelTransaction()
     {
-        _txZkGasUsed = 0;
+        ResetTransaction();
         IsLimitExceeded = false;
     }
 
@@ -165,6 +173,7 @@ public class ZkGasMeter(
         // Compute charge = rawGas * multiplier with overflow check
         if (multiplier > 0 && rawGas > ulong.MaxValue / multiplier)
         {
+            _rejectedGas = (UInt128)ulong.MaxValue + 1;
             IsLimitExceeded = true;
             return false;
         }
@@ -175,6 +184,7 @@ public class ZkGasMeter(
         ulong nextTx = _txZkGasUsed + charge;
         if (nextTx < _txZkGasUsed) // overflow
         {
+            _rejectedGas = (UInt128)ulong.MaxValue + 1;
             IsLimitExceeded = true;
             return false;
         }
@@ -183,6 +193,7 @@ public class ZkGasMeter(
         ulong projectedBlock = _blockZkGasUsed + nextTx;
         if (projectedBlock < _blockZkGasUsed || projectedBlock > _blockZkGasLimit)
         {
+            _rejectedGas += charge;
             IsLimitExceeded = true;
             return false;
         }
