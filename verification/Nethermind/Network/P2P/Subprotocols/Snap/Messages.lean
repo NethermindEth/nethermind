@@ -100,12 +100,12 @@ theorem getAccountRange_eq_ok_iff {item : Item} {m : GetAccountRangeMessage} :
     rcases items with _ | ⟨i, _ | ⟨r, _ | ⟨s, _ | ⟨l, _ | ⟨b, extra⟩⟩⟩⟩⟩ <;>
       first | (simp [getAccountRange] at h; done) | skip
     simp only [getAccountRange] at h
-    obtain ⟨i', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨r', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨s', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨l', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨b', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    cases h
+    obtain ⟨i', rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+    obtain ⟨r', rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    obtain ⟨s', rfl, h3⟩ := Item.field_bind_eq_ok.mp h2
+    obtain ⟨l', rfl, h4⟩ := Item.field_bind_eq_ok.mp h3
+    obtain ⟨b', rfl, h5⟩ := Item.field_bind_eq_ok.mp h4
+    cases h5
     exact ⟨l', extra, rfl, rfl⟩
   · rintro ⟨l, extra, hl, rfl⟩
     rcases m with ⟨i, r, s, _ | l', b⟩

@@ -67,9 +67,9 @@ theorem readForkId_sound {item : Item} {id : ForkId} (h : readForkId item = .ok 
   · simp [readForkId] at h
   · simp [readForkId] at h
   · simp only [readForkId] at h
-    obtain ⟨x, rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨y, rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    cases h
+    obtain ⟨x, rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+    obtain ⟨y, rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    cases h2
     exact ⟨extra, rfl⟩
 
 /-! ## Status, eth/64 to eth/68 -/
@@ -138,21 +138,21 @@ theorem status_sound {item : Item} {m : StatusMessage} (h : status item = .ok m)
   rcases items with _ | ⟨v, _ | ⟨n, _ | ⟨td, _ | ⟨b, _ | ⟨g, _ | ⟨f, extra⟩⟩⟩⟩⟩⟩ <;>
     first | (simp [status] at h; done) | skip
   · simp only [status] at h
-    obtain ⟨v', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨n', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨td', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨b', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨g', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    cases h
+    obtain ⟨v', rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+    obtain ⟨n', rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    obtain ⟨td', rfl, h3⟩ := Item.field_bind_eq_ok.mp h2
+    obtain ⟨b', rfl, h4⟩ := Item.field_bind_eq_ok.mp h3
+    obtain ⟨g', rfl, h5⟩ := Item.field_bind_eq_ok.mp h4
+    cases h5
     exact ⟨[], [], rfl⟩
   · simp only [status] at h
-    obtain ⟨v', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨n', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨td', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨b', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨g', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨id, hf, h⟩ := bind_eq_ok.mp h
-    cases h
+    obtain ⟨v', rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+    obtain ⟨n', rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    obtain ⟨td', rfl, h3⟩ := Item.field_bind_eq_ok.mp h2
+    obtain ⟨b', rfl, h4⟩ := Item.field_bind_eq_ok.mp h3
+    obtain ⟨g', rfl, h5⟩ := Item.field_bind_eq_ok.mp h4
+    obtain ⟨id, hf, h6⟩ := bind_eq_ok.mp h5
+    cases h6
     obtain ⟨forkExtra, rfl⟩ := readForkId_sound hf
     exact ⟨forkExtra, extra, rfl⟩
 
@@ -236,14 +236,14 @@ theorem status69_sound {item : Item} {m : StatusMessage69} (h : status69 item = 
   rcases items with _ | ⟨v, _ | ⟨n, _ | ⟨g, _ | ⟨f, _ | ⟨e, _ | ⟨l, _ | ⟨lh, extra⟩⟩⟩⟩⟩⟩⟩ <;>
     first | (simp [status69] at h; done) | skip
   simp only [status69] at h
-  obtain ⟨v', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  obtain ⟨n', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  obtain ⟨g', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  obtain ⟨id, hf, h⟩ := bind_eq_ok.mp h
-  obtain ⟨e', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  obtain ⟨l', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  obtain ⟨lh', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-  cases h
+  obtain ⟨v', rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+  obtain ⟨n', rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+  obtain ⟨g', rfl, h3⟩ := Item.field_bind_eq_ok.mp h2
+  obtain ⟨id, hf, h4⟩ := bind_eq_ok.mp h3
+  obtain ⟨e', rfl, h5⟩ := Item.field_bind_eq_ok.mp h4
+  obtain ⟨l', rfl, h6⟩ := Item.field_bind_eq_ok.mp h5
+  obtain ⟨lh', rfl, h7⟩ := Item.field_bind_eq_ok.mp h6
+  cases h7
   obtain ⟨forkExtra, rfl⟩ := readForkId_sound hf
   exact ⟨forkExtra, extra, rfl⟩
 
@@ -317,10 +317,10 @@ theorem blockRangeUpdate_eq_ok_iff {item : Item} {m : BlockRangeUpdateMessage} :
     rcases items with _ | ⟨e, _ | ⟨l, _ | ⟨lh, extra⟩⟩⟩ <;>
       first | (simp [blockRangeUpdate] at h; done) | skip
     simp only [blockRangeUpdate] at h
-    obtain ⟨e', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨l', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    obtain ⟨lh', rfl, h⟩ := Item.field_bind_eq_ok.mp h
-    cases h
+    obtain ⟨e', rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+    obtain ⟨l', rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+    obtain ⟨lh', rfl, h3⟩ := Item.field_bind_eq_ok.mp h2
+    cases h3
     exact ⟨extra, rfl⟩
   · rintro ⟨extra, rfl⟩
     exact blockRangeUpdate_serializeWith m extra
@@ -354,9 +354,9 @@ theorem reads_announcement : Reads readAnnouncement announcementItem := by
     · simp [readAnnouncement] at h
     · simp [readAnnouncement] at h
     · simp only [readAnnouncement] at h
-      obtain ⟨hh, rfl, h⟩ := Item.field_bind_eq_ok.mp h
-      obtain ⟨nn, rfl, h⟩ := Item.field_bind_eq_ok.mp h
-      cases h
+      obtain ⟨hh, rfl, h1⟩ := Item.field_bind_eq_ok.mp h
+      obtain ⟨nn, rfl, h2⟩ := Item.field_bind_eq_ok.mp h1
+      cases h2
       rfl
     · simp [readAnnouncement] at h
   · rintro rfl
