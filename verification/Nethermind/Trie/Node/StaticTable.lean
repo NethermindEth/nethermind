@@ -82,7 +82,8 @@ theorem entry_load {memory : Memory} {reference : Reference} {table : List (BitV
     loadValue memory (.address { reference with offset := reference.offset + 1 * index }) 1 =
       .ok (.i32 (BitVec.ofNat 32 value)) := by
   rw [Nat.one_mul, ← entry]
-  exact loadValue_of_read (Or.inl rfl) (read_slice_bytes formed loaded index 1 (by decide) (by omega))
+  exact loadValue_of_read (Or.inl rfl)
+    (read_slice_bytes formed loaded index 1 (by decide) (by omega))
 #print axioms entry_load
 
 /-- Each byte of `PrefixLengthData` denotes `prefixLength` of its index. -/

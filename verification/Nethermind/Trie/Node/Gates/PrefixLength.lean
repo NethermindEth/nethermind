@@ -33,31 +33,27 @@ def dataContract : MethodContract Unit Reference where
 theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
   rintro ⟨⟩ memory ⟨formed, world⟩
   have sites := program_static_sites_valid Extracted.program dataIndex dataBody dataIndex.found
-  obtain ⟨after, ref, resolved, nextWorld, binding⟩ := staticReference_valid_result _ _ memory formed
-    world (sites _ (List.mem_of_getElem? (i := 0) rfl)) (by intro h; cases h)
+  obtain ⟨after, ref, resolved, nextWorld, binding⟩ :=
+    staticReference_valid_result _ _ memory formed world
+      (sites _ (List.mem_of_getElem? (i := 0) rfl)) (by intro h; cases h)
   have afterFormed := staticReference_preserves_wellFormed _ _ _ _ formed resolved
   have valid : (tableView ref tableSize).validate after = .ok () :=
     binding.spanView_validate_of_length afterFormed (by decide +kernel) (by decide)
-  have spanned := spanFromReference_table [] (BitVec.ofInt 32 tableSize) tableSize
-    (by decide +kernel) (by decide +kernel) valid
-  have spanned' := spanFromReference_table [] (256#32) tableSize
-    (by decide +kernel) (by decide +kernel) valid
-  have spanned'' := spanFromReference_table [] (256 : BitVec 32) tableSize
+  -- `ldc.i4 256` leaves the numeral `256` on the stack.
+  have spanned := spanFromReference_table [] (256 : BitVec 32) tableSize
     (by decide +kernel) (by decide +kernel) valid
   have referenceFormed := binding.reference_valid
   have valid' : SpanView.validate ⟨.address ref, 256, 1, false⟩ after = .ok () := valid
-  cil_contract_steps [dataIndex.found, resolved, spanned, spanned', spanned'', referenceFormed,
-    valid, valid', afterFormed, checkedValue_span after _ valid, checkedValue_span after _ valid']
-  first
-    | (refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
-          (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
-        afterFormed, nextWorld, ?_, valid⟩
-       exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel))
-    | done
+  cil_contract_steps [dataIndex.found, resolved, spanned, referenceFormed, valid, valid',
+    afterFormed, checkedValue_span after _ valid, checkedValue_span after _ valid']
+  refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
+      (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
+    afterFormed, nextWorld, ?_, valid⟩
+  exact binding.read_of_bytes rfl (by decide +kernel) (by decide +kernel)
 #print axioms data_holds
 
-/-- `NodeRlpReader.GetPrefixLength(int)`: for a prefix byte, the entry `prefix_tables` makes the size
-    of the prefix it starts. -/
+/-- `NodeRlpReader.GetPrefixLength(int)`: for a prefix byte, the entry `prefix_tables` makes the
+    size of the prefix it starts. -/
 def contract : MethodContract (BitVec 32) (BitVec 32) where
   args byte := [.scalar (.i32 byte)]
   results length := [.scalar (.i32 length)]

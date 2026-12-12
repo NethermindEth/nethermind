@@ -6,8 +6,9 @@
 
 A trie node holds each child either in place, when the child's encoding is shorter than a hash, or
 by the hash of that encoding. These are the compiled helpers that read or decide that rule, written
-over the words they compute with, and the two tables `NodeRlpReader` reads RLP prefixes through. Each gate proves that its method computes the function of the
-same name here; `Spec.lean` relates them to EthLib.
+over the words they compute with, and the two tables `NodeRlpReader` reads RLP prefixes through.
+Each gate proves that its method computes the function of the same name here; `Spec.lean` relates
+them to EthLib.
 -/
 
 namespace TrieNodeProof
@@ -64,7 +65,8 @@ theorem embeddedChild_eq (byte : BitVec 64) :
 
 /-- `batchable` is the signed range test of the C#. -/
 theorem batchable_eq (length : BitVec 32) :
-    batchable length = if hashSize ≤ length.toInt ∧ length.toInt ≤ maxBatchableLength then 1 else 0 := by
+    batchable length =
+      if hashSize ≤ length.toInt ∧ length.toInt ≤ maxBatchableLength then 1 else 0 := by
   unfold batchable
   by_cases small : length.toInt < 32
   · have outside : ¬(32 ≤ length.toInt ∧ length.toInt ≤ 543) := by omega
@@ -79,6 +81,11 @@ theorem batchable_eq (length : BitVec 32) :
 
 /-- `SmallPrefixBarrier`: a payload shorter than this takes a one-byte prefix. -/
 macro "shortPayloadLimit" : term => `(56)
+
+/-- The most bytes a long-form length takes: lengths are below `2^64`. -/
+macro "maxLengthBytes" : term => `(8)
+
+theorem maxLengthBytes_eq : (2 : Nat) ^ 64 = 256 ^ maxLengthBytes := rfl
 
 /-- The entries of each of `NodeRlpReader`'s tables, one per prefix byte. -/
 macro "tableSize" : term => `(256)

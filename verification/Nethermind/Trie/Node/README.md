@@ -1,8 +1,9 @@
 # Trie child references
 
 Proofs about how a trie node holds its children, in place below 32 bytes and by hash from 32 bytes
-on, and about the prefix tables that read node RLP, against EthLib's `Execution/Trie/Root` (`encodeChildM`, `n` of Yellow Paper Appendix D) and
-`Serialization/Rlp/Encode`, from the pinned `EthLib` dependency.
+on, and about the prefix tables that read node RLP, against EthLib's `Execution/Trie/Root`
+(`encodeChildM`, `n` of Yellow Paper Appendix D) and `Serialization/Rlp/Encode`, from the pinned
+`EthLib` dependency.
 
 ## What is proved
 
