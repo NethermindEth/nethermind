@@ -234,7 +234,8 @@ theorem readG1_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
         · cases read
         · obtain rfl := Option.some.inj read
           exact ⟨g1Encode_decoded lemmas la lb pa va pb vb,
-            Or.inr ⟨_, _, not_both_zero lemmas va vb finite, rfl⟩⟩
+            Or.inr ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes),
+              not_both_zero lemmas va vb finite, rfl⟩⟩
       · cases read
   · rw [ite_eq_right ok] at read
     cases read
@@ -271,7 +272,9 @@ theorem readG2_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
         · cases read
         · obtain rfl := Option.some.inj read
           exact ⟨g2Encode_decoded lemmas la lb lc ld pa va pb vb pc vc pd vd,
-            Or.inr ⟨_, _, not_all_zero lemmas va vb vc vd finite, rfl⟩⟩
+            Or.inr ⟨⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩,
+              ⟨fromBendian (c.drop blsFpPadBytes), fromBendian (d.drop blsFpPadBytes)⟩,
+              not_all_zero lemmas va vb vc vd finite, rfl⟩⟩
       · cases read
   · rw [ite_eq_right ok] at read
     cases read
@@ -467,6 +470,26 @@ theorem mapFpToG1_valueBad (len : input.length = 64) (notLess : ¬gas < GAS_G1MA
   simp only [validRawFp_value len pad value, unpadFp_ok len pad, field_value value, ok_bind,
     error_bind, toOption_error, map_none']
 
+theorem mapFpToG1_csharp (valid : blst.Valid) (len : input.length = 64)
+    (pad : padOk input = true) (value : valueOk input = true) {point : G1}
+    (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 (fromBendian (input.drop blsFpPadBytes)) =
+      .ok point) :
+    (mapFpToG1 blst input).toOption = some (g1Encode point) := by
+  simp only [mapFpToG1, mapFpToG1_lengthOk len, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    mapFpToG1_slice len, validRawFp_ok len pad value, ok_bind, toOption_ok]
+  rw [valid.mapG1_eq _ _ mapped]
+
+theorem mapFpToG1_ethlib (len : input.length = 64) (notLess : ¬gas < GAS_G1MAP)
+    (pad : padOk input = true) (value : valueOk input = true) {point : G1}
+    (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 (fromBendian (input.drop blsFpPadBytes)) =
+      .ok point) :
+    (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) = some (g1Encode point) := by
+  rw [bls12MapFpToG1_entry len notLess, unpadFp_ok len pad, ok_bind, field_ok value, ok_bind]
+  generalize EthLib.Cryptography.Bls.MapToCurve.mapToG1 (fromBendian (input.drop blsFpPadBytes)) =
+    m at mapped
+  subst mapped
+  simp only [Except.mapError, ok_bind, pure_ok, toOption_ok, map_some', data_mk, g1Encode]
+
 theorem mapFpToG1_mapped (valid : blst.Valid) (len : input.length = 64)
     (notLess : ¬gas < GAS_G1MAP) (pad : padOk input = true) (value : valueOk input = true)
     {point : G1}
@@ -474,13 +497,7 @@ theorem mapFpToG1_mapped (valid : blst.Valid) (len : input.length = 64)
       .ok point) :
     (mapFpToG1 blst input).toOption =
       (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
-  simp only [mapFpToG1, mapFpToG1_lengthOk len, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-    mapFpToG1_slice len]
-  rw [bls12MapFpToG1_entry len notLess]
-  simp only [validRawFp_ok len pad value, unpadFp_ok len pad, field_ok value, ok_bind, mapped,
-    Except.mapError, pure_ok, toOption_ok, map_some', data_mk]
-  rw [valid.mapG1_eq _ _ mapped]
-  rfl
+  rw [mapFpToG1_csharp valid len pad value mapped, mapFpToG1_ethlib len notLess pad value mapped]
 
 theorem mapFpToG1_lengthBad (len : ¬input.length = 64) :
     (mapFpToG1 blst input).toOption =
