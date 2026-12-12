@@ -72,6 +72,9 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 if (result.IsError) return result;
 
                 Transaction tx = result.Data;
+                if ((tx.AccessList is not null && !spec.UseTxAccessLists) || (tx.AuthorizationList is not null && !spec.IsAuthorizationListEnabled))
+                    return TxErrorMessages.InvalidTxType(spec.Name);
+
                 tx.ChainId = _blockchainBridge.GetChainId();
                 return tx;
             }
