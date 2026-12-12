@@ -63,27 +63,38 @@ def startsBefore (start : Hash32) : List (Hash32 × ByteArray) → Bool
   | first :: _ => hashLt first.1 start
   | [] => false
 
-/-- The two operations of `ISnapTree` that `BuildAndVerifyRoot` reaches, as functions of the reply.
-    `fill` is `FillBoundaryTree` with the `catch` around it: its result, and whether the proof shows
-    keys after the range. `rootAfter` is `BulkSetAndUpdateRootHash` on the tree that `fill` left,
-    with `none` for a `MissingTrieNodeException`. -/
-structure SnapTree where
-  fill : List ByteArray → AddRangeResult × Bool
-  rootAfter : List ByteArray → List (Hash32 × ByteArray) → Option Hash32
+/-- What `FillBoundaryTree` and `BulkSetAndUpdateRootHash` read besides the proof: the expected
+    root, the start and limit hashes, and the entries, whose first and last paths bound the walk. -/
+structure RangeQuery where
+  expected : Hash32
+  start : Hash32
+  limit : Hash32
+  entries : List (Hash32 × ByteArray)
 
-/-- `SnapProviderHelper.BuildAndVerifyRoot`, for a range of `entries` from `start` with `proofs`,
-    against the expected root. It returns the result and whether keys follow the range. -/
-def buildAndVerifyRoot (tree : SnapTree) (expected start : Hash32)
+/-- The two operations of `ISnapTree` that `BuildAndVerifyRoot` reaches, as functions of the query
+    and the proof. `fill` is `FillBoundaryTree` with the `catch` around it: its result, and whether
+    the proof shows keys after the range. `rootAfter` is `BulkSetAndUpdateRootHash` on the tree
+    that `fill` left, with `none` for a `MissingTrieNodeException`. `keepLeftLeaf`, which differs
+    between the state and storage tries, is fixed per tree. -/
+structure SnapTree where
+  fill : RangeQuery → List ByteArray → AddRangeResult × Bool
+  rootAfter : RangeQuery → List ByteArray → Option Hash32
+
+/-- `SnapProviderHelper.BuildAndVerifyRoot`, for a range of `entries` from `start` up to `limit`
+    with `proofs`, against the expected root. It returns the result and whether keys follow the
+    range. -/
+def buildAndVerifyRoot (tree : SnapTree) (expected start limit : Hash32)
     (entries : List (Hash32 × ByteArray)) (proofs : List ByteArray) : AddRangeResult × Bool :=
   if entries.isEmpty && proofs.isEmpty then (.emptyRange, false)
   else if !ordered entries then (.invalidOrder, false)
   else if startsBefore start entries then (.invalidOrder, false)
   else
+    let query : RangeQuery := ⟨expected, start, limit, entries⟩
     -- `FillBoundaryTree` returns `(OK, false)` at once when there is no proof.
-    let filled := if proofs.isEmpty then (AddRangeResult.ok, false) else tree.fill proofs
+    let filled := if proofs.isEmpty then (AddRangeResult.ok, false) else tree.fill query proofs
     if filled.1 ≠ .ok then (filled.1, false)
     else
-      match tree.rootAfter proofs entries with
+      match tree.rootAfter query proofs with
       | none => (.invalidProof, false)
       -- `tree.RootHash.ValueHash256 != expectedRootHash`, which `Bytes.AreEqual32` decides.
       | some built =>
@@ -99,16 +110,17 @@ def wholeTrie (entries : List (Hash32 × ByteArray)) : Trie :=
     exactly the entries, which must have no empty value. `Trie.root` fails only on an RLP payload of
     `2^64` bytes or more, which no reply holds; the contract maps that failure to `none`. -/
 def WholeRootMeets (tree : SnapTree) : Prop :=
-  ∀ entries : List (Hash32 × ByteArray), (∀ entry ∈ entries, entry.2.size ≠ 0) →
-    tree.rootAfter [] entries =
-      (root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie entries)).toOption
+  ∀ query : RangeQuery, (∀ entry ∈ query.entries, entry.2.size ≠ 0) →
+    tree.rootAfter query [] =
+      (root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie query.entries)).toOption
 
 /-- A tree whose root with no proof is EthLib's, which shows `WholeRootMeets` satisfiable. -/
-def specTree (fill : List ByteArray → AddRangeResult × Bool) : SnapTree where
+def specTree (fill : RangeQuery → List ByteArray → AddRangeResult × Bool) : SnapTree where
   fill := fill
-  rootAfter _ entries := (root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie entries)).toOption
+  rootAfter query _ :=
+    (root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie query.entries)).toOption
 
-theorem specTree_meets (fill : List ByteArray → AddRangeResult × Bool) :
+theorem specTree_meets (fill : RangeQuery → List ByteArray → AddRangeResult × Bool) :
     WholeRootMeets (specTree fill) :=
   fun _ _ => rfl
 

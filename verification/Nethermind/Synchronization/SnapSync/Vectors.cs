@@ -101,7 +101,9 @@ lean.AppendLine($"#guard !agrees {Vector(otherRoot, zero, accounts, [])} .ok");
 const string path = "Vectors.lean";
 string generated = lean.ToString();
 string existing = File.ReadAllText(path);
-int header = existing.IndexOf(Marker, StringComparison.Ordinal) + Marker.Length + 1;
+int marker = existing.IndexOf(Marker, StringComparison.Ordinal);
+if (marker < 0) throw new InvalidOperationException($"{path} lacks the line '{Marker}'");
+int header = marker + Marker.Length + 1;
 if (args.Contains("--write"))
 {
     File.WriteAllText(path, existing[..header] + generated + Footer);

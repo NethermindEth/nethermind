@@ -181,11 +181,11 @@ theorem verifyRange_whole_eq (expected start : Hash32) (entries : List (Hash32 �
 /-- With no proof and no empty value, the transcription of `BuildAndVerifyRoot` accepts a range
     exactly when EthLib's `verifyRange` does, and both then report no key after it. Account values
     are account encodings, never empty. An empty range with no proof is the empty reply, which
-    both handle before the range check. -/
-theorem wholeRange_iff (tree : SnapTree) (meets : WholeRootMeets tree) (expected start : Hash32)
-    (entries : List (Hash32 × ByteArray)) (hentries : entries ≠ [])
+    both handle before the range check. Neither reads the limit. -/
+theorem wholeRange_iff (tree : SnapTree) (meets : WholeRootMeets tree)
+    (expected start limit : Hash32) (entries : List (Hash32 × ByteArray)) (hentries : entries ≠ [])
     (hfull : ∀ entry ∈ entries, entry.2.size ≠ 0) :
-    buildAndVerifyRoot tree expected start entries [] = (.ok, false) ↔
+    buildAndVerifyRoot tree expected start limit entries [] = (.ok, false) ↔
       verifyRange EthLib.Cryptography.Hash.Keccak.keccak256 expected start entries [] =
         .ok false := by
   have hnonempty : entries.isEmpty = false := by
@@ -204,7 +204,10 @@ theorem wholeRange_iff (tree : SnapTree) (meets : WholeRootMeets tree) (expected
     | false =>
       rw [verifyRange_whole_eq _ _ _ ((ordered_iff entries).trans hordered)
         (start_le_of_checks hordered hstart) hfull]
-      simp only [buildAndVerifyRoot, meets entries hfull]
+      have hmeets : tree.rootAfter ⟨expected, start, limit, entries⟩ [] =
+          (root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie entries)).toOption :=
+        meets _ hfull
+      simp only [buildAndVerifyRoot, hmeets]
       cases root EthLib.Cryptography.Hash.Keccak.keccak256 (wholeTrie entries) with
       | error error =>
         cases error <;> simp [Except.toOption, hnonempty, hordered, hstart]

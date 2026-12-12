@@ -56,7 +56,9 @@ tampered, below the start, or checked against a wrong root or a proof missing it
 compiled code returns `OK` for, and, for ranges with no proof, that `buildAndVerifyRoot` returns the
 compiled code's result itself. Three negative controls change an expected result and must fail.
 `dotnet run Vectors.cs` checks that `Vectors.lean` still matches the compiled code;
-`dotnet run Vectors.cs -- --write` regenerates it.
+`dotnet run Vectors.cs -- --write` regenerates it. CI does not run it: `lake build` checks the
+recorded vectors, so rerun the script after changing `SnapProviderHelper` or the trie code it uses.
+A malformed hex string in a vector fails its check.
 
 ## Design differences from EthLib
 

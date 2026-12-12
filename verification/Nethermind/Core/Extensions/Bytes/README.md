@@ -32,3 +32,6 @@ vectors.
 
 `ValueHash256.op_Equality` and `op_Inequality` reach this method through `Unsafe.As` from the
 struct's `Vector256<byte>` field. LeanCIL admits them, but they are not yet gated.
+
+The zkEVM build compiles `Bytes.zkevm.cs` instead, whose `AreEqual32` compares four `ulong` words;
+that variant is not extracted.
