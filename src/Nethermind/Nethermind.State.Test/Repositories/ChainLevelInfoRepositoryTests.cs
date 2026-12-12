@@ -332,6 +332,28 @@ public class ChainLevelInfoRepositoryTests
     }
 
     [Test]
+    public void LoadLevel_does_not_cache_a_replaced_level_after_eviction([Values] bool batched)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo replacement = new(true, new BlockInfo(TestItem.KeccakB, 2));
+        byte[] stale = PersistUncached(repository, db, new ChainLevelInfo(false, new BlockInfo(TestItem.KeccakA, 1)));
+        db.ReadFunc = _ =>
+        {
+            db.ReadFunc = null;
+            using BatchWrite batch = batched ? repository.StartBatch() : null;
+            repository.PersistLevel(1, replacement, batch);
+            ((IClearableCache)repository).ClearCache();
+            return stale;
+        };
+
+        repository.LoadLevel(1);
+
+        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+    }
+
+    [Test]
     public void LoadLevel_does_not_cache_a_level_deleted_while_the_load_read_the_db()
     {
         TestMemDb db = new();
