@@ -478,12 +478,12 @@ public class CancellationTxTracer(ITxTracer innerTracer, CancellationToken token
         }
     }
 
-    public void ReportPrecompileAccountRead(Address address)
+    public void ReportPrecompileAccountRead(Address address, in ValueHash256 digest)
     {
         ThrowIfCancellationRequestedUnlessTracingInstructions();
         if (innerTracer.IsTracingActions)
         {
-            innerTracer.ReportPrecompileAccountRead(address);
+            innerTracer.ReportPrecompileAccountRead(address, in digest);
         }
     }
 

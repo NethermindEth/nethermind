@@ -459,9 +459,10 @@ public interface ITxTracer : IWorldStateTracer, IDisposable
     /// Reports an account a precompile read, which no opcode names: EIP-8151 ecRecover reads the recovered account's code.
     /// </summary>
     /// <param name="address">The account read.</param>
+    /// <param name="digest">The digest the account was recovered from.</param>
     /// <remarks>Depends on <see cref="IsTracingActions"/>. Reported only once the read happens, so a call that cannot
     /// pay for the access reports nothing. The default implementation drops it.</remarks>
-    void ReportPrecompileAccountRead(Address address) { }
+    void ReportPrecompileAccountRead(Address address, in ValueHash256 digest) { }
 
     /// <summary>
     /// Reports a CALL-family or CREATE operation that entered no frame: it failed its depth or balance precheck, which

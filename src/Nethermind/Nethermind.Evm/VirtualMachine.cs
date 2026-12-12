@@ -1906,7 +1906,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         _worldState.AddAccountRead(recovered);
-        if (IsTracingActions) _txTracer.ReportPrecompileAccountRead(recovered);
+        if (IsTracingActions) ReportEcRecoverAccountRead(recovered, input);
         ReadOnlySpan<byte> code = _codeInfoRepository.GetCachedCodeInfo(recovered, followDelegation: false, spec, out _).CodeSpan;
         if (!code.IsEmpty && !Eip7702Constants.IsDelegatedCode(code)
             && !IsEcRecoverVouched(recovered, input))
@@ -1934,6 +1934,19 @@ public partial class VirtualMachine<TGasPolicy>(
         UInt256 slot = new(ValueKeccak.Compute(preimage).Bytes, isBigEndian: true);
         _worldState.GetTransientState(new StorageCell(recovered, in slot), out UInt256 value);
         return !value.IsZero;
+    }
+
+    /// <remarks>The digest is the first input word, zero-padded as recovery reads it.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [SkipLocalsInit]
+    private void ReportEcRecoverAccountRead(Address recovered, ReadOnlySpan<byte> input)
+    {
+        Span<byte> word = stackalloc byte[ValueHash256.MemorySize];
+        int copied = Math.Min(input.Length, word.Length);
+        input[..copied].CopyTo(word);
+        word[copied..].Clear();
+        ValueHash256 digest = new(word);
+        _txTracer.ReportPrecompileAccountRead(recovered, in digest);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
