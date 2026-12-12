@@ -18,7 +18,7 @@ references are equal. Axioms: `propext`, `Classical.choice`, `Quot.sound`.
 ## Assumed contracts
 
 `Bytes` is assumed initialized (`initializedTypes` in `gates.json`): its static constructor, which
-builds lookup tables this method never reads, is outside the extraction. Beyond that, only the
+sets static constants and tables this method never reads, is outside the extraction. Beyond that, only the
 precondition, which the gate proves satisfiable on two 32-byte fixture buffers.
 
 ## Spec

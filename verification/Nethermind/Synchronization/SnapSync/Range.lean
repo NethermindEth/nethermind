@@ -221,9 +221,16 @@ theorem storageOutOfBounds_iff (roots : List Hash32)
     (slots : List (List (EthLib.Execution.Network.RangeEntry ByteArray))) :
     storageOutOfBounds roots.length slots.length = true ↔
       roots.length < (if slots.isEmpty then [[]] else slots).length := by
-  rcases slots with _ | ⟨_, rest⟩
-  all_goals simp [storageOutOfBounds]
-  all_goals omega
+  cases slots with
+  | nil =>
+    show (decide (0 > roots.length) || decide (roots.length = 0)) = true ↔ roots.length < 1
+    rw [Bool.or_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+    omega
+  | cons _ rest =>
+    show (decide (rest.length + 1 > roots.length) || decide (roots.length = 0)) = true ↔
+      roots.length < rest.length + 1
+    rw [Bool.or_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+    omega
 
 /-- No slot list and no proof is the empty reply, which `SnapProvider.AddStorageRange` reports as
     `ExpiredRootHash` before any other check. -/
