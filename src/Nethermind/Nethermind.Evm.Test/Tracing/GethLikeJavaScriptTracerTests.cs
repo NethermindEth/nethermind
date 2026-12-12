@@ -67,6 +67,15 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
     }
 
+    [Test]
+    public void Javascript_tracer_has_no_webassembly_global()
+    {
+        using Engine engine = new(Shanghai.Instance);
+        dynamic tracer = engine.CreateTracer("{result:function(){return typeof WebAssembly;}}");
+
+        Assert.That((string)tracer.result(), Is.EqualTo("undefined"));
+    }
+
     [TestCase(false, 0)]
     [TestCase(true, 0)]
     [TestCase(true, 1)]
