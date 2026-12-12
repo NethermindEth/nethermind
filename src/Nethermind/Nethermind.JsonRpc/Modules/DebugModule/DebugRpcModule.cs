@@ -437,20 +437,20 @@ public class DebugRpcModule(
     private static ResultWrapper<T>? RejectNegativeOpcodeStepLimit<T>(GethTraceOptions? options) =>
         options is { Limit: < 0, Tracer: null or "" } ? ResultWrapper<T>.Fail("limit must be non-negative", ErrorCodes.InvalidParams) : null;
 
-    private GethTraceOptions ApplyTracerPolicy(GethTraceOptions? options) =>
-        options is { Tracer.Length: > 0 } && !jsonRpcConfig.EnableInlineJsTracers
-            ? options with { RefuseInlineTracer = true }
-            : options ?? GethTraceOptions.Default;
-
-    /// <summary>
-    /// Lowers the opcode log byte budget of a trace held in memory to <see cref="IJsonRpcConfig.MaxBufferedTraceLogSize"/>.
-    /// </summary>
-    private GethTraceOptions WithBufferedLimit(GethTraceOptions? options)
+    private GethTraceOptions ApplyTracerPolicy(GethTraceOptions? options, long max = 0, bool enforceDeadline = false)
     {
-        GethTraceOptions effective = ApplyTracerPolicy(options);
-        long max = jsonRpcConfig.MaxBufferedTraceLogSize;
-        return max <= 0 || (effective.Limit != 0 && effective.Limit <= max) ? effective : effective with { Limit = max };
+        GethTraceOptions current = options ?? GethTraceOptions.Default;
+        bool refuseInlineTracer = current.RefuseInlineTracer || (current.Tracer is { Length: > 0 } && !jsonRpcConfig.EnableInlineJsTracers);
+        long limit = max > 0 && (current.Limit == 0 || current.Limit > max) ? max : current.Limit;
+        bool deadline = current.EnforceExecutionDeadline || enforceDeadline;
+        if (refuseInlineTracer == current.RefuseInlineTracer && limit == current.Limit && deadline == current.EnforceExecutionDeadline)
+            return current;
+
+        return current with { RefuseInlineTracer = refuseInlineTracer, Limit = limit, EnforceExecutionDeadline = deadline };
     }
+
+    private GethTraceOptions WithBufferedLimit(GethTraceOptions? options, bool enforceDeadline = false) =>
+        ApplyTracerPolicy(options, jsonRpcConfig.MaxBufferedTraceLogSize, enforceDeadline);
 
     /// <summary>
     /// Fails a buffered trace whose transaction is invalid with the same message the streaming envelope carries.
@@ -747,7 +747,7 @@ public class DebugRpcModule(
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(block, cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlock)} request {blockRlp.ToHexString()}, result: {blockTrace}");
 
@@ -894,7 +894,7 @@ public class DebugRpcModule(
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(new BlockParameter(header.Hash!), cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlockByNumber)} request {blockNumber}, result: {blockTrace}");
 
@@ -960,7 +960,7 @@ public class DebugRpcModule(
         try
         {
             IReadOnlyCollection<GethLikeTxTrace> blockTrace = debugBridge.GetBlockTrace(new BlockParameter(blockHash), cancellationToken,
-                WithBufferedLimit(options) with { EnforceExecutionDeadline = true });
+                WithBufferedLimit(options, enforceDeadline: true));
 
             if (_logger.IsTrace) _logger.Trace($"{nameof(debug_traceBlockByHash)} request {blockHash}, result: {blockTrace}");
 
