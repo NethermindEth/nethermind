@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -350,6 +351,36 @@ public class ChainLevelInfoRepositoryTests
 
         repository.LoadLevel(1);
 
+        AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+    }
+
+    [Test]
+    public void LoadLevel_does_not_cache_the_old_level_during_an_open_batch([Values] bool otherThread)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        ChainLevelInfo original = new(true, new BlockInfo(TestItem.KeccakA, 1));
+        ChainLevelInfo replacement = new(true, new BlockInfo(TestItem.KeccakB, 2));
+        repository.PersistLevel(1, original);
+        ChainLevelInfo observed = null;
+        using (BatchWrite batch = repository.StartBatch())
+        {
+            repository.PersistLevel(1, replacement, batch);
+            ((IClearableCache)repository).ClearCache();
+            if (otherThread)
+            {
+                Thread reader = new(() => observed = repository.LoadLevel(1)) { IsBackground = true };
+                reader.Start();
+                Assert.That(reader.Join(TimeSpan.FromSeconds(5)), Is.True);
+            }
+            else
+            {
+                observed = repository.LoadLevel(1);
+            }
+        }
+
+        AssertChainLevelInfo(observed, original);
         AssertChainLevelInfo(repository.LoadLevel(1), replacement);
     }
 
