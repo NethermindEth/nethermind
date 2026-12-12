@@ -100,10 +100,10 @@ namespace Nethermind.Consensus.Producers
                     && tx is LightTransaction { BlobCellMask.IsFull: true } light && light.ProofVersion == spec.BlobProofVersion
                     && _txFilterPipeline.Execute(tx, in filterContext) && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, orderingBlobFee);
 
-                IEnumerable<(MempoolTransaction tx, ulong blobChain)> blobTransactions = GetOrderedBlobTransactions(
+                IEnumerable<MempoolTransaction> blobTransactions = GetOrderedBlobTransactions(
                     pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec);
                 fullBlobTxs = SelectBlobTransactions(blobTransactions, spec, baseFee, feePerBlobGas,
-                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, watermark);
+                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, hasInclusionList, watermark);
             }
 
             int selectedBlobIndex = 0;
@@ -161,7 +161,7 @@ namespace Nethermind.Consensus.Producers
         }
 
         private Dictionary<Hash256, MempoolTransaction>? SelectBlobTransactions(
-            IEnumerable<(MempoolTransaction tx, ulong blobChain)> blobTransactions,
+            IEnumerable<MempoolTransaction> blobTransactions,
             IReleaseSpec spec,
             in UInt256 baseFee,
             in UInt256 feePerBlobGas,
@@ -169,6 +169,7 @@ namespace Nethermind.Consensus.Producers
             ulong maxBlobs,
             bool validateForkSensitiveState,
             bool checkBlobFeeAfterOrdering,
+            bool hasInclusionList,
             BlockMarginalWatermark? watermark)
         {
             // Allow more rejected sidecar loads than valid candidates, but keep storage work bounded. Light-only
@@ -181,21 +182,38 @@ namespace Nethermind.Consensus.Producers
             Dictionary<Hash256, MempoolTransaction>? fullBlobTxs = null;
             ILightTxValidator? lightTxValidator = _specChangeTxValidator as ILightTxValidator;
 
-            ArrayPoolList<(MempoolTransaction tx, ulong blobChain)>? candidates = null;
+            ArrayPoolList<MempoolTransaction>? candidates = null;
+            HashSet<AddressAsKey>? declined = null;
+
+            void Decline(Transaction tx)
+            {
+                if (!hasInclusionList && tx.NonceKeys is not { Length: > 0 })
+                {
+                    (declined ??= []).Add(tx.SenderAddress!);
+                }
+            }
+
             try
             {
-                foreach ((MempoolTransaction lightBlobTx, ulong blobChain) in blobTransactions)
+                foreach (MempoolTransaction lightBlobTx in blobTransactions)
                 {
                     Transaction blobTx = lightBlobTx.Transaction;
+                    if (declined is not null && blobTx.NonceKeys is not { Length: > 0 } && declined.Contains(blobTx.SenderAddress!)) continue;
+
                     ulong txBlobCount = (ulong)blobTx.GetBlobCount();
                     if (txBlobCount > maxBlobs)
                     {
                         if (_logger.IsTrace) _logger.Trace($"Declining {blobTx.ToShortString()}, not enough blob space.");
+                        Decline(blobTx);
                         continue;
                     }
 
                     if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
-                        || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas))) continue;
+                        || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
+                    {
+                        Decline(blobTx);
+                        continue;
+                    }
 
                     // A frameless record only bounds max_gas from below, so a max_fee is checked exactly on the full tx.
                     if (validateForkSensitiveState || (blobTx.SupportsFrames && blobTx.Frames is null))
@@ -205,6 +223,7 @@ namespace Nethermind.Consensus.Producers
                             && lightTxValidator is not null
                             && !lightTxValidator.IsWellFormedLight(lightTransaction, spec))
                         {
+                            Decline(blobTx);
                             continue;
                         }
 
@@ -218,6 +237,7 @@ namespace Nethermind.Consensus.Producers
                                 break;
                             }
 
+                            Decline(blobTx);
                             continue;
                         }
 
@@ -244,7 +264,7 @@ namespace Nethermind.Consensus.Producers
                     {
                         candidates ??= [with(16)];
 
-                        candidates.Add((lightBlobTx, blobChain));
+                        candidates.Add(lightBlobTx);
                         countOfRemainingBlobs += txBlobCount;
                     }
 
@@ -270,9 +290,9 @@ namespace Nethermind.Consensus.Producers
                 ulong leftoverCapacity = maxBlobs - (ulong)selectedBlobTxs.Count;
                 if (countOfRemainingBlobs <= leftoverCapacity)
                 {
-                    foreach ((MempoolTransaction tx, ulong blobChain) tx in candidates.AsSpan())
+                    foreach (MempoolTransaction tx in candidates.AsSpan())
                     {
-                        selectedBlobTxs.Add(tx.tx);
+                        selectedBlobTxs.Add(tx);
                     }
                 }
                 else
@@ -318,7 +338,7 @@ namespace Nethermind.Consensus.Producers
         /// Existing entries remain untouched; chosen ones are appended at the end.
         /// </param>
         private static void ChooseBestBlobTransactions(
-            ArrayPoolList<(MempoolTransaction tx, ulong blobChain)> candidateTxs,
+            ArrayPoolList<MempoolTransaction> candidateTxs,
             int leftoverCapacity,
             in UInt256 baseFee,
             ArrayPoolList<MempoolTransaction> selectedBlobTxs,
@@ -329,106 +349,85 @@ namespace Nethermind.Consensus.Producers
             using ArrayPoolListRef<ulong> dpFeesPooled = new(maxCapacity, maxCapacity);
             Span<ulong> dpFees = dpFeesPooled.AsSpan();
 
-            using ArrayPoolBitMap isChosen = new(candidateTxs.Count * maxCapacity);
+            int count = candidateTxs.Count;
+            using ArrayPoolListRef<(int Previous, int Blobs, ulong Fee)> prefixBuffer = new(count, count);
+            Span<(int Previous, int Blobs, ulong Fee)> prefixes = prefixBuffer.AsSpan();
+            using ArrayPoolListRef<int> choices = new(count * maxCapacity, count * maxCapacity);
+            Span<int> chosen = choices.AsSpan();
+            using ArrayPoolBitMap hasSuccessor = new(count);
+            Dictionary<AddressAsKey, int> tails = new(count);
 
-            // Build up the DP table to find the maximum total fee for each capacity.
-            // Outer loop: go through each transaction (1-based index).
-            // Inner loop: iterate capacity in descending order to avoid overwriting data needed for the calculation.
-            for (int i = 0; i < candidateTxs.Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                (MempoolTransaction candidate, ulong blobChain) = candidateTxs[i];
-                Transaction tx = candidate.Transaction;
+                Transaction tx = candidateTxs[i].Transaction;
+                int previous = -1;
+                if (tx.NonceKeys is not { Length: > 0 })
+                {
+                    if (tails.TryGetValue(tx.SenderAddress!, out int tail))
+                    {
+                        previous = tail;
+                        hasSuccessor[tail] = true;
+                    }
+                    tails[tx.SenderAddress!] = i;
+                }
 
+                int blobs = tx.GetBlobCount();
+                ulong spentGas = tx.SpentGas;
+                watermark?.RecordBlobScore(tx.Hash, spentGas);
                 if (!tx.TryCalculatePremiumPerGas(baseFee, out UInt256 premiumPerGas))
                 {
-                    // Skip any tx where tx can't cover the premium per gas.
+                    prefixes[i] = (previous, maxCapacity, 0);
                     continue;
                 }
 
-                // How many blobs does this tx actually consume?
-                int blobCount = tx.GetBlobCount();
-                // If this tx has explicit dependencies (i.e. it requires k prior blobs
-                // from the *same address* to be in the block before it), include them here.
-                // We'll need a capacity of blobDependenciesCount slots *plus* its own blobCount.
-                int blobCapacityNeeded = (int)blobChain + blobCount;
-                // Compute the total fee this tx contributes (premium * gas used).
-                // Use actual gas used (SpentGas) when available as the tx may be using over-estimated gaslimit
-                ulong spentGas = tx.SpentGas;
-                watermark?.RecordBlobScore(tx.Hash, spentGas);
-                ulong feeValue = (ulong)premiumPerGas * spentGas;
-
-                int dependencyIndex = -1;
-                // If dependencies, look back for the one direct predecessor tx.
-                // if blobDependenciesCount > 0, then we require *the* previous
-                // nonce from the same address to also be chosen in order to
-                // include this tx's extra blob-dependency slots.
-                if (blobCapacityNeeded > blobCount)
+                ulong fee = (ulong)premiumPerGas * spentGas;
+                if (previous >= 0)
                 {
-                    // scan backward from i–1 until you hit a tx from the same address
-                    // this ensures we only link to the immediate prior-nonce.
-                    for (int j = i - 1; j >= 0; j--)
+                    blobs += prefixes[previous].Blobs;
+                    fee += prefixes[previous].Fee;
+                }
+                prefixes[i] = (previous, blobs, fee);
+            }
+
+            for (int tail = 0; tail < count; tail++)
+            {
+                if (hasSuccessor[tail]) continue;
+
+                for (int capacity = leftoverCapacity; capacity > 0; capacity--)
+                {
+                    for (int end = tail; end >= 0; end = prefixes[end].Previous)
                     {
-                        Transaction required = candidateTxs[j].tx.Transaction;
-                        if (required.SenderAddress == tx.SenderAddress)
+                        int blobs = prefixes[end].Blobs;
+                        if (blobs > capacity) continue;
+
+                        ulong fee = dpFees[capacity - blobs] + prefixes[end].Fee;
+                        if (fee > dpFees[capacity] || (fee == dpFees[capacity] && chosen[tail * maxCapacity + capacity] == 0))
                         {
-                            if (required.Nonce + 1 == tx.Nonce)
-                            {
-                                // only a match if it's exactly nonce–1
-                                dependencyIndex = j;
-                            }
-                            // Stop as soon as we found the prior same sender tx
-                            break;
+                            dpFees[capacity] = fee;
+                            chosen[tail * maxCapacity + capacity] = end + 1;
                         }
                     }
-
-                    if (dependencyIndex < 0)
-                    {
-                        // if we didn't find an immediate matching address with the prior nonce,
-                        // so we *cannot* include this tx
-                        continue;
-                    }
-                }
-
-                // Iterate backward from maxBlobCapacity down to blobCount (from high to low to avoid overwrite)
-                // so we only compute for valid capacities that can fit this transaction.
-                for (int capacity = leftoverCapacity; capacity >= blobCapacityNeeded; capacity--)
-                {
-                    int previousCapacity = capacity - blobCount;
-                    // We subtract only tx's own blobCount from capacity,
-                    // because the dpFees index represents total blobs used;
-                    // dependencies are "paid for" by only allowing this path
-                    // if dependencyIndex was chosen at the smaller capacity.
-                    ulong candidateFee = dpFees[previousCapacity] + feeValue;
-                    // If this improves the max fee at [capacity], record it
-                    if (candidateFee >= dpFees[capacity])
-                    {
-                        dpFees[capacity] = candidateFee;
-
-                        isChosen[i * maxCapacity + capacity] = dependencyIndex < 0 ||
-                            // with a dependency: only mark this tx as chosen
-                            // if *its* predecessor was also marked in the smaller capacity.
-                            isChosen[dependencyIndex * maxCapacity + previousCapacity];
-                    }
                 }
             }
 
-            int start = selectedBlobTxs.Count;
-            // Backtrack through 'choices' to find which transactions were actually chosen.
-            int remainingCapacity = leftoverCapacity;
-            for (int i = candidateTxs.Count - 1; i >= 0; i--)
+            using ArrayPoolBitMap selected = new(count);
+            int remaining = leftoverCapacity;
+            for (int tail = count - 1; tail >= 0; tail--)
             {
-                if (isChosen[i * maxCapacity + remainingCapacity])
+                int end = chosen[tail * maxCapacity + remaining] - 1;
+                if (end < 0) continue;
+
+                remaining -= prefixes[end].Blobs;
+                for (int i = end; i >= 0; i = prefixes[i].Previous)
                 {
-                    MempoolTransaction tx = candidateTxs[i].tx;
-                    int blobCount = tx.Transaction.GetBlobCount();
-                    selectedBlobTxs.Add(tx);
-                    remainingCapacity -= blobCount;
+                    selected[i] = true;
                 }
             }
 
-            // The newly added items were added in reverse
-            // restore original picking order.
-            selectedBlobTxs.AsSpan()[start..].Reverse();
+            for (int i = 0; i < count; i++)
+            {
+                if (selected[i]) selectedBlobTxs.Add(candidateTxs[i]);
+            }
         }
 
         private bool TryResolveBlob(Transaction blobTx, IReleaseSpec spec, [NotNullWhen(true)] out MempoolTransaction? fullBlobTx)
@@ -494,8 +493,8 @@ namespace Nethermind.Consensus.Producers
         protected virtual IEnumerable<MempoolTransaction> GetOrderedTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong gasLimit, IReleaseSpec spec) =>
             Order(pendingTransactions, comparer, filter, gasLimit, spec);
 
-        private static IEnumerable<(MempoolTransaction tx, ulong blobChain)> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec) =>
-            OrderCore<(MempoolTransaction tx, ulong resource), BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec);
+        private static IEnumerable<MempoolTransaction> GetOrderedBlobTransactions(IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> pendingTransactions, IComparer<MempoolTransaction> comparer, Func<Transaction, bool> filter, ulong maxBlobs, IReleaseSpec spec) =>
+            OrderCore<MempoolTransaction, BlobOrdering>(pendingTransactions, comparer, filter, maxBlobs, spec);
 
         protected virtual IComparer<MempoolTransaction> GetComparer(BlockHeader parent, BlockPreparationContext blockPreparationContext)
             => _transactionComparerProvider.GetDefaultProducerComparer(blockPreparationContext);
@@ -538,9 +537,9 @@ namespace Nethermind.Consensus.Producers
                 : GasCostOf.Transaction;
         }
 
-        private readonly struct BlobOrdering : IOrdering<(MempoolTransaction, ulong)>
+        private readonly struct BlobOrdering : IOrdering<MempoolTransaction>
         {
-            public static (MempoolTransaction, ulong) Select(MempoolTransaction transaction, ulong resource) => (transaction, resource);
+            public static MempoolTransaction Select(MempoolTransaction transaction, ulong resource) => transaction;
             public static ulong GetResource(Transaction transaction, IReleaseSpec spec) => (ulong)transaction.GetBlobCount();
             public static ulong GetChainResource(Transaction transaction, ulong resource, IReleaseSpec spec) => resource;
             public static bool EnforceSequentialNonces => true;

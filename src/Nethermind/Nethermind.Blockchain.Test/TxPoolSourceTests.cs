@@ -1185,6 +1185,74 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(new[] { complete.Transaction }).UsingTransactionComparer());
     }
 
+    [TestCase(true, 1)]
+    [TestCase(true, 2)]
+    [TestCase(false, 1)]
+    public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs)
+    {
+        TestSingleReleaseSpecProvider specProvider = new(Osaka.Instance);
+        TransactionComparerProvider comparerProvider = new(specProvider, Build.A.BlockTree().TestObject);
+        MempoolTransaction ready = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(headBlobs, spec: Osaka.Instance)
+            .WithNonce(0UL)
+            .WithMaxFeePerGas(1000.GWei)
+            .WithMaxPriorityFeePerGas(1000.GWei)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .MempoolTestObject;
+        MempoolTransaction next = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(3 - headBlobs, spec: Osaka.Instance)
+            .WithNonce(1UL)
+            .WithMaxFeePerGas(900.GWei)
+            .WithMaxPriorityFeePerGas(900.GWei)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .MempoolTestObject;
+        MempoolTransaction otherReady = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(2, spec: Osaka.Instance)
+            .WithNonce(0UL)
+            .WithMaxFeePerGas(800.GWei)
+            .WithMaxPriorityFeePerGas(800.GWei)
+            .SignedAndResolved(TestItem.PrivateKeyB)
+            .MempoolTestObject;
+        Dictionary<ValueHash256, MempoolTransaction> fullTransactions = new()
+        {
+            [ready.Hash!.ValueHash256] = ready,
+            [next.Hash!.ValueHash256] = next,
+            [otherReady.Hash!.ValueHash256] = otherReady,
+        };
+        if (!headAvailable) fullTransactions.Remove(ready.Hash!.ValueHash256);
+
+        ITxPool txPool = Substitute.For<ITxPool>();
+        SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
+        {
+            [TestItem.AddressA] = [new LightTransaction(ready), new LightTransaction(next)],
+            [TestItem.AddressB] = [new LightTransaction(otherReady)],
+        }, isRevalidated: false);
+        txPool.TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction?>())
+            .Returns(call =>
+            {
+                bool found = fullTransactions.TryGetValue(call.ArgAt<Hash256>(0).ValueHash256, out MempoolTransaction? transaction);
+                call[1] = transaction;
+                return found;
+            });
+        txPool.SupportsBlobs.Returns(true);
+        ITxFilterPipeline filterPipeline = Substitute.For<ITxFilterPipeline>();
+        filterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
+        TxPoolTxSource source = new(
+            txPool,
+            specProvider,
+            comparerProvider,
+            LimboLogs.Instance,
+            filterPipeline,
+            new BlocksConfig { SecondsPerSlot = 12, BlockProductionBlobLimit = 3 },
+            CreateSpecChangeTxValidator(specProvider));
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject;
+        BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
+
+        Transaction[] result = source.GetTransactions(parent, targetBlock, long.MaxValue).Select(static tx => tx.Transaction).ToArray();
+
+        Assert.That(result, Is.EqualTo(headAvailable ? new[] { ready.Transaction, next.Transaction } : new[] { otherReady.Transaction }).UsingTransactionComparer());
+    }
+
     [Test]
     public void GetTransactions_should_not_select_blob_transaction_after_sender_nonce_gap()
     {
