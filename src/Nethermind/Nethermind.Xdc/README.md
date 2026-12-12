@@ -445,7 +445,8 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 ### Gas limit and base fee
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
-  420,000,000) until `DynamicGasLimitBlock`, after which the standard target-adjusted calculator applies.
+  420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
+  From the fork onwards, callers can override the target.
 - [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
   enabled, mirroring the reference client.
 
@@ -566,7 +567,7 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Target-adjusted gas limit instead of the fixed target |
+| `DynamicGasLimitBlock` | Allow a per-block gas limit target |
 
 ### `v2Configs` — round-scoped parameters
 
