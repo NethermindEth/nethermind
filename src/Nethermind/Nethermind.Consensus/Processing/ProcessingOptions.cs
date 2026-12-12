@@ -61,6 +61,8 @@ namespace Nethermind.Consensus.Processing
         /// </summary>
         ForceSequentialBlockAccessList = 1 << 9,
 
+        UseBlockAsBase = 1 << 10,
+
         /// <summary>
         /// Processing options for engine_NewPayload
         /// </summary>

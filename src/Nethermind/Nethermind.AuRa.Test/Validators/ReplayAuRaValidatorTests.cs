@@ -3,9 +3,7 @@
 
 using System;
 using Nethermind.Abi;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
-using Nethermind.Consensus;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Validators;
@@ -102,7 +100,7 @@ public sealed class ReplayAuRaValidatorTests
     }
 
     [Test]
-    public void Does_not_finalize_change_in_block_constructed_for_a_call()
+    public void Finalizes_indexed_call_on_parent_state_but_skips_call_on_block_state()
     {
         _validatorStore.SetValidators(0, _validators);
         _validatorStore.SetValidators(1, _validators);
@@ -111,25 +109,21 @@ public sealed class ReplayAuRaValidatorTests
         Block block = Build.A.Block.WithNumber(6).WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject;
         Block callBlock = new(block.Header.Clone(), BlockBody.WithOneTransactionOnly(Build.A.Transaction.WithNonce(7).TestObject));
 
-        validator.OnBlockProcessingStart(callBlock);
+        validator.OnBlockProcessingStart(callBlock, ProcessingOptions.UseBlockAsBase);
         AssertFinalizeChange(false, expectSystemAccount: false);
 
-        validator.OnBlockProcessingStart(block);
+        validator.OnBlockProcessingStart(callBlock);
         AssertFinalizeChange(true, expectSystemAccount: false);
     }
 
     private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators)
     {
-        IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
-        readOnlyTxProcessingEnvFactory.Create().Returns(static _ => Substitute.For<IReadOnlyTxProcessorSource>());
         return new ReplayAuRaValidator(
             new AuRaChainSpecEngineParameters { ValidatorsJson = validators },
             _validatorStore,
             _finalizationManager,
             _worldState,
-            _transactionProcessor,
-            readOnlyTxProcessingEnvFactory,
-            Substitute.For<ISigner>());
+            _transactionProcessor);
     }
 
     private void AssertFinalizeChange(bool expectFinalizeChange, bool expectSystemAccount)

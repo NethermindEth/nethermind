@@ -3,11 +3,10 @@
 
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using Nethermind.Blockchain;
+using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.Processing;
-using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
@@ -19,9 +18,7 @@ public sealed class ReplayAuRaValidator(
     IValidatorStore validatorStore,
     IAuRaBlockFinalizationManager finalizationManager,
     IWorldState worldState,
-    ITransactionProcessor transactionProcessor,
-    IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory,
-    ISigner signer) : IAuRaValidator
+    ITransactionProcessor transactionProcessor) : IAuRaValidator
 {
     private readonly Dictionary<ulong, ulong> _finalizationLevels = [];
 
@@ -29,22 +26,24 @@ public sealed class ReplayAuRaValidator(
 
     public void OnBlockProcessingStart(Block block, ProcessingOptions options = ProcessingOptions.None)
     {
-        if (block.IsGenesis
+        if (block.IsGenesis || options.ContainsFlag(ProcessingOptions.UseBlockAsBase)
             || !TryGetContractValidator(block.Number, out AuRaParameters.Validator? validator, out ulong initBlockNumber)
-            || !ContractBasedValidator.IsFinalizingChange(validatorStore, initBlockNumber, block.Number)
-            || !BlockValidator.ValidateTxRootMatchesTxs(block.Header, block.Body, out _))
+            || !ContractBasedValidator.IsFinalizingChange(validatorStore, initBlockNumber, block.Number))
         {
             return;
         }
 
-        using IReadOnlyTxProcessorSource readOnlyTxProcessorSource = readOnlyTxProcessingEnvFactory.Create();
-        ValidatorContract validatorContract = new(transactionProcessor, validator.GetContractAddress(), worldState, readOnlyTxProcessorSource, signer);
-        if (block.Number == initBlockNumber)
-        {
-            validatorContract.EnsureSystemAccount();
-        }
+        ReplayContract contract = new(transactionProcessor, validator.GetContractAddress());
+        contract.FinalizeChange(block.Header, worldState, block.Number == initBlockNumber);
+    }
 
-        validatorContract.FinalizeChange(block.Header);
+    private sealed class ReplayContract(ITransactionProcessor processor, Address address) : CallableContract(processor, address)
+    {
+        public void FinalizeChange(BlockHeader header, IWorldState state, bool initialize)
+        {
+            if (initialize) EnsureSystemAccount(state);
+            TryCall(header, ValidatorContract.FinalizeChangeFunction, Address.SystemUser, UnlimitedGas, default, out _);
+        }
     }
 
     public void OnBlockProcessingEnd(Block block, TxReceipt[] receipts, ProcessingOptions options = ProcessingOptions.None) { }
