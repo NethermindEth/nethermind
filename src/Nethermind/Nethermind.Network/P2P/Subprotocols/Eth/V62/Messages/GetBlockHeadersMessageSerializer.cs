@@ -3,7 +3,6 @@
 
 using System;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
@@ -11,20 +10,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
     public class GetBlockHeadersMessageSerializer : IMessageSerializer<GetBlockHeadersMessage>
     {
-        private static readonly RlpLimit StartBlockRlpLimit = RlpLimit.For<GetBlockHeadersMessage>(Hash256.Size, nameof(GetBlockHeadersMessage.StartBlockHash));
+        private const byte HashPrefix = 0x80 + Hash256.Size;
 
         public static GetBlockHeadersMessage Deserialize(ref RlpReader reader)
         {
             GetBlockHeadersMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
-            ReadOnlySpan<byte> startingBytes = ctx.DecodeByteArraySpan(StartBlockRlpLimit);
-            if (startingBytes.Length == Hash256.Size)
+            if (ctx.PeekByte() == HashPrefix)
             {
-                message.StartBlockHash = new Hash256(startingBytes);
+                message.StartBlockHash = ctx.DecodeKeccak();
             }
             else
             {
-                message.StartBlockNumber = (ulong)new UInt256(startingBytes, true);
+                message.StartBlockNumber = ctx.DecodeULong();
             }
 
             message.MaxHeaders = ctx.DecodeUInt();
