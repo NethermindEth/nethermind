@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Immutable;
 using Nethermind.BeaconChain.Crypto;
+using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Storage;
+using Nethermind.BeaconChain.Types;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -28,7 +32,105 @@ public readonly record struct BlobScheduleEntry(ulong Epoch, ulong MaxBlobsPerBl
 /// <c>StateTransition/GloasForkTransition.cs</c> by hand: they throw on an unrecognised fork rather
 /// than falling back to Fulu, but they do not fail the build, so the compiler will not remind you.
 /// </summary>
-public enum BeaconFork
+public sealed class BeaconFork
+{
+    public static readonly BeaconFork Electra = new()
+    {
+        Ident = BeaconForkIdent.Electra,
+        Name = "electra",
+        AttestationDueBps = GloasTiming.AttestationDueBps,
+        SyncMessageDueBps = 3_333,
+        MaxAttestationDataIndex = 0,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
+        CurrentSyncCommitteeGindex = 86,
+        FinalizedRootGindex = 169,
+        NextSyncCommitteeGindex = 87,
+        ExecutionBlockHashGindex = 812,
+    };
+
+    public static readonly BeaconFork Fulu = new()
+    {
+        Ident = BeaconForkIdent.Fulu,
+        Name = "fulu",
+        AttestationDueBps = GloasTiming.AttestationDueBps,
+        SyncMessageDueBps = 3_333,
+        MaxAttestationDataIndex = 0,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames],
+        CurrentSyncCommitteeGindex = 86,
+        FinalizedRootGindex = 169,
+        NextSyncCommitteeGindex = 87,
+        ExecutionBlockHashGindex = 812,
+    };
+
+    public static readonly BeaconFork Gloas = new()
+    {
+        Ident = BeaconForkIdent.Gloas,
+        Name = "gloas",
+        AttestationDueBps = GloasTiming.AttestationDueBpsGloas,
+        SyncMessageDueBps = 2_500,
+        MaxAttestationDataIndex = 1,
+        GossipTopicNames = [.. GossipTopics.SubscribedTopicNames, .. GossipTopics.GloasTopicNames],
+        CurrentSyncCommitteeGindex = 2945,
+        FinalizedRootGindex = 735,
+        NextSyncCommitteeGindex = 2946,
+        ExecutionBlockHashGindex = 2856,
+    };
+
+    public static ImmutableArray<BeaconFork> All { get; } = [Electra, Fulu, Gloas];
+
+    private BeaconFork() { }
+
+    /// <summary>The fork as an enum constant, for <c>switch</c> over forks.</summary>
+    public BeaconForkIdent Ident { get; private init; }
+
+    /// <summary>The consensus-specs fork name, as sent in the <c>Eth-Consensus-Version</c> header.</summary>
+    public string Name { get; private init; } = null!;
+
+    /// <summary>The length of the fixed-size section of this fork's SSZ-encoded beacon state.</summary>
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public int StateSszFixedSectionLength => Ident switch
+    {
+        BeaconForkIdent.Electra => BeaconStateElectra.GetSszFixedSectionLength(),
+        BeaconForkIdent.Fulu => BeaconStateFulu.GetSszFixedSectionLength(),
+        _ => BeaconStateGloas.GetSszFixedSectionLength(),
+    };
+
+    /// <summary>The attestation deadline, in basis points of the slot duration (<c>get_attestation_due_ms</c>).</summary>
+    public ulong AttestationDueBps { get; private init; }
+
+    /// <summary>The sync-committee message deadline, in basis points of the slot duration.</summary>
+    public ulong SyncMessageDueBps { get; private init; }
+
+    /// <summary>The block request retention window, in epochs (<c>compute_min_epochs_for_block_requests</c>).</summary>
+    /// <remarks>Computed on access: it depends on the preset, which reading it fixes for the process.</remarks>
+    public ulong MinEpochsForBlockRequests => Ident == BeaconForkIdent.Gloas
+        ? BeaconChainStore.MinEpochsForBlockRequests
+        : Presets.MinValidatorWithdrawabilityDelay + Presets.ChurnLimitQuotient / 2;
+
+    /// <summary>The highest <c>AttestationData.index</c> an aggregate may carry; Gloas uses index 1 to signal the payload is present.</summary>
+    public ulong MaxAttestationDataIndex { get; private init; }
+
+    /// <summary>The gossip topics subscribed for this fork's digests.</summary>
+    public ImmutableArray<string> GossipTopicNames { get; private init; }
+
+    /// <summary>The generalized index of <c>current_sync_committee</c> in the beacon state.</summary>
+    public int CurrentSyncCommitteeGindex { get; private init; }
+
+    /// <summary>The generalized index of <c>finalized_checkpoint.root</c> in the beacon state.</summary>
+    public int FinalizedRootGindex { get; private init; }
+
+    /// <summary>The generalized index of <c>next_sync_committee</c> in the beacon state.</summary>
+    public int NextSyncCommitteeGindex { get; private init; }
+
+    /// <summary>The generalized index of the execution block hash in the beacon block body.</summary>
+    public int ExecutionBlockHashGindex { get; private init; }
+
+    /// <inheritdoc/>
+    public override string ToString() => Ident.ToString();
+}
+
+/// <summary>The constant identifying each <see cref="BeaconFork"/>.</summary>
+public enum BeaconForkIdent
 {
     Electra,
     Fulu,
@@ -99,6 +201,14 @@ public partial record BeaconChainSpec
 
     /// <summary>Whether a block at <paramref name="slot"/> has the Gloas shape.</summary>
     public bool IsGloasSlot(ulong slot) => GetEpoch(slot) >= GloasForkEpoch;
+
+    /// <summary>The fork whose per-fork values apply at <paramref name="epoch"/>; unlike <see cref="ForkAtEpoch"/>, never throws.</summary>
+    /// <remarks>An epoch before Electra resolves to Electra and one past Gloas to Gloas, so it is safe on an unset clock or an untrusted slot.</remarks>
+    public BeaconFork GetForkAtEpoch(ulong epoch) =>
+        epoch >= GloasForkEpoch ? BeaconFork.Gloas : epoch >= FuluForkEpoch ? BeaconFork.Fulu : BeaconFork.Electra;
+
+    /// <summary>The fork whose per-fork values apply at <paramref name="slot"/>; see <see cref="GetForkAtEpoch"/>.</summary>
+    public BeaconFork GetFork(ulong slot) => GetForkAtEpoch(GetEpoch(slot));
     public ulong GetSlotAtTime(ulong unixTime) => unixTime < GenesisTime ? 0 : (unixTime - GenesisTime) / SecondsPerSlot;
     /// <summary>The fork version live at <paramref name="epoch"/>, from the <see cref="Forks"/> schedule.</summary>
     /// <remarks>

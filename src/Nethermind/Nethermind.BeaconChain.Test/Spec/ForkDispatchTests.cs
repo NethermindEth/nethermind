@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
-using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P.Gossip;
@@ -125,7 +124,7 @@ public class ForkDispatchTests
         [BeaconFork.Gloas] = (static spec => spec.GloasForkVersion, null),
     };
 
-    private static IEnumerable<BeaconFork> Forks() => Enum.GetValues<BeaconFork>();
+    private static IEnumerable<BeaconFork> Forks() => BeaconFork.All;
 
     [Test]
     public void Fork_schedule_resolves_each_fork_at_its_own_epoch([ValueSource(nameof(Forks))] BeaconFork fork) =>
@@ -133,7 +132,7 @@ public class ForkDispatchTests
 
     [Test]
     public void Api_consensus_version_header_names_each_fork([ValueSource(nameof(Forks))] BeaconFork fork) =>
-        Assert.That(ResponseEnvelope.ForkName(fork), Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
+        Assert.That(fork.Name, Is.EqualTo(Expect(ConsensusVersionHeaders, fork)));
 
     [Test]
     public void Block_codec_decodes_each_fork_in_its_shape([ValueSource(nameof(Forks))] BeaconFork fork)
@@ -175,7 +174,7 @@ public class ForkDispatchTests
     public async Task Checkpoint_sync_takes_each_fork_label_or_refuses_it_by_name([ValueSource(nameof(Forks))] BeaconFork fork)
     {
         string? refusal = Expect(CheckpointHeaderRefusals, fork);
-        await using WebApplication provider = await StartCheckpointProviderAsync(ResponseEnvelope.ForkName(fork));
+        await using WebApplication provider = await StartCheckpointProviderAsync(fork.Name);
         BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>(), GloasCheckpointFiles.Spec);
         using CheckpointSync sync = new(new BeaconChainConfig { CheckpointSyncUrl = provider.Urls.First() }, GloasCheckpointFiles.Spec, store, LimboLogs.Instance);
 
@@ -342,16 +341,6 @@ public class ForkDispatchTests
         }
     }
 
-    [Test]
-    public void Boundary_crossing_refuses_a_fork_it_has_no_crossing_for()
-    {
-        BeaconFork laterFork = Enum.GetValues<BeaconFork>().Max() + 1;
-        ForkedBeaconState state = new ForkedBeaconState.OfGloas(ForkCrossingChain.Instance.First.PostState.Clone());
-
-        NotSupportedException ex = Assert.Throws<NotSupportedException>(() => ForkedStateTransition.CrossBoundaryIfNeeded(state, laterFork, Spec, new EpochCache()))!;
-        Assert.That(ex.Message, Does.Contain(laterFork.ToString()));
-    }
-
     private static (CheckpointSync Sync, BeaconChainStore Store, GloasCheckpointFiles Files) CheckpointSyncWithStateVersion(BeaconChainSpec spec, byte[] version)
     {
         BeaconStateGloas state = ForkCrossingChain.Instance.First.PostState.Clone();
@@ -377,7 +366,7 @@ public class ForkDispatchTests
     // The codec reads only the slot to pick a layout, so any well-formed state of the fork's layout at the fork's first slot will do.
     private static byte[] CreateStateAt(BeaconFork fork)
     {
-        SszValueGenerator generator = new(new Random((int)fork + 1));
+        SszValueGenerator generator = new(new Random(BeaconFork.All.IndexOf(fork) + 1));
         ulong slot = FirstSlot(fork);
         if (Expect(ForkedStateLayouts, fork) == typeof(ForkedBeaconState.OfGloas))
         {

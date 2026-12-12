@@ -10,6 +10,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
@@ -92,7 +93,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override void OnInvalidBlockBody(BlockHeader header)
         {
             Hash256 parent = header.ParentHash!;
-            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).IsCompleted
+            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).ConsumeIsCompleted()
                                   || _blockTree.WasProcessed(header.Number - 1, parent);
             if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
                 && (lastValidHash is not null || !parentExecuted)) return;
