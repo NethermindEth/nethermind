@@ -30,13 +30,21 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   intro size memory formed
   obtain ⟨entered, enter⟩ := entry.checked memory size formed
   have frame := enter.frame []
-  cil_contract_steps (snapshots := frame.snapshots) [enter.setup]
+  -- `size % 16`: the divisor is neither zero nor -1, so `rem` gives the truncated remainder.
+  have remainder : CIL.divideValues true true (.i32 size) (.i32 16#32) =
+      .ok (.i32 (blockRemainder size)) := by
+    first
+      | (simp [CIL.divideValues, CIL.divideBits, blockRemainder]; done)
+      | (simp [CIL.divideValues, CIL.divideBits, blockRemainder]; rfl)
+      | (simp only [CIL.divideValues, CIL.divideBits, blockRemainder,
+          show (16#32 : BitVec 32) ≠ 0 by decide, if_false]; rfl)
+  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, remainder]
   iterate 2 (all_goals (try (split <;> first
-    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
-    | cil_contract_steps (snapshots := frame.snapshots) [])))
+    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) [remainder]
+    | cil_contract_steps (snapshots := frame.snapshots) [remainder])))
   -- The method has no home, so the caller's memory comes back unchanged.
   all_goals refine ⟨Confined.refl [] memory, _, rfl, ?_⟩
-  all_goals try (show _ = calculatePadding _; unfold calculatePadding blockRemainder)
+  all_goals try (show _ = calculatePadding _; unfold calculatePadding)
   all_goals try simp only [BitVec.toInt_ofNat, Int.reduceBmod, Nat.reducePow, BitVec.ofNat_eq_ofNat]
     at *
   -- Each branch of the IL meets the branch of `calculatePadding` with the same test; the other is

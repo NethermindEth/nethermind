@@ -129,61 +129,62 @@ theorem readLength_eq (bs : List UInt8) :
     readLength 0 0 preambleMaxLength bs = (readPreamble bs).toOption := by
   have byte : ∀ b : UInt8, b.toNat < 256 := fun b => Nat.lt_of_lt_of_le b.toNat_lt (by decide)
   match bs with
-  | [] => simp [readLength, readPreamble, preambleMaxLength, Except.toOption]
+  | [] => simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, Except.toOption]
   | b0 :: rest0 =>
     have h0 := byte b0
     by_cases c0 : b0.toNat < 128
-    · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf, continuation,
+    · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf, continuation,
         groupSize, payloadBits, maxUncompressedLength, Except.toOption, c0] <;> preamble_close
     · match rest0 with
       | [] =>
-        simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, continuation,
+        simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, continuation,
           groupSize, payloadBits, Except.toOption, c0]
       | b1 :: rest1 =>
         have h1 := byte b1
         by_cases c1 : b1.toNat < 128
-        · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
+        · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
             continuation, groupSize, payloadBits, maxUncompressedLength, Except.toOption, c0, c1] <;> preamble_close
         · match rest1 with
           | [] =>
-            simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, continuation,
+            simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, continuation,
               groupSize, payloadBits, Except.toOption, c0, c1]
           | b2 :: rest2 =>
             have h2 := byte b2
             by_cases c2 : b2.toNat < 128
-            · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
+            · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
                 continuation, groupSize, payloadBits, maxUncompressedLength, Except.toOption, c0,
                 c1, c2] <;> preamble_close
             · match rest2 with
               | [] =>
-                simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
+                simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
                   continuation, groupSize, payloadBits, Except.toOption, c0, c1, c2]
               | b3 :: rest3 =>
                 have h3 := byte b3
                 by_cases c3 : b3.toNat < 128
-                · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
+                · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons, valueOf,
                     continuation, groupSize, payloadBits, maxUncompressedLength,
                     Except.toOption, c0, c1, c2, c3] <;> preamble_close
                 · match rest3 with
                   | [] =>
-                    simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
+                    simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
                       continuation, groupSize, payloadBits, Except.toOption, c0, c1, c2, c3]
                   | b4 :: rest4 =>
                     have h4 := byte b4
                     by_cases c4 : b4.toNat < 128
                     · -- The fifth byte ends the preamble; its upper four bits decide the range.
                       by_cases high : b4.toNat / 16 = 0
-                      · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
+                      · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
                           valueOf, continuation, groupSize, payloadBits, maxUncompressedLength,
                           Except.toOption, c0, c1, c2, c3, c4, high] <;> preamble_close
-                      · simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
+                      · simp (disch := omega) [if_pos, if_neg, readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
                           valueOf, continuation, groupSize, payloadBits, maxUncompressedLength,
                           Except.toOption, c0, c1, c2, c3, c4, high] <;> preamble_close
                     · -- No last byte among five: the fifth has its top bit, which `0xf0` catches.
                       have high : b4.toNat / 16 ≠ 0 := by omega
-                      simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
-                        continuation, groupSize, payloadBits, Except.toOption, c0, c1, c2, c3,
-                        c4, high]
+                      by_cases more : 0 < rest4.length <;>
+                        simp [readLength, readPreamble, preambleMaxLength, List.findIdx_cons,
+                          continuation, groupSize, payloadBits, Except.toOption, c0, c1, c2, c3,
+                          c4, high, more]
 
 /-! ## The elements -/
 
@@ -211,48 +212,62 @@ theorem copyBytes_short {out : ByteArray} {offset length : Nat} (positive : 0 < 
   obtain ⟨k, rfl⟩ : ∃ k, length = k + 1 := ⟨length - 1, by omega⟩
   exact EthLib.Networking.Proofs.Snappy.Block.copyBytes_tooLarge reach
 
-/-- The unfolding lemmas, the simprocs that evaluate the tag tests, and `Except.toOption`. -/
+/-- The output of a copy, when it succeeds. -/
+def copyOut (out : ByteArray) (offset length : Nat) : ByteArray :=
+  match copyBytes out offset length with
+  | .ok out => out
+  | .error _ => out
+
+theorem copyBytes_eq_ok {out : ByteArray} {offset length : Nat} (positive : 0 < offset)
+    (reach : offset ≤ out.size) : copyBytes out offset length = .ok (copyOut out offset length) := by
+  obtain ⟨out', copied, _⟩ := copyBytes_ok positive length out reach
+  unfold copyOut
+  rw [copied]
+
+theorem copyOut_size {out : ByteArray} {offset length : Nat} (positive : 0 < offset)
+    (reach : offset ≤ out.size) : (copyOut out offset length).size = out.size + length := by
+  obtain ⟨out', copied, size⟩ := copyBytes_ok positive length out reach
+  unfold copyOut
+  rw [copied]
+  exact size
+
+/-- The unfolding lemmas and the simprocs that evaluate the tag tests. -/
 macro "elements_simp" : tactic => `(tactic|
-  simp only [elements, decompressElements, readLiteral, readLE, Nat.reduceBEq, beq_self_eq_true,
-    Bool.false_eq_true, ↓reduceIte])
+  simp only [elements, decompressElements, readLiteral, applyCopy, readLE, Nat.reduceBEq,
+    beq_self_eq_true, Bool.false_eq_true, ↓reduceIte])
 
 set_option hygiene false in
-/-- One copy element in both loops, given its offset width, its offset and its length. -/
-macro "copy_case" width:term "," offset:term "," length:term : tactic => `(tactic| (
-  by_cases pastEnd : rest.length < $width
-  · simp [pastEnd, Except.toOption]
-  · generalize hOffset : $offset = offset
-    have positive : 0 < $length := by omega
-    by_cases zero : offset = 0
-    · simp [pastEnd, zero, applyCopy, Except.toOption]
-    · by_cases pastDeclared : expected < out.size + $length
-      · have over : expected - out.size < $length := by omega
-        simp [pastEnd, zero, pastDeclared, over, applyCopy, Except.toOption]
-      · have fits : ¬ expected - out.size < $length := by omega
-        by_cases reach : out.size < offset
-        · simp [pastEnd, zero, pastDeclared, applyCopy, fits, reach,
-            copyBytes_short positive reach, Except.toOption]
-        · obtain ⟨out', copied, size⟩ :=
-            copyBytes_ok (Nat.pos_of_ne_zero zero) $length out (by omega)
-          have step := ih (rest.drop $width) out' (by omega)
-          rw [size] at step
-          first
-            | (simp [pastEnd, zero, pastDeclared, applyCopy, fits, reach, copied, step]; done)
-            | (simp [pastEnd, zero, pastDeclared, applyCopy, fits, reach, copied]; exact step)))
+/-- Closes one case of `elements_eq` once its tests are decided: each `if` of both loops is
+    decided by `omega` from the case, and a step that goes on in both meets the induction. -/
+macro "elements_leaf" : tactic => `(tactic| (
+  try simp only [List.length_drop, List.length_take, List.drop_drop, List.drop_one] at *
+  try simp (disch := omega) only [if_pos, if_neg, beq_iff_eq, copyBytes_eq_ok, copyBytes_short,
+    Bool.false_eq_true, ↓reduceIte]
+  first
+    | rfl
+    | (apply ih
+       all_goals first
+         | omega
+         | (simp (disch := omega) only [copyOut_size, ByteArray.size_append, List.size_toByteArray,
+             List.length_take, List.length_drop]; omega)
+         | (simp (disch := omega) only [copyOut_size, ByteArray.size_append, List.size_toByteArray,
+             List.length_take, List.length_drop]; done))))
 
 /-- The loop of `IsValid` follows EthLib's element loop: it ends with the output length exactly
     when EthLib's ends with an output, of that length. -/
 theorem elements_eq (expected : Nat) :
-    ∀ (fuel : Nat) (rest : List UInt8) (out : ByteArray), out.size ≤ expected →
-      elements expected rest out.size fuel =
-        (decompressElements expected rest out fuel).toOption.map ByteArray.size := by
+    ∀ (fuel : Nat) (rest : List UInt8) (out : ByteArray) (written : Nat), written = out.size →
+      written ≤ expected →
+        elements expected rest written fuel =
+          (decompressElements expected rest out fuel).toOption.map ByteArray.size := by
   intro fuel
   induction fuel with
   | zero =>
-    intro rest out _
+    intro rest out written _ _
     cases rest <;> simp [elements, decompressElements, Except.toOption]
   | succ fuel ih =>
-    intro rest out within
+    intro rest out written same within
+    subst same
     match rest with
     | [] => simp [elements, decompressElements, Except.toOption]
     | tag :: rest =>
@@ -260,52 +275,40 @@ theorem elements_eq (expected : Nat) :
       have kinds : tag.toNat % 4 = 0 ∨ tag.toNat % 4 = 1 ∨ tag.toNat % 4 = 2 ∨
           tag.toNat % 4 = 3 := by omega
       rcases kinds with t | t | t | t
-      · -- A literal.
+      · -- A literal: its length in the tag, or in 1 to 4 bytes after it.
         elements_simp
         simp only [t, Nat.reduceBEq, beq_self_eq_true, ↓reduceIte]
         by_cases short : tag.toNat / 4 < 60
-        · by_cases pastEnd : rest.length < tag.toNat / 4 + 1
-          · simp [short, pastEnd, Except.toOption]
-          · by_cases pastDeclared : expected < out.size + (tag.toNat / 4 + 1)
-            · have over : expected - out.size < tag.toNat / 4 + 1 := by omega
-              simp [short, pastEnd, pastDeclared, over, Except.toOption]
-            · have fits : ¬ expected - out.size < tag.toNat / 4 + 1 := by omega
-              have step := ih (rest.drop (tag.toNat / 4 + 1))
-                (out ++ (rest.take (tag.toNat / 4 + 1)).toByteArray)
-                (by simp only [ByteArray.size_append, List.size_toByteArray, List.length_take]; omega)
-              simp only [ByteArray.size_append, List.size_toByteArray, List.length_take] at step
-              rw [Nat.min_eq_left (by omega)] at step
-              first
-                | (simp [short, pastEnd, pastDeclared, fits, step]; done)
-                | (simp [short, pastEnd, pastDeclared, fits]; exact step)
+        · by_cases pastEnd : rest.length < tag.toNat / 4 + 1 <;>
+            by_cases pastDeclared : expected < out.size + (tag.toNat / 4 + 1) <;> elements_leaf
         · by_cases lengthPastEnd : rest.length < tag.toNat / 4 - 59
-          · simp [short, lengthPastEnd, Except.toOption]
-          · -- The length takes `code - 59` bytes; the literal follows them.
-            generalize EthLib.Base.ByteOrder.ofLE (rest.take (tag.toNat / 4 - 59)).toArray.toVector
-              = lengthMinusOne
-            by_cases pastEnd : (rest.drop (tag.toNat / 4 - 59)).length < lengthMinusOne + 1
-            · simp [short, lengthPastEnd, pastEnd, Except.toOption]
-            · by_cases pastDeclared : expected < out.size + (lengthMinusOne + 1)
-              · have over : expected - out.size ≤ lengthMinusOne := by omega
-                simp [short, lengthPastEnd, pastEnd, pastDeclared, over, Except.toOption]
-              · have fits : ¬ expected - out.size ≤ lengthMinusOne := by omega
-                have fits' : ¬ expected - out.size < lengthMinusOne + 1 := by omega
-                have step := ih ((rest.drop (tag.toNat / 4 - 59)).drop (lengthMinusOne + 1))
-                  (out ++ ((rest.drop (tag.toNat / 4 - 59)).take (lengthMinusOne + 1)).toByteArray)
-                  (by simp only [ByteArray.size_append, List.size_toByteArray, List.length_take]; omega)
-                simp only [ByteArray.size_append, List.size_toByteArray, List.length_take] at step
-                rw [Nat.min_eq_left (by omega)] at step
-                first
-                  | (simp [short, lengthPastEnd, pastEnd, pastDeclared, fits, fits', step]; done)
-                  | (simp [short, lengthPastEnd, pastEnd, pastDeclared, fits, fits']; exact step)
+          · elements_leaf
+          · by_cases pastEnd : rest.length - (tag.toNat / 4 - 59) <
+                EthLib.Base.ByteOrder.ofLE (rest.take (tag.toNat / 4 - 59)).toArray.toVector + 1 <;>
+              by_cases pastDeclared : expected < out.size +
+                (EthLib.Base.ByteOrder.ofLE (rest.take (tag.toNat / 4 - 59)).toArray.toVector + 1) <;>
+              elements_leaf
       all_goals
         -- A copy, with an offset of 1, 2 or 4 bytes after the tag.
         elements_simp
         simp only [t, Nat.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
-      · copy_case 1, (tag.toNat / 4 / 8 * 256 +
-          EthLib.Base.ByteOrder.ofLE (rest.take 1).toArray.toVector), (4 + tag.toNat / 4 % 8)
-      · copy_case 2, EthLib.Base.ByteOrder.ofLE (rest.take 2).toArray.toVector, (tag.toNat / 4 + 1)
-      · copy_case 4, EthLib.Base.ByteOrder.ofLE (rest.take 4).toArray.toVector, (tag.toNat / 4 + 1)
+      · by_cases pastEnd : rest.length < 1 <;>
+          by_cases zero : tag.toNat / 4 / 8 * 256 +
+            EthLib.Base.ByteOrder.ofLE (rest.take 1).toArray.toVector = 0 <;>
+          by_cases reach : out.size < tag.toNat / 4 / 8 * 256 +
+            EthLib.Base.ByteOrder.ofLE (rest.take 1).toArray.toVector <;>
+          by_cases pastDeclared : expected < out.size + (4 + tag.toNat / 4 % 8) <;>
+          elements_leaf
+      · by_cases pastEnd : rest.length < 2 <;>
+          by_cases zero : EthLib.Base.ByteOrder.ofLE (rest.take 2).toArray.toVector = 0 <;>
+          by_cases reach : out.size < EthLib.Base.ByteOrder.ofLE (rest.take 2).toArray.toVector <;>
+          by_cases pastDeclared : expected < out.size + (tag.toNat / 4 + 1) <;>
+          elements_leaf
+      · by_cases pastEnd : rest.length < 4 <;>
+          by_cases zero : EthLib.Base.ByteOrder.ofLE (rest.take 4).toArray.toVector = 0 <;>
+          by_cases reach : out.size < EthLib.Base.ByteOrder.ofLE (rest.take 4).toArray.toVector <;>
+          by_cases pastDeclared : expected < out.size + (tag.toNat / 4 + 1) <;>
+          elements_leaf
 
 /-! ## The block -/
 
@@ -316,40 +319,38 @@ theorem isValid_iff (input : List UInt8) (expected : Nat) :
       expected ≤ maxSnappyLength ∧ ∃ out, decompressToArray input = .ok out ∧ out.size = expected := by
   unfold isValid decompressToArray
   rw [readLength_eq]
+  by_cases over : maxSnappyLength < expected
+  · simp only [over, ↓reduceIte, Bool.false_eq_true, false_iff, not_and]
+    intro within
+    exact absurd within (by omega)
+  simp only [over, ↓reduceIte]
   cases preamble : readPreamble input with
-  | error e =>
-    by_cases over : maxSnappyLength < expected <;> simp [over, Except.toOption]
+  | error e => simp [Except.toOption]
   | ok declaredRest =>
     obtain ⟨declared, rest⟩ := declaredRest
     simp only [Except.toOption]
-    by_cases over : maxSnappyLength < expected
-    · simp only [over, ↓reduceIte, Bool.false_eq_true, false_iff, not_and]
-      intro within
-      exact absurd within (by omega)
-    · simp only [over, ↓reduceIte]
-      have loop := elements_eq expected rest.length rest ByteArray.empty (by simp)
-      simp only [ByteArray.size_empty] at loop
-      rw [loop]
-      by_cases same : declared = expected
-      · rw [same]
-        cases decoded : decompressElements expected rest ByteArray.empty rest.length with
-        | error e => simp
-        | ok out =>
-          by_cases size : out.size = expected
-          · simp [size] <;> preamble_close
-          · simp [size]
-      · have notSame : (declared == expected) = false := by simp [same]
-        simp only [notSame, Bool.false_and, Bool.false_eq_true, false_iff, not_and, not_exists]
-        intro _ out decoded size
-        split at decoded
+    have loop := elements_eq expected rest.length rest ByteArray.empty 0 (by simp) (by omega)
+    rw [loop]
+    by_cases same : declared = expected
+    · rw [same]
+      cases decoded : decompressElements expected rest ByteArray.empty rest.length with
+      | error e => simp [Except.toOption]
+      | ok out =>
+        by_cases size : out.size = expected
+        · simp [Except.toOption, size] <;> omega
+        · simp [Except.toOption, size]
+    · have notSame : (declared == expected) = false := by simp [same]
+      simp only [notSame, Bool.false_and, Bool.false_eq_true, false_iff, not_and, not_exists]
+      intro _ out decoded size
+      split at decoded
+      · simp at decoded
+      · split at decoded
+        · rename_i sizeEq
+          simp only [Except.ok.injEq] at decoded
+          subst decoded
+          simp only [beq_iff_eq] at sizeEq
+          omega
         · simp at decoded
-        · split at decoded
-          · rename_i sizeEq
-            simp only [Except.ok.injEq] at decoded
-            subst decoded
-            simp only [beq_iff_eq] at sizeEq
-            omega
-          · simp at decoded
 
 /-- What `TryGetUncompressedLength` lets through to decompression: a block that EthLib
     decompresses, to the length it declares, at most `maxSnappyLength`. -/
