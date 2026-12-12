@@ -68,7 +68,7 @@ CASES = [
      None, None),
     ("status68_fork_one_field", "status68", STATUS68[:5] + [[bytes.fromhex("fc64ec04")]], None, None),
     ("status68_td_leading_zero", "status68", STATUS68[:2] + [b"\x00\x01"] + STATUS68[3:], None, None),
-    ("status68_version_2_bytes", "status68", [b"\x01\x44"] + STATUS68[1:], None, None),
+    ("status68_version_leading_zero", "status68", [b"\x00\x44"] + STATUS68[1:], None, None),
     ("status68_best_hash_31_bytes", "status68", STATUS68[:3] + [h(1, 31)] + STATUS68[4:], None, None),
     ("status68_four_fields", "status68", STATUS68[:4], None, None),
     ("status68_bytes", "status68", b"\x44", None, None),
