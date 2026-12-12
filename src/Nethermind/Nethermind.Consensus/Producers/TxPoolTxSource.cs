@@ -366,7 +366,7 @@ namespace Nethermind.Consensus.Producers
                 int previous = -1;
                 if (tx.NonceKeys is not { Length: > 0 })
                 {
-                    ref int tail = ref CollectionsMarshal.GetValueRefOrAddDefault(tails ??= new(count), tx.SenderAddress!, out bool found);
+                    ref int tail = ref CollectionsMarshal.GetValueRefOrAddDefault(tails ??= [with(count)], tx.SenderAddress!, out bool found);
                     if (found)
                     {
                         previous = tail;
