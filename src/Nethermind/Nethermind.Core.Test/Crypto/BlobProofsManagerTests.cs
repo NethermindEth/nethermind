@@ -120,9 +120,31 @@ public class BlobProofsManagerTests
             Assert.That(cellsValid, Is.True);
             Assert.That(recoveredOk, Is.True);
             Assert.That(recovered.Blobs, Is.EqualTo(fullWrapper.Blobs));
-            Assert.That(recovered.Proofs, Is.EqualTo(fullWrapper.Proofs));
+            Assert.That(recovered.Proofs, Is.SameAs(fullWrapper.Proofs));
             Assert.That(recovered.CellMask, Is.EqualTo(BlobCellMask.Empty));
             Assert.That(recovered.Cells, Is.Null);
+        }
+    }
+
+    [TestCase(64)]
+    [TestCase(127)]
+    [TestCase(128)]
+    public void Recovery_checks_proofs_for_missing_cells(int supplied)
+    {
+        ShardBlobNetworkWrapper full = BuildValidV1Wrapper(2);
+        int[] indices = new int[supplied];
+        for (int i = 0; i < supplied; i++) indices[i] = i;
+        BlobCellMask mask = BlobCellMask.FromIndices(indices);
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(full, mask, out byte[][] cells), Is.True);
+        ShardBlobNetworkWrapper sparse = full with { Blobs = [], Cells = cells, CellMask = mask };
+        if (supplied < Ckzg.CellsPerExtBlob) sparse.Proofs[^1] ^= 1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(BlobCellsHelper.ValidateCells(sparse), Is.True);
+            bool ok = BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(sparse, out ShardBlobNetworkWrapper recovered);
+            Assert.That(ok, Is.EqualTo(mask.IsFull));
+            if (ok) Assert.That(recovered.Blobs, Is.EqualTo(full.Blobs));
         }
     }
 
