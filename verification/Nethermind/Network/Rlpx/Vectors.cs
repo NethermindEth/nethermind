@@ -16,6 +16,7 @@
 using System.Reflection;
 using System.Text;
 using DotNetty.Buffers;
+using DotNetty.Codecs;
 using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Core.Crypto;
 using Nethermind.Network.Rlpx;
@@ -48,7 +49,11 @@ foreach (string line in File.ReadLines("Vectors.txt"))
     {
         case "frame":
             // The decoder passes on a frame, rejects it, or waits for more bytes.
-            actual = DecodeFrame(Convert.FromHexString(f[2]));
+            // Whole, the decoder decrypts in place; in 16-byte chunks, it copies block by block.
+            byte[] frameBytes = Convert.FromHexString(f[2]);
+            string whole = DecodeFrame(frameBytes, frameBytes.Length);
+            string chunked = DecodeFrame(frameBytes, Frame.BlockSize);
+            actual = whole == chunked ? whole : $"{whole} whole, {chunked} in chunks";
             expected = f[3] switch
             {
                 "short" => "none",
@@ -83,14 +88,15 @@ foreach (string line in File.ReadLines("Vectors.txt"))
 Console.Error.WriteLine($"{checkedCount - mismatches} of {checkedCount} vectors agree");
 return mismatches == 0 && checkedCount > 0 ? 0 : 1;
 
-string DecodeFrame(byte[] frame)
+string DecodeFrame(byte[] frame, int chunkSize)
 {
     EmbeddedChannel channel = new(new ZeroFrameDecoder(new FrameCipher(aesSecret), new FrameMacProcessor(Secrets()), MaxFrameSize));
     try
     {
-        channel.WriteInbound(Unpooled.WrappedBuffer(frame));
+        for (int i = 0; i < frame.Length; i += chunkSize)
+            channel.WriteInbound(Unpooled.WrappedBuffer(frame[i..Math.Min(i + chunkSize, frame.Length)]));
     }
-    catch (Exception)
+    catch (CorruptedFrameException)
     {
         return "reject";
     }
@@ -177,6 +183,12 @@ void Write()
     lines.Add($"snappy empty 00 0 1");
     // A long literal: tag 60 << 2 with one length byte, 70 bytes.
     lines.Add($"snappy long_literal 46f045{Hex(mixed[..70])} 70 1");
+    // The same literal with its length in 2, 3 and 4 bytes (tags 61, 62 and 63 << 2).
+    lines.Add($"snappy literal_length2 46f44500{Hex(mixed[..70])} 70 1");
+    lines.Add($"snappy literal_length3 46f8450000{Hex(mixed[..70])} 70 1");
+    lines.Add($"snappy literal_length4 46fc45000000{Hex(mixed[..70])} 70 1");
+    // A 1-byte-offset copy whose tag carries the offset's high bits (tag 21: 256 + 4 = 260 back).
+    lines.Add($"snappy copy1_high 8802f40301{Hex(mixed[..260])}2104 264 1");
     // Copies of each offset width over the 4 bytes "abcd": 1-byte (tag 01), 2-byte (tag 10), 4-byte (tag 11).
     lines.Add($"snappy copy1 080c61626364{"0104"} 8 1");
     lines.Add($"snappy copy2 080c61626364{"0e0400"} 8 1");
@@ -189,6 +201,7 @@ void Write()
     lines.Add($"snappy literal_past_end 080c616263 8 0");
     lines.Add($"snappy copy_offset_zero 080c616263640100 8 0");
     lines.Add($"snappy copy_before_start 080c616263640105 8 0");
+    lines.Add($"snappy copy1_high_before_start 080c616263642104 8 0");
     lines.Add($"snappy copy_past_declared 070c616263640104 7 0");
     lines.Add($"snappy copy_past_end 080c6162636401 8 0");
     lines.Add($"snappy no_preamble - 0 0");

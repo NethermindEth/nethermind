@@ -8,19 +8,20 @@ import Nethermind.Network.Rlpx.Snappy
 /-!
 # RLPx frame and Snappy block vectors
 
-`Vectors.txt` has 53 vectors, which `Vectors.cs -- --write` builds and writes here as `#guard`
+`Vectors.txt` has 58 vectors, which `Vectors.cs -- --write` builds and writes here as `#guard`
 lines:
 
 - 11 frames from one direction's first state, encrypted with Nethermind's `FrameCipher` and
   `FrameMacProcessor` as `ZeroFrameEncoder` writes them: EthLib's `readFrameAt` and the
   transcription `readFrame` with a cap of 64 bytes. They agree except on a frame of size 0 and
   one of 65 bytes, which EthLib reads and the decoder rejects.
-- 23 Snappy blocks, from Snappier and by hand: EthLib's `decompressToArray` and the transcription
+- 28 Snappy blocks, from Snappier and by hand: EthLib's `decompressToArray` and the transcription
   `isValid`.
 - `Frame.CalculatePadding` and `SnappyDecoder.IsWithinSizeLimit`, gated, on edge values.
 
-`Vectors.cs` runs the same vectors through the compiled decoder, `SnappyBlockValidator.IsValid`,
-`Frame.CalculatePadding` and `SnappyDecoder.IsWithinSizeLimit`.
+`Vectors.cs` runs the same vectors through the compiled decoder (each frame whole and in 16-byte
+chunks), `SnappyBlockValidator.IsValid`, `Frame.CalculatePadding` and
+`SnappyDecoder.IsWithinSizeLimit`.
 
 The negative controls at the end check that a changed expected value fails.
 -/
@@ -28,7 +29,7 @@ The negative controls at the end check that a changed expected value fails.
 namespace RlpxProof.Vectors
 open EthLib.Base EthLib.Networking.Rlpx EthLib.Networking.Snappy EthLib.Cryptography
 
-/-- The bytes of a hex string, or none if it is not one. -/
+/-- The bytes of a hex string, or the empty array if it is not one. -/
 def bytes (hex : String) : ByteArray := (hexBytes? hex.toList).getD ByteArray.empty
 
 /-- The AES-256 key of 32 hex bytes. -/
@@ -103,6 +104,14 @@ def specValid (block : String) (expected : Nat) : Bool :=
 #guard isValid (bytes "00").toList 0 == true -- empty
 #guard specValid "46f04500070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8" 70 == true -- long_literal
 #guard isValid (bytes "46f04500070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8").toList 70 == true -- long_literal
+#guard specValid "46f4450000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8" 70 == true -- literal_length2
+#guard isValid (bytes "46f4450000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8").toList 70 == true -- literal_length2
+#guard specValid "46f845000000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8" 70 == true -- literal_length3
+#guard isValid (bytes "46f845000000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8").toList 70 == true -- literal_length3
+#guard specValid "46fc4500000000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8" 70 == true -- literal_length4
+#guard isValid (bytes "46fc4500000000070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8").toList 70 == true -- literal_length4
+#guard specValid "8802f4030100070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f9050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf400070e151c232a31382104" 264 == true -- copy1_high
+#guard isValid (bytes "8802f4030100070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f9050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf400070e151c232a31382104").toList 264 == true -- copy1_high
 #guard specValid "080c616263640104" 8 == true -- copy1
 #guard isValid (bytes "080c616263640104").toList 8 == true -- copy1
 #guard specValid "080c616263640e0400" 8 == true -- copy2
@@ -125,6 +134,8 @@ def specValid (block : String) (expected : Nat) : Bool :=
 #guard isValid (bytes "080c616263640100").toList 8 == false -- copy_offset_zero
 #guard specValid "080c616263640105" 8 == false -- copy_before_start
 #guard isValid (bytes "080c616263640105").toList 8 == false -- copy_before_start
+#guard specValid "080c616263642104" 8 == false -- copy1_high_before_start
+#guard isValid (bytes "080c616263642104").toList 8 == false -- copy1_high_before_start
 #guard specValid "070c616263640104" 7 == false -- copy_past_declared
 #guard isValid (bytes "070c616263640104").toList 7 == false -- copy_past_declared
 #guard specValid "080c6162636401" 8 == false -- copy_past_end

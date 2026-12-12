@@ -84,14 +84,15 @@ rerun.
 
 ## Vectors
 
-`Vectors.cs -- --write` builds 53 vectors and writes `Vectors.txt` and the `#guard` lines of
+`Vectors.cs -- --write` builds 58 vectors and writes `Vectors.txt` and the `#guard` lines of
 `Vectors.lean`:
 
 - 11 frames, encrypted with Nethermind's `FrameCipher` and `FrameMacProcessor` as
   `ZeroFrameEncoder` writes them: padded and whole-block payloads, a payload at the cap, each
   MAC and each ciphertext changed in one bit, two truncations, an empty frame and one over the
-  cap;
-- 23 Snappy blocks: three from Snappier, literals and copies of each offset width by hand, and
+  cap, each decoded whole (decrypted in place) and in 16-byte chunks (copied block by block);
+- 28 Snappy blocks: three from Snappier, literals with each length width and copies of each offset width by hand, a 1-byte offset
+  with high bits in its tag, and
   malformed ones (truncated, trailing bytes, wrong length, literal or copy past the end or the
   declared length, copy offset 0 or before the start, unfinished or out-of-range preambles, a
   declared length over 16 MiB);
