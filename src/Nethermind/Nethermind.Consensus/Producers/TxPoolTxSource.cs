@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Config;
 using Nethermind.Consensus.Comparers;
@@ -357,7 +358,7 @@ namespace Nethermind.Consensus.Producers
             Span<(int Previous, int Blobs, UInt256 Fee)> prefixes = prefixBuffer;
             int tailCount = count;
             using ArrayPoolBitMap hasSuccessor = new(count);
-            Dictionary<AddressAsKey, int> tails = [with(count)];
+            Dictionary<AddressAsKey, int>? tails = null;
 
             for (int i = 0; i < count; i++)
             {
@@ -365,13 +366,14 @@ namespace Nethermind.Consensus.Producers
                 int previous = -1;
                 if (tx.NonceKeys is not { Length: > 0 })
                 {
-                    if (tails.TryGetValue(tx.SenderAddress!, out int tail))
+                    ref int tail = ref CollectionsMarshal.GetValueRefOrAddDefault(tails ??= new(count), tx.SenderAddress!, out bool found);
+                    if (found)
                     {
                         previous = tail;
                         hasSuccessor[tail] = true;
                         tailCount--;
                     }
-                    tails[tx.SenderAddress!] = i;
+                    tail = i;
                 }
 
                 int blobs = tx.GetBlobCount();
