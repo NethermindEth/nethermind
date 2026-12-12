@@ -258,9 +258,8 @@ public partial class FrameTxProcessorTests
         [Values] bool emptyProof, [Values] bool reverts, [Values] bool simulation)
     {
         DeploySmartSender(reverts ? RevertWithWord(1) : ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        int length = verifier == Eip8141Constants.Secp256k1VerifierAddress ? Eip8141Constants.Secp256k1ProofLength : Eip8141Constants.P256ProofLength;
         Transaction tx = FrameTx(nonce: 0,
-            FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, emptyProof ? [] : new byte[length], VerifierProofGas),
+            FrameTxTestFrames.Proof(verifier, Sender.Bytes, default, emptyProof ? [] : new byte[Eip8141Constants.Secp256k1ProofLength], VerifierProofGas),
             SelfVerifyFrame());
         Block block = Build.A.Block.WithNumber(1).WithBeneficiary(Beneficiary).WithGasLimit(30_000_000).TestObject;
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider, new EthereumCodeInfoRepository(_stateProvider));
@@ -274,9 +273,9 @@ public partial class FrameTxProcessorTests
         else if (reverts) Assert.That(result.ErrorDescription, Does.Contain("VERIFY frame reverted"));
     }
 
-    private static readonly Address[] ProtocolVerifiers = [Eip8141Constants.Secp256k1VerifierAddress, Eip8141Constants.P256VerifierAddress];
+    private static readonly Address[] ProtocolVerifiers = [Eip8141Constants.Secp256k1VerifierAddress];
 
-    /// <summary>Enough execution gas for any of the secp256k1 and P-256 protocol verifiers.</summary>
+    /// <summary>Enough execution gas for the secp256k1 protocol verifier.</summary>
     private const ulong VerifierProofGas = 10_000;
 
     [Test]
@@ -354,7 +353,7 @@ public partial class FrameTxProcessorTests
         paddedKey[0] = 1;
 
         yield return new TestCaseData(matching, Array.Empty<byte>(), true).SetName("DefaultCodeVerify_MatchingProof_Approves");
-        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.P256VerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.P256ProofLength], VerifierProofGas),
+        yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.LeanSphincsVerifierAddress, Sender.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength], VerifierProofGas),
             Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongVerifier_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressB), Array.Empty<byte>(), false).SetName("DefaultCodeVerify_WrongKey_Reverts");
         yield return new TestCaseData(FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, paddedKey, default, secp256k1Proof, FrameTxTestFrames.Secp256k1ProofGas),
@@ -1727,7 +1726,7 @@ public partial class FrameTxProcessorTests
     public void Execute_HasClaim_TestsTheClaimSet(int claim, byte msg, bool dirtyVerifier, int expected)
     {
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.P256VerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
+        UInt256 verifier = AddressAsWord(claim == 2 ? Eip8141Constants.LeanSphincsVerifierAddress : Eip8141Constants.Secp256k1VerifierAddress);
         if (dirtyVerifier) verifier |= UInt256.One << 200;
         // Spec stack order: verifier on top, then key, then msg.
         DeployContract(Observer, Prepare.EvmCode
@@ -2426,7 +2425,6 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(bal.GetAccountChanges(Sender), Is.Not.Null, "the sender is accessed and recorded in the BAL");
             Assert.That(bal.GetAccountChanges(Eip8141Constants.Secp256k1VerifierAddress), Is.Null, "the proof frame reads no state");
-            Assert.That(bal.GetAccountChanges(Eip8141Constants.P256VerifierAddress), Is.Null);
         }
     }
 

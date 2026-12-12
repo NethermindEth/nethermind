@@ -901,7 +901,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         CodeInfo codeInfo = _codeInfoRepository.GetCachedCodeInfo(resolvedTarget, followDelegation: false, spec, out Address? delegation);
-        if (delegation is not null)
+        if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
+        {
+            codeInfo = ProtocolVerifiers.HaltingCode;
+        }
+        else if (delegation is not null)
         {
             // resolve_delegated_code_address: the target counts as accessed by now, so a self-designation is warm.
             if (spec.UseHotAndColdStorage)
@@ -919,10 +923,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             // Read only once the access is paid for.
             WorldState.AddAccountRead(delegation);
             codeInfo = _codeInfoRepository.GetDelegatedCodeInfo(delegation, spec);
-        }
-        else if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
-        {
-            codeInfo = ProtocolVerifiers.HaltingCode;
         }
 
         if (delegation is null && codeInfo.IsEmpty && TTracing.IsActive)

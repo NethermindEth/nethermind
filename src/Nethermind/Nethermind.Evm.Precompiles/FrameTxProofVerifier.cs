@@ -20,7 +20,6 @@ public static class FrameTxProofVerifier
     /// <summary>The protocol verifier at <paramref name="verifier"/>, or <see langword="null"/> when it names none.</summary>
     public static IPrecompile? GetProtocolVerifier(Address verifier) =>
         verifier == Eip8141Constants.Secp256k1VerifierAddress ? Secp256k1ProtocolVerifier.Instance
-        : verifier == Eip8141Constants.P256VerifierAddress ? P256ProtocolVerifier.Instance
         : verifier == Eip8141Constants.LeanSphincsVerifierAddress ? LeanSphincsProtocolVerifier.Instance
         : null;
 

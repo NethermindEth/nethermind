@@ -3339,17 +3339,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 ICodeInfoRepository codeInfoRepository = vm.CodeInfoRepository;
                 CodeInfo codeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
-                if (delegated is not null)
+                if (ProtocolVerifiers.IsActive(codeSource, spec))
+                {
+                    codeInfo = ProtocolVerifiers.HaltingCode;
+                }
+                else if (delegated is not null)
                 {
                     if (!TSpec.TryConsumeAccountAccessGas(ref policy, spec, in frame.AccessTracker, delegated))
                         goto OutOfGas;
 
                     vm.WorldState.AddAccountRead(delegated);
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
-                }
-                else if (ProtocolVerifiers.IsActive(codeSource, spec))
-                {
-                    codeInfo = ProtocolVerifiers.HaltingCode;
                 }
 
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))

@@ -5,7 +5,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -28,10 +27,6 @@ namespace Nethermind.TxPool.Test;
 [NonParallelizable]
 internal class FrameTxProofFilterTests
 {
-    /// <summary>The execution gas a proof frame needs to verify a P-256 signature: the warm access of its verifier
-    /// precompile plus the precompile's cost.</summary>
-    internal const ulong P256ProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.P256VerifierGasCost;
-
     private static IEnumerable<TestCaseData> ProofCases()
     {
         static TestCaseData Case(string name, Func<Transaction> build, string? expectedError) =>
@@ -46,11 +41,8 @@ internal class FrameTxProofFilterTests
         yield return Case("ASecp256k1ProofOverAnExplicitDigestIsAdmissible",
             static () => FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1), SelfVerify(PrefixFrameGas)), null);
 
-        yield return Case("AP256ProofIsAdmissible",
-            static () => FrameTx(TestItem.AddressA, P256DigestProof(1), SelfVerify(PrefixFrameGas)), null);
-
         yield return Case("ASenderProofAmongOtherPrecompileProofsIsAdmissible",
-            static () => Signed(TestItem.PrivateKeyA, DigestProof(TestItem.PrivateKeyB, 1), P256DigestProof(2)), null);
+            static () => Signed(TestItem.PrivateKeyA, DigestProof(TestItem.PrivateKeyB, 1), DigestProof(TestItem.PrivateKeyC, 2)), null);
 
         yield return Case("ASecp256k1ProofByAnotherKeyIsRejected",
             static () => Signed(TestItem.PrivateKeyB), FrameTxValidation.ProofClaimDoesNotHold);
@@ -69,10 +61,6 @@ internal class FrameTxProofFilterTests
             static () => WithProofByte(Signed(TestItem.PrivateKeyA), Eip8141Constants.Secp256k1ProofLength - 1, static b => (byte)(b ^ 1)),
             FrameTxValidation.ProofClaimDoesNotHold);
 
-        yield return Case("ATamperedP256ProofIsRejected",
-            static () => FrameTx(TestItem.AddressA, P256DigestProof(1, valid: false), SelfVerify(PrefixFrameGas)),
-            FrameTxValidation.ProofClaimDoesNotHold);
-
         // The signature hash covers the frame list, so the pool must refuse a payload edited after signing.
         yield return Case("AFrameEditedAfterSigningIsRejected", static () =>
         {
@@ -87,10 +75,6 @@ internal class FrameTxProofFilterTests
 
         yield return Case("ASecp256k1ProofFrameOneGasBelowItsVerificationGasIsRejected",
             static () => SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA, Secp256k1ProofGas - 1)),
-            FrameTxValidation.ProofClaimDoesNotHold);
-
-        yield return Case("AP256ProofFrameOneGasBelowItsVerificationGasIsRejected",
-            static () => FrameTx(TestItem.AddressA, P256DigestProof(1, gasLimit: P256ProofGas - 1), SelfVerify(PrefixFrameGas)),
             FrameTxValidation.ProofClaimDoesNotHold);
 
         // A contract verifier's claim depends on its code, so the filter leaves it to the validation-prefix simulation.
@@ -354,28 +338,6 @@ internal class FrameTxProofFilterTests
     {
         public bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) =>
             throw new NativeLeanBackendException("native Lean backend unavailable");
-    }
-
-    /// <summary>A P-256 proof frame over an explicit digest ending in <paramref name="fill"/>, signed by a fresh key.</summary>
-    /// <param name="valid">When <see langword="false"/>, the signature is tampered with so the claim does not hold.</param>
-    internal static TxFrame P256DigestProof(byte fill, bool valid = true, ulong gasLimit = P256ProofGas)
-    {
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        ECPoint q = key.ExportParameters(false).Q;
-        byte[] publicKey = [.. q.X!, .. q.Y!];
-        byte[] digest = new byte[Hash256.Size];
-        digest[^1] = fill;
-        byte[] signature = key.SignHash(digest);
-
-        // The verifier admits only the low-s encoding.
-        UInt256 s = new(signature.AsSpan(32, 32), isBigEndian: true);
-        if (s > SecP256r1Curve.HalfN)
-        {
-            (SecP256r1Curve.N - s).ToBigEndian(signature.AsSpan(32, 32));
-        }
-
-        if (!valid) signature[0] ^= 1;
-        return Proof(Eip8141Constants.P256VerifierAddress, Keccak.Compute(publicKey).Bytes[12..], digest, [.. signature, .. publicKey], gasLimit);
     }
 
     private static AcceptTxResult Accept(Transaction tx, out bool proofsVerified)
