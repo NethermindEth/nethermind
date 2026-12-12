@@ -103,6 +103,7 @@ namespace Nethermind.Consensus.Validators
                    && ValidateGasUsed(header, ref error)
                    && (orphaned || ValidateGasLimitRange(header, parent, spec, ref error))
                    && (orphaned || ValidateTimestamp(header, parent, ref error))
+                   && ValidateBaseFeeActivation(header, spec, ref error)
                    && (orphaned || Validate1559(header, parent, spec, ref error))
                    && ValidateWithdrawalsRoot(header, spec, ref error)
                    && ValidateBlobGasFields(header, spec, ref error)
@@ -183,6 +184,14 @@ namespace Nethermind.Consensus.Validators
                 }
             }
             return true;
+        }
+
+        private static bool ValidateBaseFeeActivation(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (header.BaseFeePerGas.IsZero || spec.IsEip1559Enabled) return true;
+
+            error = BlockErrorMessages.InvalidBaseFeePerGas(UInt256.Zero, header.BaseFeePerGas);
+            return false;
         }
 
         protected virtual bool Validate1559(BlockHeader header, BlockHeader parent, IReleaseSpec spec, ref string? error)
