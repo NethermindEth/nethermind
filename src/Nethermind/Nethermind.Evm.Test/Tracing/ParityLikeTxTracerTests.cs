@@ -134,6 +134,31 @@ public class ParityLikeTxTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Streaming_vm_trace_writes_null_when_no_frame_runs()
+    {
+        Transaction tx = Build.A.Transaction.TestObject;
+        Block block = Build.A.Block.WithTransactions(tx).TestObject;
+        ArrayBufferWriter<byte> sink = new();
+        using Utf8JsonWriter writer = new(sink);
+        writer.WriteStartObject();
+        writer.WritePropertyName("vmTrace"u8);
+        StreamingParityLikeTxTracer tracer = new(block, tx, ParityTraceTypes.VmTrace, writer, null, CancellationToken.None, fillVmTraceSlot: true);
+        try
+        {
+            tracer.BuildResult();
+        }
+        finally
+        {
+            tracer.ReleaseResources();
+        }
+
+        writer.WriteEndObject();
+        writer.Flush();
+        using JsonDocument document = JsonDocument.Parse(sink.WrittenMemory);
+        Assert.That(document.RootElement.GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Null));
+    }
+
+    [Test]
     public void Streaming_tracer_reused_for_the_next_transaction_does_not_allocate_action_buffers()
     {
         // More actions than the shared pool keeps per array size on most machines, so per-action rentals would miss it.
