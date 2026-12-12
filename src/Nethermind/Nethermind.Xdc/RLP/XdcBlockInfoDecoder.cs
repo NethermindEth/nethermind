@@ -19,11 +19,11 @@ internal sealed class XdcBlockInfoDecoder : RlpDecoder<BlockRoundInfo>
         RlpReader fields = decoderContext.EnterSequence(out int itemLength);
 
         byte[] hashBytes = fields.DecodeByteArray();
-        if (hashBytes.Length > Hash256.Size)
-            throw new RlpReaderException($"Hash length {hashBytes.Length} is longer than max size of 32.");
+        if (hashBytes.Length != Hash256.Size)
+            throw new RlpReaderException($"Hash length {hashBytes.Length} is not {Hash256.Size}.");
         ulong round = fields.DecodeULong();
         ulong number = fields.DecodeULong();
-        decoderContext.ExitSequenceIgnoringRest(in fields, itemLength);
+        decoderContext.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         return new BlockRoundInfo(new Hash256(hashBytes), round, number);
     }
