@@ -84,9 +84,9 @@ theorem layout_accepts {packet : ByteArray} (accepted : acceptsLayout packet.dat
         (signatureOf packet.data.toList) type data := by
   unfold acceptsLayout at accepted
   by_cases fits : packet.data.toList.length = 0 ∨ 1280 < packet.data.toList.length
-  · simp [fits] at accepted
+  · rw [if_pos fits] at accepted; cases accepted
   by_cases long : packet.data.toList.length < 98
-  · simp [fits, long] at accepted
+  · rw [if_neg fits, if_pos long] at accepted; cases accepted
   simp only [fits, long, ↓reduceIte, beq_iff_eq] at accepted
   obtain ⟨type, data, split⟩ : ∃ type data, packet.data.toList.drop HEADER_SIZE = type :: data := by
     cases rest : packet.data.toList.drop HEADER_SIZE with
