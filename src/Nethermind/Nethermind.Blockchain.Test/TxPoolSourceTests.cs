@@ -469,6 +469,57 @@ public class TxPoolSourceTests
         }
     }
 
+    [TestCase(63, TestName = "Fee above 64 bits")]
+    [TestCase(64, TestName = "Premium above 64 bits")]
+    [TestCase(255, TestName = "Premium at 256 bits")]
+    public void GetTransactions_selects_the_blob_tx_with_the_highest_fee_when_its_fee_exceeds_64_bits(int premiumShift)
+    {
+        TestSingleReleaseSpecProvider specProvider = new(Cancun.Instance);
+        static MempoolTransaction BlobTx(PrivateKey key, int blobCount, UInt256 premium) => Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(blobCount)
+            .WithMaxFeePerGas(premium)
+            .WithMaxPriorityFeePerGas(premium)
+            .WithGasLimit(21_000)
+            .SignedAndResolved(key)
+            .MempoolTestObject;
+        MempoolTransaction highest = BlobTx(TestItem.PrivateKeyA, 2, UInt256.One << premiumShift);
+        MempoolTransaction[] others = [BlobTx(TestItem.PrivateKeyB, 3, 1.GWei), BlobTx(TestItem.PrivateKeyC, 3, 1.GWei)];
+        Dictionary<ValueHash256, MempoolTransaction> fullTransactions = new()
+        {
+            [highest.Hash!.ValueHash256] = highest,
+            [others[0].Hash!.ValueHash256] = others[0],
+            [others[1].Hash!.ValueHash256] = others[1],
+        };
+        ITxPool txPool = Substitute.For<ITxPool>();
+        SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
+        {
+            [TestItem.AddressA] = [new LightTransaction(highest)],
+            [TestItem.AddressB] = [new LightTransaction(others[0])],
+            [TestItem.AddressC] = [new LightTransaction(others[1])],
+        });
+        txPool.TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out Arg.Any<MempoolTransaction?>())
+            .Returns(call =>
+            {
+                bool found = fullTransactions.TryGetValue(call.ArgAt<Hash256>(0).ValueHash256, out MempoolTransaction? transaction);
+                call[1] = transaction;
+                return found;
+            });
+        ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
+        txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
+        TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
+            LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject;
+        BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
+
+        Hash256?[] selected = [.. txSource.GetTransactions(parent, targetBlock, long.MaxValue).Select(static tx => tx.Hash)];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(selected, Has.Length.EqualTo(2), "2 + 3 of the 8 pending blobs fit the 6 slots");
+            Assert.That(selected, Does.Contain(highest.Hash), "the transaction with the highest fee is always worth its slots");
+        }
+    }
+
     // A blob-carrying frame tx routed to the blob pool is metered against the block blob budget like a
     // type-3 tx. Source selection only — this does not assert end-to-end producibility.
     [TestCase(3, 6, true)]
