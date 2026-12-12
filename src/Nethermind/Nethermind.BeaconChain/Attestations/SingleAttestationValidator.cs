@@ -34,7 +34,8 @@ namespace Nethermind.BeaconChain.Attestations;
 /// </para>
 /// <para>
 /// The rules run in the spec's order, so a REJECT is returned only once every IGNORE ordered before it passed. The committees are those of
-/// the slot's epoch, which the target epoch must match anyway. An accepted attestation marks its (target epoch, attester) pair seen.
+/// the slot's epoch, which the target epoch must match anyway. An accepted attestation marks its (target epoch, attester) pair seen and is
+/// added to <see cref="AttestationPool"/>.
 /// </para>
 /// </remarks>
 public sealed class SingleAttestationValidator(
@@ -43,7 +44,8 @@ public sealed class SingleAttestationValidator(
     HeadSnapshotHolder headSnapshots,
     PubkeyCache pubkeys,
     CommitteeCacheLru committees,
-    FailedBlockRoots failedBlocks)
+    FailedBlockRoots failedBlocks,
+    AttestationPool pool)
 {
     /// <summary>The (target epoch, attester) pairs remembered: two epochs of two subnets with mainnet-sized committees of about 512; an evicted pair only has a later copy of its vote checked again.</summary>
     internal const int SeenAttesterCapacity = 1 << 16;
@@ -61,12 +63,12 @@ public sealed class SingleAttestationValidator(
         return (earliest, latest);
     }
 
-    /// <summary>Checks <paramref name="attestation"/> and, when it passes, marks its attester seen for the target epoch.</summary>
+    /// <summary>Checks <paramref name="attestation"/> and, when it passes, marks its attester seen for the target epoch and adds it to the pool.</summary>
     /// <param name="subnet">
     /// The subnet a gossip attestation arrived on, or <c>null</c> for one submitted locally. A local one skips the already-seen IGNORE, so a
     /// validator's own vote is accepted however the node saw it before, and the subnet REJECT: its subnet is computed instead.
     /// </param>
-    /// <param name="verifySignature"><c>false</c> for a vote whose signature the caller verified before; every other rule still runs.</param>
+    /// <param name="verifySignature"><c>false</c> for a vote whose signature the caller verified before; every other rule still runs, and the vote is not pooled.</param>
     internal AttestationCheck Check(SingleAttestation attestation, ulong? subnet, bool verifySignature)
     {
         long started = Stopwatch.GetTimestamp();
@@ -129,7 +131,8 @@ public sealed class SingleAttestationValidator(
         if (position < 0)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Validator {attestation.AttesterIndex} is not in committee {attestation.CommitteeIndex} at slot {data.Slot}.");
 
-        if (verifySignature && !IsSignatureValid(state, attestation.AttesterIndex, SszRoots.HashTreeRoot(data), target.Epoch, attestation.Signature))
+        Hash256 dataRoot = SszRoots.HashTreeRoot(data);
+        if (verifySignature && !IsSignatureValid(state, attestation.AttesterIndex, dataRoot, target.Epoch, attestation.Signature))
             return AttestationCheck.Reject(GossipDropReason.InvalidSignature, "The signature is invalid.");
         if (snapshot.CheckpointBlock(blockRoot, epoch, null) != targetRoot)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Target {targetRoot} is not the checkpoint block of {blockRoot}.");
@@ -142,6 +145,7 @@ public sealed class SingleAttestationValidator(
         if (!_seenAttesters.Set(seenKey) && subnet is not null)
             return AttestationCheck.Ignore(GossipDropReason.Duplicate, $"An attestation of validator {attestation.AttesterIndex} for target epoch {target.Epoch} was already seen.");
 
+        if (verifySignature) pool.Add(data, dataRoot, attestation.CommitteeIndex, committee.Length, position, attestation.Signature);
         return new AttestationCheck(MessageValidity.Accepted, default, null, expectedSubnet, new Attestation
         {
             AggregationBits = new BitArray(committee.Length) { [position] = true },

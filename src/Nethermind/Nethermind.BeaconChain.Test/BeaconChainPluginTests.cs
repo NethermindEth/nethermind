@@ -5,11 +5,14 @@ using System.Net;
 using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
@@ -170,6 +173,26 @@ public class BeaconChainPluginTests
 
         Assert.That(peerManager.UncustodiedSampledColumns(), Is.EqualTo(new DiscoveryNodeCustodySource(discovery).Current!.SampledColumns).And.Not.Empty,
             "with no peer connected, every sampled column lacks a custodian");
+    }
+
+    [Test]
+    public void Plugin_wiring_shares_one_attestation_validator_and_subnet_set_between_gossip_the_orchestrator_and_the_validator_api()
+    {
+        List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
+        using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
+
+        container.Resolve<IAttesterApi>();
+        container.Resolve<IAggregatorApi>();
+        object validator = container.Resolve<SingleAttestationValidator>();
+        object subnets = container.Resolve<AttestationSubnets>();
+
+        Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, r.Dependency == typeof(AttestationSubnets) ? subnets : validator))), Is.EquivalentTo(new[]
+        {
+            (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
+            (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
+            (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
+            (typeof(AggregatorApi), typeof(AttestationSubnets), true),
+        }));
     }
 
     [Test]
