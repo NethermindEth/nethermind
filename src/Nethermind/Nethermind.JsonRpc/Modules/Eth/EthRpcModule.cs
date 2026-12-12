@@ -1107,35 +1107,24 @@ public partial class EthRpcModule(
 
     private ResultWrapper<UInt256?> SaveFilter(FilterBase filter) =>
         filterStore.TrySaveFilter(filter, JsonRpcContext.Current?.ClientKey)
-            ? ResultWrapper<UInt256?>.Success((UInt256)filter.Id)
+            ? ResultWrapper<UInt256?>.Success(filter.Id)
             : ResultWrapper<UInt256?>.Fail($"Filter limit of {rpcConfig.MaxFiltersPerClient} per client exceeded", ErrorCodes.LimitExceeded);
 
-    public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId)
-    {
-        // Nethermind uses int for filter IDs, which is okay, but other clients use UInt256.
-        // If filterId is greater than int.MaxValue, it could not have been created by Nethermind.
-        // In that case, return false instead of throwing an internal cast error.
-        if (filterId > int.MaxValue)
-            return ResultWrapper<bool?>.Success(false);
+    public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId) =>
+        ResultWrapper<bool?>.Success(filterStore.RemoveFilter(filterId));
 
-        return ResultWrapper<bool?>.Success(filterStore.RemoveFilter((int)filterId));
-    }
-
-    public ResultWrapper<IEnumerable<object>> eth_getFilterChanges(UInt256 filterId)
-    {
-        int id = filterId <= int.MaxValue ? (int)filterId : -1;
-        return filterStore.GetFilter<FilterBase>(id) switch
+    public ResultWrapper<IEnumerable<object>> eth_getFilterChanges(UInt256 filterId) =>
+        filterStore.GetFilter<FilterBase>(filterId) switch
         {
             null => ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput),
-            LogFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollLogs(id)),
-            PendingTransactionFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollPendingTransactionHashes(id)),
-            _ => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollBlockHashes(id))
+            LogFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollLogs(filterId)),
+            PendingTransactionFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollPendingTransactionHashes(filterId)),
+            _ => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollBlockHashes(filterId))
         };
-    }
 
     public ResultWrapper<IEnumerable<FilterLog>> eth_getFilterLogs(UInt256 filterId)
     {
-        LogFilter? logFilter = filterId <= int.MaxValue ? filterStore.GetFilter<LogFilter>((int)filterId) : null;
+        LogFilter? logFilter = filterStore.GetFilter<LogFilter>(filterId);
         return logFilter is null
             ? ResultWrapper<IEnumerable<FilterLog>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput)
             : GetLogs(logFilter, logFilter.FromBlock, logFilter.ToBlock);

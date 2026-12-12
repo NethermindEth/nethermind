@@ -4,11 +4,12 @@
 using Nethermind.Facade.Filters.Topics;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
+using Nethermind.Int256;
 
 namespace Nethermind.Facade.Filters
 {
     public class LogFilter(
-        int id,
+        UInt256 id,
         BlockParameter fromBlock,
         BlockParameter toBlock,
         AddressFilter addressFilter,
