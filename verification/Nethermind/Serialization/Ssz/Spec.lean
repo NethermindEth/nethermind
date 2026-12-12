@@ -41,7 +41,8 @@ def toSsz (bytes : List (BitVec 8)) : Bytes :=
 
 theorem toSsz_numberBytes (value width : Nat) :
     toSsz (numberBytes value width) = uintBytes width value := by
-  have same : (numberBytes value width).map UInt8.ofBitVec = (ByteOrder.toLE width value).toList := by
+  have same :
+      (numberBytes value width).map UInt8.ofBitVec = (ByteOrder.toLE width value).toList := by
     apply List.ext_getElem
     · simp [numberBytes_length]
     · intro i _ _

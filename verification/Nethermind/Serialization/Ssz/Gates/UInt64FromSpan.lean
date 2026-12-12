@@ -21,7 +21,8 @@ open SszProof
 namespace SszProof.UInt64FromSpan
 
 bind_entry entry (memory : Memory) (view : SpanView)
-    (wellFormed : memory.WellFormed) (valid : view.validate memory = .ok ()) (width : view.width = 1)
+    (wellFormed : memory.WellFormed) (valid : view.validate memory = .ok ())
+    (width : view.width = 1)
     (readOnly : view.writable = false) := Extracted.method0
   with [.bufferSpan view] from memory allocating wellFormed
   simplifying [valid, width, readOnly]
@@ -30,16 +31,19 @@ bind_entry entry (memory : Memory) (view : SpanView)
 def view (base : Reference) (bytes : List (BitVec 8)) : SpanView :=
   ⟨.address base, bytes.length, 1, false⟩
 
-/-- `UInt64SszBasicTypeConverter.FromSpan(ReadOnlySpan<byte>)` on the `uint64Bytes` bytes of a field. -/
+/-- `UInt64SszBasicTypeConverter.FromSpan(ReadOnlySpan<byte>)` on the `uint64Bytes` bytes of a
+    field. -/
 def contract : MethodContract (Reference × List (BitVec 8)) (BitVec 64) where
   args x := [.bufferSpan (view x.1 x.2)]
   results r := [.scalar (.i64 r)]
-  pre x memory := memory.WellFormed ∧ read memory x.1 x.2.length 1 = .ok x.2 ∧ x.2.length = uint64Bytes
+  pre x memory :=
+    memory.WellFormed ∧ read memory x.1 x.2.length 1 = .ok x.2 ∧ x.2.length = uint64Bytes
   footprint _ := []
   post x _ _ r := r = BitVec.ofNat 64 (byteNumber x.2)
 
 /-- The precondition is satisfiable: the `uint64Bytes` bytes of one field. -/
-example : contract.pre (fixtureRef 0, List.replicate uint64Bytes 0) (fixtureMemory uint64Bytes [List.replicate uint64Bytes 0]) :=
+example : contract.pre (fixtureRef 0, List.replicate uint64Bytes 0)
+    (fixtureMemory uint64Bytes [List.replicate uint64Bytes 0]) :=
   ⟨fixtureMemory_wellFormed _ _, fixtureMemory_read_exact _ _ 0 _ rfl rfl, rfl⟩
 
 /-- `FromSpan` returns the field's bytes read little-endian, which `deserialize_toSsz` makes
