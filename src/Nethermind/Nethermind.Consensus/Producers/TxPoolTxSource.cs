@@ -346,14 +346,13 @@ namespace Nethermind.Consensus.Producers
         {
             int maxCapacity = leftoverCapacity + 1;
             // The maximum total fee achievable with capacity
-            using ArrayPoolListRef<ulong> dpFeesPooled = new(maxCapacity, maxCapacity);
-            Span<ulong> dpFees = dpFeesPooled.AsSpan();
+            using ArrayPoolListRef<UInt256> dpFeesPooled = new(maxCapacity, maxCapacity);
+            Span<UInt256> dpFees = dpFeesPooled.AsSpan();
 
             int count = candidateTxs.Count;
-            using ArrayPoolListRef<(int Previous, int Blobs, ulong Fee)> prefixBuffer = new(count, count);
-            Span<(int Previous, int Blobs, ulong Fee)> prefixes = prefixBuffer.AsSpan();
-            using ArrayPoolListRef<int> choices = new(count * maxCapacity, count * maxCapacity);
-            Span<int> chosen = choices.AsSpan();
+            using ArrayPoolListRef<(int Previous, int Blobs, UInt256 Fee)> prefixBuffer = new(count, count);
+            Span<(int Previous, int Blobs, UInt256 Fee)> prefixes = prefixBuffer.AsSpan();
+            int tailCount = count;
             using ArrayPoolBitMap hasSuccessor = new(count);
             Dictionary<AddressAsKey, int> tails = [with(count)];
 
@@ -367,6 +366,7 @@ namespace Nethermind.Consensus.Producers
                     {
                         previous = tail;
                         hasSuccessor[tail] = true;
+                        tailCount--;
                     }
                     tails[tx.SenderAddress!] = i;
                 }
@@ -380,18 +380,24 @@ namespace Nethermind.Consensus.Producers
                 }
 
                 watermark?.RecordBlobScore(tx.Hash, spentGas);
-                ulong fee = (ulong)premiumPerGas * spentGas;
+                if (UInt256.MultiplyOverflow(premiumPerGas, spentGas, out UInt256 fee)) fee = UInt256.MaxValue;
                 if (previous >= 0)
                 {
                     blobs += prefixes[previous].Blobs;
-                    fee += prefixes[previous].Fee;
+                    if (UInt256.AddOverflow(fee, prefixes[previous].Fee, out UInt256 total)) total = UInt256.MaxValue;
+                    fee = total;
                 }
                 prefixes[i] = (previous, blobs, fee);
             }
 
+            int size = checked(tailCount * maxCapacity);
+            using ArrayPoolListRef<int> choices = new(size, size);
+            Span<int> chosen = choices.AsSpan();
+            int row = 0;
             for (int tail = 0; tail < count; tail++)
             {
                 if (hasSuccessor[tail]) continue;
+                Span<int> current = chosen.Slice(row++ * maxCapacity, maxCapacity);
 
                 for (int capacity = leftoverCapacity; capacity > 0; capacity--)
                 {
@@ -400,11 +406,11 @@ namespace Nethermind.Consensus.Producers
                         int blobs = prefixes[end].Blobs;
                         if (blobs > capacity) continue;
 
-                        ulong fee = dpFees[capacity - blobs] + prefixes[end].Fee;
-                        if (fee > dpFees[capacity] || (fee == dpFees[capacity] && chosen[tail * maxCapacity + capacity] == 0))
+                        if (UInt256.AddOverflow(dpFees[capacity - blobs], prefixes[end].Fee, out UInt256 fee)) fee = UInt256.MaxValue;
+                        if (fee > dpFees[capacity] || (fee == dpFees[capacity] && current[capacity] == 0))
                         {
                             dpFees[capacity] = fee;
-                            chosen[tail * maxCapacity + capacity] = end + 1;
+                            current[capacity] = end + 1;
                         }
                     }
                 }
@@ -414,7 +420,8 @@ namespace Nethermind.Consensus.Producers
             int remaining = leftoverCapacity;
             for (int tail = count - 1; tail >= 0; tail--)
             {
-                int end = chosen[tail * maxCapacity + remaining] - 1;
+                if (hasSuccessor[tail]) continue;
+                int end = chosen[--row * maxCapacity + remaining] - 1;
                 if (end < 0) continue;
 
                 remaining -= prefixes[end].Blobs;

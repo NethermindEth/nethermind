@@ -1182,21 +1182,24 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(new[] { complete.Transaction }).UsingTransactionComparer());
     }
 
-    [TestCase(true, 1, false)]
-    [TestCase(true, 2, false)]
-    [TestCase(false, 1, false)]
-    [TestCase(true, 1, true)]
-    [TestCase(true, 2, true)]
-    [TestCase(false, 1, true)]
-    public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs, bool hasInclusionList)
+    [TestCase(true, 1, false, 0, TestName = "One blob head")]
+    [TestCase(true, 2, false, 0, TestName = "Two blob head")]
+    [TestCase(false, 1, false, 0, TestName = "Missing head")]
+    [TestCase(true, 1, true, 0, TestName = "One blob head with inclusion list")]
+    [TestCase(true, 2, true, 0, TestName = "Two blob head with inclusion list")]
+    [TestCase(false, 1, true, 0, TestName = "Missing head with inclusion list")]
+    [TestCase(true, 1, false, 64, TestName = "Premium above 64 bits in a nonce chain")]
+    [TestCase(true, 1, false, 255, TestName = "Saturated prefix fee")]
+    public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs, bool hasInclusionList, int shift)
     {
+        UInt256 premium = shift == 0 ? 1000.GWei : UInt256.One << shift;
         TestSingleReleaseSpecProvider specProvider = new(Osaka.Instance);
         TransactionComparerProvider comparerProvider = new(specProvider, Build.A.BlockTree().TestObject);
         MempoolTransaction ready = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(headBlobs, spec: Osaka.Instance)
             .WithNonce(0UL)
-            .WithMaxFeePerGas(1000.GWei)
-            .WithMaxPriorityFeePerGas(1000.GWei)
+            .WithMaxFeePerGas(premium)
+            .WithMaxPriorityFeePerGas(premium)
             .SignedAndResolved(TestItem.PrivateKeyA)
             .MempoolTestObject;
         MempoolTransaction next = Build.A.Transaction
