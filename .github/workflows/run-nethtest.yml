@@ -597,6 +597,7 @@ jobs:
               exit 1
             fi
             FIXTURE_DIR="$SCOPED_DIR"
+            echo "fork_alias=Bogota=Eip7805Prototype" >> "$GITHUB_OUTPUT"
           elif [ "$SCOPE" = "frames" ]; then
             # Only the Bogota-specific tests: the rest of this archive's for_bogota tree duplicates
             # the Amsterdam corpus the other lanes already run against their own pinned release.

@@ -23,7 +23,7 @@ internal static class FrameTxPayload
     {
         byte[] payloadSequence = RlpTestHelper.EncodeSequence([
             Rlp.Encode(1L),                                 // chain_id
-            .. nonceKeys is null ? [] : new[] { RlpTestHelper.EncodeSequence(nonceKeys) },
+            RlpTestHelper.EncodeSequence(nonceKeys ?? []),
             nonce ?? Rlp.Encode(0L),                        // nonce, or nonce_seq after nonce_keys
             Rlp.Encode(TestItem.AddressA.Bytes),            // sender
             frames ?? RlpTestHelper.EncodeSequence(),

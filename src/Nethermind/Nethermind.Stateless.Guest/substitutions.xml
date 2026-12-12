@@ -38,5 +38,23 @@
     <type fullname="Nethermind.Core.Crypto.Signature">
       <method signature="System.String ToString()" body="remove" />
     </type>
+    <type fullname="Nethermind.Core.ExecutionRequest.ExecutionRequest">
+      <method signature="System.String ToString(System.String)" body="remove" />
+    </type>
+    <type fullname="Nethermind.Core.AuthorizationTuple">
+      <method signature="System.String ToString()" body="remove" />
+    </type>
+    <type fullname="Nethermind.Core.Account">
+      <method signature="System.String ToString()" body="remove" />
+    </type>
+    <type fullname="Nethermind.Core.Withdrawal">
+      <method signature="System.String ToString(System.String)" body="remove" />
+    </type>
+    <type fullname="Nethermind.Core.BlockAccessLists.BlockAccessListAtIndex">
+      <method signature="System.String ToString()" body="remove" />
+    </type>
+    <type fullname="Nethermind.Core.BlockAccessLists.GeneratedAccountChanges">
+      <method signature="System.String ToString()" body="remove" />
+    </type>
   </assembly>
 </linker>

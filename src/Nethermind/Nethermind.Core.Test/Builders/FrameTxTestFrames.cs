@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Int256;
