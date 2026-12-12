@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| Discovery | `Nethermind.Network.Discovery`, `Nethermind.Network.Enr`: the discv4 layout and expiration, the ENR size limit | [Nethermind/Network/Discovery](Nethermind/Network/Discovery/README.md) |
 
 ## Pins
 
