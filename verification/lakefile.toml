@@ -31,6 +31,7 @@ globs = [
   "Nethermind.Evm.Precompiles.Eip2537.Encoding",
   "Nethermind.Evm.Precompiles.Eip2537.Calls",
   "Nethermind.Evm.Precompiles.Eip2537.Msm",
+  "Nethermind.Evm.Precompiles.Eip2537.Pairing",
   "Nethermind.Evm.Precompiles.Eip2537.Checks",
   "Nethermind.Evm.Precompiles.Eip2537.Vectors",
 ]

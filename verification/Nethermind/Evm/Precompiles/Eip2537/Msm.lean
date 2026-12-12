@@ -500,4 +500,243 @@ theorem g1MsmCall_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     · simp [bls12G1Msm, size_mk, LENGTH_PER_PAIR_G1, zero]
     · simp [bls12G1Msm, size_mk, LENGTH_PER_PAIR_G1, notMultiple]
 
+/-! ## G2MSM -/
+
+/-- EthLib's reading of a G2 point with the subgroup check, as an option. -/
+def g2Read (raw : List UInt8) : Option G2 := (readG2 true raw).toOption
+
+theorem g2Read_zero (lemmas : EthLibLemmas) {raw : List UInt8} (length : raw.length = blsG2Bytes)
+    (zero : anyNonzero raw = false) : g2Read raw = some G1.zero := by
+  have quarters : raw = List.replicate 64 0 ++ (List.replicate 64 0 ++
+      (List.replicate 64 0 ++ List.replicate 64 0)) := by
+    rw [(anyNonzero_eq_false_iff raw).mp zero, length, ← List.replicate_add, ← List.replicate_add,
+      ← List.replicate_add]
+  have ok : fpsOk [List.replicate 64 (0 : UInt8), List.replicate 64 0, List.replicate 64 0,
+      List.replicate 64 0] = true := by decide +kernel
+  have all : (valueZero (List.replicate 64 (0 : UInt8)) && valueZero (List.replicate 64 0) &&
+      valueZero (List.replicate 64 0) && valueZero (List.replicate 64 0)) = true := by
+    decide +kernel
+  unfold g2Read
+  rw [quarters, readG2_append lemmas true (List.length_replicate ..) (List.length_replicate ..)
+      (List.length_replicate ..) (List.length_replicate ..), ite_eq_left ok]
+  unfold g2Outcome
+  rw [ite_eq_left all]
+
+theorem g2Read_finite (lemmas : EthLibLemmas) {raw : List UInt8} (length : raw.length = blsG2Bytes)
+    {p : G2} (read : g2Read raw = some p) (nonzero : anyNonzero raw = true) :
+    p.isInfinity = false := by
+  obtain ⟨encoded, rfl | ⟨x, y, _, rfl⟩⟩ := readG2_some lemmas length read
+  · rw [g2Encode_inf g2Zero_isInfinity] at encoded
+    subst encoded
+    exact absurd nonzero (by decide)
+  · exact g2One_isInfinity x y
+
+/-- Two points the same up to infinity encode the same. -/
+theorem g2Encode_same {a b : G2} (h : Same a b) : g2Encode a = g2Encode b := by
+  rcases h with ⟨ha, hb⟩ | rfl
+  · rw [g2Encode_inf ha, g2Encode_inf hb]
+  · rfl
+
+/-- EthLib's sum over decoded pairs, as an option. -/
+theorem g2Msm_toOption (pairs : List (List UInt8 × List UInt8)) :
+    (EthLib.Execution.Evm.Precompiles.Bls12381.g2Msm pairs).toOption =
+      foldOpt (fun acc (pair : List UInt8 × List UInt8) =>
+        (bytesToG2 pair.1 true).toOption.map fun p => step acc (p, ByteOrder.ofBE pair.2))
+        pairs G1.zero := by
+  unfold EthLib.Execution.Evm.Precompiles.Bls12381.g2Msm
+  rw [foldlM_toOption]
+  congr 1
+  funext acc pair
+  obtain ⟨raw, scalar⟩ := pair
+  cases bytesToG2 raw true <;> rfl
+
+/-- EthLib's G2MSM, on a call of a valid length with its price paid: the sum over every item. -/
+theorem bls12G2Msm_eq (input : List UInt8) {gas : Nat} (nonempty : input.length ≠ 0)
+    (multiple : input.length % blsG2ItemBytes = 0)
+    (notLess : ¬gas < bls12G2MsmGas (input.length / blsG2ItemBytes)) :
+    (bls12G2Msm ⟨input.toArray⟩ gas).toOption.map (·.data.toList) =
+      ((allSome (item g2Read) (items blsG2ItemBytes blsG2Bytes input)).map
+        (·.foldl step G1.zero)).map g2Encode := by
+  have unfolded : bls12G2Msm ⟨input.toArray⟩ gas =
+      ((chunks blsG2ItemBytes (input.length / blsG2ItemBytes) input).mapM (fun pair =>
+          unpadG2 (pair.take blsG2Bytes) >>= fun u => pure (u, pair.drop blsG2Bytes)) >>=
+        fun pairs => EthLib.Execution.Evm.Precompiles.Bls12381.g2Msm pairs >>= fun p =>
+          pure (⟨(padG2 (g2ToBytes p)).toArray⟩ : ByteArray)) := by
+    unfold bls12G2Msm
+    simp only [size_mk, data_mk, LENGTH_PER_PAIR_G2, nonempty, multiple, notLess, ne_eq,
+      eq_self_iff_true, not_true_eq_false, not_false_eq_true, or_self, or_false, false_or,
+      ↓reduceIte, pure_bind]
+    all_goals rfl
+  have output : ∀ pairs, ((EthLib.Execution.Evm.Precompiles.Bls12381.g2Msm pairs >>= fun p =>
+      pure (⟨(padG2 (g2ToBytes p)).toArray⟩ : ByteArray)).toOption).map (·.data.toList) =
+      (foldOpt (fun acc (pair : List UInt8 × List UInt8) =>
+        (bytesToG2 pair.1 true).toOption.map fun p => step acc (p, ByteOrder.ofBE pair.2))
+        pairs G1.zero).map g2Encode := by
+    intro pairs
+    rw [toOption_bind, ← g2Msm_toOption]
+    cases (EthLib.Execution.Evm.Precompiles.Bls12381.g2Msm pairs).toOption with
+    | none => rfl
+    | some p =>
+      show some ((⟨(padG2 (g2ToBytes p)).toArray⟩ : ByteArray).data.toList) = some (g2Encode p)
+      rw [data_mk]
+      rfl
+  have steps : ∀ (acc : G2) (pair : List UInt8),
+      ((unpadG2 (pair.take blsG2Bytes) >>= fun u => pure (u, pair.drop blsG2Bytes)).toOption).bind
+        (fun (decoded : List UInt8 × List UInt8) =>
+          (bytesToG2 decoded.1 true).toOption.map fun p => step acc (p, ByteOrder.ofBE decoded.2)) =
+      (item g2Read (pair.take blsG2Bytes, pair.drop blsG2Bytes)).map (step acc) := by
+    intro acc pair
+    unfold item g2Read readG2
+    cases unpadG2 (pair.take blsG2Bytes) with
+    | error e => rfl
+    | ok u => cases bytesToG2 u true <;> rfl
+  rw [unfolded, toOption_bind, mapM_toOption, option_map_bind]
+  simp only [output]
+  rw [← option_map_bind, allSome_foldOpt]
+  simp only [steps]
+  rw [foldOpt_map, items, allSome_comp]
+
+/-- `Same`, through the encoding of each side: the C#'s output for its terms. -/
+theorem g2MsmOutput_eq {blst : Blst} (valid : blst.Valid) {x : G2} {terms : List (G2 × Nat)}
+    (same : Same x (terms.foldl step G1.zero))
+    (finite : ∀ term ∈ terms, term.1.isInfinity = false ∧ term.2 ≠ 0) :
+    g2MsmOutput blst terms = g2Encode x := by
+  rw [g2Encode_same same]
+  match terms, finite with
+  | [], _ => exact (g2Encode_inf g2Zero_isInfinity).symm
+  | [term], finite =>
+    have f := finite term (by simp)
+    simp only [g2MsmOutput, List.foldl_cons, List.foldl_nil, step, g2_add_zero_left]
+    exact valid.g2Mul_eq _ _ f.1 f.2
+  | t1 :: t2 :: rest, finite =>
+    show blst.g2Msm (t1 :: t2 :: rest) = _
+    rw [valid.g2Msm_eq _ (by simp) finite]
+    rfl
+
+/-- `Bls12381G2MsmPrecompile.Msm`: EthLib's sum over every item, encoded. -/
+theorem g2MsmMany_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
+    (its : List (List UInt8 × List UInt8)) (lengths : ∀ it ∈ its, it.1.length = blsG2Bytes) :
+    (g2MsmMany blst its).toOption =
+      ((allSome (item g2Read) its).map (·.foldl step G1.zero)).map g2Encode := by
+  have zeros : ∀ it ∈ its, anyNonzero it.1 = false → g2Read it.1 = some G1.zero :=
+    fun it m z => g2Read_zero lemmas (lengths it m) z
+  have finiteRead : ∀ it ∈ its, ∀ p, g2Read it.1 = some p → anyNonzero it.1 = true →
+      p.isInfinity = false :=
+    fun it m _ read nonzero => g2Read_finite lemmas (lengths it m) read nonzero
+  have related := sum_related g2Zero_isInfinity g2Read its G1.zero G1.zero zeros (Or.inr rfl)
+  have decoded : ∀ kept : List (List UInt8 × List UInt8),
+      (∀ it ∈ kept, it.1.length = blsG2Bytes) →
+      (kept.mapM (fun item => decodeG2 blst true item.1 >>= fun p => .ok (p, item.2))).toOption =
+        allSome (fun it => (g2Read it.1).map fun p => (p, it.2)) kept := by
+    intro kept lk
+    rw [mapM_toOption]
+    apply allSome_congr
+    intro it m
+    rw [toOption_bind, decodeG2_eq lemmas valid true (lk it m)]
+    unfold g2Read
+    cases (readG2 true it.1).toOption <;> rfl
+  have asItems : ∀ kept : List (List UInt8 × List UInt8),
+      allSome (item g2Read) kept =
+        (allSome (fun it => (g2Read it.1).map fun p => (p, it.2)) kept).map
+          (List.map fun d => (d.1, ByteOrder.ofBE d.2)) := by
+    intro kept
+    rw [allSome_map]
+    apply allSome_congr
+    intro it _
+    unfold item
+    cases g2Read it.1 <;> rfl
+  have csharp : (g2MsmMany blst its).toOption =
+      (allSome (item g2Read) (its.filter fun it => anyNonzero it.1)).map
+        fun ds => g2MsmOutput blst (ds.filter fun d => d.2 != 0) := by
+    simp only [g2MsmMany]
+    cases hk : its.filter (fun it => anyNonzero it.1) with
+    | nil => rfl
+    | cons first rest =>
+      have lk : ∀ it ∈ first :: rest, it.1.length = blsG2Bytes := by
+        rw [← hk]
+        exact fun it m => lengths it (List.mem_of_mem_filter m)
+      simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+      rw [toOption_bind, decoded _ lk, asItems]
+      cases allSome (fun it => (g2Read it.1).map fun p => (p, it.2)) (first :: rest) with
+      | none => rfl
+      | some ds =>
+        show some (g2MsmOutput blst _) = some (g2MsmOutput blst _)
+        rw [filter_scalars]
+  rw [csharp]
+  revert related
+  cases hE : allSome (item g2Read) its with
+  | none =>
+    cases hK : allSome (item g2Read) (its.filter fun it => anyNonzero it.1) with
+    | none => intro _; rfl
+    | some ds => intro related; exact False.elim related
+  | some all =>
+    cases hK : allSome (item g2Read) (its.filter fun it => anyNonzero it.1) with
+    | none => intro related; exact False.elim related
+    | some ds =>
+      intro related
+      exact congrArg some (g2MsmOutput_eq valid related (kept_finite g2Read its finiteRead ds hK))
+
+/-- `Bls12381G2MsmPrecompile.Mul`, on one item: EthLib's sum over it, encoded. -/
+theorem g2MsmOne_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
+    (it : List UInt8 × List UInt8) (length : it.1.length = blsG2Bytes) :
+    (g2MsmOne blst it).toOption =
+      ((allSome (item g2Read) [it]).map (·.foldl step G1.zero)).map g2Encode := by
+  have read : ∀ q, g2Read it.1 = q → (readG2 true it.1).toOption = q := fun _ h => h
+  unfold g2MsmOne
+  rw [toOption_bind, decodeG2_eq lemmas valid true length]
+  cases hr : g2Read it.1 with
+  | none =>
+    rw [read none hr]
+    simp only [allSome, item, hr, Option.map, Option.bind]
+  | some p =>
+    have rhs : ((allSome (item g2Read) [it]).map (·.foldl step G1.zero)).map g2Encode =
+        some (g2Encode (G1.mulNat p (ByteOrder.ofBE it.2))) := by
+      simp only [allSome, item, hr, Option.map, Option.bind, List.foldl, step, g2_add_zero_left]
+    rw [read (some p) hr, rhs]
+    simp only [Option.bind]
+    obtain ⟨_, form⟩ := readG2_some lemmas length (read (some p) hr)
+    cases s : anyNonzero it.2
+    · rw [(anyNonzero_eq_false_iff_ofBE _).mp s, mulNat_zero, g2Encode_inf g2Zero_isInfinity]
+      simp only [Bool.not_false, Bool.true_or, ↓reduceIte, toOption_ok]
+    · rcases form with rfl | ⟨x, y, nonzero, rfl⟩
+      · rw [valid.g2IsInf_zero, g2Encode_inf (mulNat_inf g2Zero_isInfinity _)]
+        simp only [Bool.not_true, Bool.false_or, ↓reduceIte, toOption_ok]
+      · have nz : ByteOrder.ofBE it.2 ≠ 0 := fun z => by
+          rw [(anyNonzero_eq_false_iff_ofBE _).mpr z] at s
+          cases s
+        rw [valid.g2IsInf_one x y nonzero, valid.g2Mul_eq _ _ (g2One_isInfinity x y) nz]
+        simp only [Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte, toOption_ok]
+
+/-- G2MSM with its price paid returns EthLib's output, or fails where EthLib does. -/
+theorem g2MsmCall_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
+    (input : List UInt8) {gas : Nat} (enough : g2MsmGas (input.length / blsG2ItemBytes) ≤ gas) :
+    (g2MsmCall blst input).toOption =
+      (bls12G2Msm ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
+  by_cases len : itemsLengthValid blsG2ItemBytes input.length = true
+  · have ok := (itemsLengthValid_iff _ _).mp len
+    have nonempty : input.length ≠ 0 := fun h => ok (Or.inl h)
+    have multiple : input.length % blsG2ItemBytes = 0 :=
+      Classical.byContradiction fun h => ok (Or.inr h)
+    have notLess : ¬gas < bls12G2MsmGas (input.length / blsG2ItemBytes) := by
+      rw [← g2MsmGas_eq]
+      omega
+    have lengths := items_point_length (itemBytes := blsG2ItemBytes) (pointBytes := blsG2Bytes)
+      (input := input) (by decide)
+    rw [bls12G2Msm_eq input nonempty multiple notLess]
+    simp only [g2MsmCall, len, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    obtain ⟨its, hits⟩ : ∃ its, items blsG2ItemBytes blsG2Bytes input = its := ⟨_, rfl⟩
+    rw [hits] at lengths ⊢
+    rcases its with _ | ⟨it, _ | ⟨it2, rest⟩⟩
+    · exact g2MsmMany_eq lemmas valid [] lengths
+    · exact g2MsmOne_eq lemmas valid it (lengths it (by simp))
+    · exact g2MsmMany_eq lemmas valid _ lengths
+  · have bad : input.length = 0 ∨ input.length % blsG2ItemBytes ≠ 0 := by
+      have := mt (itemsLengthValid_iff blsG2ItemBytes input.length).mpr len
+      exact Classical.not_not.mp this
+    have lenFalse : itemsLengthValid blsG2ItemBytes input.length = false := by simpa using len
+    simp only [g2MsmCall, lenFalse, Bool.not_false, ↓reduceIte, toOption_error]
+    rcases bad with zero | notMultiple
+    · simp [bls12G2Msm, size_mk, LENGTH_PER_PAIR_G2, zero]
+    · simp [bls12G2Msm, size_mk, LENGTH_PER_PAIR_G2, notMultiple]
+
 end Eip2537Proof

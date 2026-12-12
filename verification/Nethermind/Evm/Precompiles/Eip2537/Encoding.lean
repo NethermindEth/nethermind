@@ -290,39 +290,34 @@ structure Blst.Valid (blst : Blst) : Prop where
     (∀ pair ∈ pairs, pair.1.isInfinity = false ∧ pair.2.isInfinity = false) →
     blst.pairing pairs = pairingCheck pairs.toArray
 
+/-- `f` of the value on success, `fallback` on failure. -/
+def okOr {ε α β : Type} (f : α → β) (fallback : β) : Except ε α → β
+  | .ok a => f a
+  | .error _ => fallback
+
+theorem okOr_ok {ε α β : Type} {f : α → β} {fallback : β} {x : Except ε α} {a : α}
+    (ok : x = .ok a) : okOr f fallback x = f a := by
+  subst ok
+  rfl
+
 /-- EthLib's map to G1, encoded; empty where it fails. -/
 def mapG1Reference (u : Fp) : List UInt8 :=
-  match EthLib.Cryptography.Bls.MapToCurve.mapToG1 u with
-  | .ok point => g1Encode point
-  | .error _ => []
+  okOr g1Encode [] (EthLib.Cryptography.Bls.MapToCurve.mapToG1 u)
 
 /-- EthLib's map to G2, encoded; empty where it fails. -/
 def mapG2Reference (u : Fp2) : List UInt8 :=
-  match EthLib.Cryptography.Bls.MapToCurve.mapToG2 u with
-  | .ok point => g2Encode point
-  | .error _ => []
+  okOr g2Encode [] (EthLib.Cryptography.Bls.MapToCurve.mapToG2 u)
 
+-- Applied as a term, so the kernel never unfolds the map or the encoding.
 theorem mapG1Reference_ok {u : Fp} {point : G1}
     (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 u = .ok point) :
-    mapG1Reference u = g1Encode point := by
-  unfold mapG1Reference
-  -- The map and the encoding stay abstract, so the kernel never unfolds them.
-  generalize g1Encode = encode
-  revert mapped
-  generalize EthLib.Cryptography.Bls.MapToCurve.mapToG1 u = mapped
-  intro same
-  rw [same]
+    mapG1Reference u = g1Encode point :=
+  okOr_ok mapped
 
 theorem mapG2Reference_ok {u : Fp2} {point : G2}
     (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG2 u = .ok point) :
-    mapG2Reference u = g2Encode point := by
-  unfold mapG2Reference
-  -- The map and the encoding stay abstract, so the kernel never unfolds them.
-  generalize g2Encode = encode
-  revert mapped
-  generalize EthLib.Cryptography.Bls.MapToCurve.mapToG2 u = mapped
-  intro same
-  rw [same]
+    mapG2Reference u = g2Encode point :=
+  okOr_ok mapped
 
 /-- A model of blst that meets the contract: EthLib's own checks, group law, maps and pairing. -/
 def referenceBlst : Blst where
