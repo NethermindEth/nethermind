@@ -208,8 +208,11 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
       | error e => rfl
       | ok u =>
         cases unpadG2 (c.drop blsG1Bytes) with
-        | error e => cases bytesToG1 u true <;> rfl
+        | error e =>
+          simp only [ok_bind, error_bind, toOption_error, none_bind', map_none']
+          cases (bytesToG1 u true).toOption <;> rfl
         | ok v =>
+          simp only [ok_bind, pure_ok, toOption_ok, some_bind']
           cases bytesToG1 u true with
           | error e => rfl
           | ok p => cases bytesToG2 v true <;> rfl
@@ -237,12 +240,13 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     cases allSome pairRead (items blsPairBytes blsG1Bytes input) with
     | none => rfl
     | some pairs =>
-      dsimp only
       have fin : ∀ pq ∈ pairs.filter bothFinite,
           pq.1.isInfinity = false ∧ pq.2.isInfinity = false := by
         intro pq m
         simpa [bothFinite] using (List.mem_filter.mp m).2
       show some _ = some (boolWord (pairingCheck pairs.toArray))
+      -- `show` leaves the C# output as a beta-redex; the case split below needs it reduced.
+      beta_reduce
       rw [pairingCheck_filter pairs]
       revert fin
       cases pairs.filter bothFinite with
