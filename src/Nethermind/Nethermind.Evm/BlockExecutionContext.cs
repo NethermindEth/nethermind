@@ -61,8 +61,8 @@ public readonly struct BlockExecutionContext
         : blockHeader.Difficulty.ToValueHash();
 
     private static UInt256 GetBlobBaseFee(BlockHeader? blockHeader, IReleaseSpec spec) =>
-        blockHeader?.ExcessBlobGas is not null
-            ? !BlobGasCalculator.TryCalculateFeePerBlobGas(blockHeader.ExcessBlobGas.Value, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas)
+        spec.IsEip4844Enabled
+            ? !BlobGasCalculator.TryCalculateFeePerBlobGas(blockHeader?.ExcessBlobGas ?? 0, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas)
                 ? throw new OverflowException("Blob gas price calculation led to overflow.")
                 : feePerBlobGas
             : UInt256.Zero;

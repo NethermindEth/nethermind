@@ -2351,6 +2351,38 @@ public partial class EthRpcModuleTests
             Assert.That(response["result"]!.Value<string>(), Is.EqualTo("0x" + new string('0', 64)));
     }
 
+    [Test]
+    public async Task Rpc_with_time_override_past_cancun_executes_blobbasefee([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        const ulong cancunTime = 4_000_000_000;
+        using Context ctx = await Context.Create(new CustomSpecProvider(((ForkActivation)0, Shanghai.Instance), (new ForkActivation(0, cancunTime), Cancun.Instance)));
+        object? transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000","gas":"0x30D40"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>("""{"0xc200000000000000000000000000000000000000":{"code":"0x4a5f5260205ff3"}}""");
+        object blockOverride = new { time = $"0x{cancunTime:x}" };
+
+        string serialized = await ctx.Test.TestEthRpc(method, transaction, "latest", stateOverride, blockOverride);
+
+        JToken response = JToken.Parse(serialized);
+        Assert.That(response["error"], Is.Null, serialized);
+        if (method == "eth_call")
+            Assert.That(response["result"]!.Value<string>(), Is.EqualTo("0x" + new string('0', 63) + "1"));
+    }
+
+    [Test]
+    public async Task Rpc_with_time_override_past_cancun_executes_blob_call([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        const ulong cancunTime = 4_000_000_000;
+        using Context ctx = await Context.Create(new CustomSpecProvider(((ForkActivation)0, Shanghai.Instance), (new ForkActivation(0, cancunTime), Cancun.Instance)));
+        object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b","to":"0xc200000000000000000000000000000000000000","gas":"0x30D40","blobVersionedHashes":["0x0100000000000000000000000000000000000000000000000000000000000000"],"maxFeePerBlobGas":"0x1"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>("""{"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b":{"balance":"0x10000000000000000"},"0xc200000000000000000000000000000000000000":{"code":"0x5f5fa000"}}""");
+        object blockOverride = new { time = $"0x{cancunTime:x}" };
+
+        string serialized = await ctx.Test.TestEthRpc(method, transaction, "latest", stateOverride, blockOverride);
+
+        JToken response = JToken.Parse(serialized);
+        Assert.That(response["error"], Is.Null, serialized);
+    }
+
     // Withdrawals need a block to be processed in; a single call builds none, so the override is refused, not ignored.
     [TestCase("eth_call")]
     [TestCase("eth_estimateGas")]

@@ -173,8 +173,10 @@ public partial class GethStyleTracer(
         // Taken before preprocessing restores IsPostMerge, which stored headers do not carry.
         poSSwitcher.RestorePostMergeForCall(header);
         options.BlockOverrides?.ApplyOverrides(header);
+        IReleaseSpec spec = specProvider.GetSpec(header);
+        if (spec.IsEip4844Enabled) header.ExcessBlobGas ??= 0;
         if (options.NoBaseFee) header.BaseFeePerGas = UInt256.Zero;
-        return (header, specProvider.GetSpec(header));
+        return (header, spec);
     }
 
     private IBlockTracer<GethLikeTxTrace> CreateIndexedCallTracer(BlockHeader header, Transaction call,
@@ -498,6 +500,11 @@ public partial class GethStyleTracer(
         if (options.NoBaseFee)
         {
             block.Header.BaseFeePerGas = UInt256.Zero;
+        }
+
+        if (options.BlockOverrides is not null && specProvider.GetSpec(block.Header).IsEip4844Enabled)
+        {
+            block.Header.ExcessBlobGas ??= 0;
         }
 
         bool unaltered = allowIndexed && options.StateOverrides is null && options.BlockOverrides is null && !options.NoBaseFee;

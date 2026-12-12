@@ -285,7 +285,10 @@ namespace Nethermind.Facade
             [NotNullWhen(true)] out Scope<BlockProcessingComponents>? scope)
         {
             if (!processingEnv.TryBuildAndOverride(callHeader, stateOverride, blockOverride, out scope)) return false;
-            if (blockOverride?.PrevRandao is not null && blockOverride.PrevRandaoFor(specProvider.GetSpec(callHeader)) is not null)
+            IReleaseSpec spec = specProvider.GetSpec(callHeader);
+            if (spec.IsEip4844Enabled)
+                callHeader.ExcessBlobGas ??= 0;
+            if (blockOverride?.PrevRandao is not null && blockOverride.PrevRandaoFor(spec) is not null)
                 callHeader.IsPostMerge = true;
             return true;
         }
@@ -605,6 +608,7 @@ namespace Nethermind.Facade
 
             if (releaseSpec.IsEip4844Enabled)
             {
+                blockHeader.ExcessBlobGas ??= 0;
                 blockHeader.BlobGasUsed = BlobGasCalculator.CalculateBlobGas(transaction);
 
                 BlobGasCalculator.TryCalculateFeePerBlobGas(blockHeader, releaseSpec.BlobBaseFeeUpdateFraction, out blobBaseFee);

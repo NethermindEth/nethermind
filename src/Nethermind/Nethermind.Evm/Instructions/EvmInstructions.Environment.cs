@@ -452,16 +452,9 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
-        ref readonly BlockExecutionContext context = ref vm.BlockExecutionContext;
-        // If the blob base fee is missing (no ExcessBlobGas set), this opcode is invalid.
-        if (!context.Header.ExcessBlobGas.HasValue) goto BadInstruction;
-
         // Charge the base gas cost for this opcode.
         if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        return stack.Push32Bytes<TTracingInst, OnFlag>(in context.BlobBaseFee);
-        // Jump forward to be unpredicted by the branch predictor.
-    BadInstruction:
-        return EvmExceptionType.BadInstruction;
+        return stack.Push32Bytes<TTracingInst, OnFlag>(in vm.BlockExecutionContext.BlobBaseFee);
     }
 
     /// <summary>
