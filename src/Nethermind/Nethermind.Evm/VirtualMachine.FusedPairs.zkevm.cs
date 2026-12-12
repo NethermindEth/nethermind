@@ -222,9 +222,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (handlers[(int)Instruction.MSTORE] == Entry(&ExecuteMStoreInsideBacking))
                     SetEntry(paired, (int)Instruction.MSTORE, Entry(&ExecutePush1MStore));
                 if (handlers[(int)Instruction.JUMP] == Entry(&ExecuteJumpToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag>));
+                    SetEntry(paired, (int)Instruction.JUMP, Entry(&ExecutePush1Jump<OffFlag, OffFlag>));
                 if (handlers[(int)Instruction.JUMPI] == Entry(&ExecuteJumpIfToAnalyzedDestination))
-                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag>));
+                    SetEntry(paired, (int)Instruction.JUMPI, Entry(&ExecutePush1Jump<OnFlag, OffFlag>));
                 if (handlers[(int)Instruction.SHL] == ShiftLeftStep.Handler &&
                     handlers[(int)Instruction.SUB] == BinaryStep<SubtractOperation>.Handler &&
                     handlers[(int)Instruction.AND] == BinaryStep<AndOperation>.Handler)
@@ -875,10 +875,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// Code shorter than 256 bytes pushes its destinations with PUSH1. A taken jump into the code that the bitmap does
         /// not hold yet pushes and goes to <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>. Every case that
         /// could fault - short gas, a full stack or a JUMPI's condition missing - runs the PUSH1 alone, and the jump after it.
+        /// <para>
+        /// Where the chain carries the handler cache, the first jump that passes the bound and the bitmap tests caches the
+        /// <typeparamref name="TVerified"/> variant at its PUSH1, which skips both: the destination is a constant of the
+        /// code, and a destination the bitmap holds stays in it for as long as the cache lives.
+        /// </para>
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePush1Jump<TConditional>(
+        internal static EvmExceptionType ExecutePush1Jump<TConditional, TVerified>(
             ref EvmStack stack,
             nuint gas,
             ref DispatchState state,
@@ -888,6 +893,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
             where TConditional : struct, IFlag
+            where TVerified : struct, IFlag
         {
             if (head < EvmStack.MaxStackSize - 1 && (!TConditional.IsActive || head > 0))
             {
@@ -911,9 +917,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 nuint destination = Unsafe.Add(ref ip, 1);
                 ulong jumpGas = JumpAndJumpDestGas<TConditional>();
-                if (destination < (nuint)stack.CodeLength && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
+                if ((TVerified.IsActive || destination < (nuint)stack.CodeLength) && TryCharge(ref gas, VeryLowGasCost.GasCost + jumpGas))
                 {
-                    if (!stack.IsAnalyzedJumpDestination(destination))
+                    if (!TVerified.IsActive && !stack.IsAnalyzedJumpDestination(destination))
                     {
                         // The analysis charges the jump itself.
                         gas += (nuint)jumpGas;
@@ -924,6 +930,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         nint analyze = Entry(&ExecuteJumpToUnanalyzedDestination<TConditional>);
                         return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, analyze);
                     }
+
+                    if (CachesHandlers && !TVerified.IsActive)
+                        CacheVerified(handlers, ref ip, ref state, Entry(&ExecutePush1Jump<TConditional, OnFlag>));
 
                     if (TConditional.IsActive)
                     {
@@ -961,7 +970,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
-        /// <summary><see cref="ExecuteUncached"/> for the shared cache past the caches' memory bound, which stays empty.</summary>
+        /// <summary><see cref="ExecuteUncached"/> for the shared cache that dispatch does not write: it serves checked frames and frames past the caches' memory bound.</summary>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static EvmExceptionType ExecuteUncachedReadOnly(
@@ -1476,7 +1485,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 SetWord(ref Unsafe.Add(ref end, source), pushed);
             }
 
-            /// <remarks>On Airbender the slot above the top, which every stack has, is the exchange's scratch word.</remarks>
+            /// <remarks>
+            /// On Airbender and ZisK the slot above the top, which every stack has, is the exchange's scratch word: there a
+            /// word copy is a single instruction, against the eight loads and stores of a swap one limb pair at a time.
+            /// </remarks>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Apply(ref ulong end, ref byte opcode)
             {
@@ -1486,6 +1498,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -LimbsPerWord)),
                         Unsafe.AsPointer(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord)),
                         Unsafe.AsPointer(ref end));
+                    return;
+                }
+
+                if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, -LimbsPerWord), ref end);
+                    CopyWord(ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord), ref Unsafe.Add(ref end, -LimbsPerWord));
+                    CopyWord(ref end, ref Unsafe.Add(ref end, -(TOpCount.Count + 1) * LimbsPerWord));
                     return;
                 }
 

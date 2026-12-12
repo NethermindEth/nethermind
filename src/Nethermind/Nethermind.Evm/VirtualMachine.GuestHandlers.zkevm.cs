@@ -410,10 +410,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// dispatch is one load where the table takes two byte reads to form its index. The chain carries the cache's
         /// address less four times the code's (see <see cref="HandlerCacheBias"/>), so a slot is the instruction's
         /// address scaled and added to it. The cache also goes past the handlers that only pick the next one from the
-        /// bytes after a PUSH1 (see <see cref="ResolveHandler"/>). Only where references never move: Airbender's
-        /// collector does not run.
+        /// bytes after a PUSH1 (see <see cref="ResolveHandler"/>). Only where references never move: neither Airbender's
+        /// collector nor ZisK's runs. On ZisK a narrow load costs its proof several times an aligned word, so the cached
+        /// word also spares each dispatch its unaligned two-byte read.
         /// </remarks>
-        internal static bool CachesHandlers => AirbenderFlag.IsActive;
+        internal static bool CachesHandlers => AirbenderFlag.IsActive || ZiskFlag.IsActive;
+
+        /// <summary>Whether a jump to address 0 reaches <see cref="AirbenderZeroJump"/>'s target, so that a dispatch through an empty slot of the cache needs no test.</summary>
+        private static bool JumpsThroughZero => AirbenderFlag.IsActive;
 
         /// <summary>The handler for the opcode at <paramref name="ip"/>, out of <paramref name="handlers"/> as the chain carries it.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -428,14 +432,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         private static nint NextHandler(nint* handlers, ref byte ip, nint index) =>
             CachesHandlers ? CachedHandlerAt(handlers, ref ip) : HandlerAt(handlers, index);
 
-        /// <summary>The handler cached for <paramref name="ip"/>, or 0 where none is yet.</summary>
-        /// <remarks>
-        /// The cache starts zeroed: the bump allocator hands out memory that was never written. A dispatch to 0 reaches
-        /// <see cref="ExecuteUncached"/> through Airbender's start code (see <see cref="AirbenderZeroJump"/>), so a cached
-        /// handler takes no test.
-        /// </remarks>
+        /// <summary>The handler cached for <paramref name="ip"/>, or where none is yet, the handler that resolves it.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static nint CachedHandlerAt(nint* bias, ref byte ip) => *HandlerSlot(bias, ref ip);
+
+        /// <summary>Where an unresolved slot dispatches. Airbender installs its resolver at address zero.</summary>
+        internal static nint InitialSlot(bool readOnly)
+        {
+            if (!ZiskFlag.IsActive) return 0;
+            return readOnly ? Entry(&ExecuteUncachedReadOnly) : Entry(&ExecuteUncached);
+        }
 
         /// <summary>The handler the chain starts with at <paramref name="ip"/>, where it carries the handler cache.</summary>
         /// <param name="bias">The cache as the chain carries it.</param>
@@ -444,7 +450,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static nint FirstHandler(nint* bias, ref byte ip, nint uncached)
         {
             nint handler = CachedHandlerAt(bias, ref ip);
-            return handler != 0 ? handler : uncached;
+            return JumpsThroughZero && handler == 0 ? uncached : handler;
         }
 
         /// <summary>
@@ -457,7 +463,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         internal static nint ResolveEmptySlots(bool readOnly, out nint uncached)
         {
             uncached = readOnly ? Entry(&ExecuteUncachedReadOnly) : Entry(&ExecuteUncached);
-            return AirbenderZeroJump.Set(uncached);
+            return JumpsThroughZero ? AirbenderZeroJump.Set(uncached) : 0;
         }
 
         /// <summary>Puts back the target <see cref="ResolveEmptySlots"/> replaced, unless no chain had set one.</summary>
@@ -2699,7 +2705,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             // A fused step charges the push with the rest in one test, and short of all of it runs the shared handler.
             ref byte opcode = ref ip;
-            nuint value = ReadBigEndianUInt16(ref Unsafe.Add(ref opcode, 1));
+            // The POP drops the value unread: a read left for the JIT to drop stays as a narrow load that tests for null.
+            nuint value = TShape.Kind == PopShape.Kind ? 0 : ReadBigEndianUInt16(ref Unsafe.Add(ref opcode, 1));
             // Only the tested variant reads the byte; the others know it, and the cache ignores it as a table index.
             byte following = TShape.Kind == TestedShape.Kind ? Unsafe.Add(ref opcode, 3)
                 : TShape.Kind == JumpShape.Kind || TShape.Kind == VerifiedJumpShape.Kind ? (byte)Instruction.JUMP

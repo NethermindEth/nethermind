@@ -317,6 +317,60 @@ public static partial class Accelerators
     public static unsafe void ZiskKeccak256(byte* data, nuint length, byte* output) =>
         zisklib_keccak256(data, length, output);
 
+    /// <summary>What <see cref="ZiskMptAttach"/> made of a list of witness state nodes.</summary>
+    public enum ZiskMptAttachResult
+    {
+        /// <summary>The list is empty or would not decode as the <c>List[ByteList[1024]]</c> of the stateless input: its
+        /// offsets are out of order or past its end, or a node is longer than 1024 bytes. The tries are unchanged.</summary>
+        NotAList = 0,
+
+        /// <summary>The tries serve the nodes.</summary>
+        Attached = 1,
+
+        /// <summary>There is no memory for the copies of the nodes and their digests. The tries are unchanged.</summary>
+        NoMemory = -1,
+    }
+
+    /// <summary>Hands libziskos's tries the witness state nodes: the SSZ list of them, the <paramref name="length"/>
+    /// bytes at <paramref name="list"/>, whose nodes they copy and key.</summary>
+    /// <remarks>The call checks the list as decoding the stateless input does, so a guest whose tries attach it need
+    /// not decode it. The list is not read once the call returns.</remarks>
+    public static unsafe ZiskMptAttachResult ZiskMptAttach(byte* list, uint length) => (ZiskMptAttachResult)zkvm_mpt_attach(list, length);
+
+    /// <inheritdoc cref="AirbenderMptHasRoot"/>
+    public static unsafe bool ZiskMptHasRoot(byte* root) => zkvm_mpt_has_root(root) != 0;
+
+    /// <inheritdoc cref="AirbenderMptOpen"/>
+    public static unsafe void* ZiskMptOpen(byte* root) => zkvm_mpt_open(root);
+
+    /// <inheritdoc cref="AirbenderMptClear"/>
+    public static unsafe void ZiskMptClear(void* trie) => zkvm_mpt_clear(trie);
+
+    /// <inheritdoc cref="AirbenderMptRoot"/>
+    public static unsafe int ZiskMptRoot(void* trie, byte* output) => zkvm_mpt_root(trie, output);
+
+    /// <inheritdoc cref="AirbenderMptSetAccount"/>
+    public static unsafe int ZiskMptSetAccount(void* trie, byte* address, byte* value, uint length) =>
+        zkvm_mpt_set_account(trie, address, value, length);
+
+    /// <inheritdoc cref="AirbenderMptGetAccountFields"/>
+    public static unsafe int ZiskMptGetAccountFields(void* trie, byte* address, uint* fields, byte** value, uint* length) =>
+        zkvm_mpt_get_account_fields(trie, address, fields, value, length);
+
+    /// <inheritdoc cref="AirbenderMptSetAccountFields"/>
+    public static unsafe int ZiskMptSetAccountFields(void* trie, byte* address, uint* nonce, uint* balance, byte* storageRoot, byte* codeHash) =>
+        zkvm_mpt_set_account_fields(trie, address, nonce, balance, storageRoot, codeHash);
+
+    /// <inheritdoc cref="AirbenderMptOpenStorage"/>
+    public static unsafe void* ZiskMptOpenStorage(void* trie, byte* address, int* status) =>
+        zkvm_mpt_open_storage(trie, address, status);
+
+    /// <inheritdoc cref="AirbenderMptGetSlot"/>
+    public static unsafe int ZiskMptGetSlot(void* trie, uint* index, uint* value) => zkvm_mpt_get_slot(trie, index, value);
+
+    /// <inheritdoc cref="AirbenderMptSetSlot"/>
+    public static unsafe int ZiskMptSetSlot(void* trie, uint* index, uint* value) => zkvm_mpt_set_slot(trie, index, value);
+
     /// <inheritdoc cref="SecP256k1Recover"/>
     /// <remarks>Runs ZisK's own recovery library routine.</remarks>
     public static Status ZiskSecP256k1Recover(
