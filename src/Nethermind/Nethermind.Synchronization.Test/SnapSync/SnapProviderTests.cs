@@ -2019,7 +2019,7 @@ public partial class SnapProviderTests
             syncPeerPool.InitializedPeers.Returns([]);
             return new StateSyncRunner(snapSyncRunner, factory, healing, new StateHealingStrategy(syncConfig, new Lazy<IBalHealing>(healing), LimboLogs.Instance),
                 new BalFetcher(syncPeerPool, blockTree, observedBals, syncConfig, LimboLogs.Instance), pivot, blockTree, null!, null!, syncConfig, syncModeSelector,
-                Substitute.For<ISyncProgressResolver>(), Substitute.For<IBeaconSyncStrategy>(), syncPeerPool, timestamper, null, null, LimboLogs.Instance);
+                Substitute.For<ISyncProgressResolver>(), Substitute.For<IFullStateFinder>(), Substitute.For<IBeaconSyncStrategy>(), syncPeerPool, timestamper, null, null, LimboLogs.Instance);
 
             void StopIf(HealingStop at)
             {
