@@ -131,7 +131,7 @@ theorem validRawFp_pad (length : fe.length = blsFpBytes) (pad : padOk fe = false
     validRawFp fe = .error .invalidFieldElementTopBytes := by
   have some : anyNonzero (fe.take blsFpPadBytes) = true := by simpa [padOk] using pad
   unfold validRawFp
-  rw [if_neg (show ¬fe.length ≠ blsFpBytes from fun h => h length), if_pos some]
+  rw [ite_eq_right (show ¬fe.length ≠ blsFpBytes from fun h => h length), ite_eq_left some]
 
 theorem validRawFp_value (length : fe.length = blsFpBytes) (pad : padOk fe = true)
     (value : valueOk fe = false) : validRawFp fe = .error .invalidFieldElementEncoding := by
@@ -141,7 +141,7 @@ theorem validRawFp_value (length : fe.length = blsFpBytes) (pad : padOk fe = tru
   have notLt : ¬lexLt (fe.drop blsFpPadBytes) baseFieldOrder = true := fun lt =>
     above ((lexLt_baseFieldOrder (value_length length)).mp lt)
   unfold validRawFp
-  rw [if_neg (show ¬fe.length ≠ blsFpBytes from fun h => h length), if_neg none, if_neg notLt]
+  rw [ite_eq_right (show ¬fe.length ≠ blsFpBytes from fun h => h length), ite_eq_right none, ite_eq_right notLt]
 
 theorem validRawFp_ok (length : fe.length = blsFpBytes) (pad : padOk fe = true)
     (value : valueOk fe = true) : validRawFp fe = .ok () := by
@@ -149,18 +149,18 @@ theorem validRawFp_ok (length : fe.length = blsFpBytes) (pad : padOk fe = true)
   have below : ByteOrder.ofBE (fe.drop blsFpPadBytes) < Fp.modulus := by
     simpa [valueOk] using value
   unfold validRawFp
-  rw [if_neg (show ¬fe.length ≠ blsFpBytes from fun h => h length), if_neg none,
-    if_pos ((lexLt_baseFieldOrder (value_length length)).mpr below)]
+  rw [ite_eq_right (show ¬fe.length ≠ blsFpBytes from fun h => h length), ite_eq_right none,
+    ite_eq_left ((lexLt_baseFieldOrder (value_length length)).mpr below)]
 
 theorem unpadFp_pad (pad : padOk fe = false) :
     unpadFp fe = .error (.invalidPadding ⟨(fe.take PAD_BYTES).toArray⟩) := by
   unfold unpadFp
-  exact if_neg (pad_nonzero pad)
+  exact ite_eq_right (pad_nonzero pad)
 
 theorem unpadFp_ok (length : fe.length = blsFpBytes) (pad : padOk fe = true) :
     unpadFp fe = .ok (fe.drop blsFpPadBytes) := by
   unfold unpadFp
-  exact if_pos (pad_zero length pad)
+  exact ite_eq_left (pad_zero length pad)
 
 theorem field_value (value : valueOk fe = false) :
     bytesToFieldElement (fe.drop blsFpPadBytes) =
@@ -168,14 +168,14 @@ theorem field_value (value : valueOk fe = false) :
   have above : ¬ByteOrder.ofBE (fe.drop blsFpPadBytes) < Fp.modulus := by
     simpa [valueOk] using value
   unfold bytesToFieldElement
-  exact if_neg above
+  exact ite_eq_right above
 
 theorem field_ok (value : valueOk fe = true) :
     bytesToFieldElement (fe.drop blsFpPadBytes) = .ok (fromBendian (fe.drop blsFpPadBytes)) := by
   have below : ByteOrder.ofBE (fe.drop blsFpPadBytes) < Fp.modulus := by
     simpa [valueOk] using value
   unfold bytesToFieldElement
-  exact if_pos below
+  exact ite_eq_left below
 
 end
 
@@ -223,6 +223,7 @@ def g2Sum (terms : List (G2 × Nat)) : G2 :=
       G2 ones) on the decoded coordinates.
     - `g1InGroup`, `g2InGroup`: `InGroup()` (`blst_p1_affine_in_g1`, `blst_p1_in_g1`, and the G2
       ones).
+    - `g1IsInf`, `g2IsInf`: `IsInf()` (`blst_p1_affine_is_inf`, `blst_p1_is_inf`, and the G2 ones).
     - `g1Add`, `g2Add`: `Add` (`blst_p1_add_or_double_affine`) of two finite points, then `EncodeRaw`.
     - `g1Mul`, `g2Mul`: `Mult` (`blst_p1_mult`, 256 bits of the little-endian scalar), then
       `EncodeRaw`.
@@ -235,6 +236,8 @@ structure Blst where
   g2OnCurve : Fp2 → Fp2 → Bool
   g1InGroup : G1 → Bool
   g2InGroup : G2 → Bool
+  g1IsInf : G1 → Bool
+  g2IsInf : G2 → Bool
   g1Add : G1 → G1 → List UInt8
   g2Add : G2 → G2 → List UInt8
   g1Mul : G1 → Nat → List UInt8
@@ -260,6 +263,11 @@ structure Blst.Valid (blst : Blst) : Prop where
     blst.g1InGroup ⟨x, y, Fp.one⟩ = G1.inSubgroup ⟨x, y, Fp.one⟩
   g2InGroup_eq : ∀ x y : Fp2, onCurveG2 x y = true →
     blst.g2InGroup ⟨x, y, Fp2.one⟩ = G2.inSubgroup ⟨x, y, Fp2.one⟩
+  g1IsInf_zero : blst.g1IsInf G1.zero = true
+  g2IsInf_zero : blst.g2IsInf G1.zero = true
+  g1IsInf_one : ∀ x y : Fp, ¬(x.val = 0 ∧ y.val = 0) → blst.g1IsInf ⟨x, y, Fp.one⟩ = false
+  g2IsInf_one : ∀ x y : Fp2, ¬(x.c0.val = 0 ∧ x.c1.val = 0 ∧ y.c0.val = 0 ∧ y.c1.val = 0) →
+    blst.g2IsInf ⟨x, y, Fp2.one⟩ = false
   g1Add_eq : ∀ p q : G1, p.isInfinity = false → q.isInfinity = false →
     blst.g1Add p q = g1Encode (G1.add p q)
   g2Add_eq : ∀ p q : G2, p.isInfinity = false → q.isInfinity = false →
@@ -282,24 +290,46 @@ structure Blst.Valid (blst : Blst) : Prop where
     (∀ pair ∈ pairs, pair.1.isInfinity = false ∧ pair.2.isInfinity = false) →
     blst.pairing pairs = pairingCheck pairs.toArray
 
+/-- EthLib's map to G1, encoded; empty where it fails. -/
+def mapG1Reference (u : Fp) : List UInt8 :=
+  match EthLib.Cryptography.Bls.MapToCurve.mapToG1 u with
+  | .ok point => g1Encode point
+  | .error _ => []
+
+/-- EthLib's map to G2, encoded; empty where it fails. -/
+def mapG2Reference (u : Fp2) : List UInt8 :=
+  match EthLib.Cryptography.Bls.MapToCurve.mapToG2 u with
+  | .ok point => g2Encode point
+  | .error _ => []
+
+theorem mapG1Reference_ok {u : Fp} {point : G1}
+    (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 u = .ok point) :
+    mapG1Reference u = g1Encode point := by
+  unfold mapG1Reference
+  rw [mapped]
+
+theorem mapG2Reference_ok {u : Fp2} {point : G2}
+    (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG2 u = .ok point) :
+    mapG2Reference u = g2Encode point := by
+  unfold mapG2Reference
+  rw [mapped]
+
 /-- A model of blst that meets the contract: EthLib's own checks, group law, maps and pairing. -/
 def referenceBlst : Blst where
   g1OnCurve := onCurveG1
   g2OnCurve := onCurveG2
   g1InGroup := G1.inSubgroup
   g2InGroup := G2.inSubgroup
+  g1IsInf := G1.isInfinity
+  g2IsInf := G1.isInfinity
   g1Add p q := g1Encode (G1.add p q)
   g2Add p q := g2Encode (G1.add p q)
   g1Mul p n := g1Encode (G1.mulNat p n)
   g2Mul p n := g2Encode (G1.mulNat p n)
   g1Msm terms := g1Encode (g1Sum terms)
   g2Msm terms := g2Encode (g2Sum terms)
-  mapG1 u := match EthLib.Cryptography.Bls.MapToCurve.mapToG1 u with
-    | .ok point => g1Encode point
-    | .error _ => []
-  mapG2 u := match EthLib.Cryptography.Bls.MapToCurve.mapToG2 u with
-    | .ok point => g2Encode point
-    | .error _ => []
+  mapG1 := mapG1Reference
+  mapG2 := mapG2Reference
   pairing pairs := pairingCheck pairs.toArray
 
 theorem g1Zero_isInfinity : (G1.zero : G1).isInfinity = true := by decide +kernel
@@ -315,36 +345,34 @@ theorem g2One_isInfinity (x y : Fp2) : (⟨x, y, Fp2.one⟩ : G2).isInfinity = f
   have one : (⟨Fp2.one, Fp2.one, Fp2.one⟩ : G2).isInfinity = false := by decide +kernel
   exact one
 
+theorem g1Zero_inSubgroup : G1.inSubgroup (G1.zero : G1) = true := by
+  unfold G1.inSubgroup
+  rw [ite_eq_left g1Zero_isInfinity]
+
+theorem g2Zero_inSubgroup : G2.inSubgroup (G1.zero : G2) = true := by
+  unfold G2.inSubgroup
+  rw [ite_eq_left g2Zero_isInfinity]
+
 /-- The contract is satisfiable. -/
 theorem referenceBlst_valid : referenceBlst.Valid where
   g1OnCurve_eq _ _ _ := rfl
   g2OnCurve_eq _ _ _ := rfl
-  g1InGroup_zero := by
-    show G1.inSubgroup (G1.zero : G1) = true
-    unfold G1.inSubgroup
-    rw [if_pos g1Zero_isInfinity]
-  g2InGroup_zero := by
-    show G2.inSubgroup (G1.zero : G2) = true
-    unfold G2.inSubgroup
-    rw [if_pos g2Zero_isInfinity]
+  g1InGroup_zero := g1Zero_inSubgroup
+  g2InGroup_zero := g2Zero_inSubgroup
   g1InGroup_eq _ _ _ := rfl
   g2InGroup_eq _ _ _ := rfl
+  g1IsInf_zero := g1Zero_isInfinity
+  g2IsInf_zero := g2Zero_isInfinity
+  g1IsInf_one x y _ := g1One_isInfinity x y
+  g2IsInf_one x y _ := g2One_isInfinity x y
   g1Add_eq _ _ _ _ := rfl
   g2Add_eq _ _ _ _ := rfl
   g1Mul_eq _ _ _ _ := rfl
   g2Mul_eq _ _ _ _ := rfl
   g1Msm_eq _ _ _ := rfl
   g2Msm_eq _ _ _ := rfl
-  mapG1_eq u point mapped := by
-    show (match EthLib.Cryptography.Bls.MapToCurve.mapToG1 u with
-      | .ok point => g1Encode point
-      | .error _ => []) = g1Encode point
-    rw [mapped]
-  mapG2_eq u point mapped := by
-    show (match EthLib.Cryptography.Bls.MapToCurve.mapToG2 u with
-      | .ok point => g2Encode point
-      | .error _ => []) = g2Encode point
-    rw [mapped]
+  mapG1_eq _ _ mapped := mapG1Reference_ok mapped
+  mapG2_eq _ _ mapped := mapG2Reference_ok mapped
   pairing_eq _ _ _ := rfl
 
 /-- Lemmas and a value the theorems rely on. EthLib proves the first four in modules that need
@@ -477,7 +505,7 @@ theorem decodeG1_append (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Vali
     exact drop_append_add 16
   have points : validateRawPoint (a ++ b) 2 = validateElements [a, b] true := by
     unfold validateRawPoint
-    rw [if_neg (show ¬(a ++ b).length ≠ 2 * blsFpBytes by simp [la, lb]), chunks_two,
+    rw [ite_eq_right (show ¬(a ++ b).length ≠ 2 * blsFpBytes by simp [la, lb]), chunks_two,
       take_append_of_length la, drop_append_of_length la, take_of_length lb]
   unfold decodeG1 tryDecodeG1
   rw [points, sx, sy]
@@ -536,16 +564,22 @@ theorem readG1_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b : List
   simp only [field_ok va, field_ok vb, ok_bind, fpsOk, pa, pb, va, vb, Bool.and_self, ↓reduceIte]
   have zx := fromBendian_val_zero lemmas va
   have zy := fromBendian_val_zero lemmas vb
+  -- Each step is rewritten, never reduced, so the kernel never evaluates field arithmetic.
+  unfold g1Outcome
   by_cases zero : (valueZero a && valueZero b) = true
   · have both : valueZero a = true ∧ valueZero b = true := by simpa using zero
-    simp [g1Outcome, zero, zx.mpr both.1, zy.mpr both.2]
+    rw [ite_eq_left (⟨zx.mpr both.1, zy.mpr both.2⟩ : _ ∧ _), ite_eq_left zero]
+    rfl
   · have finite : (valueZero a && valueZero b) = false := by simpa using zero
-    have notBoth := not_both_zero lemmas va vb finite
+    rw [ite_eq_right (not_both_zero lemmas va vb finite), ite_eq_right zero]
     cases oc : onCurveG1 (fromBendian (a.drop blsFpPadBytes)) (fromBendian (b.drop blsFpPadBytes))
-    · simp [g1Outcome, finite, notBoth, oc]
+    · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false, Bool.and_true,
+        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
     · cases ig : G1.inSubgroup
           ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes), Fp.one⟩ <;>
-        cases subgroupCheck <;> simp [g1Outcome, finite, notBoth, oc, ig]
+        cases subgroupCheck <;>
+        simp only [ig, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false,
+          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
 
 /-- 128 bytes are two padded coordinates. -/
 theorem split_two {raw : List UInt8} (length : raw.length = blsG1Bytes) :
@@ -612,13 +646,11 @@ theorem slices4 {a b c d : List UInt8} (la : a.length = blsFpBytes) (lb : b.leng
   x0 := by rw [range, take_append_of_length la]
   x1 := by
     rw [range, show (128 : Nat) = a.length + 64 by omega, take_append_add,
-      take_append_of_length lb, show (80 : Nat) = a.length + 16 by omega, drop_append_add,
-      take_of_length lb]
+      take_append_of_length lb, show (80 : Nat) = a.length + 16 by omega, drop_append_add]
   y0 := by
     rw [range, show (192 : Nat) = a.length + (b.length + 64) by omega, take_append_add,
       take_append_add, take_append_of_length lc,
-      show (144 : Nat) = a.length + (b.length + 16) by omega, drop_append_add, drop_append_add,
-      take_of_length lc]
+      show (144 : Nat) = a.length + (b.length + 16) by omega, drop_append_add, drop_append_add]
   y1 := by
     rw [show (208 : Nat) = a.length + (b.length + (c.length + 16)) by omega, drop_append_add,
       drop_append_add, drop_append_add]
@@ -644,7 +676,7 @@ theorem decodeG2_append (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Vali
   have points :
       validateRawPoint (a ++ (b ++ (c ++ d))) 4 = validateElements [a, b, c, d] true := by
     unfold validateRawPoint
-    rw [if_neg (show ¬(a ++ (b ++ (c ++ d))).length ≠ 4 * blsFpBytes by simp [la, lb, lc, ld]),
+    rw [ite_eq_right (show ¬(a ++ (b ++ (c ++ d))).length ≠ 4 * blsFpBytes by simp [la, lb, lc, ld]),
       chunks_four, s.t0, s.c0, s.c1, s.c2, take_append_of_length lb, take_append_of_length lc,
       take_of_length ld]
   unfold decodeG2 tryDecodeG2
@@ -751,21 +783,27 @@ theorem readG2_append (lemmas : EthLibLemmas) (subgroupCheck : Bool) {a b c d : 
   have zb := fromBendian_val_zero lemmas vb
   have zc := fromBendian_val_zero lemmas vc
   have zd := fromBendian_val_zero lemmas vd
+  unfold g2Outcome
   by_cases zero : (valueZero a && valueZero b && valueZero c && valueZero d) = true
   · have all : valueZero a = true ∧ valueZero b = true ∧ valueZero c = true ∧
         valueZero d = true := by
       simpa [and_assoc] using zero
-    simp [g2Outcome, zero, za.mpr all.1, zb.mpr all.2.1, zc.mpr all.2.2.1, zd.mpr all.2.2.2]
+    rw [ite_eq_left (⟨za.mpr all.1, zb.mpr all.2.1, zc.mpr all.2.2.1, zd.mpr all.2.2.2⟩ :
+      _ ∧ _ ∧ _ ∧ _), ite_eq_left zero]
+    rfl
   · have finite : (valueZero a && valueZero b && valueZero c && valueZero d) = false := by
       simpa using zero
-    have notAll := not_all_zero lemmas va vb vc vd finite
+    rw [ite_eq_right (not_all_zero lemmas va vb vc vd finite), ite_eq_right zero]
     cases oc : onCurveG2 ⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩
         ⟨fromBendian (c.drop blsFpPadBytes), fromBendian (d.drop blsFpPadBytes)⟩
-    · simp [g2Outcome, finite, notAll, oc]
+    · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false, Bool.and_true,
+        Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
     · cases ig : G2.inSubgroup
           ⟨⟨fromBendian (a.drop blsFpPadBytes), fromBendian (b.drop blsFpPadBytes)⟩,
             ⟨fromBendian (c.drop blsFpPadBytes), fromBendian (d.drop blsFpPadBytes)⟩, Fp2.one⟩ <;>
-        cases subgroupCheck <;> simp [g2Outcome, finite, notAll, oc, ig]
+        cases subgroupCheck <;>
+        simp only [ig, Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.and_false,
+          Bool.and_true, Bool.false_and, Bool.true_and, ↓reduceIte, throw_error, toOption_error, pure_ok, toOption_ok]
 
 /-- 256 bytes are four padded field elements. -/
 theorem split_four {raw : List UInt8} (length : raw.length = blsG2Bytes) :

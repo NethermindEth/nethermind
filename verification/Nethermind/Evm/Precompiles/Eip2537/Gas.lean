@@ -149,7 +149,7 @@ theorem discountForG1_eq {k : Nat} (pos : 0 < k) : discountForG1 k = discountG1 
     have top : discountG1 k = 519 := msmDiscount_of_lt G1_K_DISCOUNT G1_MAX_DISCOUNT big
     rw [top]
     unfold discountForG1
-    rw [if_pos (by omega)]
+    rw [ite_eq_left (by omega)]
 
 theorem discountForG2_eq {k : Nat} (pos : 0 < k) : discountForG2 k = discountG2 k := by
   by_cases small : k < 129
@@ -158,7 +158,7 @@ theorem discountForG2_eq {k : Nat} (pos : 0 < k) : discountForG2 k = discountG2 
     have top : discountG2 k = 524 := msmDiscount_of_lt G2_K_DISCOUNT G2_MAX_DISCOUNT big
     rw [top]
     unfold discountForG2
-    rw [if_pos (by omega)]
+    rw [ite_eq_left (by omega)]
 
 /-- Every row of the table is at most 1000 thousandths. -/
 theorem discountTable_le : ∀ k, k < 129 →

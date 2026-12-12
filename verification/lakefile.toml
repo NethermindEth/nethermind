@@ -29,6 +29,10 @@ globs = [
   "Nethermind.Evm.Precompiles.Eip2537.Bytes",
   "Nethermind.Evm.Precompiles.Eip2537.Gas",
   "Nethermind.Evm.Precompiles.Eip2537.Encoding",
+  "Nethermind.Evm.Precompiles.Eip2537.Calls",
+  "Nethermind.Evm.Precompiles.Eip2537.Msm",
+  "Nethermind.Evm.Precompiles.Eip2537.Checks",
+  "Nethermind.Evm.Precompiles.Eip2537.Vectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
