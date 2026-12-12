@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Test.Spec;
 
 namespace Nethermind.BeaconChain.Test.Api;
 
@@ -18,6 +19,7 @@ public class DepositContractEndpointTests
         yield return new TestCaseData(BeaconChainSpec.Mainnet, "1", "0x00000000219ab540356cBB839Cbe05303d7705Fa").SetArgDisplayNames("mainnet");
         yield return new TestCaseData(BeaconChainSpec.Sepolia, "11155111", "0x7f02C3E3c98b133055B8B348B2Ac625669Ed295D").SetArgDisplayNames("sepolia");
         yield return new TestCaseData(BeaconChainSpec.Hoodi, "560048", "0x00000000219ab540356cBB839Cbe05303d7705Fa").SetArgDisplayNames("hoodi");
+        yield return new TestCaseData(BeaconChainSpecTests.ForDevnet(BeaconChainSpecTests.DevnetConfig, writeGenesisState: true, chainspecGenesisTime: null), "3151908", "0x00000000219ab540356cBB839Cbe05303d7705Fa").SetArgDisplayNames("network config file");
     }
 
     [TestCaseSource(nameof(Networks))]
