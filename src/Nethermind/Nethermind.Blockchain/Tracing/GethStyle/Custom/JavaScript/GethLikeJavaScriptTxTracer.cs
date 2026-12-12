@@ -410,6 +410,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                 _log.stack.Items = new TraceStack(faultStack);
             }
         }
+        if (error != EvmExceptionType.Revert)
+            _log.gasCost = 0;
         Invoke(TracerFunctions.fault);
     }
 
@@ -548,9 +550,15 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             InvokeStep();
     }
 
+    /// <remarks>
+    /// A step that halts exceptionally reports a cost of 0, here and in <c>fault</c>, as ethereum/execution-apis
+    /// specifies for the opcode tracer and Geth reports to JavaScript tracers.
+    /// </remarks>
     private void InvokeStep()
     {
         _pendingStep = false;
+        if (_log.error is not null)
+            _log.gasCost = 0;
         if (_functions.HasFlag(TracerFunctions.step))
         {
             Invoke(TracerFunctions.step);
