@@ -1185,10 +1185,13 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(new[] { complete.Transaction }).UsingTransactionComparer());
     }
 
-    [TestCase(true, 1)]
-    [TestCase(true, 2)]
-    [TestCase(false, 1)]
-    public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs)
+    [TestCase(true, 1, false)]
+    [TestCase(true, 2, false)]
+    [TestCase(false, 1, false)]
+    [TestCase(true, 1, true)]
+    [TestCase(true, 2, true)]
+    [TestCase(false, 1, true)]
+    public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs, bool hasInclusionList)
     {
         TestSingleReleaseSpecProvider specProvider = new(Osaka.Instance);
         TransactionComparerProvider comparerProvider = new(specProvider, Build.A.BlockTree().TestObject);
@@ -1248,7 +1251,7 @@ public class TxPoolSourceTests
         BlockHeader parent = Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject;
         BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
 
-        Transaction[] result = source.GetTransactions(parent, targetBlock, long.MaxValue).Select(static tx => tx.Transaction).ToArray();
+        Transaction[] result = source.GetTransactions(parent, targetBlock, long.MaxValue, false, null, hasInclusionList).Select(static tx => tx.Transaction).ToArray();
 
         Assert.That(result, Is.EqualTo(headAvailable ? new[] { ready.Transaction, next.Transaction } : new[] { otherReady.Transaction }).UsingTransactionComparer());
     }

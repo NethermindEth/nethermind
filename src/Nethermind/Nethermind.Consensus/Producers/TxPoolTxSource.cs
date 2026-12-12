@@ -187,7 +187,7 @@ namespace Nethermind.Consensus.Producers
 
             void Decline(Transaction tx)
             {
-                if (!hasInclusionList && tx.NonceKeys is not { Length: > 0 })
+                if (tx.NonceKeys is not { Length: > 0 })
                 {
                     (declined ??= []).Add(tx.SenderAddress!);
                 }
@@ -211,7 +211,7 @@ namespace Nethermind.Consensus.Producers
                     if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
                         || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
                     {
-                        Decline(blobTx);
+                        if (!hasInclusionList) Decline(blobTx);
                         continue;
                     }
 
@@ -373,13 +373,13 @@ namespace Nethermind.Consensus.Producers
 
                 int blobs = tx.GetBlobCount();
                 ulong spentGas = tx.SpentGas;
-                watermark?.RecordBlobScore(tx.Hash, spentGas);
                 if (!tx.TryCalculatePremiumPerGas(baseFee, out UInt256 premiumPerGas))
                 {
                     prefixes[i] = (previous, maxCapacity, 0);
                     continue;
                 }
 
+                watermark?.RecordBlobScore(tx.Hash, spentGas);
                 ulong fee = (ulong)premiumPerGas * spentGas;
                 if (previous >= 0)
                 {
