@@ -184,7 +184,7 @@ public sealed class ForwardCommitmentCapture : IDisposable
 
     private void AddStorage(CapturedBlock captured, in ValueHash256 accountPath, in TreePath path, ReadOnlySpan<byte> rlp)
     {
-        if (path.Length >= _policy.StorageRowsSignalDepth)
+        if (path.Length >= _policy.FirstTrackedStorageDepth)
         {
             Dictionary<ValueHash256, int> depths = captured.StorageDepths ??= [];
             depths[accountPath] = Math.Max(depths.GetValueOrDefault(accountPath), path.Length);
