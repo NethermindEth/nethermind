@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
@@ -193,14 +194,32 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         return result;
     }
 
+    private static byte[] SerializeHostResult(object scriptResult)
+    {
+        ArrayBufferWriter<byte> buffer = new();
+        using Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { Encoder = HostResultOptions.Encoder, MaxDepth = MaxHostResultDepth });
+        try
+        {
+            TypeInfoJsonSerializer.Serialize(writer, scriptResult, HostResultOptions);
+        }
+        catch (JsonException exception) when (exception is not JavaScriptResultDepthException && writer.CurrentDepth >= MaxHostResultDepth)
+        {
+            throw new JavaScriptResultDepthException(MaxHostResultDepth);
+        }
+
+        writer.Flush();
+        return buffer.WrittenSpan.ToArray();
+    }
+
     /// <summary>
     /// Renders the script result to UTF-8 JSON while its engine is alive, so the engine can go right after and
     /// the trace keeps nothing in the V8 heap. The bytes are written to the response verbatim.
     /// </summary>
     /// <remarks>
     /// Script objects use JavaScript JSON semantics with the depth bound from <see cref="EthereumJsonSerializer.JsonOptions"/>;
-    /// primitive values use their separate host representation. ClearScript also exports root Number/String boxes
-    /// as primitives, losing their custom coercion hooks and treating nonfinite Number boxes as primitive errors.
+    /// host values, primitives included, use their host representation with the lower <see cref="MaxHostResultDepth"/> bound.
+    /// ClearScript also exports root Number/String boxes as primitives, losing their custom coercion hooks and treating
+    /// nonfinite Number boxes as primitive errors.
     /// The request's serializer is not reachable here, so
     /// its depth limit is applied when the bytes are written, see <see cref="RenderedJsonConverter"/>.
     /// A result nested too deep to render, or cyclic, fails the trace like an error the script throws.
@@ -225,7 +244,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             }
             byte[] json = scriptResult is IJavaScriptObject
                 ? Encoding.UTF8.GetBytes(_engine.StringifyResult(scriptResult, EthereumJsonSerializer.JsonOptions.MaxDepth, out observedNullThrow))
-                : TypeInfoJsonSerializer.SerializeToUtf8Bytes(scriptResult, HostResultOptions);
+                : SerializeHostResult(scriptResult);
             if (_captureErrors)
             {
                 _engine.ThrowIfInputFailed();

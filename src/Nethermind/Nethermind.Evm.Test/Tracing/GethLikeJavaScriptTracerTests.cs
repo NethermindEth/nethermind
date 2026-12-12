@@ -2077,14 +2077,38 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 
     private const string HostExceptionData = "function data() { try { toAddress('zz'); } catch (e) { return e.hostException.Data; } }";
 
-    [TestCase("var d = data(); d.Add('k', d); return d;")]
-    [TestCase("var v = data(); for (var i = 0; i < 4000; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
-    public void Javascript_result_nested_too_deep_in_host_values_fails_the_trace(string resultBody)
-    {
-        using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + resultBody, capture: false);
+    private const string HostDataChain = "var v = data(); for (var i = 1; i < COUNT; i++) { var d = data(); d.Add('k', v); v = d; } return v;";
 
-        Assert.That(() => tracer.BuildResult(), Throws.InstanceOf<JsonException>());
-    }
+    [Test]
+    public void Javascript_result_host_value_at_the_depth_limit_is_written([Values] bool capture) =>
+        Task.Run(() =>
+        {
+            using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + HostDataChain.Replace("COUNT", "256"), capture);
+            using GethLikeTxTrace trace = tracer.BuildResult();
+
+            Assert.That(ResultJson(trace), Is.EqualTo(string.Concat(Enumerable.Repeat("{\"k\":", 255)) + "{}" + new string('}', 255)));
+        }).GetAwaiter().GetResult();
+
+    [TestCase("var d = data(); d.Add('k', d); return d;")]
+    [TestCase("var v = data(); for (var i = 1; i < 257; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
+    [TestCase("var v = data(); for (var i = 1; i < 4000; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
+    public void Javascript_result_nested_too_deep_in_host_values_fails_the_trace(string resultBody) =>
+        Task.Run(() =>
+        {
+            using (GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + resultBody, capture: false))
+            {
+                JavaScriptTraceFailure failure = Assert.Throws<JavaScriptTraceFailure>(() => tracer.BuildResult())!;
+                Assert.That(failure.Message, Is.EqualTo(DepthError(256)));
+            }
+
+            using GethLikeJavaScriptTxTracer captured = CreateResultTracer(HostExceptionData + " " + resultBody, capture: true);
+            using GethLikeTxTrace trace = captured.BuildResult();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trace.TraceError, Is.EqualTo(DepthError(256)));
+                Assert.That(trace.CustomTracerResult, Is.Null);
+            }
+        }).GetAwaiter().GetResult();
 
     private static object HostValueResult(Engine engine, string resultBody)
     {
