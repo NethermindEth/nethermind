@@ -1789,6 +1789,33 @@ public class HistoryWriterTests
     }
 
     [Test]
+    public void V3_RewrittenSlotSurvivesUntilNextDestructInSameWalk([Values] bool persisted)
+    {
+        (HistoryWriter writer, HistoryReader reader) = CreateWindowedPair(retentionBlocks: 1000);
+        _db.GetColumnDb(FlatDbColumns.Storage).PutSpan(StorageKey(AddrA, Slot2), EncodedHistorySlot(0x0b));
+        writer.SeedGenesis([], StateAt(0).StateRoot);
+
+        CommitBlock(0, 1, storageChanges: [(AddrA, Slot1, HistorySlot(0x0a))], selfDestructs: [(AddrA, false)]);
+        CommitBlock(1, 2, accountChanges: [(AddrA, null)], selfDestructs: [(AddrA, false)]);
+        if (persisted)
+        {
+            ConvertToPersistedTier(1);
+            ConvertToPersistedTier(2);
+        }
+
+        writer.CaptureUpTo(StateAt(2), _repository, CancellationToken.None);
+        _db.GetColumnDb(FlatDbColumns.Storage).Remove(StorageKey(AddrA, Slot2));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.TryGetStorage(0, AddrA, Slot1, out _), Is.False);
+            Assert.That(reader.TryGetStorage(1, AddrA, Slot1, out UInt256 value), Is.True);
+            Assert.That(value.ToMinimalBigEndian(), Is.EqualTo(new byte[] { 0x0a }));
+            Assert.That(reader.TryGetStorage(2, AddrA, Slot1, out _), Is.False);
+        }
+    }
+
+    [Test]
     public void V3_SlotFirstWrittenBelowADestructInTheSameWalk_ReadsItsValueBetweenTheTwoBlocks()
     {
         (HistoryWriter windowedWriter, HistoryReader windowedReader) = CreateWindowedPair(retentionBlocks: 1000);
