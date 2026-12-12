@@ -3189,6 +3189,28 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Beacon_reorg_stops_at_the_first_missing_level()
+    {
+        BlockTree tree = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead.TestObject;
+        Block previous = SuggestProcessedPostMergeChain(tree)[^1];
+        Block block5 = Build.A.Block.WithParent(previous).WithNumber(5).WithDifficulty(0).TestObject;
+        Block block6 = Build.A.Block.WithParent(block5).WithNumber(6).WithDifficulty(0).TestObject;
+        Block block7 = Build.A.Block.WithParent(block6).WithNumber(7).WithDifficulty(0).TestObject;
+        const BlockTreeInsertHeaderOptions options = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
+        tree.Insert(block5, BlockTreeInsertBlockOptions.SaveHeader, options);
+        tree.Insert(block7, BlockTreeInsertBlockOptions.SaveHeader, options);
+        Assert.That(tree.FindLevel(7)!.BlockInfos[0].IsBeaconMainChain, Is.True);
+
+        tree.UpdateBeaconMainChain([new BlockInfo(previous.Hash!, previous.TotalDifficulty.GetValueOrDefault()) { BlockNumber = previous.Number }], 8);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.FindLevel(5)!.BlockInfos[0].IsBeaconMainChain, Is.False);
+            Assert.That(tree.FindLevel(7)!.BlockInfos[0].IsBeaconMainChain, Is.True);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Level_range_updates_reach_past_one_level_read_chunk()
     {
         const ulong head = 1100;

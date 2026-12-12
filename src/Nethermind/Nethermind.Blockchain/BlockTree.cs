@@ -1483,23 +1483,7 @@ namespace Nethermind.Blockchain
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            for (ulong j = clearBeaconMainChainStartPoint; j > blockInfos[^1].BlockNumber;)
-            {
-                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(j, blockInfos[^1].BlockNumber);
-                for (int k = 0; k < levels.Count; k++, j--)
-                {
-                    ChainLevelInfo? level = levels[k];
-                    if (level is not null)
-                    {
-                        for (int i = 0; i < level.BlockInfos.Length; ++i)
-                        {
-                            level.BlockInfos[i].Metadata &= ~BlockMetadata.BeaconMainChain;
-                        }
-
-                        _chainLevelInfoRepository.PersistLevel(j, level, batch);
-                    }
-                }
-            }
+            ClearBeaconLevelsAbove(blockInfos[^1].BlockNumber, clearBeaconMainChainStartPoint, batch);
 
             for (int start = 0; start < blockInfos.Count; start += LevelReadChunk)
             {
@@ -1531,6 +1515,28 @@ namespace Nethermind.Blockchain
 
                         _chainLevelInfoRepository.PersistLevel(blockInfo.BlockNumber, level, batch);
                     }
+                }
+            }
+        }
+
+        private void ClearBeaconLevelsAbove(ulong head, ulong upperBound, BatchWrite batch)
+        {
+            while (head < upperBound)
+            {
+                ulong highest = head + Math.Min(LevelReadChunk, upperBound - head);
+                using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(highest, head);
+                for (int k = levels.Count - 1; k >= 0; k--)
+                {
+                    ChainLevelInfo? level = levels[k];
+                    if (level is null) return;
+
+                    head++;
+                    for (int i = 0; i < level.BlockInfos.Length; i++)
+                    {
+                        level.BlockInfos[i].Metadata &= ~BlockMetadata.BeaconMainChain;
+                    }
+
+                    _chainLevelInfoRepository.PersistLevel(head, level, batch);
                 }
             }
         }
