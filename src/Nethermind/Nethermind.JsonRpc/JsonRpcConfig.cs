@@ -60,6 +60,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public bool EnableLogsStreamMode { get; set; } = false;
     public long? MaxLogsResponseBodySize { get; set; } = null;
     public long MaxBufferedTraceLogSize { get; set; } = 256.MiB;
+    public bool EnableInlineJsTracers { get; set; }
     public int? DebugModuleConcurrentInstances { get; set; } = null;
     public int? TraceModuleConcurrentInstances { get; set; } = null;
     public int TraceBlockParallelism { get; set; } = 4;

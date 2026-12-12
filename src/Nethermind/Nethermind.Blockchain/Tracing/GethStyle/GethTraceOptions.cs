@@ -30,6 +30,8 @@ public record GethTraceOptions
 
     internal bool EnforceExecutionDeadline { get; init; }
 
+    internal bool RefuseInlineTracer { get; init; }
+
     internal TimeProvider? DeadlineClock { get; init; }
 
     internal GethTraceDeadlineScope? DeadlineScope { get; init; }

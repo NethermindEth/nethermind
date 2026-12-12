@@ -239,6 +239,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             {
                 builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Berlin.Instance));
                 if (SealEngineType == Core.SealEngineType.AuRa) builder.AddModule(new AuRaHeaderModule());
+                RpcConfig.EnableInlineJsTracers = true;
                 builder.AddSingleton<IJsonRpcConfig>(RpcConfig);
                 configurer?.Invoke(builder);
             });

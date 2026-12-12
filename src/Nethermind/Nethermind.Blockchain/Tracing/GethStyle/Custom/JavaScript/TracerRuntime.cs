@@ -128,6 +128,8 @@ internal sealed partial class TracerRuntime : IDisposable
             ? GetScript(fileName, _builtInSources.Value[fileName], pack: true)
             : GetScript(tracer, tracer, pack: true);
 
+    internal static bool IsShippedTracer(string tracer) => TryGetBuiltInName(tracer, out _);
+
     private static bool TryGetBuiltInName(string tracer, out string fileName)
     {
         tracer = tracer.Trim();

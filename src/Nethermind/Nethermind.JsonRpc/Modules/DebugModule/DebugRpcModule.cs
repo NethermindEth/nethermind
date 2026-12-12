@@ -427,12 +427,17 @@ public class DebugRpcModule(
     private static ResultWrapper<T>? RejectNegativeOpcodeStepLimit<T>(GethTraceOptions? options) =>
         options is { Limit: < 0, Tracer: null or "" } ? ResultWrapper<T>.Fail("limit must be non-negative", ErrorCodes.InvalidParams) : null;
 
+    private GethTraceOptions ApplyTracerPolicy(GethTraceOptions? options) =>
+        options is { Tracer.Length: > 0 } && !jsonRpcConfig.EnableInlineJsTracers
+            ? options with { RefuseInlineTracer = true }
+            : options ?? GethTraceOptions.Default;
+
     /// <summary>
     /// Lowers the opcode log byte budget of a trace held in memory to <see cref="IJsonRpcConfig.MaxBufferedTraceLogSize"/>.
     /// </summary>
     private GethTraceOptions WithBufferedLimit(GethTraceOptions? options)
     {
-        GethTraceOptions effective = options ?? GethTraceOptions.Default;
+        GethTraceOptions effective = ApplyTracerPolicy(options);
         long max = jsonRpcConfig.MaxBufferedTraceLogSize;
         return max <= 0 || (effective.Limit != 0 && effective.Limit <= max) ? effective : effective with { Limit = max };
     }
@@ -473,7 +478,7 @@ public class DebugRpcModule(
                 header.Number, missingBodyHash is not null && debugBridge.HaveNotSyncedHeadersYet());
         }
 
-        GethTraceOptions effective = options ?? GethTraceOptions.Default;
+        GethTraceOptions effective = ApplyTracerPolicy(options);
         if (validateStructLogTimeout && string.IsNullOrEmpty(effective.Tracer))
         {
             bool hasTransactionToTrace = effective.TxHash is { } txHash
@@ -716,7 +721,7 @@ public class DebugRpcModule(
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Success(BuildStreamingBlockResult(
                 (writer, pipeWriter, token) =>
-                    debugBridge.GetBlockTrace(block!, token, options, writer, pipeWriter)));
+                    debugBridge.GetBlockTrace(block!, token, ApplyTracerPolicy(options), writer, pipeWriter)));
         }
 
         try
@@ -1490,7 +1495,7 @@ public class DebugRpcModule(
         CancellationTokenSource timeoutCts = BuildTimeoutCancellationTokenSource();
         try
         {
-            GethTraceOptions effective = options ?? GethTraceOptions.Default;
+            GethTraceOptions effective = ApplyTracerPolicy(options);
             return new GethLikeTxTraceStreamingBundleResult(
                 debugBridge,
                 bundles,

@@ -2047,6 +2047,59 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Debug_trace_runs_javascript_tracer_code_only_when_enabled(
+        [Values("debug_traceCall", "debug_traceCallMany", "debug_simulateV1", "debug_traceTransaction",
+            "debug_traceTransactionByBlockhashAndIndex", "debug_traceTransactionByBlockAndIndex",
+            "debug_traceTransactionInBlockByHash", "debug_traceTransactionInBlockByIndex",
+            "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values] bool muxChild,
+        [Values] bool enabled)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = enabled;
+        Transaction transaction = await AddBlockWithTransfer(context);
+        Block block = context.Blockchain.BlockTree.Head!;
+        string blockRlp = Nethermind.Serialization.Rlp.Rlp.Encode(block).ToString();
+        const string code = "{fault:function(){},result:function(){return 'ran';}}";
+        object options = muxChild
+            ? new { tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [code] = new { } } }
+            : new { tracer = code };
+        object call = new { to = TestItem.AddressC.ToString() };
+        object[] parameters = method switch
+        {
+            "debug_traceCall" => [call, "latest", options],
+            "debug_traceCallMany" => [new[] { new { transactions = new[] { call } } }, "latest", options],
+            "debug_simulateV1" => [new { blockStateCalls = new[] { new { calls = new[] { call } } } }, "latest", options],
+            "debug_traceTransaction" => [transaction.Hash!, options],
+            "debug_traceTransactionByBlockhashAndIndex" => [block.Hash!, "0x0", options],
+            "debug_traceTransactionByBlockAndIndex" => ["latest", "0x0", options],
+            "debug_traceTransactionInBlockByHash" => [blockRlp, transaction.Hash!, options],
+            "debug_traceTransactionInBlockByIndex" => [blockRlp, "0x0", options],
+            "debug_traceBlock" => [blockRlp, options],
+            "debug_traceBlockByNumber" => ["latest", options],
+            _ => [block.Hash!, options]
+        };
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, method, parameters);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Contains("\"ran\""), Is.EqualTo(enabled), response);
+            if (method != "debug_traceCallMany")
+                Assert.That(response.Contains("JsonRpc.EnableInlineJsTracers"), Is.EqualTo(!enabled), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_runs_a_shipped_javascript_tracer_when_tracer_code_is_refused()
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "opcountTracer" });
+        Assert.That(response, Is.EqualTo("""{"jsonrpc":"2.0","result":0,"id":67}"""));
+    }
+
     [TestCase("[]", "json: cannot unmarshal array into Go value of type map[string]jsontext.Value")]
     [TestCase("1", "json: cannot unmarshal number into Go value of type map[string]jsontext.Value")]
     [TestCase("true", "json: cannot unmarshal bool into Go value of type map[string]jsontext.Value")]
