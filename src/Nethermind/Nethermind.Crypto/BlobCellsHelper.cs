@@ -162,7 +162,7 @@ public static class BlobCellsHelper
     }
 
     /// <summary>
-    /// Recovers complete blobs and canonical cell proofs from previously verified sparse cells.
+    /// Recovers blobs from verified sparse cells and verifies the supplied proofs for missing cells.
     /// </summary>
     /// <remarks>
     /// Only proofs for missing cells are checked here. Callers must only pass
@@ -170,7 +170,7 @@ public static class BlobCellsHelper
     /// </remarks>
     /// <param name="wrapper">A V1 wrapper containing at least 64 verified cells for every blob.</param>
     /// <param name="recoveredWrapper">The wrapper containing complete blobs and verified proofs on success.</param>
-    /// <returns><c>true</c> when all blobs were recovered.</returns>
+    /// <returns><c>true</c> when all blobs were recovered. An invalid proof for a missing cell returns <c>false</c>.</returns>
     public static bool TryRecoverBlobsFromVerifiedCells(
         ShardBlobNetworkWrapper wrapper,
         out ShardBlobNetworkWrapper recoveredWrapper)

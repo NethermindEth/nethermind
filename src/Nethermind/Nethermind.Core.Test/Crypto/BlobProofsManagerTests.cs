@@ -136,8 +136,18 @@ public class BlobProofsManagerTests
         for (int i = 0; i < supplied; i++) indices[i] = i;
         BlobCellMask mask = BlobCellMask.FromIndices(indices);
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(full, mask, out byte[][] cells), Is.True);
-        ShardBlobNetworkWrapper sparse = full with { Blobs = [], Cells = cells, CellMask = mask };
-        if (supplied < Ckzg.CellsPerExtBlob) sparse.Proofs[^1] ^= 1;
+        ShardBlobNetworkWrapper sparse = full with { Blobs = [], Cells = cells, CellMask = mask, Proofs = [.. full.Proofs] };
+        if (supplied == 64)
+        {
+            Span<byte> lastProof = sparse.Proofs.AsSpan()[^Ckzg.BytesPerProof..];
+            Span<byte> previousProof = sparse.Proofs.AsSpan()[^(2 * Ckzg.BytesPerProof)..^Ckzg.BytesPerProof];
+            Assert.That(lastProof.SequenceEqual(previousProof), Is.False);
+            previousProof.CopyTo(lastProof);
+        }
+        else if (supplied == 127)
+        {
+            sparse.Proofs[^1] ^= 1;
+        }
 
         using (Assert.EnterMultipleScope())
         {
