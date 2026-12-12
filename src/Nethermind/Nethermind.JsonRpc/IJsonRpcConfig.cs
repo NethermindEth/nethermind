@@ -23,6 +23,7 @@ public interface IJsonRpcConfig : IConfig
             The max number of concurrent requests waiting in the exclusive (non-sharable) queue for:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newFilter`
             - `eth_newBlockFilter`
             - `eth_newPendingTransactionFilter`
@@ -184,6 +185,7 @@ public interface IJsonRpcConfig : IConfig
             The number of concurrent instances for non-sharable calls:
 
             - `eth_getLogs`
+            - `eth_getFilterLogs`
             - `eth_newBlockFilter`
             - `eth_newFilter`
             - `eth_newPendingTransactionFilter`
