@@ -105,6 +105,22 @@ public class DebugModuleTests
             : rpcModule.debug_standardTraceBlockToFile(blockHash);
 
     [Test]
+    public async Task Debug_traceCallMany_rejects_a_null_transaction([Values] bool nullFirst)
+    {
+        string transactions = nullFirst ? "[null]" : $$"""[{"to":"{{TestItem.AddressA}}"},null]""";
+        using JsonDocument bundles = JsonDocument.Parse($$"""[{"transactions":{{transactions}}}]""");
+
+        string response = await SerializedRequest("debug_traceCallMany", bundles.RootElement, "latest");
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), response);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo("Bundle at index 0 has a null transaction"), response);
+        }
+    }
+
+    [Test]
     public void DebugTraceBlockByHash_missing_header_preserves_temporary_status([Values] bool temporary)
     {
         _debugBridge.HaveNotSyncedHeadersYet().Returns(temporary);
