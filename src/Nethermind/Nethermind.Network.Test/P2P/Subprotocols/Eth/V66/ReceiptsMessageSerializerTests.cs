@@ -9,6 +9,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Specs;
 using NUnit.Framework;
+using ReceiptsMessageSerializer63 = Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages.ReceiptsMessageSerializer;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 {
@@ -55,7 +56,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         [Test]
         public void Deserialize_rejects_a_missing_receipts_list([Values] bool eth69)
         {
-            Network.P2P.Subprotocols.Eth.V63.Messages.ReceiptsMessageSerializer serializer63 = new(MainnetSpecProvider.Instance);
+            ReceiptsMessageSerializer63 serializer63 = new(MainnetSpecProvider.Instance);
             ReceiptsMessageSerializer serializer = eth69 ? new ReceiptsMessageSerializer69(MainnetSpecProvider.Instance) : new ReceiptsMessageSerializer(serializer63);
 
             Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize(Bytes.FromHexString("c101")));
