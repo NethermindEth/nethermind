@@ -91,14 +91,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       CIL.Value.hasUnspecified, validEntered, checkedAt, loadedField, numericOfWidth, endianValue,
       Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure, wide, extended] <;>
       simp [sized]
-  cil_contract_steps [enter.setup, valid, validEntered, readEntered, readField, small,
-    loadedField, transfer, wide, extended]
-  all_goals refine ⟨.ofMemoryBelow kept (Nat.le_refl _) enter.entryMemory.grown, _, rfl, ?_⟩
+  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered,
+    readEntered, readField, small, loadedField, transfer, wide, extended]
+  all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
+    | exact Confined.refl _ _
+    | exact frameConfined
     | rfl
-    | (apply BitVec.eq_of_toNat_eq
-       simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
-       omega)
 #print axioms correctness
 
 end SszProof.UInt16FromSpan
