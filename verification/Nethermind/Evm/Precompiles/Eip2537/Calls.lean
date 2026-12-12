@@ -14,7 +14,7 @@ EthLib fails.
 
 namespace Eip2537Proof
 open EthLib.Base EthLib.Execution.Evm.Precompiles.Bls12381
-open EthLib.Cryptography (FieldOps ScalarProduct)
+open EthLib.Cryptography (FieldOps)
 open EthLib.Cryptography.Bls (Fp Fp2 G1 G2 pairingCheck)
 
 /-! ## Call data and output -/
@@ -52,8 +52,8 @@ theorem add_inf_right {p q : G1 F} (hp : p.isInfinity = false) (hq : q.isInfinit
 
 theorem addDigit_inf {p np : G1 F} (hp : p.isInfinity = true) (hnp : np.isInfinity = true)
     (kc hc : List Nat) (i : Nat) {acc : G1 F} (h : acc.isInfinity = true) :
-    (ScalarProduct.addDigit G1.add p np kc hc i acc).isInfinity = true := by
-  unfold ScalarProduct.addDigit
+    (EthLib.Cryptography.ScalarProduct.addDigit G1.add p np kc hc i acc).isInfinity = true := by
+  unfold EthLib.Cryptography.ScalarProduct.addDigit
   split
   · rw [add_inf_left h]
     exact hp
@@ -65,10 +65,10 @@ theorem addDigit_inf {p np : G1 F} (hp : p.isInfinity = true) (hnp : np.isInfini
 theorem jointSteps_inf {p np q nq : G1 F} (hp : p.isInfinity = true) (hnp : np.isInfinity = true)
     (hq : q.isInfinity = true) (hnq : nq.isInfinity = true) (kc hc lc hc' : List Nat) :
     ∀ (n : Nat) (acc : G1 F), acc.isInfinity = true →
-      (ScalarProduct.jointSteps G1.double G1.add p np q nq kc hc lc hc' n acc).isInfinity = true
+      (EthLib.Cryptography.ScalarProduct.jointSteps G1.double G1.add p np q nq kc hc lc hc' n acc).isInfinity = true
   | 0, _, h => h
   | n + 1, acc, h => by
-    simp only [ScalarProduct.jointSteps]
+    simp only [EthLib.Cryptography.ScalarProduct.jointSteps]
     apply jointSteps_inf hp hnp hq hnq kc hc lc hc' n
     apply addDigit_inf hq hnq
     apply addDigit_inf hp hnp
@@ -77,12 +77,12 @@ theorem jointSteps_inf {p np q nq : G1 F} (hp : p.isInfinity = true) (hnp : np.i
 
 /-- `[0] P` is EthLib's point at infinity. -/
 theorem mulNat_zero (p : G1 F) : G1.mulNat p 0 = G1.zero := by
-  simp [G1.mulNat, ScalarProduct.naf, ScalarProduct.joint, ScalarProduct.jointSteps, Nat.log2_zero]
+  simp [G1.mulNat, EthLib.Cryptography.ScalarProduct.naf, EthLib.Cryptography.ScalarProduct.joint, EthLib.Cryptography.ScalarProduct.jointSteps, Nat.log2_zero]
 
 /-- `[n] O` is at infinity. -/
 theorem mulNat_inf (zero : (G1.zero : G1 F).isInfinity = true) (n : Nat) :
     (G1.mulNat (G1.zero : G1 F) n).isInfinity = true := by
-  unfold G1.mulNat ScalarProduct.naf ScalarProduct.joint
+  unfold G1.mulNat EthLib.Cryptography.ScalarProduct.naf EthLib.Cryptography.ScalarProduct.joint
   exact jointSteps_inf zero zero zero zero _ _ _ _ _ _ zero
 
 end
@@ -133,7 +133,7 @@ theorem fe_zero {fe : List UInt8} (length : fe.length = blsFpBytes) (pad : padOk
 theorem fe_pad {fe : List UInt8} (length : fe.length = blsFpBytes) (pad : padOk fe = true) :
     fe = zeroPad ++ fe.drop blsFpPadBytes := by
   have high : fe.take blsFpPadBytes = zeroPad := pad_zero length pad
-  conv_lhs => rw [← List.take_append_drop blsFpPadBytes fe]
+  conv => lhs; rw [← List.take_append_drop blsFpPadBytes fe]
   rw [high]
 
 /-- A value below `p` written back on 48 bytes. -/
@@ -172,7 +172,7 @@ theorem g1Encode_decoded (lemmas : EthLibLemmas) {a b : List UInt8} (la : a.leng
   show padG1 ((ByteOrder.toBE 48 (fromBendian (a.drop blsFpPadBytes)).val).toList ++
     (ByteOrder.toBE 48 (fromBendian (b.drop blsFpPadBytes)).val).toList) = a ++ b
   rw [toBE_val lemmas la va, toBE_val lemmas lb vb, padG1_two (value_length la)]
-  conv_rhs => rw [fe_pad la pa, fe_pad lb pb]
+  conv => rhs; rw [fe_pad la pa, fe_pad lb pb]
   simp only [List.append_assoc]
 
 /-- A finite G2 point the decoder read encodes as the bytes it was read from. -/
@@ -192,13 +192,13 @@ theorem g2Encode_decoded (lemmas : EthLibLemmas) {a b c d : List UInt8}
     (ByteOrder.toBE 48 (fromBendian (d.drop blsFpPadBytes)).val).toList) = a ++ (b ++ (c ++ d))
   rw [toBE_val lemmas la va, toBE_val lemmas lb vb, toBE_val lemmas lc vc, toBE_val lemmas ld vd,
     padG2_four (value_length la) (value_length lb) (value_length lc)]
-  conv_rhs => rw [fe_pad la pa, fe_pad lb pb, fe_pad lc pc, fe_pad ld pd]
+  conv => rhs; rw [fe_pad la pa, fe_pad lb pb, fe_pad lc pc, fe_pad ld pd]
   simp only [List.append_assoc]
 
 theorem fpsOk_two (a b : List UInt8) :
     fpsOk [a, b] = true ↔
       padOk a = true ∧ valueOk a = true ∧ padOk b = true ∧ valueOk b = true := by
-  cases padOk a <;> cases valueOk a <;> cases padOk b <;> cases valueOk b <;> simp [fpsOk]
+  simp only [fpsOk, Bool.and_true, Bool.and_eq_true, and_assoc]
 
 theorem fpsOk_four (a b c d : List UInt8) :
     fpsOk [a, b, c, d] = true ↔
@@ -231,7 +231,7 @@ theorem readG1_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
       split at read
       · split at read
         · cases read
-        · cases read
+        · subst (Option.some.inj read)
           exact ⟨g1Encode_decoded lemmas la lb pa va pb vb,
             Or.inr ⟨_, _, not_both_zero lemmas va vb finite, rfl⟩⟩
       · cases read
@@ -268,7 +268,7 @@ theorem readG2_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
       split at read
       · split at read
         · cases read
-        · cases read
+        · subst (Option.some.inj read)
           exact ⟨g2Encode_decoded lemmas la lb lc ld pa va pb vb pc vc pd vd,
             Or.inr ⟨_, _, not_all_zero lemmas va vb vc vd finite, rfl⟩⟩
       · cases read
@@ -337,7 +337,9 @@ theorem g1Add_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid) (inp
             · rcases fq with rfl | ⟨qx, qy, nq, rfl⟩
               · simp [bls12G1Add, size_mk, data_mk, len, notLess, ux, uy, dp, dq,
                   valid.g1IsInf_one _ _ np, valid.g1IsInf_zero,
-                  add_inf_right (g1One_isInfinity px py) g1Zero_isInfinity, ep']
+                  ep']
+                exact ep'.symm.trans (congrArg (fun r => padG1 (g1ToBytes r))
+                  (add_inf_right (g1One_isInfinity px py) g1Zero_isInfinity)).symm
               · simp [bls12G1Add, size_mk, data_mk, len, notLess, ux, uy, dp, dq,
                   valid.g1IsInf_one _ _ np, valid.g1IsInf_one _ _ nq,
                   valid.g1Add_eq _ _ (g1One_isInfinity px py) (g1One_isInfinity qx qy), g1Encode]
@@ -383,7 +385,9 @@ theorem g2Add_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid) (inp
             · rcases fq with rfl | ⟨qx, qy, nq, rfl⟩
               · simp [bls12G2Add, size_mk, data_mk, len, notLess, ux, uy, dp, dq,
                   valid.g2IsInf_one _ _ np, valid.g2IsInf_zero,
-                  add_inf_right (g2One_isInfinity px py) g2Zero_isInfinity, ep']
+                  ep']
+                exact ep'.symm.trans (congrArg (fun r => padG2 (g2ToBytes r))
+                  (add_inf_right (g2One_isInfinity px py) g2Zero_isInfinity)).symm
               · simp [bls12G2Add, size_mk, data_mk, len, notLess, ux, uy, dp, dq,
                   valid.g2IsInf_one _ _ np, valid.g2IsInf_one _ _ nq,
                   valid.g2Add_eq _ _ (g2One_isInfinity px py) (g2One_isInfinity qx qy), g2Encode]
@@ -409,6 +413,29 @@ def mapFp2ToG2 (blst : Blst) (input : List UInt8) : Except Failure (List UInt8) 
         .ok (blst.mapG2 ⟨fromBendian (range input blsFpPadBytes blsFpBytes),
           fromBendian (input.drop (blsFpBytes + blsFpPadBytes))⟩)
 
+/-- EthLib's MAP_FP_TO_G1 on 64 bytes with its price paid, past its length and gas checks. -/
+theorem bls12MapFpToG1_entry {input : List UInt8} {gas : Nat} (len : input.length = 64)
+    (notLess : ¬gas < GAS_G1MAP) :
+    bls12MapFpToG1 ⟨input.toArray⟩ gas =
+      (unpadFp input >>= fun raw => bytesToFieldElement raw >>= fun u =>
+        (EthLib.Cryptography.Bls.MapToCurve.mapToG1 u).mapError (fun _ => .notASquare) >>=
+          fun point => pure (⟨(padG1 (g1ToBytes point)).toArray⟩ : ByteArray)) := by
+  unfold bls12MapFpToG1
+  simp only [size_mk, data_mk, len, notLess, ne_eq, not_true_eq_false, ↓reduceIte, pure_bind]
+  all_goals rfl
+
+/-- EthLib's MAP_FP2_TO_G2 on 128 bytes with its price paid, past its length and gas checks. -/
+theorem bls12MapFp2ToG2_entry {input : List UInt8} {gas : Nat} (len : input.length = 128)
+    (notLess : ¬gas < GAS_G2MAP) :
+    bls12MapFp2ToG2 ⟨input.toArray⟩ gas =
+      (unpadFp (input.take 64) >>= fun c0 => unpadFp (input.drop 64) >>= fun c1 =>
+        bytesToFq2 (c0 ++ c1) >>= fun u =>
+          (EthLib.Cryptography.Bls.MapToCurve.mapToG2 u).mapError (fun _ => .notASquare) >>=
+            fun point => pure (⟨(padG2 (g2ToBytes point)).toArray⟩ : ByteArray)) := by
+  unfold bls12MapFp2ToG2
+  simp only [size_mk, data_mk, len, notLess, ne_eq, not_true_eq_false, ↓reduceIte, pure_bind]
+  all_goals rfl
+
 /-- MAP_FP_TO_G1 with its price paid returns EthLib's output, or fails where EthLib does. -/
 theorem mapFpToG1_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     (input : List UInt8) {gas : Nat} (enough : GAS_G1MAP ≤ gas) :
@@ -420,15 +447,18 @@ theorem mapFpToG1_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     have slice : range input blsFpPadBytes blsFpBytes = input.drop blsFpPadBytes := by
       rw [range, take_of_length len]
     simp only [mapFpToG1, lengthOk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, slice]
+    rw [bls12MapFpToG1_entry len notLess]
+    -- Each step is rewritten, never reduced, so the kernel never evaluates the map.
     cases pad : padOk input
-    · simp [validRawFp_pad len pad, unpadFp_pad pad, bls12MapFpToG1, size_mk, data_mk, len,
-        notLess]
+    · simp only [validRawFp_pad len pad, unpadFp_pad pad, error_bind, toOption_error, map_none']
     cases value : valueOk input
-    · simp [validRawFp_value len pad value, unpadFp_ok len pad, field_value value, bls12MapFpToG1,
-        size_mk, data_mk, len, notLess]
+    · simp only [validRawFp_value len pad value, unpadFp_ok len pad, field_value value, ok_bind,
+        error_bind, toOption_error, map_none']
     obtain ⟨point, mapped⟩ := lemmas.mapToG1_ok (fromBendian (input.drop blsFpPadBytes))
-    simp [validRawFp_ok len pad value, unpadFp_ok len pad, field_ok value, bls12MapFpToG1, size_mk,
-      data_mk, len, notLess, mapped, Except.mapError, valid.mapG1_eq _ _ mapped, g1Encode]
+    simp only [validRawFp_ok len pad value, unpadFp_ok len pad, field_ok value, ok_bind, mapped,
+      Except.mapError, pure_ok, toOption_ok, map_some', data_mk]
+    rw [valid.mapG1_eq _ _ mapped]
+    rfl
   · have lengthBad : mapFpLengthValid input.length = false := by simp [mapFpLengthValid, len]
     simp [mapFpToG1, lengthBad, bls12MapFpToG1, size_mk, len]
 
@@ -450,28 +480,31 @@ theorem mapFp2ToG2_eq {blst : Blst} (valid : blst.Valid) (input : List UInt8) {g
     have join' : ((input.take 64).drop blsFpPadBytes ++ (input.drop 64).drop blsFpPadBytes).drop 48 =
         (input.drop 64).drop blsFpPadBytes := drop_append_of_length (value_length la)
     simp only [mapFp2ToG2, lengthOk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, sx, sy]
+    rw [bls12MapFp2ToG2_entry len notLess]
+    -- Each step is rewritten, never reduced, so the kernel never evaluates the map.
     cases pa : padOk (input.take 64)
-    · simp [validRawFp_pad la pa, unpadFp_pad pa, bls12MapFp2ToG2, size_mk, data_mk, len, notLess]
-    cases va : valueOk (input.take 64)
-    · cases pb : padOk (input.drop 64)
-      · simp [validRawFp_value la pa va, unpadFp_ok la pa, unpadFp_pad pb, bls12MapFp2ToG2,
-          size_mk, data_mk, len, notLess]
-      · simp [validRawFp_value la pa va, unpadFp_ok la pa, unpadFp_ok lb pb, bytesToFq2, join,
-          join', field_value va, bls12MapFp2ToG2, size_mk, data_mk, len, notLess]
+    · simp only [validRawFp_pad la pa, unpadFp_pad pa, error_bind, toOption_error, map_none']
     cases pb : padOk (input.drop 64)
-    · simp [validRawFp_ok la pa va, validRawFp_pad lb pb, unpadFp_ok la pa, unpadFp_pad pb,
-        bls12MapFp2ToG2, size_mk, data_mk, len, notLess]
+    · cases va : valueOk (input.take 64)
+      · simp only [validRawFp_value la pa va, unpadFp_ok la pa, unpadFp_pad pb, ok_bind,
+          error_bind, toOption_error, map_none']
+      · simp only [validRawFp_ok la pa va, validRawFp_pad lb pb, unpadFp_ok la pa, unpadFp_pad pb,
+          ok_bind, error_bind, toOption_error, map_none']
+    cases va : valueOk (input.take 64)
+    · simp only [validRawFp_value la pa va, unpadFp_ok la pa, unpadFp_ok lb pb, bytesToFq2, join,
+        join', field_value va, ok_bind, error_bind, toOption_error, map_none']
     cases vb : valueOk (input.drop 64)
-    · simp [validRawFp_ok la pa va, validRawFp_value lb pb vb, unpadFp_ok la pa, unpadFp_ok lb pb,
-        bytesToFq2, join, join', field_ok va, field_value vb, bls12MapFp2ToG2, size_mk, data_mk,
-        len, notLess]
+    · simp only [validRawFp_ok la pa va, validRawFp_value lb pb vb, unpadFp_ok la pa,
+        unpadFp_ok lb pb, bytesToFq2, join, join', field_ok va, field_value vb, ok_bind, error_bind,
+        toOption_error, map_none']
     obtain ⟨point, toG2⟩ : ∃ point, EthLib.Cryptography.Bls.MapToCurve.mapToG2
         (⟨fromBendian ((input.take 64).drop blsFpPadBytes),
           fromBendian ((input.drop 64).drop blsFpPadBytes)⟩ : Fp2) = .ok point := ⟨_, rfl⟩
-    have mapped := valid.mapG2_eq _ _ toG2
-    simp [validRawFp_ok la pa va, validRawFp_ok lb pb vb, unpadFp_ok la pa, unpadFp_ok lb pb,
-      bytesToFq2, join, join', field_ok va, field_ok vb, bls12MapFp2ToG2, size_mk, data_mk, len,
-      notLess, Except.mapError, toG2, mapped, g2Encode]
+    simp only [validRawFp_ok la pa va, validRawFp_ok lb pb vb, unpadFp_ok la pa, unpadFp_ok lb pb,
+      bytesToFq2, join, join', field_ok va, field_ok vb, ok_bind, pure_ok, toG2, Except.mapError,
+      toOption_ok, map_some', data_mk]
+    rw [valid.mapG2_eq _ _ toG2]
+    rfl
   · have lengthBad : mapFp2LengthValid input.length = false := by simp [mapFp2LengthValid, len]
     simp [mapFp2ToG2, lengthBad, bls12MapFp2ToG2, size_mk, len]
 
