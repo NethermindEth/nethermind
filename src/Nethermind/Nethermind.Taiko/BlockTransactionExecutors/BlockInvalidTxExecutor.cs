@@ -156,9 +156,8 @@ public class BlockInvalidTxExecutor(ITransactionProcessorAdapter txProcessor, IW
                 receiptsTracer.Restore(receiptsSnap);
                 // Clear IsLimitExceeded so the flag does not leak into the block-level
                 // check in TaikoBlockProcessor after production finishes.
-                bool exceedsBlockLimit = zkGasMeterHolder.Meter.TransactionExceedsBlockLimit;
                 zkGasMeterHolder.Meter.CancelTransaction();
-                if (exceedsBlockLimit && txPool.RemoveTransaction(tx.Hash))
+                if (correctTransactions.Count == 1 && txPool.RemoveTransaction(tx.Hash))
                 {
                     if (_logger.IsInfo) _logger.Info($"Removed tx {tx.Hash} from pool: exceeded ZK gas limit");
                 }

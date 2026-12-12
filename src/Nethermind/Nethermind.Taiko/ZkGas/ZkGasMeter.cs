@@ -54,8 +54,6 @@ public class ZkGasMeter(
     /// <summary>Whether the block ZK gas limit has been exceeded.</summary>
     public bool IsLimitExceeded { get; private set; }
 
-    internal bool TransactionExceedsBlockLimit { get; private set; }
-
     /// <summary>Returns the finalized ZK gas from fully committed transactions.</summary>
     public ulong BlockZkGasUsed => _blockZkGasUsed;
 
@@ -74,7 +72,6 @@ public class ZkGasMeter(
         _blockZkGasUsed = 0;
         _txZkGasUsed = 0;
         IsLimitExceeded = false;
-        TransactionExceedsBlockLimit = false;
     }
 
     /// <summary>
@@ -121,7 +118,6 @@ public class ZkGasMeter(
     {
         _txZkGasUsed = 0;
         IsLimitExceeded = false;
-        TransactionExceedsBlockLimit = false;
     }
 
     /// <summary>Charges the flat per-transaction intrinsic ZK gas before EVM execution begins.</summary>
@@ -169,7 +165,6 @@ public class ZkGasMeter(
         // Compute charge = rawGas * multiplier with overflow check
         if (multiplier > 0 && rawGas > ulong.MaxValue / multiplier)
         {
-            TransactionExceedsBlockLimit = true;
             IsLimitExceeded = true;
             return false;
         }
@@ -180,7 +175,6 @@ public class ZkGasMeter(
         ulong nextTx = _txZkGasUsed + charge;
         if (nextTx < _txZkGasUsed) // overflow
         {
-            TransactionExceedsBlockLimit = true;
             IsLimitExceeded = true;
             return false;
         }
@@ -189,7 +183,6 @@ public class ZkGasMeter(
         ulong projectedBlock = _blockZkGasUsed + nextTx;
         if (projectedBlock < _blockZkGasUsed || projectedBlock > _blockZkGasLimit)
         {
-            TransactionExceedsBlockLimit |= nextTx > _blockZkGasLimit;
             IsLimitExceeded = true;
             return false;
         }

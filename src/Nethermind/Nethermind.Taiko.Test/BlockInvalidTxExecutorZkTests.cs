@@ -347,20 +347,21 @@ public class BlockInvalidTxExecutorZkTests
         txProcessor.DidNotReceive().Execute(subsequent, Arg.Any<ITxTracer>());
     }
 
-    [TestCase(10, 0)]
-    [TestCase(9, 1)]
-    public void ZkGasLimit_Removes_only_transactions_exceeding_the_full_budget(ulong limit, int removals)
+    [TestCase(10UL, false, 1)]
+    [TestCase(11UL, true, 0)]
+    public void ZkGasLimit_Removes_only_the_first_user_transaction_that_cannot_fit(ulong limit, bool includeEarlierTx, int removals)
     {
         Transaction anchor = MakeTx(0);
-        Transaction overLimit = MakeTx(1);
-        Block block = MakeBlock(anchor, overLimit);
+        Transaction earlier = MakeTx(1);
+        Transaction overLimit = MakeTx(includeEarlierTx ? 2UL : 1UL);
+        Block block = includeEarlierTx ? MakeBlock(anchor, earlier, overLimit) : MakeBlock(anchor, overLimit);
 
         ZkGasMeterHolder holder = new();
         ZkGasMeter meter = new(limit, txIntrinsicZkGas: 10, opcodeMultipliers: new ushort[] { 0, 1 });
         holder.Meter = meter;
 
         ITransactionProcessorAdapter txProcessor = Substitute.For<ITransactionProcessorAdapter>();
-        txProcessor.Execute(anchor, Arg.Any<ITxTracer>()).Returns(ci =>
+        txProcessor.Execute(Arg.Is<Transaction>(tx => tx != overLimit), Arg.Any<ITxTracer>()).Returns(ci =>
         {
             meter.ChargeOpcode(0x01, 1);
             meter.CommitTransaction();
@@ -380,7 +381,7 @@ public class BlockInvalidTxExecutorZkTests
 
         executor.ProcessTransactions(block, ProcessingOptions.ProducingBlock, receiptsTracer, CancellationToken.None);
 
-        Assert.That(block.Transactions, Has.Length.EqualTo(1));
+        Assert.That(block.Transactions, Has.Length.EqualTo(includeEarlierTx ? 2 : 1));
         txPool.Received(removals).RemoveTransaction(overLimit.Hash);
     }
 
