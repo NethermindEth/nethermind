@@ -204,6 +204,20 @@ public class MonitoringServiceTests
                 : null;
     }
 
+    [TestCase("https://gateway.example/metrics/validators-key", "validators")]
+    [TestCase("https://user:secret@gateway.example/metrics/validators-key", "validators")]
+    [TestCase("http://prometheus-pushgateway:9091/metrics", "nethermind")]
+    [TestCase("http://user:password@prometheus-pushgateway:9091", "nethermind")]
+    [TestCase("http://user:pass-word@gateway:9091", "nethermind")]
+    [TestCase("http://gateway:9091/metrics?token=abc-def", "nethermind")]
+    [TestCase("https://gateway.example/metrics/my%20group-key", "my group")]
+    [TestCase("https://gateway.example/metrics/-key", "nethermind")]
+    [TestCase("user:pass-word@gateway:9091", "nethermind")]
+    [TestCase("not a url", "nethermind")]
+    [TestCase(null, "nethermind")]
+    public void Group_is_taken_only_from_the_last_path_segment_of_the_pushgateway_url(string url, string expected) =>
+        Assert.That(MonitoringService.GetGroup(url, "nethermind"), Is.EqualTo(expected));
+
     [TestCase("user", "pass")]
     [TestCase("user", "p@ss:word")]
     public void Basic_auth_header_encodes_credentials(string username, string password)

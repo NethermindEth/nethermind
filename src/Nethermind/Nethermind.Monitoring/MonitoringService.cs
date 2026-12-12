@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Api.Monitoring;
 using Nethermind.Logging;
@@ -142,15 +141,27 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
     internal static AuthenticationHeaderValue CreateBasicAuthHeader(string username, string password) =>
         new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
 
+    internal static string GetGroup(string pushGatewayUrl, string defaultGroup)
+    {
+        if (!Uri.TryCreate(pushGatewayUrl, UriKind.Absolute, out Uri uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return defaultGroup;
+        }
+
+        string path = uri.AbsolutePath;
+        string segment = path[(path.LastIndexOf('/') + 1)..];
+        int separator = segment.IndexOf('-', StringComparison.Ordinal);
+        return separator > 0 ? Uri.UnescapeDataString(segment[..separator]) : defaultGroup;
+    }
+
     public void AddMetricsUpdateAction(Action callback) => _metricsController.AddMetricsUpdateAction(callback);
 
     public string Description => "Monitoring service";
 
     private Options GetOptions(IMetricsConfig config)
     {
-        string endpoint = _pushGatewayUrl?.Split("/").Last();
-        string group = endpoint?.Contains('-', StringComparison.Ordinal) == true
-            ? endpoint.Split("-")[0] : config.MonitoringGroup;
+        string group = GetGroup(_pushGatewayUrl, config.MonitoringGroup);
         string instance = _nodeName.Replace("enode://", string.Empty).Split("@")[0];
 
         return new(config.MonitoringJob, group, instance);
