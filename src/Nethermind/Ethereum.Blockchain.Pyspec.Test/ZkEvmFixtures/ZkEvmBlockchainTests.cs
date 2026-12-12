@@ -237,7 +237,7 @@ public class StatelessSchemaTests
         {
             Assert.That(provider.ChainId, Is.EqualTo(chainId));
             Assert.That(spec.Name, Is.EqualTo(Amsterdam.Instance.Name));
-            Assert.That(spec, usesGnosisRules ? Is.SameAs(AmsterdamGnosis.Instance) : Is.SameAs(Amsterdam.Instance));
+            Assert.That(spec, usesGnosisRules ? Is.InstanceOf<AmsterdamGnosis>() : Is.SameAs(Amsterdam.Instance));
         }
     }
 

@@ -721,6 +721,8 @@ public class ChainSpecBasedSpecProviderTests
             Assert.That(propertyInfo.GetValue(actualSpec), Is.EqualTo(propertyInfo.GetValue(expectedSpec)),
                 activation + "." + propertyInfo.Name);
         }
+
+        Assert.That(actualSpec.FeeCollector, Is.EqualTo(expectedSpec.FeeCollector), activation + "." + nameof(IReleaseSpec.FeeCollector));
     }
 
     // GetFinalSpec skips everything above SpecProviderExtensions.LastScheduledForkTimestamp so undated forks
