@@ -51,6 +51,8 @@ public record GethTraceOptions
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
 
+    internal int JavaScriptRuntimeCount { get; init; }
+
     internal long OpcodeStepLimit { get; init; }
 
     internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }
