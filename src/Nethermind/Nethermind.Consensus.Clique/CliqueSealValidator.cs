@@ -25,7 +25,7 @@ namespace Nethermind.Consensus.Clique
             ulong now = timestamper.UnixTime.Seconds;
             if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
             {
-                if (_logger.IsWarn) _logger.Warn($"Block timestamp {header.Timestamp} is too far ahead of {now}.");
+                if (_logger.IsWarn) _logger.Warn($"Block {header.ToString(BlockHeader.Format.FullHashAndNumber)} timestamp {header.Timestamp} is {header.Timestamp - now} seconds ahead of the local clock.");
                 return false;
             }
 
