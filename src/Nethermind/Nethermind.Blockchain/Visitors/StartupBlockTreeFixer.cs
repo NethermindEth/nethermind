@@ -140,6 +140,9 @@ namespace Nethermind.Blockchain.Visitors
             _blocksCheckedInCurrentLevel++;
             _bodiesInCurrentLevel++;
 
+            // A beacon block can be stored before its parent is known, so it is left to sync, which validates it first.
+            if (_currentLevel?.FindBlockInfo(block.Hash!) is { IsBeaconInfo: true }) return BlockVisitOutcome.None;
+
             if (_firstBlockVisited)
             {
                 _suggestBlocks = CanSuggestBlocks(block);

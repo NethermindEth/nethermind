@@ -184,6 +184,39 @@ public class StartupTreeFixerTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Fixer_should_not_suggest_beacon_blocks()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead;
+        BlockTree tree = builder.TestObject;
+        Block block0 = Build.A.Block.WithNumber(0).WithDifficulty(1).TestObject;
+        Block block1 = Build.A.Block.WithNumber(1).WithDifficulty(2).WithParent(block0).TestObject;
+        Block block2 = Build.A.Block.WithNumber(2).WithDifficulty(3).WithParent(block1).TestObject;
+        Block beaconBlock2 = Build.A.Block.WithNumber(2).WithDifficulty(3).WithParent(block1).WithExtraData([1]).TestObject;
+
+        tree.SuggestBlock(block0);
+        tree.SuggestBlock(block1);
+        tree.Insert(beaconBlock2, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+        tree.SuggestBlock(block2);
+        tree.TryUpdateMainChain(block0.Header, true, preloadedBlocks: [block0]);
+        tree.TryUpdateMainChain(block1.Header, true, preloadedBlocks: [block1]);
+
+        tree = Build.A.BlockTree().WithoutSettingHead.WithDatabaseFrom(builder).TestObject;
+        List<Hash256> suggested = [];
+        tree.NewBestSuggestedBlock += (_, e) => suggested.Add(e.Block.Hash!);
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+
+        using StartupBlockTreeFixer fixer = new(new SyncConfig(), tree, stateReader, NoErrorLimboLogs.Instance);
+        await tree.Accept(fixer, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(suggested, Does.Contain(block2.Hash!));
+            Assert.That(suggested, Does.Not.Contain(beaconBlock2.Hash!));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public async Task Fixer_should_not_suggest_block_with_null_block()
     {
         TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
