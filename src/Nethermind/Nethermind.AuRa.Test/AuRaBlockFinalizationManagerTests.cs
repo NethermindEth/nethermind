@@ -203,16 +203,19 @@ namespace Nethermind.AuRa.Test
         }
 
         [Test]
-        public void Switching_siblings_at_the_quorum_transition_preserves_the_parents_finalized_prefix()
+        public void Switching_siblings_preserves_the_prefix_finalized_before_the_quorum_transition([Values] bool repeatB)
         {
             Block genesis = Build.A.Block.Genesis.TestObject;
             BlockTreeBuilder builder = Build.A.BlockTree(genesis);
             BlockTree tree = builder.TestObject;
             AuRaBlockFinalizationManager manager = new(tree, builder.ChainLevelInfoRepository, _validatorStore, _logManager, twoThirdsMajorityTransition: 3);
             manager.SetMainBlockBranchProcessor(_blockProcessor);
-            builder.OfChainLength(out Block head, 4, blockBeneficiaries: [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+            Address[] sealers = repeatB
+                ? [TestItem.AddressA, TestItem.AddressB, TestItem.AddressB, TestItem.AddressC]
+                : [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+            builder.OfChainLength(out Block head, sealers.Length + 1, blockBeneficiaries: sealers);
             Block first = tree.FindBlock(1, BlockTreeLookupOptions.None)!;
-            Block parent = tree.FindBlock(2, BlockTreeLookupOptions.None)!;
+            Block parent = tree.FindBlock(head.Number - 1, BlockTreeLookupOptions.None)!;
             Block sibling = Build.A.Block.WithParent(parent).WithBeneficiary(TestItem.AddressA).TestObject;
             tree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
 
@@ -224,6 +227,7 @@ namespace Nethermind.AuRa.Test
 
             Process(genesis);
             Process(first);
+            if (repeatB) Process(tree.FindBlock(2, BlockTreeLookupOptions.None)!);
             Process(parent);
             Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
             Process(head);

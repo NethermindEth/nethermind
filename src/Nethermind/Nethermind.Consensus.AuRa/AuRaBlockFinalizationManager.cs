@@ -115,17 +115,29 @@ namespace Nethermind.Consensus.AuRa
             if (header.ParentHash != _lastProcessedBlockHash || _blockTree.WasProcessed(header.Number, header.Hash!))
             {
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                ulong minSealersForFinalization = GetMinSealersForFinalization(header.Number == 0 ? 0 : header.Number - 1);
-                HashSet<Address> sealers = [];
+                List<(ulong Required, HashSet<Address> Sealers)> quorums = [];
+
+                bool FinalizedOnSharedBranch(BlockHeader ancestor)
+                {
+                    ulong required = GetMinSealersForFinalization(ancestor.Number);
+                    if (quorums.Count == 0 || required < quorums[^1].Required)
+                    {
+                        quorums.Add((required, []));
+                    }
+
+                    foreach ((ulong threshold, HashSet<Address> sealers) in quorums)
+                    {
+                        sealers.Add(ancestor.Beneficiary);
+                        if ((ulong)sealers.Count >= threshold) return true;
+                    }
+
+                    return false;
+                }
+
                 BlockHeader? ancestor = header;
                 while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)
                 {
-                    sealers.Add(ancestor.Beneficiary);
-                    if ((ulong)sealers.Count >= minSealersForFinalization)
-                    {
-                        break;
-                    }
-
+                    if (FinalizedOnSharedBranch(ancestor)) break;
                     UnFinalizeBlock(ancestor, batch);
                 }
 
