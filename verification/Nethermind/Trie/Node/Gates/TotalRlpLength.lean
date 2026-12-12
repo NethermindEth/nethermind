@@ -37,15 +37,11 @@ theorem data_holds : dataContract.Holds Extracted.program dataIndex := by
     staticReference_valid_result _ _ memory formed world
       (sites _ (List.mem_of_getElem? (i := 0) rfl)) (by intro h; cases h)
   have afterFormed := staticReference_preserves_wellFormed _ _ _ _ formed resolved
-  have valid : (tableView ref tableSize).validate after = .ok () :=
-    binding.spanView_validate_of_length afterFormed (by decide +kernel) (by decide)
-  -- `ldc.i4 256` leaves the numeral `256` on the stack.
-  have spanned := spanFromReference_table [] (256 : BitVec 32) tableSize
-    (by decide +kernel) (by decide +kernel) valid
-  have referenceFormed := binding.reference_valid
-  have valid' : SpanView.validate ⟨.address ref, 256, 1, false⟩ after = .ok () := valid
-  cil_contract_steps [dataIndex.found, resolved, spanned, referenceFormed, valid, valid',
-    afterFormed, checkedValue_span after _ valid, checkedValue_span after _ valid']
+  -- `ldc.i4 256` leaves the numeral `256` on the stack, as `table_loaded` steps it.
+  obtain ⟨valid, spanned, referenceFormed, returned⟩ :=
+    table_loaded afterFormed binding (by decide +kernel)
+  cil_contract_steps [dataIndex.found, resolved, spanned, referenceFormed, valid, afterFormed,
+    returned]
   refine ⟨Confined.ofMemoryBelow (staticReference_preserves_memory_below _ _ _ _ resolved)
       (Nat.le_refl _) (staticReference_nextIdentity_le _ _ _ _ resolved), ref, rfl,
     afterFormed, nextWorld, ?_, valid⟩
@@ -84,15 +80,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     (by unfold totalRlpLength; (repeat' split) <;> omega)
   cil_contract_steps (snapshots := LocalSnapshots.empty _ _)
     [spanned, moved, added, loaded, extended]
-  all_goals refine ⟨?_, _, rfl, ?_⟩
-  all_goals try dsimp only [contract]
-  all_goals first
-    | rfl
-    | exact extended
-    | exact extended.symm
-    | exact lastCall.framed
-    | exact frameConfined
-    | exact Confined.refl _ _
+  refine ⟨lastCall.framed, _, rfl, ?_⟩
+  simp only [contract, extended]
 #print axioms correctness
 
 end TrieNodeProof.TotalRlpLength

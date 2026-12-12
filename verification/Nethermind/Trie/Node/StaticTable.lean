@@ -42,6 +42,25 @@ theorem spanReference_table {memory : Memory} {reference : Reference} (rest : Li
     Except.pure, CIL.MemoryOp.argumentCount]
 #print axioms spanReference_table
 
+/-- What the static getter of a table steps through once the table is loaded: the view over its
+    bytes is valid, `new ReadOnlySpan<byte>(void*, 256)` builds that view, the reference forms,
+    and the view returns as itself. -/
+theorem table_loaded {memory : Memory} {descriptor : CIL.StaticDescriptor} {reference : Reference}
+    (formed : memory.WellFormed) (binding : StaticBindingValid memory descriptor reference)
+    (sized : descriptor.bytes.length = tableSize) :
+    (tableView reference tableSize).validate memory = .ok () ∧
+      memoryInstruction (.spanFromReference 1 false)
+          [.scalar (.i32 (256 : BitVec 32)), .reference (.address reference)] memory =
+        .ok (memory, [.bufferSpan (tableView reference tableSize)]) ∧
+      form memory reference = .ok reference ∧
+      checkedValue memory (.bufferSpan (tableView reference tableSize)) =
+        .ok (.bufferSpan (tableView reference tableSize)) := by
+  have valid : (tableView reference tableSize).validate memory = .ok () :=
+    binding.spanView_validate_of_length formed sized (by decide)
+  exact ⟨valid, spanFromReference_table [] _ _ (by decide) (by decide) valid,
+    binding.reference_valid, checkedValue_span memory _ valid⟩
+#print axioms table_loaded
+
 /-- A non-negative `int` index converts to the same native offset. -/
 theorem ofInt_index (index : BitVec 32) (small : index.toNat < tableSize) :
     BitVec.ofInt 64 index.toInt = BitVec.ofNat 64 index.toNat := by
