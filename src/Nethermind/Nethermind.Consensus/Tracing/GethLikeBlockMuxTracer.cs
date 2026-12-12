@@ -53,8 +53,6 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
 
             foreach ((string name, JsonElement config) in children)
             {
-                if (name.Length == 0)
-                    throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
                 IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config, JavaScriptBatch = null, JavaScriptRuntimeCount = runtimeCount });
                 _children.Add(name, child);
                 _composite.Add(child);
@@ -71,6 +69,8 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
     {
         foreach ((string name, JsonElement config) in children)
         {
+            if (name.Length == 0)
+                throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
             if (++count > MaxChildren)
                 throw new InvalidDataException($"muxTracer supports at most {MaxChildren} children");
 

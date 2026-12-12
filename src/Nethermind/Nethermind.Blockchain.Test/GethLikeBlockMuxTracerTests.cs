@@ -21,6 +21,21 @@ namespace Nethermind.Blockchain.Test;
 public class GethLikeBlockMuxTracerTests
 {
     [Test]
+    public void Mux_counts_nested_nodes_toward_the_total_limit()
+    {
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>("{}");
+        for (int i = 0; i < 33; i++)
+            config = JsonSerializer.SerializeToElement(new { muxTracer = config });
+
+        GethTraceOptions options = GethTraceOptions.Default with { TracerConfig = config };
+        InvalidDataException? error = Assert.Throws<InvalidDataException>(() =>
+        {
+            using GethLikeBlockMuxTracer mux = new(options, _ => throw new InvalidOperationException());
+        });
+        Assert.That(error!.Message, Does.Contain("32 children"));
+    }
+
+    [Test]
     public void Mux_counts_nested_scripts_before_creating_children()
     {
         GethTraceOptions options = GethTraceOptions.Default with
