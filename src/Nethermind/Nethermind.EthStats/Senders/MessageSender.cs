@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.EthStats.Messages;
 using Nethermind.Logging;
@@ -13,8 +15,13 @@ namespace Nethermind.EthStats.Senders
 {
     public partial class MessageSender(string instanceId, ILogManager logManager) : IMessageSender
     {
+        internal const long MaxUnsentChars = 8 * 1024 * 1024;
+
         private readonly string _instanceId = instanceId;
         private readonly ILogger _logger = logManager.GetClassLogger<MessageSender>();
+        private long _unsentChars;
+
+        public bool IsBackedUp => Volatile.Read(ref _unsentChars) >= MaxUnsentChars;
 
         public Task SendAsync<T>(IWebsocketClient? client, T message, string? type = null) where T : IMessage
         {
@@ -24,11 +31,45 @@ namespace Nethermind.EthStats.Senders
             }
 
             (EmitMessage? emitMessage, string? messageType) = CreateMessage(message, type);
-            string payload = JsonSerializer.Serialize(emitMessage, MessageJsonContext.Default.EmitMessage);
-            if (_logger.IsTrace) _logger.Trace($"Sending ETH stats message '{messageType}': {payload}");
+            bool alwaysSend = typeof(T) == typeof(HelloMessage);
+            if (!alwaysSend && IsBackedUp)
+            {
+                LogDropped(messageType);
+                return Task.CompletedTask;
+            }
 
-            client.Send(payload);
-            return Task.CompletedTask;
+            string payload = JsonSerializer.Serialize(emitMessage, MessageJsonContext.Default.EmitMessage);
+            long unsentChars = Interlocked.Add(ref _unsentChars, payload.Length);
+            if (!alwaysSend && unsentChars > MaxUnsentChars && unsentChars != payload.Length)
+            {
+                Interlocked.Add(ref _unsentChars, -payload.Length);
+                LogDropped(messageType);
+                return Task.CompletedTask;
+            }
+
+            if (_logger.IsTrace) _logger.Trace($"Sending ETH stats message '{messageType}': {payload}");
+            return SendPayloadAsync(client, payload, messageType);
+        }
+
+        private async Task SendPayloadAsync(IWebsocketClient client, string payload, string messageType)
+        {
+            try
+            {
+                await client.SendInstant(payload);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Failed to send ETH stats message '{messageType}': {e.Message}");
+            }
+            finally
+            {
+                Interlocked.Add(ref _unsentChars, -payload.Length);
+            }
+        }
+
+        private void LogDropped(string messageType)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Dropping ETH stats message '{messageType}': the server has not received the earlier messages yet.");
         }
 
         private (EmitMessage message, string type) CreateMessage<T>(T message, string? type = null) where T : IMessage
