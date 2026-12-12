@@ -628,6 +628,36 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Transient_clear_tracks_addresses_after_a_reverted_slot_is_reused()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell kept = new(ctx.Address1, 1);
+        StorageCell reverted = new(ctx.Address2, 2);
+        StorageCell added = new(ctx.Address1, 3);
+        provider.SetTransientState(kept, 1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(reverted, 2);
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.SetTransientState(added, 3);
+        provider.ClearStorage(ctx.Address2);
+        provider.GetTransientState(kept, out UInt256 first);
+        provider.GetTransientState(added, out UInt256 second);
+        provider.ClearStorage(ctx.Address1);
+        provider.GetTransientState(kept, out UInt256 clearedFirst);
+        provider.GetTransientState(added, out UInt256 clearedSecond);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(UInt256.One));
+            Assert.That(second, Is.EqualTo((UInt256)3));
+            Assert.That(clearedFirst, Is.EqualTo(UInt256.Zero));
+            Assert.That(clearedSecond, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [Test]
     public void Restored_call_that_grew_the_round_caches_past_the_trim_limit_leaves_them_trimmed()
     {
         const int Count = CoreCollectionExtensions.DefaultTrimAboveCapacity + 1_808;

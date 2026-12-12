@@ -30,6 +30,9 @@ namespace Nethermind.State
         protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
+        private OptimizedDictionary<AddressAsKey, int>? _lastCellByAddress;
+        private List<(int Position, int Previous)>? _cellLinks;
+        private int _indexedChanges;
 
         private const int CachedPositions = 128;
 
@@ -168,6 +171,7 @@ namespace Nethermind.State
                 }
             }
 
+            if (_indexedChanges > snapshot + 1) RestoreCellIndex(snapshot);
             CollectionsMarshal.SetCount(_changes, snapshot + 1);
 
             while (_transactionChangesSnapshots.TryPeek(out int lastOriginalSnapshot) && lastOriginalSnapshot > snapshot)
@@ -211,6 +215,13 @@ namespace Nethermind.State
         {
             if (_logger.IsTrace) _logger.Trace("Resetting storage");
 
+            if (_indexedChanges != 0)
+            {
+                _lastCellByAddress!.ClearAndTrim();
+                _cellLinks!.Clear();
+                if (_cellLinks.Capacity > Core.Collections.CollectionExtensions.DefaultTrimAboveCapacity) _cellLinks = null;
+                _indexedChanges = 0;
+            }
             ClearIntraBlockCache(trim);
             _changes.Clear();
             _largePosition = -1;
@@ -381,17 +392,43 @@ namespace Nethermind.State
         /// <param name="address">Contract address</param>
         public virtual void ClearStorage(Address address)
         {
-            // We are setting cached values to zero so we do not use previously set values
-            // when the contract is revived with CREATE2 inside the same block.
-            // Clearing existing entries never adds or removes keys, so enumeration remains valid.
-            foreach (StorageCell cell in _intraBlockCache.Keys)
+            if (_intraBlockCache.Count == 0) return;
+
+            _lastCellByAddress ??= [];
+            _cellLinks ??= [];
+            ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            for (; _indexedChanges < changes.Length; _indexedChanges++)
             {
-                if (cell.Address == address)
-                {
-                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
-                    ClearSlot(in cell, ref head, exists: true);
-                }
+                ref readonly Change change = ref changes[_indexedChanges];
+                if (change.PrevIdx != -1 || change.ChangeType != StorageChangeType.Update) continue;
+
+                ref int last = ref _lastCellByAddress.GetValueRefOrAddDefault(change.StorageCell.Address, out bool exists);
+                _cellLinks.Add((_indexedChanges, exists ? last : -1));
+                last = _cellLinks.Count - 1;
             }
+
+            if (!_lastCellByAddress.TryGetValue(address, out int link)) return;
+            while (link >= 0)
+            {
+                (int position, int previous) = _cellLinks[link];
+                StorageCell cell = changes[position].StorageCell;
+                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                ClearSlot(in cell, ref head, exists: true);
+                link = previous;
+            }
+        }
+
+        private void RestoreCellIndex(int snapshot)
+        {
+            while (_cellLinks!.Count > 0 && _cellLinks[^1].Position > snapshot)
+            {
+                (int position, int previous) = _cellLinks[^1];
+                Address address = _changes[position].StorageCell.Address;
+                if (previous < 0) _lastCellByAddress!.Remove(address);
+                else _lastCellByAddress![address] = previous;
+                _cellLinks.RemoveAt(_cellLinks.Count - 1);
+            }
+            _indexedChanges = snapshot + 1;
         }
 
         protected virtual void ClearSlot(in StorageCell cell, ref nint head, bool exists) =>
