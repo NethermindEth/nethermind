@@ -269,50 +269,89 @@ public class GCKeeperTests
         strategy.CanStartNoGCRegion().Returns(true);
         strategy.CollectionsPerDecommit.Returns(1);
         RegionRuntime runtime = new();
-        TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool wait = true;
-        async Task<bool> Delay(int milliseconds, CancellationToken token)
-        {
-            if (!wait) return true;
-            waiting.TrySetResult();
-            try
-            {
-                await Task.Delay(Timeout.Infinite, token);
-                return true;
-            }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
-        }
-        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, Delay);
+        IdleWait idleWait = new();
+        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, idleWait.Delay);
+        (GcLevel, GCCollectionMode, GcCompaction) ordinary = (GcLevel.Gen1, GCCollectionMode.Forced, GcCompaction.No);
         for (int i = 0; i < cancellations; i++)
         {
-            waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
             CountPayload(keeper, strategy);
+            Task started = idleWait.NextStart;
             Task pending = keeper.ScheduleGCInternal(throttle: false);
-            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(runtime.Collections, Is.Empty);
+            await started;
+            Assert.That(runtime.Collections, Is.EqualTo(Enumerable.Repeat(ordinary, i)), "the ordinary collection runs before each idle wait after a cancelled one");
             if (shutdown && i == cancellations - 1) keeper.Dispose();
             else keeper.CancelPendingGC();
             await pending.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.That(runtime.Collections, Is.Empty);
+            Assert.That(runtime.Collections, Has.Count.EqualTo(i), "a cancelled idle wait does not decommit");
         }
-        wait = false;
+        idleWait.Blocks = false;
         await keeper.ScheduleGCInternal(throttle: false);
         if (shutdown)
         {
-            Assert.That(runtime.Collections, Is.Empty);
+            Assert.That(runtime.Collections, Has.Count.EqualTo(cancellations - 1));
         }
         else
         {
             await keeper.ScheduleGCInternal(throttle: false);
-            Assert.That(runtime.Collections, Is.EqualTo(new[]
-            {
+            Assert.That(runtime.Collections, Is.EqualTo(Enumerable.Repeat(ordinary, cancellations).Concat(
+            [
                 (GcLevel.Gen2, GCCollectionMode.Aggressive, GcCompaction.Full),
-                (GcLevel.Gen1, GCCollectionMode.Forced, GcCompaction.No)
-            }));
+                ordinary
+            ])));
         }
+    }
+
+    [Test]
+    public async Task Throttled_decommit_after_a_cancelled_idle_wait_runs_right_after_the_ordinary_collection()
+    {
+        IGCStrategy strategy = Substitute.For<IGCStrategy>();
+        strategy.CanStartNoGCRegion().Returns(true);
+        strategy.CollectionsPerDecommit.Returns(1);
+        RegionRuntime runtime = new();
+        IdleWait idleWait = new();
+        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, idleWait.Delay);
+        CountPayload(keeper, strategy);
+        Task started = idleWait.NextStart;
+        Task pending = keeper.ScheduleGCInternal(throttle: true);
+        await started;
+        keeper.CancelPendingGC();
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(runtime.Collections, Is.Empty, "precondition: the first idle wait was cancelled");
+
+        idleWait.Blocks = false;
+        CountPayload(keeper, strategy);
+        await keeper.ScheduleGCInternal(throttle: true).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(runtime.Collections, Is.EqualTo(new[]
+        {
+            (GcLevel.Gen1, GCCollectionMode.Forced, GcCompaction.No),
+            (GcLevel.Gen2, GCCollectionMode.Aggressive, GcCompaction.Full)
+        }), "the ordinary collection before the idle wait does not throttle the decommit after it");
+    }
+
+    [Test]
+    public async Task Decommit_under_memory_pressure_stops_waiting_for_an_idle_gap_once_a_payload_cancelled_it()
+    {
+        IGCStrategy strategy = Substitute.For<IGCStrategy>();
+        strategy.CanStartNoGCRegion().Returns(true);
+        strategy.CollectionsPerDecommit.Returns(1);
+        strategy.DecommitMemoryLoadPercent.Returns(70);
+        RegionRuntime runtime = new() { MemoryLoadBytes = 80 };
+        IdleWait idleWait = new();
+        using GCKeeper keeper = new(strategy, NullLogManager.Instance, runtime, static _ => { }, idleWait.Delay);
+        CountPayload(keeper, strategy);
+        Task started = idleWait.NextStart;
+        Task pending = keeper.ScheduleGCInternal(throttle: false);
+        await started;
+        keeper.CancelPendingGC();
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(runtime.Collections, Is.Empty, "precondition: the first idle wait was cancelled");
+
+        CountPayload(keeper, strategy);
+        await keeper.ScheduleGCInternal(throttle: false).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(runtime.Collections, Is.EqualTo(new[] { (GcLevel.Gen2, GCCollectionMode.Aggressive, GcCompaction.Full) }),
+            "under memory pressure the decommit runs without another idle gap");
     }
 
     [Test]
@@ -893,6 +932,32 @@ public class GCKeeperTests
         strategy.CanStartNoGCRegion().Returns(true);
         strategy.GetForcedGCParams().Returns((GcLevel.NoGC, GcCompaction.No));
         return new GCKeeper(strategy, NullLogManager.Instance, runtime, queue);
+    }
+
+    private sealed class IdleWait
+    {
+        private TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Blocks { get; set; } = true;
+
+        public Task NextStart => _started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        public async Task<bool> Delay(int milliseconds, CancellationToken token)
+        {
+            if (!Blocks) return true;
+            TaskCompletionSource started = _started;
+            _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
     }
 
     private sealed class RegionRuntime : IGcRegionRuntime
