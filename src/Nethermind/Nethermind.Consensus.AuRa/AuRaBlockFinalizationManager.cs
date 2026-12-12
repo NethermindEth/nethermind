@@ -115,7 +115,7 @@ namespace Nethermind.Consensus.AuRa
             if (header.ParentHash != _lastProcessedBlockHash || _blockTree.WasProcessed(header.Number, header.Hash!))
             {
                 using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                ulong minSealersForFinalization = GetMinSealersForFinalization(header.Number);
+                ulong minSealersForFinalization = GetMinSealersForFinalization(header.Number == 0 ? 0 : header.Number - 1);
                 HashSet<Address> sealers = [];
                 BlockHeader? ancestor = header;
                 while (ancestor.Number > 1 && (ancestor = _blockTree.FindParentHeader(ancestor, BlockTreeLookupOptions.TotalDifficultyNotNeeded)) is not null)

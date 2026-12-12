@@ -202,6 +202,35 @@ namespace Nethermind.AuRa.Test
             return finalizedBLocks;
         }
 
+        [Test]
+        public void Switching_siblings_at_the_quorum_transition_preserves_the_parents_finalized_prefix()
+        {
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            BlockTreeBuilder builder = Build.A.BlockTree(genesis);
+            BlockTree tree = builder.TestObject;
+            AuRaBlockFinalizationManager manager = new(tree, builder.ChainLevelInfoRepository, _validatorStore, _logManager, twoThirdsMajorityTransition: 3);
+            manager.SetMainBlockBranchProcessor(_blockProcessor);
+            builder.OfChainLength(out Block head, 4, blockBeneficiaries: [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]);
+            Block first = tree.FindBlock(1, BlockTreeLookupOptions.None)!;
+            Block parent = tree.FindBlock(2, BlockTreeLookupOptions.None)!;
+            Block sibling = Build.A.Block.WithParent(parent).WithBeneficiary(TestItem.AddressA).TestObject;
+            tree.SuggestBlock(sibling, BlockTreeSuggestOptions.None);
+
+            void Process(Block block)
+            {
+                _blockProcessor.BlocksProcessing += Raise.EventWith(new BlocksProcessingEventArgs([block]));
+                _blockProcessor.BlockProcessed += Raise.EventWith(new BlockProcessedEventArgs(block, []));
+            }
+
+            Process(genesis);
+            Process(first);
+            Process(parent);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+            Process(head);
+            Process(sibling);
+            Assert.That(builder.ChainLevelInfoRepository.LoadLevel(1).MainChainBlock.IsFinalized, Is.True);
+        }
+
         [TestCase(0, false)]
         [TestCase(1, false)]
         [TestCase(3, false)]
