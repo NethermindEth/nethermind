@@ -295,6 +295,29 @@ public class GCKeeper : IDisposable
     }
 
     private long? _lastGcTimeMs;
+    private bool _decommitOverdue;
+
+    private bool TryClaimCollection(CancellationTokenSource pendingGcCts, bool throttle, bool keepCancellable)
+    {
+        lock (_lock)
+        {
+            if (pendingGcCts.IsCancellationRequested || _runtime.IsActive) return false;
+            if (throttle)
+            {
+                long timeStamp = Environment.TickCount64;
+                if (_lastGcTimeMs is long lastGcTimeMs && timeStamp - lastGcTimeMs <= MinMsBetweenCollections)
+                {
+                    return false;
+                }
+
+                _lastGcTimeMs = timeStamp;
+            }
+
+            if (!keepCancellable && ReferenceEquals(_pendingGcCts, pendingGcCts)) _pendingGcCts = null;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Enters and at once ends a no-GC region right after a decommit, so the next payload's entry finds its budget
@@ -451,11 +474,28 @@ public class GCKeeper : IDisposable
                         decommitCheck = CheckDecommit(payloadsSinceDecommit);
                         decommit = decommitCheck.Decision != DecommitDecision.Skip;
                     }
+                    bool collectedBeforeIdleWait = false;
                     if (decommit)
                     {
                         // Keep the debt pending through a longer idle gap; new payloads cancel this wait.
+                        // Once a payload has cancelled it, payloads may keep coming faster than the gap: the ordinary
+                        // collection still runs first, and under memory pressure the decommit no longer waits for the gap.
                         int remainingIdleMs = DecommitIdleDelayMs - Math.Max(0, postBlockDelayMs);
-                        if (remainingIdleMs > 0 && !await _delay(remainingIdleMs, pendingGcCts.Token)) return;
+                        if (remainingIdleMs > 0 && !(_decommitOverdue && decommitCheck.Decision == DecommitDecision.Pressure))
+                        {
+                            if (_decommitOverdue && TryClaimCollection(pendingGcCts, throttle, keepCancellable: true))
+                            {
+                                if (_logger.IsDebug) _logger.Debug($"Forcing GC collection of gen {generation}, compacting {compacting}");
+                                _runtime.Collect(generation, mode, compacting);
+                                collectedBeforeIdleWait = true;
+                            }
+
+                            if (!await _delay(remainingIdleMs, pendingGcCts.Token))
+                            {
+                                _decommitOverdue = true;
+                                return;
+                            }
+                        }
 
                         // Also decommit memory back to O/S
                         mode = GCCollectionMode.Aggressive;
@@ -464,28 +504,14 @@ public class GCKeeper : IDisposable
                     }
 
                     // Claim only after all cancellable waits; never hold the gate during runtime collection.
-                    lock (_lock)
-                    {
-                        if (pendingGcCts.IsCancellationRequested || _runtime.IsActive) return;
-                        if (throttle)
-                        {
-                            long timeStamp = Environment.TickCount64;
-                            if (_lastGcTimeMs is long lastGcTimeMs && timeStamp - lastGcTimeMs <= MinMsBetweenCollections)
-                            {
-                                return;
-                            }
-
-                            _lastGcTimeMs = timeStamp;
-                        }
-
-                        // A decommit stays cancellable through its collection: the next payload still calls off the re-commit.
-                        if (!decommit && ReferenceEquals(_pendingGcCts, pendingGcCts)) _pendingGcCts = null;
-                    }
+                    // A decommit stays cancellable through its collection: the next payload still calls off the re-commit.
+                    if (!TryClaimCollection(pendingGcCts, throttle && !collectedBeforeIdleWait, keepCancellable: decommit)) return;
 
                     if (_logger.IsDebug) _logger.Debug($"Forcing GC collection of gen {generation}, compacting {compacting}");
                     bool collected = _runtime.Collect(generation, mode, compacting);
                     if (collected && decommit)
                     {
+                        _decommitOverdue = false;
                         Interlocked.Add(ref _payloadsSinceDecommit, -payloadsSinceDecommit);
                         RecommitAfterDecommit(pendingGcCts);
                         // Only now: a payload can cancel the idle wait above, and the retry may run under another decision.
