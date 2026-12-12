@@ -102,6 +102,28 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Commit_after_reverting_the_only_clear_drops_the_previous_rounds_slots()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        provider.Commit(Osaka.Instance);
+        provider.Get(cell, out _);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+        provider.Commit(Osaka.Instance);
+
+        Snapshot before = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        Snapshot after = provider.TakeSnapshot();
+
+        Assert.That(after.StorageSnapshot.PersistentStorageSnapshot,
+            Is.EqualTo(before.StorageSnapshot.PersistentStorageSnapshot + 1));
+    }
+
+    [Test]
     public void Repeated_clear_of_zero_reads_journals_only_the_clear_marker()
     {
         using Context ctx = new(useFlat, setInitialState: false);

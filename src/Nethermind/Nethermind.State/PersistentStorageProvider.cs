@@ -59,7 +59,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private UInt256 _lastCapturedOriginal;
     private readonly OptimizedHashSet<AddressAsKey> _destroyedThisRound = [];
     private readonly List<StorageClearChange> _storageClearJournal = [];
-    private OptimizedDictionary<AddressAsKey, ClearSlots>? _clearSlots;
+    private readonly OptimizedDictionary<AddressAsKey, ClearSlots> _clearSlots = [];
+    private bool _clearSlotsIndexed;
 
     private sealed class ClearSlots
     {
@@ -91,6 +92,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             _parkedOriginalValues = null;
         }
 
+        ResetClearSlots();
         _originalValues.ClearAndTrim();
         if ((_originalsRound += 2) == (1UL << 33)) _originalsRound = 2;
     }
@@ -106,7 +108,6 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         _storageClearJournal.Clear();
-        _clearSlots = null;
         base.Reset();
         EndOriginalsRound();
         _destroyedThisRound.ClearAndTrim();
@@ -380,7 +381,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         finally
         {
             _storageClearJournal.Clear();
-            _clearSlots = null;
+            ResetClearSlots();
         }
     }
 
@@ -819,7 +820,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     {
         if (_changes.Count == 0)
         {
-            if (HasCapturedOriginals)
+            if (HasCapturedOriginals || _clearSlotsIndexed)
             {
                 if (tracer.IsTracingStorage)
                 {
@@ -869,15 +870,22 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         if (state.TakeAccountWarmHint()) currentScope.HintWarmAccount(address);
     }
 
+    private void ResetClearSlots()
+    {
+        if (!_clearSlotsIndexed) return;
+        _clearSlots.ClearAndTrim();
+        _clearSlotsIndexed = false;
+    }
+
     private ClearSlots GetClearSlots(Address address)
     {
-        ref ClearSlots? slots = ref _clearSlots!.GetValueRefOrAddDefault(address, out _);
+        ref ClearSlots? slots = ref _clearSlots.GetValueRefOrAddDefault(address, out _);
         return slots ??= new ClearSlots();
     }
 
     private void TrackOriginal(in StorageCell cell, in UInt256 value)
     {
-        if (_clearSlots is null) return;
+        if (!_clearSlotsIndexed) return;
         if (!value.IsZero) GetClearSlots(cell.Address).Cells.Add(cell);
         else if (_clearSlots.TryGetValue(cell.Address, out ClearSlots? slots) && slots.Depth > 0) slots.Cells.Add(cell);
     }
@@ -891,9 +899,9 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         EnsureOriginalsIndexed();
-        if (_clearSlots is null)
+        if (!_clearSlotsIndexed)
         {
-            _clearSlots = [];
+            _clearSlotsIndexed = true;
             foreach ((StorageCell cell, UInt256 value) in _originalValues)
                 if (!value.IsZero) GetClearSlots(cell.Address).Cells.Add(cell);
         }
@@ -969,7 +977,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         GetOrCreateStorage(change.Address).RestoreClear(change.BlockChange, change.WasCleared);
 
         _lastCapturedCell = default;
-        ClearSlots slots = _clearSlots![change.Address];
+        ClearSlots slots = _clearSlots[change.Address];
         slots.Depth--;
         for (int i = slots.Cells.Count - 1; i >= change.OriginalStart; i--)
             _originalValues.Remove(slots.Cells[i]);
