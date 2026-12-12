@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| EIP-2537 input handling and gas (transcription) | `Nethermind.Evm.Precompiles.Eip2537`, `Bls12381*Precompile` | [Nethermind/Evm/Precompiles/Eip2537](Nethermind/Evm/Precompiles/Eip2537/README.md) |
 
 ## Pins
 
