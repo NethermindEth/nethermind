@@ -23,7 +23,7 @@ bytes. Each primitive of the reader is modelled by the EthLib codec that accepts
 | `DecodeUInt256(4)` | `Codec (Vector UInt8 4)`: exactly 4 bytes, leading zeros allowed |
 | `DecodeKeccak`, `DecodeValueKeccakNonNull` | `Codec Hash32`: exactly 32 bytes |
 | `ExitSequence`, `CheckEnd` | no item may follow |
-| `ExitSequenceIgnoringRest` | any items may follow |
+| `ExitSequenceIgnoringRest` | any items may follow; on bytes, only their headers are read |
 | `CountItems(limit)` | `listOf`: more than `limit` items are rejected before any is read |
 
 The model rejects with `ReadError`, which stands for the `RlpReaderException` (`rlp`) and
@@ -218,7 +218,12 @@ theorem request_eq_ok_iff {α : Type} {inner : Item → Except ReadError α} {it
 /-! ## Bytes -/
 
 /-- A deserializer on the bytes of a message: `new RlpReader(data)` reads one item, which
-    `read` reads; `CheckEnd` rejects any byte after it. -/
+    `read` reads; `CheckEnd` rejects any byte after it.
+
+    EthLib's `decode` checks every level of the item, but `ExitSequenceIgnoringRest` reads only
+    the header of each item it skips. So the C# also accepts a skipped item whose payload is not
+    RLP, such as `c28101`, which `deserialize` rejects; `deserialize_of_encode` holds only in the
+    one direction. -/
 def deserialize {α : Type} (read : Item → Except ReadError α) (data : ByteArray) :
     Except ReadError α := do
   read (← (EthLib.Serialization.Rlp.decode data).mapError .rlp)

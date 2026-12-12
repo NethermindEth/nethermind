@@ -44,6 +44,12 @@ def length_prefix(length: int, offset: int) -> bytes:
     return bytes([offset + 55 + len(size)]) + size
 
 
+def list_with_raw_tail(items: list, tail: bytes) -> bytes:
+    """A list of `items` with `tail` appended to its payload as is."""
+    payload = b"".join(rlp(item) for item in items) + tail
+    return length_prefix(len(payload), 0xC0) + payload
+
+
 def h(byte: int, length: int = 32) -> bytes:
     return bytes([byte]) * length
 
@@ -55,13 +61,15 @@ RANGE = [0, 22000000, h(3)]
 ANNOUNCEMENTS = [[h(4), 21999999], [h(5), 22000000]]
 ACCOUNT_RANGE = [7, h(1), h(0), h(0xFF), 524288]
 
-# (name, kind, message, Nethermind's message or None, EthLib's message or None). A message is the
-# item to encode, or bytes taken as its encoding.
+# (name, kind, message, Nethermind's message or None, EthLib's message or None[, the
+# transcription's message or None, where it differs from Nethermind's]). A message is the item to
+# encode, or bytes taken as its encoding.
 CASES = [
     ("status68", "status68", STATUS68, STATUS68, STATUS68),
     ("status68_fork_hash_leading_zero", "status68",
      STATUS68[:5] + [[bytes.fromhex("00000001"), 0]], STATUS68[:5] + [[bytes.fromhex("00000001"), 0]],
      STATUS68[:5] + [[bytes.fromhex("00000001"), 0]]),
+    ("status68_no_fork_id", "status68", STATUS68[:5], STATUS68[:5], None),
     ("status68_trailing_field", "status68", STATUS68 + [1], STATUS68, None),
     ("status68_fork_trailing_field", "status68", STATUS68[:5] + [FORK + [1]], STATUS68, None),
     ("status68_fork_hash_3_bytes", "status68", STATUS68[:5] + [[bytes.fromhex("fc64ec"), 1150000]],
@@ -75,6 +83,10 @@ CASES = [
     ("status68_trailing_byte", "status68", rlp(STATUS68) + b"\x00", None, None),
     ("status69", "status69", STATUS69, STATUS69, STATUS69),
     ("status69_trailing_field", "status69", STATUS69 + [1], STATUS69, None),
+    # ExitSequenceIgnoringRest reads only the header of a skipped item, so the C# accepts a skipped
+    # item whose payload is not RLP; the transcription decodes every byte first and rejects it.
+    ("status69_trailing_invalid_payload", "status69", list_with_raw_tail(STATUS69, bytes.fromhex("c28101")),
+     STATUS69, None, None),
     ("status69_six_fields", "status69", STATUS69[:6], None, None),
     ("block_range_update", "blockRangeUpdate", RANGE, RANGE, RANGE),
     ("block_range_update_trailing_field", "blockRangeUpdate", RANGE + [h(4)], RANGE, None),
@@ -249,11 +261,14 @@ def column(message) -> str:
 
 def main() -> None:
     rows = [(name, kind, as_bytes(data).hex(), column(nm), column(spec))
-            for name, kind, data, nm, spec in CASES]
+            for name, kind, data, nm, spec, *_ in CASES]
     (HERE / "Vectors.txt").write_text("".join(" ".join(row) + "\n" for row in rows))
 
     lines = [LEAN_HEADER]
-    for name, kind, data, nm, spec in rows:
+    for (name, kind, data, nm, spec), case in zip(rows, CASES):
+        if len(case) > 5:
+            nm = column(case[5])
+            name += ", where the transcription is stricter than the C# (see `deserialize`)"
         lines.append(f'#guard agrees "{kind}" "{data}" "{nm}" "{spec}" -- {name}\n')
     lines.append("\n/-! ## Negative controls -/\n\n")
     for name, kind, data, nm, spec in rows:

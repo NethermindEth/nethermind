@@ -76,8 +76,14 @@ back (`ofItem_getAccountRange`).
 The deserializers read with `FluentRlp.RlpReader` and `RlpReaderExtensions`; `Reader.lean` models
 each primitive by the EthLib codec that accepts the same items (the table at its head). The model
 rejects with `ReadError`: `rlp` for `RlpReaderException`, `limit` for its subclass
-`RlpLimitException`. Which exception and message is not modelled, nor `RlpReader`'s byte-level
-parsing, which EthLib's `decode` stands for: the RLP target proves that.
+`RlpLimitException`. Which exception and message is not modelled.
+
+`RlpReader`'s byte-level parsing is not modelled either: `deserialize` stands for it with EthLib's
+`decode`, which is not proved equal to it. The two differ on items that `ExitSequenceIgnoringRest`
+skips. That call reads only their headers, so the C# accepts a skipped item whose payload is not
+RLP (such as `c28101`), which `decode` rejects. `deserialize` is stricter there, and
+`deserialize_of_encode` goes in one direction only. The vector `status69_trailing_invalid_payload`
+pins the C# behaviour.
 
 The transcription is bound to the C# by reading and by `Vectors.cs`, which CI does not run: a
 later change to a serializer leaves the proofs green until it is extracted or `Vectors.cs` is
@@ -85,7 +91,7 @@ rerun.
 
 ## Vectors
 
-`Vectors.py` writes `Vectors.txt` and `Vectors.lean`: 45 messages, valid and malformed, each with
+`Vectors.py` writes `Vectors.txt` and `Vectors.lean`: 47 messages, valid and malformed, each with
 the bytes Nethermind and EthLib write back for what they read from it, or `-` for a rejection.
 
 ```bash
@@ -93,7 +99,8 @@ python3 Vectors.py              # writes Vectors.txt and Vectors.lean
 python3 Vectors.py --nethermind # also runs Vectors.cs
 ```
 
-`Vectors.lean` checks both columns against the transcription and EthLib with `#guard`, each count
+`Vectors.lean` checks both columns against the transcription and EthLib with `#guard` (for
+`status69_trailing_invalid_payload`, the transcription's stricter rejection instead), each count
 limit at its bound and one past it, and six negative controls that must fail. `Vectors.cs` runs
 the compiled serializers on every vector, requires every rejection to be an `RlpReaderException`,
 and checks what they write back; changing one expected column fails it.
