@@ -33,6 +33,7 @@ internal class HeaderVerificationTests
     public async Task Setup()
     {
         xdcTestBlockchain = await XdcTestBlockchain.Create();
+        xdcTestBlockchain.Timestamper.Set(DateTimeOffset.FromUnixTimeSeconds((long)xdcTestBlockchain.BlockTree.Head!.Timestamp).UtcDateTime);
         xdcHeaderValidator = xdcTestBlockchain.Container.Resolve<IHeaderValidator>();
         xdcSigner = xdcTestBlockchain.Container.Resolve<ISigner>();
         extraConsensusDataDecoder = new();
