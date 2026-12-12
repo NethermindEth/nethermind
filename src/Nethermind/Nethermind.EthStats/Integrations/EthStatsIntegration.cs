@@ -200,6 +200,12 @@ namespace Nethermind.EthStats.Integrations
 
         private Task SendHistoryAsync(EthStatsHistoryRequest request)
         {
+            if (_sender.IsBackedUp)
+            {
+                if (_logger.IsDebug) _logger.Debug("ETH Stats skipping 'history' request: the server has not received the earlier messages yet.");
+                return Task.CompletedTask;
+            }
+
             NormalizeHistoryRange(request, out ulong min, out ulong max);
 
             List<EthStatsBlock> history = [with((int)(max - min + 1))];
