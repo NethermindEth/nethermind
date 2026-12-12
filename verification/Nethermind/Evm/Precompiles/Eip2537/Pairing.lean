@@ -20,29 +20,29 @@ open EthLib.Cryptography.Bls (Fp Fp2 G1 G2 pairingCheck pairingCheckLines pairin
 /-- Both points of a pair are finite. -/
 def bothFinite (pq : G1 × G2) : Bool := !pq.1.isInfinity && !pq.2.isInfinity
 
-theorem filterMap_drop {α β : Type} (g : α → Option β) (keep : α → Bool)
+theorem filterMap_drop {α β : Type} (g : α → Option β) (keep : α → Bool) (l : List α)
     (drop : ∀ a, keep a = false → g a = none) :
-    ∀ l : List α, l.filterMap g = (l.filter keep).filterMap g
-  | [] => rfl
-  | a :: l => by
-    have ih := filterMap_drop g keep drop l
+    l.filterMap g = (l.filter keep).filterMap g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
     cases hk : keep a
-    · simp [List.filter_cons, hk, drop a hk, ih]
-    · simp [List.filter_cons, hk, ih]
+    · simp [List.filter_cons, List.filterMap_cons, hk, drop a hk, ih]
+    · simp [List.filter_cons, List.filterMap_cons, hk, ih]
 
 /-- `pairingCheck` ignores the pairs with a point at infinity. -/
 theorem pairingCheck_filter (l : List (G1 × G2)) :
     pairingCheck l.toArray = pairingCheck (l.filter bothFinite).toArray := by
-  unfold pairingCheck pairingCheckLines
-  simp only [Array.toList_map, List.toList_toArray]
-  congr 1
-  apply filterMap_drop _ bothFinite
+  -- Rewritten, never simplified: a simproc would try to evaluate the Miller loop's length.
+  rw [pairingCheck, pairingCheck, pairingCheckLines, pairingCheckLines, Array.toList_map,
+    Array.toList_map, List.toList_toArray, List.toList_toArray, List.filterMap_map,
+    List.filterMap_map, filterMap_drop _ bothFinite l]
   intro pq hk
   obtain ⟨p, q⟩ := pq
   cases hp : p.isInfinity
   · have hq : q.isInfinity = true := by simpa [bothFinite, hp] using hk
-    simp only [hp, Bool.false_eq_true, ↓reduceIte, pairingLines, hq, Option.map]
-  · simp only [hp, ↓reduceIte]
+    simp [hp, pairingLines, hq]
+  · simp [hp]
 
 theorem allSome_bind {α β γ : Type} (U : α → Option β) (D : β → Option γ) :
     ∀ l : List α, (allSome U l).bind (allSome D) = allSome (fun a => (U a).bind D) l
@@ -59,7 +59,7 @@ theorem allSome_bind {α β γ : Type} (U : α → Option β) (D : β → Option
         cases hl : allSome U l with
         | none =>
           simp [allSome, hu, hd, hl] at ih ⊢
-          exact ih
+          simp only [← ih, map_none']
         | some bs =>
           simp [allSome, hu, hd, hl] at ih ⊢
           rw [← ih]
@@ -77,7 +77,9 @@ theorem bind_map_map {α β γ δ : Type} (x : Option α) (f : α → Option β)
     (h : γ → δ) : (x.bind fun a => (f a).map g).map h = (x.bind f).map fun b => h (g b) := by
   cases x with
   | none => rfl
-  | some a => cases f a <;> rfl
+  | some a =>
+    show Option.map h (Option.map g (f a)) = Option.map (fun b => h (g b)) (f a)
+    cases f a <;> rfl
 
 theorem toOption_ite {ε α : Type} (c : Prop) [Decidable c] (a b : α) :
     (if c then (.ok a : Except ε α) else .ok b).toOption = some (if c then a else b) := by
@@ -120,8 +122,8 @@ theorem decodePair_toOption (blst : Blst) (it : List UInt8 × List UInt8) :
   | error e => rfl
   | ok p =>
     cases tryDecodeG2 blst it.2 with
-    | error e => cases blst.g1InGroup p <;> rfl
-    | ok q => cases blst.g1InGroup p <;> cases blst.g2InGroup q <;> rfl
+    | error e => cases g1 : blst.g1InGroup p <;> simp [g1]
+    | ok q => cases g1 : blst.g1InGroup p <;> cases g2 : blst.g2InGroup q <;> simp [g1, g2]
 
 /-- The C#'s decoding of a pair: the points, and whether both are finite. -/
 theorem decodePair_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
@@ -175,8 +177,9 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
           rawPairs.mapM (fun raw => bytesToG1 raw.1 true >>= fun p => bytesToG2 raw.2 true >>=
             fun q => pure (p, q)) >>= fun pairs =>
             pure (⟨(boolWord (pairingCheck pairs.toArray)).toArray⟩ : ByteArray)) := by
+      have notLess' : ¬gas < bls12PairingGas (input.length / 384) := notLess
       unfold bls12Pairing
-      simp only [size_mk, data_mk, LENGTH_PER_PAIRING_PAIR, nonempty, multiple, notLess, ne_eq,
+      simp only [size_mk, data_mk, LENGTH_PER_PAIRING_PAIR, nonempty, multiple, notLess', ne_eq,
         eq_self_iff_true, not_true_eq_false, not_false_eq_true, or_self, or_false, false_or,
         ↓reduceIte, pure_bind]
       all_goals rfl
@@ -199,6 +202,8 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
           pairRead (c.take blsG1Bytes, c.drop blsG1Bytes) := by
       intro c
       unfold pairRead g1Read g2Read readG1 readG2
+      -- Reduces `(a, b).2` to `b`, so the case splits below reach every occurrence.
+      dsimp only
       cases unpadG1 (c.take blsG1Bytes) with
       | error e => rfl
       | ok u =>
@@ -232,6 +237,7 @@ theorem pairing_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     cases allSome pairRead (items blsPairBytes blsG1Bytes input) with
     | none => rfl
     | some pairs =>
+      dsimp only
       have fin : ∀ pq ∈ pairs.filter bothFinite,
           pq.1.isInfinity = false ∧ pq.2.isInfinity = false := by
         intro pq m
