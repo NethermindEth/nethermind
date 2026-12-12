@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using Nethermind.Specs.Forks;
 using Nethermind.Core;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.FourByte;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Noop;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Preimage;
@@ -57,6 +64,151 @@ public class GethLikeNativeTracerFactoryTests
         Assert.That(_createdTracer.DisposeCalls, Is.EqualTo(1));
     }
 
+    [Test]
+    public void FlatCallTracer_reuses_block_tracer_without_retaining_frames()
+    {
+        GethTraceOptions options = new() { Tracer = "flatCallTracer" };
+        GethLikeBlockNativeTracer tracer = new(null, (block, tx) =>
+            GethLikeNativeTracerFactory.CreateTracer(options, block, tx, null!, Cancun.Instance));
+        JsonElement previous = default;
+        for (int i = 0; i < 2; i++)
+        {
+            Block block = Build.A.Block.WithNumber((ulong)i + 1).WithTransactions(_tx).TestObject;
+            tracer.StartNewBlockTrace(block);
+            using (ITxTracer txTracer = ((IBlockTracer)tracer).StartNewTxTrace(_tx))
+            {
+                txTracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+                txTracer.ReportActionEnd(50, new byte[] { (byte)i });
+                txTracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), [(byte)i], []);
+                tracer.EndTxTrace();
+            }
+            tracer.EndBlockTrace();
+            using GethLikeTxTrace result = tracer.BuildResult().Single();
+            Assert.That(tracer.BuildResult().Single(), Is.SameAs(result));
+            JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+                Assert.That(rows[0].GetProperty("blockNumber").GetUInt64(), Is.EqualTo((ulong)i + 1));
+                Assert.That(rows[0].GetProperty("result").GetProperty("output").GetString(), Is.EqualTo(i == 0 ? "0x00" : "0x01"));
+                if (i == 1) Assert.That(previous[0].GetProperty("blockNumber").GetUInt64(), Is.EqualTo(1));
+            }
+            previous = rows;
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_writes_prefixed_lowercase_byte_payloads(
+        [Values(0, 3, 4096)] int length, [Values(ExecutionType.CALL, ExecutionType.CREATE)] ExecutionType callType)
+    {
+        byte[] payload = new byte[length];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 127 % 256);
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, payload, callType);
+        if (callType == ExecutionType.CREATE) tracer.ReportActionEnd(50, TestItem.AddressB, payload);
+        else tracer.ReportActionEnd(50, payload);
+        tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), payload, []);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        string expected = $"\"0x{Convert.ToHexStringLower(payload)}\"";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+            Assert.That(rows[0].GetProperty("action").GetProperty(callType == ExecutionType.CREATE ? "init" : "input").GetRawText(), Is.EqualTo(expected));
+            Assert.That(rows[0].GetProperty("result").GetProperty(callType == ExecutionType.CREATE ? "code" : "output").GetRawText(), Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_preserves_metadata_snapshot_and_synthetic_nulls([Values] bool isTraceCall, [Values] bool missingHashes)
+    {
+        Transaction tx = Build.A.Transaction.TestObject;
+        tx.Hash = missingHashes ? null : TestItem.KeccakA;
+        Block block = Build.A.Block.WithNumber(7).WithTransactions(tx).TestObject;
+        block.Header.Hash = missingHashes ? null : TestItem.KeccakB;
+        using NativeFlatCallTracer tracer = new(tx, block, Cancun.Instance, new() { IsTraceCall = isTraceCall });
+        block.Header.Hash = TestItem.KeccakC;
+        tx.Hash = TestItem.KeccakD;
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(80, 0, TestItem.AddressB, TestItem.AddressC, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(40, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.BuildResult(), Is.SameAs(result));
+            Assert.That(result.TxHash, Is.EqualTo(missingHashes ? null : TestItem.KeccakA));
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(2));
+            foreach (JsonElement row in rows.EnumerateArray())
+            {
+                Assert.That(row.GetProperty("blockHash").GetString(), Is.EqualTo(isTraceCall || missingHashes ? null : TestItem.KeccakB.ToString()));
+                Assert.That(row.GetProperty("transactionHash").GetString(), Is.EqualTo(isTraceCall || missingHashes ? null : TestItem.KeccakA.ToString()));
+                Assert.That(row.GetProperty("blockNumber").GetUInt64(), Is.EqualTo(isTraceCall ? 0UL : 7UL));
+                Assert.That(row.GetProperty("transactionPosition").GetInt32(), Is.Zero);
+            }
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_root_only_materialization_observes_cancellation([Values] bool cancelled, [Values] bool useDeadline)
+    {
+        using CancellationTokenSource cancellation = new();
+        using GethTraceDeadline deadline = new(useDeadline ? cancellation.Token : default);
+        GethTraceOptions options = new()
+        {
+            ExecutionCancellationToken = useDeadline ? default : cancellation.Token,
+            DeadlineScope = new() { Current = deadline }
+        };
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, options);
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(50, ReadOnlyMemory<byte>.Empty);
+
+        if (cancelled) cancellation.Cancel();
+
+        if (cancelled)
+        {
+            OperationCanceledException exception = Assert.Throws<OperationCanceledException>(() => tracer.BuildResult());
+            Assert.That(exception.CancellationToken, Is.EqualTo(useDeadline ? deadline.Token : cancellation.Token));
+        }
+        else
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+                Assert.That(rows[0].GetProperty("subtraces").GetInt32(), Is.Zero);
+                Assert.That(rows[0].GetProperty("traceAddress").GetArrayLength(), Is.Zero);
+            }
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_without_a_root_fails_instead_of_returning_an_empty_array()
+    {
+        using GethLikeNativeTxTracer tracer = GethLikeNativeTracerFactory.CreateTracer(
+            new() { Tracer = "flatCallTracer" }, _block, _tx, null!, Cancun.Instance);
+        Assert.Throws<System.IO.InvalidDataException>(() => tracer.BuildResult());
+    }
+
+    [TestCase("{\"includePrecompiles\":true,\"includePrecompiles\":null,\"convertParityErrors\":true,\"convertParityErrors\":null}", true)]
+    [TestCase("{\"INCLUDEPRECOMPILES\":true,\"ConvertParityErrors\":true}", true)]
+    [TestCase("{\"includePrecompiles\":true,\"includePrecompiles\":false,\"convertParityErrors\":true,\"convertParityErrors\":false}", false)]
+    public void FlatCallTracer_config_preserves_geth_boolean_semantics(string config, bool expected)
+    {
+        using JsonDocument document = JsonDocument.Parse(config);
+        NativeFlatCallTracer.JsonConfig parsed =
+            NativeFlatCallTracer.ParseConfig(document.RootElement);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed.IncludePrecompiles, Is.EqualTo(expected));
+            Assert.That(parsed.ConvertParityErrors, Is.EqualTo(expected));
+        }
+    }
+
     [TestCase("callTracer", """{"onlyTopCall":"abc"}""", "json: cannot unmarshal string into Go struct field callTracerConfig.onlyTopCall of type bool")]
     [TestCase("callTracer", """{"OnlyTopCall":"abc"}""", "json: cannot unmarshal string into Go struct field callTracerConfig.onlyTopCall of type bool")]
     [TestCase("prestateTracer", """{"diffMode":false,"DIFFMODE":0}""", "json: cannot unmarshal number into Go struct field PrestateTracerConfig.diffMode of type bool")]
@@ -75,12 +227,147 @@ public class GethLikeNativeTracerFactoryTests
             Throws.TypeOf<NativeTracerConfigException>().With.Message.EqualTo(message));
     }
 
+    [TestCase("out of gas", "Out of gas")]
+    [TestCase("out of gas: not enough gas for reentrancy sentry", "Out of gas")]
+    public void FlatCallTracer_converts_only_geth_error_mappings(string error, string expected)
+    {
+        using JsonDocument config = JsonDocument.Parse("{\"convertParityErrors\":true}");
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance,
+            new() { TracerConfig = config.RootElement });
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportActionErrorDetails(error);
+        tracer.ReportActionError(EvmExceptionType.OutOfGas);
+        tracer.MarkAsFailed(TestItem.AddressB, new GasConsumed(100, 100), [], error);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        Assert.That(rows[0].GetProperty("error").GetString(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void FlatCallTracer_writes_zero_for_missing_nested_value(
+        [Values(ExecutionType.CALL, ExecutionType.STATICCALL, ExecutionType.DELEGATECALL, ExecutionType.CALLCODE)] ExecutionType callType)
+    {
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(50, 1, TestItem.AddressB, TestItem.AddressC, default, callType);
+        tracer.ReportActionEnd(25, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        JsonElement action = rows[1].GetProperty("action");
+        Assert.That(action.GetProperty("value").GetString(), Is.EqualTo(callType == ExecutionType.STATICCALL ? "0x0" : "0x1"));
+    }
+
+    [Test]
+    public void FlatCallTracer_writes_preorder_trace_addresses()
+    {
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        tracer.ReportAction(90, 0, TestItem.AddressB, TestItem.AddressC, default, ExecutionType.CALL);
+        tracer.ReportAction(80, 0, TestItem.AddressC, TestItem.AddressD, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(70, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportAction(60, 0, TestItem.AddressC, TestItem.AddressD, default, ExecutionType.CALL);
+        tracer.ReportAction(50, 0, TestItem.AddressD, TestItem.AddressE, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(40, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(30, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportAction(15, 0, TestItem.AddressB, TestItem.AddressE, default, ExecutionType.CALL);
+        tracer.ReportActionEnd(10, ReadOnlyMemory<byte>.Empty);
+        tracer.ReportActionEnd(5, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        int[][] addresses = [.. rows.EnumerateArray().Select(static row => row.GetProperty("traceAddress").EnumerateArray().Select(static i => i.GetInt32()).ToArray())];
+        int[] subtraces = [.. rows.EnumerateArray().Select(static row => row.GetProperty("subtraces").GetInt32())];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(addresses, Is.EqualTo(new[] { [], [0], [0, 0], [0, 1], [0, 1, 0], new[] { 1 } }));
+            Assert.That(subtraces, Is.EqualTo(new[] { 2, 2, 0, 1, 0, 0 }));
+        }
+    }
+
+    [TestCase(new[] { 0, 1, 2, 2, 0, 1, -1, 1 })]
+    public void FlatCallTracer_reports_transaction_position(int[] positions)
+    {
+        Transaction[] transactions = [.. Enumerable.Range(0, 3).Select(i => Build.A.Transaction.WithNonce((ulong)i).TestObject)];
+        Block block = Build.A.Block.WithTransactions(transactions).TestObject;
+        foreach (int position in positions)
+        {
+            Transaction tx = position < 0 ? Build.A.Transaction.WithNonce(9).TestObject : transactions[position];
+            using NativeFlatCallTracer tracer = new(tx, block, Cancun.Instance, new());
+            tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+            tracer.ReportActionEnd(25, ReadOnlyMemory<byte>.Empty);
+            using GethLikeTxTrace result = tracer.BuildResult();
+            JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+            Assert.That(rows[0].GetProperty("transactionPosition").GetInt32(), Is.EqualTo(position));
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_skips_precompile_payloads_and_balances_callbacks(
+        [Values(ExecutionType.CALL, ExecutionType.STATICCALL)] ExecutionType callType,
+        [Values("end", "createEnd", "revert", "error", "rejected")] string exit)
+    {
+        using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
+        using UnreadableMemory payload = new();
+        Address precompile = new("0x0000000000000000000000000000000000000004");
+        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, default, ExecutionType.CALL);
+        if (exit == "rejected")
+        {
+            tracer.ReportRejectedAction(50, 50, 0, TestItem.AddressB, precompile, payload.Memory,
+                callType, EvmExceptionType.NotEnoughBalance);
+        }
+        else
+        {
+            tracer.ReportAction(50, 0, TestItem.AddressB, precompile, payload.Memory, callType);
+            tracer.ReportRejectedAction(25, 25, 0, precompile, TestItem.AddressC, payload.Memory,
+                ExecutionType.CALL, EvmExceptionType.CallDepthExceeded);
+            tracer.ReportActionErrorDetails("excluded error");
+            switch (exit)
+            {
+                case "end": tracer.ReportActionEnd(25, payload.Memory); break;
+                case "createEnd": tracer.ReportActionEnd(25, precompile, payload.Memory); break;
+                case "revert": tracer.ReportActionRevert(25, payload.Memory); break;
+                case "error": tracer.ReportActionError(EvmExceptionType.OutOfGas); break;
+            }
+        }
+        // A rejected retained sibling is atomic too; the following sibling must still attach to the root.
+        tracer.ReportRejectedAction(50, 50, 0, TestItem.AddressB, TestItem.AddressC, default,
+            ExecutionType.CALL, EvmExceptionType.NotEnoughBalance);
+        tracer.ReportAction(50, 0, TestItem.AddressB, TestItem.AddressC, new byte[] { 0x12 }, ExecutionType.CALL);
+        tracer.ReportActionEnd(25, new byte[] { 0x34 });
+        tracer.ReportActionEnd(20, ReadOnlyMemory<byte>.Empty);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rows.GetArrayLength(), Is.EqualTo(3));
+            Assert.That(rows[0].GetProperty("subtraces").GetInt32(), Is.EqualTo(2));
+            Assert.That(rows[0].TryGetProperty("error", out _), Is.False);
+            Assert.That(rows[1].GetProperty("traceAddress")[0].GetInt32(), Is.Zero);
+            Assert.That(rows[1].GetProperty("error").GetString(), Is.EqualTo("insufficient balance for transfer"));
+            Assert.That(rows[2].GetProperty("traceAddress")[0].GetInt32(), Is.EqualTo(1));
+            Assert.That(rows[2].GetProperty("action").GetProperty("input").GetString(), Is.EqualTo("0x12"));
+            Assert.That(rows[2].GetProperty("result").GetProperty("output").GetString(), Is.EqualTo("0x34"));
+            Assert.That(rows[2].GetProperty("result").GetProperty("gasUsed").GetString(), Is.EqualTo("0x19"));
+        }
+    }
+
+    private sealed class UnreadableMemory : MemoryManager<byte>
+    {
+        public override Memory<byte> Memory => CreateMemory(1);
+        public override Span<byte> GetSpan() => throw new InvalidOperationException("Excluded payload must not be read");
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
+    }
+
     private sealed class DisposeTrackingTracer(GethTraceOptions options) : GethLikeNativeTxTracer(options)
     {
         public int DisposeCalls { get; private set; }
         public override void Dispose() => DisposeCalls++;
     }
 
+    [TestCase("flatCallTracer", typeof(NativeFlatCallTracer))]
     [TestCase(Native4ByteTracer.FourByteTracer, typeof(Native4ByteTracer))]
     [TestCase(NativeNoopTracer.NoopTracer, typeof(NativeNoopTracer))]
     [TestCase(NativeKeccakPreimageTracer.KeccakPreimageTracer, typeof(NativeKeccakPreimageTracer))]
@@ -89,7 +376,7 @@ public class GethLikeNativeTracerFactoryTests
     {
         GethTraceOptions options = new() { Tracer = tracerName };
 
-        GethLikeNativeTxTracer nativeTracer = GethLikeNativeTracerFactory.CreateTracer(options, _block, _tx, null!, Substitute.For<IReleaseSpec>());
+        using GethLikeNativeTxTracer nativeTracer = GethLikeNativeTracerFactory.CreateTracer(options, _block, _tx, null!, Substitute.For<IReleaseSpec>());
 
         Assert.That(nativeTracer, Is.InstanceOf(expectedTracer));
     }
