@@ -109,8 +109,7 @@ public static class BlobGasCalculator
             }
             else if (UInt256.MultiplyOverflow(factor, denominator, out accumulator))
             {
-                feePerBlobGas = UInt256.MaxValue;
-                return true;
+                return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
             }
 
             UInt256 output = default;
@@ -118,20 +117,17 @@ public static class BlobGasCalculator
             {
                 if (UInt256.AddOverflow(output, accumulator, out output))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 if (UInt256.MultiplyOverflow(accumulator, num, out UInt256 updatedAccumulator))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 if (UInt256.MultiplyOverflow(i, denominator, out UInt256 multipliedDenominator))
                 {
-                    feePerBlobGas = UInt256.MaxValue;
-                    return true;
+                    return FakeExponentialOverflowExact(factor, num, denominator, out feePerBlobGas);
                 }
 
                 accumulator = multipliedDenominator.IsZero ? default : updatedAccumulator / multipliedDenominator;
@@ -143,6 +139,68 @@ public static class BlobGasCalculator
 
         UInt256 denominator = blobGasPriceUpdateFraction;
         return !FakeExponentialOverflow(minBlobGasPrice, excessBlobGas, denominator, out feePerBlobGas);
+    }
+
+    /// <summary>
+    /// Evaluates EIP-4844 <c>fake_exponential</c> exactly, reporting overflow only when the fee itself is at least 2^256.
+    /// </summary>
+    /// <remarks>
+    /// The 256-bit loop can overflow in an intermediate while the final fee still fits, so it falls back here.
+    /// Each accumulator term is kept as <c>denominator * quotient + remainder</c> with <c>remainder &lt; denominator</c>,
+    /// and the fee is the sum of the quotients plus the sum of the remainders divided by <c>denominator</c>. Every
+    /// intermediate then stays below 2^256 while the fee fits, given that <paramref name="num"/> and
+    /// <paramref name="denominator"/> fit in 64 bits, as the excess blob gas and update fraction do.
+    /// </remarks>
+    /// <returns><see langword="true"/> if the fee does not fit in 256 bits.</returns>
+    private static bool FakeExponentialOverflowExact(in UInt256 factor, in UInt256 num, in UInt256 denominator, out UInt256 feePerBlobGas)
+    {
+        feePerBlobGas = UInt256.MaxValue;
+        if (denominator.IsZero)
+        {
+            feePerBlobGas = default;
+            return false;
+        }
+
+        UInt256 quotient = factor;
+        UInt256 remainder = default;
+        UInt256 quotientSum = default;
+        UInt256 remainderSum = default;
+        for (ulong i = 1; !quotient.IsZero || !remainder.IsZero; i++)
+        {
+            if (UInt256.AddOverflow(quotientSum, quotient, out quotientSum))
+            {
+                return true;
+            }
+
+            remainderSum += remainder;
+
+            // The next term is floor((denominator * quotient + remainder) * num / (denominator * i)).
+            UInt256 divisor = denominator * i;
+            UInt256 carry = remainder * num / denominator;
+            UInt256.Divide(quotient, divisor, out UInt256 high);
+            UInt256 low = quotient - high * divisor;
+            if (UInt256.MultiplyOverflow(high, num, out UInt256 nextQuotient))
+            {
+                return true;
+            }
+
+            UInt256 rest = low * num + carry;
+            if (UInt256.AddOverflow(nextQuotient, rest / divisor, out nextQuotient))
+            {
+                return true;
+            }
+
+            remainder = rest % divisor / i;
+            quotient = nextQuotient;
+        }
+
+        if (UInt256.AddOverflow(quotientSum, remainderSum / denominator, out feePerBlobGas))
+        {
+            feePerBlobGas = UInt256.MaxValue;
+            return true;
+        }
+
+        return false;
     }
 
     public static ulong? CalculateExcessBlobGas(BlockHeader? parentBlockHeader, IReleaseSpec releaseSpec)
