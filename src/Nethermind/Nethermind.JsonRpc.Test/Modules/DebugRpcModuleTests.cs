@@ -2060,7 +2060,7 @@ public partial class DebugRpcModuleTests
         context.Blockchain.RpcConfig.EnableInlineJsTracers = enabled;
         Transaction transaction = await AddBlockWithTransfer(context);
         Block block = context.Blockchain.BlockTree.Head!;
-        string blockRlp = Nethermind.Serialization.Rlp.Rlp.Encode(block).ToString();
+        string blockRlp = Nethermind.Serialization.Rlp.Rlp.Encode(block).ToString()!;
         const string code = "{fault:function(){},result:function(){return 'ran';}}";
         object options = muxChild
             ? new { tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [code] = new { } } }
