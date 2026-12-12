@@ -347,26 +347,28 @@ public class BlockInvalidTxExecutorZkTests
         txProcessor.DidNotReceive().Execute(subsequent, Arg.Any<ITxTracer>());
     }
 
-    /// <summary>
-    /// When the ZK gas limit is exceeded, the offending transaction hash is passed to
-    /// <see cref="ITxPool.RemoveTransaction"/> so the mempool evicts it.
-    /// </summary>
-    [Test]
-    public void ZkGasLimit_Exceeded_TxRemovedFromPool()
+    [TestCase(10, 0)]
+    [TestCase(9, 1)]
+    public void ZkGasLimit_Removes_only_transactions_exceeding_the_full_budget(ulong limit, int removals)
     {
         Transaction anchor = MakeTx(0);
         Transaction overLimit = MakeTx(1);
         Block block = MakeBlock(anchor, overLimit);
 
         ZkGasMeterHolder holder = new();
-        ZkGasMeter meter = new();
+        ZkGasMeter meter = new(limit, txIntrinsicZkGas: 10, opcodeMultipliers: new ushort[] { 0, 1 });
         holder.Meter = meter;
 
         ITransactionProcessorAdapter txProcessor = Substitute.For<ITransactionProcessorAdapter>();
-        txProcessor.Execute(anchor, Arg.Any<ITxTracer>()).Returns(TransactionResult.Ok);
+        txProcessor.Execute(anchor, Arg.Any<ITxTracer>()).Returns(ci =>
+        {
+            meter.ChargeOpcode(0x01, 1);
+            meter.CommitTransaction();
+            return TransactionResult.Ok;
+        });
         txProcessor.Execute(overLimit, Arg.Any<ITxTracer>()).Returns(ci =>
         {
-            meter.ChargeOpcode(0xac, ulong.MaxValue / ushort.MaxValue);
+            meter.ChargeTxIntrinsic();
             return TransactionResult.Ok;
         });
 
@@ -378,7 +380,8 @@ public class BlockInvalidTxExecutorZkTests
 
         executor.ProcessTransactions(block, ProcessingOptions.ProducingBlock, receiptsTracer, CancellationToken.None);
 
-        txPool.Received(1).RemoveTransaction(overLimit.Hash);
+        Assert.That(block.Transactions, Has.Length.EqualTo(1));
+        txPool.Received(removals).RemoveTransaction(overLimit.Hash);
     }
 
     // ── ZK enforcement disabled during validation ─────────────────────────────
