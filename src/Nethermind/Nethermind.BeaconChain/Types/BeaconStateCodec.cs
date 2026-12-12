@@ -27,12 +27,12 @@ public static class BeaconStateCodec
     {
         ulong slot = ReadSlot(ssz);
         BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(slot));
-        switch (fork)
+        switch (fork.Ident)
         {
-            case BeaconFork.Fulu:
+            case BeaconForkIdent.Fulu:
                 BeaconStateFulu.Decode(ssz, out BeaconStateFulu fulu);
                 return new ForkedBeaconState.OfFulu(fulu);
-            case BeaconFork.Gloas:
+            case BeaconForkIdent.Gloas:
                 BeaconStateGloas.Decode(ssz, out BeaconStateGloas gloas);
                 return new ForkedBeaconState.OfGloas(gloas);
             default:
