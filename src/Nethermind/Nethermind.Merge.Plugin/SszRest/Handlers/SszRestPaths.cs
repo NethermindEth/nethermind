@@ -34,8 +34,6 @@ public static class SszRestPaths
     private static readonly string _pragueForkName = nameof(Forks.Prague).ToLowerInvariant();
     private static readonly string _osakaForkName = nameof(Forks.Osaka).ToLowerInvariant();
     private static readonly string _amsterdamForkName = nameof(Forks.Amsterdam).ToLowerInvariant();
-    private static readonly string _bogotaForkName = nameof(Forks.Bogota).ToLowerInvariant();
-
     private static Dictionary<string, Forks.NamedReleaseSpec> BuildForkSpecsByUrl(Forks.NamedReleaseSpec latest)
     {
         // Stack reverses parent-chain order (Amsterdam → … → Paris becomes Paris → … → Amsterdam),
@@ -194,7 +192,6 @@ public static class SszRestPaths
     /// </remarks>
     public static string GetEngineApiForkName(IReleaseSpec spec) => spec switch
     {
-        { IsBogotaEnabled: true } => _bogotaForkName,
         { IsAmsterdamEnabled: true } => _amsterdamForkName,
         { IsOsakaEnabled: true } => _osakaForkName,
         { IsPragueEnabled: true } => _pragueForkName,

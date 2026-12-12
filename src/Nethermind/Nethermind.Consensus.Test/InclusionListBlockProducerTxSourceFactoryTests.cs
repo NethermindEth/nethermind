@@ -22,6 +22,7 @@ namespace Nethermind.Consensus.Test;
 
 public class InclusionListBlockProducerTxSourceFactoryTests
 {
+    private static IReleaseSpec FocilBogota => new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true };
     [Test]
     public void IL_transactions_precede_mempool_transactions_in_pipeline()
     {
@@ -43,11 +44,11 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
-            new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new CustomSpecProvider(((ForkActivation)0, FocilBogota)),
             new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         byte[][] ilBytes = [TxDecoder.Instance.Encode(ilTx, RlpBehaviors.SkipTypedWrapping)];
-        il.Set(ilBytes, Bogota.Instance);
+        il.Set(ilBytes, FocilBogota);
         // IL is keyed by the build's PayloadAttributes array.
         PayloadAttributes payloadAttributes = new() { InclusionListTransactions = ilBytes };
 
@@ -82,7 +83,7 @@ public class InclusionListBlockProducerTxSourceFactoryTests
 
         InclusionListTxSource il = new(
             new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
-            new CustomSpecProvider(((ForkActivation)0, Bogota.Instance)),
+            new CustomSpecProvider(((ForkActivation)0, FocilBogota)),
             new TxValidator(MainnetSpecProvider.Instance.ChainId),
             LimboLogs.Instance);
         // IL is empty

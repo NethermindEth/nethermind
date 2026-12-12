@@ -7,6 +7,8 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -153,6 +155,25 @@ public class PayloadAttributesValidateTests
         {
             Assert.That(result, Is.EqualTo(PayloadAttributesValidationResult.Success));
             Assert.That(error, Is.Null);
+        }
+    }
+
+    [Test]
+    public void Validate_accepts_Amsterdam_attributes_at_Bogota_with_FCUv4()
+    {
+        PayloadAttributes attrs = BuildAttrs(withSlotNumber: true);
+        TestSingleReleaseSpecProvider specProvider = new(Bogota.Instance);
+
+        PayloadAttributesValidationResult result = attrs.Validate(
+            specProvider,
+            EngineApiVersions.Fcu.V4,
+            out string error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(PayloadAttributesValidationResult.Success));
+            Assert.That(error, Is.Null);
+            Assert.That(Bogota.Instance.ExpectedPayloadAttributesVersion(), Is.EqualTo(PayloadAttributesVersions.V4));
         }
     }
 
