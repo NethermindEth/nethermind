@@ -17,6 +17,7 @@ using System.Reflection;
 using System.Text;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
+using Nethermind.Network;
 using Nethermind.Network.Discovery;
 using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Network.Discovery.Discv4.Serializers;
@@ -69,17 +70,26 @@ bool Layout(byte[] packet)
         probe.Prepare(packet);
         return true;
     }
-    catch (Exception)
+    catch (NetworkingException)
     {
         return false;
     }
 }
 
-// Whether the record passes NodeRecordSigner's checks, the size limit among them.
+// Whether the record passes NodeRecordSigner's size limit. Any other rejection is not one these
+// vectors were built for, so it propagates and fails the run.
 bool Record(byte[] record)
 {
     RlpReader reader = new(record);
-    return signer.TryDeserialize(ref reader, out _);
+    try
+    {
+        signer.Deserialize(ref reader);
+        return true;
+    }
+    catch (RlpReaderException e) when (e.Message.Contains("bigger than 300 bytes", StringComparison.Ordinal))
+    {
+        return false;
+    }
 }
 
 void Write()

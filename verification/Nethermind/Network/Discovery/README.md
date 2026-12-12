@@ -27,6 +27,9 @@ against EthLib. Nothing here is gated.
   - `acceptsExpiry_spec`: on a packet's expiration, it holds exactly when EthLib's
     `Packet.expired` is false and the expiration is at most an hour away. An expiration equal to
     now has not expired, in both.
+  - `acceptsExpiry_wire`: the same for any expiration below 2^64, read through `DecodeLong`'s
+    unchecked `(long)` cast. From 2^63 the cast makes it negative, which the C# rejects as expired
+    and EthLib as more than an hour ahead.
 
 `Enr.lean`:
 

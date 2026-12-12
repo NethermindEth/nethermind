@@ -138,4 +138,35 @@ theorem acceptsExpiry_spec {p : Packet} {expiration now : Nat}
   simp only [decide_eq_false_iff_not]
   constructor <;> intro h <;> omega
 
+/-- `DecodeLong`'s unchecked `(long)` cast of an 8-byte expiration. -/
+def asLong (expiration : Nat) : Int := (expiration : Int).bmod 18446744073709551616
+
+/-- On any expiration a packet can carry, read as `DecodeLong` reads it, `ValidateMsg` takes it
+    when EthLib's `Packet.expired` is false and it is at most an hour from now. From 2^63 the cast
+    makes the expiration negative, which `ValidateMsg` rejects as expired and EthLib as too far
+    ahead. -/
+theorem acceptsExpiry_wire {p : Packet} {expiration now : Nat}
+    (stamp : p.expiration? = some expiration) (range : expiration < 18446744073709551616)
+    (clock : now < 4611686018427387904) :
+    acceptsExpiry (asLong expiration) now ↔
+      p.expired now = false ∧ expiration ≤ now + maxFutureExpiration := by
+  by_cases low : expiration < 9223372036854775808
+  · have same : asLong expiration = expiration := by
+      unfold asLong
+      rw [Int.bmod_def]
+      split <;> omega
+    rw [same]
+    exact acceptsExpiry_spec stamp low clock
+  · have wrapped : asLong expiration = (expiration : Int) - 18446744073709551616 := by
+      unfold asLong
+      rw [Int.bmod_def]
+      split <;> omega
+    rw [wrapped, acceptsExpiry_iff (expiration := (expiration : Int) - 18446744073709551616)
+      (now := now) (by omega) (by omega)]
+    unfold Packet.expired
+    rw [stamp]
+    dsimp only
+    simp only [decide_eq_false_iff_not]
+    constructor <;> intro h <;> omega
+
 end DiscoveryProof

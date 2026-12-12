@@ -8,8 +8,9 @@ import EthLib.Networking.Enr.Record
 
 `NodeRecordSigner.DeserializeCore` (`Nethermind.Network.Enr/NodeRecordSigner.cs`) rejects a record
 when `recordRlpLength > 300`, where `recordRlpLength` is the length of the whole record item,
-prefix included, as `RlpReader.EnterSequence` gives it. Only bounded checks on the item's prefix
-(`NextItemFits`) come before. `recordTooLarge` is that check on the bytes of the item, and
+prefix included, as `RlpReader.EnterSequence` gives it. Only checks that the item fits
+(`NextItemFits`), is a list (`IsNextSequence`) and is not empty (`fields.HasNext`) come before; they
+only add rejections. `recordTooLarge` is that check on the bytes of the item, and
 `decode_tooLarge` and `decode_ok_size` relate it to EthLib's `Enr.decode`.
 -/
 
