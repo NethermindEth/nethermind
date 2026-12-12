@@ -1425,8 +1425,11 @@ public class DebugRpcModule(
 
         for (int i = 0; i < bundles.Length; i++)
         {
-            if (bundles[i]?.Transactions is null)
+            if (bundles[i]?.Transactions is not { } transactions)
                 return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail($"Bundle at index {i} has null transactions", ErrorCodes.InvalidParams);
+
+            if (Array.IndexOf(transactions, null) >= 0)
+                return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Fail($"Bundle at index {i} has a null transaction", ErrorCodes.InvalidParams);
         }
 
         blockParameter ??= BlockParameter.Latest;
