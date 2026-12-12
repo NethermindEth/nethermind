@@ -37,6 +37,13 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "AreEqual32-scalar",
+      "method": "Bytes::AreEqual32(byte&,byte&)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/Extensions/Bytes/Gates/AreEqual32.lean",
+      "theorem": "BytesProof.AreEqual32.correctness"
     }
   ]
 }
