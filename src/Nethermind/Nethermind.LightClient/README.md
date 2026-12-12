@@ -444,15 +444,23 @@ accept `"latest"`, `"safe"`, and `"finalized"` tags, an authenticated block numb
 or an EIP-1898 object naming its hash/number. The beacon light-client protocol
 supplies optimistic and finalized heads. In RPC methods that accept `"finalized"`,
 `"safe"` selects the same authenticated head and can lag a full node's `"safe"` head.
-Wallets and dapps can use `"latest"` for the recent sync-committee-authenticated
-head. Gossip advances it between recovery polls; it is not restricted to the
-older finalized block. Use `"finalized"` explicitly when finality is required.
+
+In EEZ mode, `latest`, `safe`, and `finalized` use the RollupX block committed in
+the EEZ registry at the finalized L1 head. The EEZ execution rules apply
+to single-call execution. Block simulation (`eth_simulateV1`) and
+transaction replay (`debug_traceTransaction`) are available on the built-in
+networks and return `-32601` in EEZ mode.
+
+On built-in networks, wallets and dapps can use `"latest"` for the recent
+sync-committee-authenticated head. Gossip advances it between recovery polls.
+Use `"finalized"` explicitly when finality is required.
+
 `"latest"` state, block, log, fee and transaction-preparation requests require
-an authenticated head no more than 120 seconds old (ten Ethereum beacon slots
-or 24 Gnosis slots). While it is unavailable or stale, these requests trigger
-coalesced recovery and wait up to two seconds before returning `-32001`; stale data is never
-served as `latest`. Explicit block
-numbers and hashes are outside these time-based freshness gates and retain their
+an authenticated head no more than 120 seconds old on built-in networks, or a
+finalized L1 head no more than one hour old in EEZ mode. On built-in networks,
+an unavailable or stale head triggers coalesced recovery. These requests wait
+up to two seconds before returning `-32001`. In EEZ mode, an unavailable or stale
+head returns an error immediately. Explicit block numbers and hashes are outside these time-based freshness gates and retain their
 separate authenticated-history bounds. Explicit `"finalized"` and `"safe"`
 selectors require finality within one hour and return `-32001` if it is stale.
 An older authenticated finalized anchor can still authenticate explicit

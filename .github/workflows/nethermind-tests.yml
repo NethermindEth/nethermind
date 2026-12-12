@@ -77,6 +77,7 @@ jobs:
             list: >-
               Nethermind.Abi.Test
               Nethermind.AuRa.Test
+              Nethermind.Eez.Test
               Nethermind.Ethash.Test
               Nethermind.SendPolicy.Plugin.Test
               Nethermind.Specs.Test

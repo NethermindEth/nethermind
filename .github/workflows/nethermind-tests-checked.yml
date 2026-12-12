@@ -98,6 +98,7 @@ jobs:
             list: >-
               Ethereum.Difficulty.Test
               Nethermind.Db.Test
+              Nethermind.Eez.Test
               Nethermind.State.Flat.Test
               Nethermind.State.Test
               Nethermind.State.Test.Runner.Test
