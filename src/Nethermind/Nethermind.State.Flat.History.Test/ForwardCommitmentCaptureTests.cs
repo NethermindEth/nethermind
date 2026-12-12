@@ -172,6 +172,23 @@ public class ForwardCommitmentCaptureTests
     }
 
     [Test]
+    public void Failed_capture_stops_replay_even_when_building_is_enabled()
+    {
+        ForwardCommitmentCapture capture = CreateCapture();
+        Snapshot snapshot = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
+        snapshot.Dispose();
+        Assert.That(capture.IsCapturing, Is.True);
+
+        capture.Capture(0, snapshot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(capture.Enabled, Is.True);
+            Assert.That(capture.IsCapturing, Is.False);
+        }
+    }
+
+    [Test]
     public void Capture_releases_snapshot_and_only_writes_completed_rounds([Values] bool discard)
     {
         ForwardCommitmentCapture capture = CreateCapture();

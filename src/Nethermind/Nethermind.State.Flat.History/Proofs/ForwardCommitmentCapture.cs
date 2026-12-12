@@ -27,10 +27,11 @@ public sealed class ForwardCommitmentCapture(
     private CommitmentEmitter? _emitter;
 
     public bool Enabled => settings.BuildEnabled;
+    public bool IsCapturing => Enabled && !_stopped;
 
     public void Capture(ulong block, Snapshot snapshot)
     {
-        if (!Enabled || _stopped) return;
+        if (!IsCapturing) return;
 
         if (snapshot.TryAcquire()) Hold(block, new CapturedBlock(snapshot, null));
         else Stop(new InvalidOperationException($"The snapshot of block {block} was released while it was being captured."));
@@ -38,7 +39,7 @@ public sealed class ForwardCommitmentCapture(
 
     public void Capture(ulong block, PersistedSnapshot snapshot)
     {
-        if (!Enabled || _stopped) return;
+        if (!IsCapturing) return;
 
         if (snapshot.TryAcquire()) Hold(block, new CapturedBlock(null, snapshot));
         else Stop(new InvalidOperationException($"The persisted snapshot of block {block} was released while it was being captured."));
