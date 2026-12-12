@@ -3787,6 +3787,7 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    [Ignore("EIP-8298 SETCODEFROM disabled: 0xA7 reassigned to EIP-7851 SETSELFDELEGATE")]
     public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
     {
         Address precompile = new(BalPrecompileOverrideCases.Origin);

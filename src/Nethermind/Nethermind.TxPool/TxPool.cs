@@ -171,6 +171,9 @@ namespace Nethermind.TxPool
         /// production can detect a concurrent state change without waiting for head processing.
         /// </remarks>
         private IReleaseSpec? _validatedSpec;
+        // EIP-7851: whether bucket updates drop the ECDSA-authenticated transactions of senders that disabled ECDSA.
+        // Set under the head write lock before each bucket pass.
+        private bool _evictEcdsaDisabledSenders;
 
         private bool _isDisposed;
         private long _pendingTransactionsAdded = 0;
@@ -2488,6 +2491,7 @@ namespace Nethermind.TxPool
         {
             try
             {
+                _evictEcdsaDisabledSenders = _specProvider.GetCurrentHeadSpec().IsEip7851Enabled;
                 _transactions.UpdatePool(_accounts, _updateBucket);
                 _blobTransactions.UpdatePool(_accounts, _updateBucket);
                 SurfaceBucketUpdateDrops();
@@ -2652,6 +2656,7 @@ namespace Nethermind.TxPool
                     UpdateGroupDelegate updateBucket = revalidation.UpdateBucket;
                     try
                     {
+                        _evictEcdsaDisabledSenders = spec.IsEip7851Enabled;
                         _transactions.UpdatePool(_accounts, updateBucket);
                         _blobTransactions.UpdatePoolForRevalidation(_accounts, updateBucket);
                         SurfaceBucketUpdateDrops();
@@ -3037,6 +3042,12 @@ namespace Nethermind.TxPool
                 return 0;
             }
 
+            if (_evictEcdsaDisabledSenders && account.HasCode
+                && DropEcdsaAuthenticatedOfDisabledSender(in account, transactions, lastElement, updateTx, revalidation, out int invalidatedFrameTxs))
+            {
+                return invalidatedFrameTxs;
+            }
+
             UInt256 balance = account.Balance;
             ulong currentNonce = account.Nonce;
             Transaction? tx = null;
@@ -3087,6 +3098,63 @@ namespace Nethermind.TxPool
             }
 
             return UpdateGasBottleneckAndMarkForEviction(transactions, currentNonce, balance, lastElement, updateTx, revalidation, _bucketUpdateDrops);
+        }
+
+        /// <summary>Drops the ECDSA-authenticated transactions of a sender whose code is an EIP-7851 ECDSA-disabled delegation.</summary>
+        /// <remarks>
+        /// EIP-7851 Validation: such transactions are invalid, and pools should evict them when a block disables the sender's
+        /// ECDSA authority. EIP-8141 frame transactions are authenticated by the sender's code and stay unless a fork
+        /// revalidation invalidates them; a bucket that keeps some takes its nonce and balance update with the next head,
+        /// once the dropped transactions have left it.
+        /// </remarks>
+        /// <param name="invalidatedByFork">How many kept frame transactions the fork revalidation dropped.</param>
+        /// <returns>Whether any ECDSA-authenticated transaction was dropped, in which case the bucket takes no other update now.</returns>
+        private bool DropEcdsaAuthenticatedOfDisabledSender(
+            in AccountStruct account,
+            EnhancedSortedSet<MempoolTransaction> transactions,
+            MempoolTransaction? lastElement,
+            UpdateTransactionDelegate updateTx,
+            ForkRevalidation? revalidation,
+            out int invalidatedByFork)
+        {
+            invalidatedByFork = 0;
+            if (!HasEcdsaAuthenticated(transactions)
+                || !Eip7851Constants.IsEcdsaDisabledDelegatedCode(_headInfo.ReadOnlyStateProvider.GetCodeSpan(in account.CodeHash)))
+            {
+                return false;
+            }
+
+            foreach (MempoolTransaction mempoolTx in transactions)
+            {
+                Transaction transaction = mempoolTx.Transaction;
+                bool allowLaterPoolReentrance = true;
+                if (transaction.SupportsFrames)
+                {
+                    if (revalidation is null) continue;
+                    ForkValidationResult validation = revalidation.Validate(transaction);
+                    if (validation.Validation) continue;
+
+                    invalidatedByFork++;
+                    allowLaterPoolReentrance = revalidation.RecordEviction(transaction, validation);
+                }
+
+                _broadcaster.StopBroadcast(transaction.Hash!);
+                if (allowLaterPoolReentrance) _hashCache.DeleteFromLongTerm(transaction.Hash!);
+                _bucketUpdateDrops.Add(transaction);
+                updateTx(transactions, mempoolTx, changedGasBottleneck: null, lastElement);
+            }
+
+            return true;
+
+            static bool HasEcdsaAuthenticated(EnhancedSortedSet<MempoolTransaction> transactions)
+            {
+                foreach (MempoolTransaction mempoolTx in transactions)
+                {
+                    if (!mempoolTx.Transaction.SupportsFrames) return true;
+                }
+
+                return false;
+            }
         }
 
         public bool RemoveTransaction(Hash256? hash) => RemoveTransaction(hash, out _);

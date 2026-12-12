@@ -253,6 +253,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip7805TransitionTimestamp = parameters.Eip7805TransitionTimestamp,
             Eip8298TransitionTimestamp = parameters.Eip8298TransitionTimestamp,
             Eip4758TransitionTimestamp = parameters.Eip4758TransitionTimestamp,
+            Eip7851TransitionTimestamp = parameters.Eip7851TransitionTimestamp,
         };
 
         chainSpec.Parameters.ExpandAll(parameters);
