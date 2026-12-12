@@ -398,7 +398,7 @@ public class CommitmentEmitterTests
     [TestCase(1, 16, 2, 4, 6, 4, TestName = "AccountCheckpointDepth")]
     [TestCase(1, 7, 2, 16, 20, 4, TestName = "StorageCheckpointDepth")]
     [TestCase(1, 5, 2, 4, 6, 7, TestName = "StorageRowsSignalAboveTheLargeTrieSignal")]
-    [TestCase(1, 5, 2, 4, 6, 0, TestName = "StorageRowsSignalZero")]
+    [TestCase(1, 5, 2, 4, 6, -1, TestName = "StorageRowsSignalNegative")]
     public void A_depth_that_does_not_fit_the_stamp_is_refused(int accountExact, int accountCheckpoint, int storageExact, int storageCheckpoint, int signal, int rowsSignal) =>
         Assert.That(() => new CommitmentDepthPolicy(CommitmentDepthPolicy.DefaultIntervalLog2, accountExact, accountCheckpoint, storageExact, storageCheckpoint, signal, rowsSignal, accountExact == 1 ? 0 : CommitmentDepthPolicy.DefaultAccountComposedDepths), Throws.InstanceOf<InvalidConfigurationException>(),
             "the layout stamp packs depths into nibbles; a depth above 15 would collide with another layout and defeat the mixing guard");
