@@ -1016,6 +1016,35 @@ public class BlockchainBridgeTests
         }
     }
 
+    [Test]
+    public void CreateAccessList_stops_when_accesses_keep_changing()
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressB).TestObject;
+        List<StorageCell> cells = [];
+        int runs = 0;
+        _transactionProcessor.CallAndRestore(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+            .Returns(callInfo =>
+            {
+                ITxTracer tracer = callInfo.ArgAt<ITxTracer>(1);
+                runs++;
+                if (runs <= 33) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
+                tracer.ReportAccess([TestItem.AddressC], cells);
+                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21000, 0), [], []);
+                return TransactionResult.Ok;
+            });
+
+        CallOutput output = _blockchainBridge.CreateAccessList(header, tx, null, false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(runs, Is.EqualTo(32));
+            Assert.That(output.InputError, Is.True);
+            Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
+            Assert.That(tx.AccessList, Is.Null);
+        }
+    }
+
     private CallOutput InvokeCreateAccessListWithMockedAccess(
         Address[] accessedAddresses,
         StorageCell[] accessedCells)
