@@ -233,11 +233,18 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
             // Let an ancestor already answered VALID finish committing within this request's budget.
-            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
+            Hash256 ancestor = lastValidHash ?? block.ParentHash!;
+            if (!_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
             {
-                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(lastValidHash, RemainingBudget(deadline), _timeProvider));
-                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
+                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(ancestor, RemainingBudget(deadline), _timeProvider));
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
                     return NewPayloadV1Result.Syncing;
+            }
+
+            if (lastValidHash is null && block.Number > 0 &&
+                _blockTree.GetInfo(block.Number - 1, ancestor).Info is { WasProcessed: true })
+            {
+                _invalidChainTracker.OnInvalidBlock(block.Hash!, ancestor, parentExecuted: true);
             }
 
             // Queue removal publishes invalidation before completing, so refresh the earlier snapshot.
