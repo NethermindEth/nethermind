@@ -26,6 +26,10 @@ public class ByteLiteralConstantsTests
             "3373fffffffffffffffffffffffffffffffffffffffe14604657602036036042575f35600143038111604257611fff81430311604257611fff9006545f5260205ff35b5f5ffd5b5f35611fff60014303065500")));
 
     [Test]
+    public void Eip8141_expiry_verifier_code_hash_literal_matches_its_code() =>
+        Assert.That(Eip8141Constants.ExpiryVerifierCodeHash, Is.EqualTo(ValueKeccak.Compute(Eip8141Constants.ExpiryVerifierCode)));
+
+    [Test]
     public void Precompile_address_literals_match_their_numbers()
     {
         Address[] addresses =

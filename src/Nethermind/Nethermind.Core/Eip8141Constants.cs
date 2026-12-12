@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
@@ -60,7 +61,9 @@ public static class Eip8141Constants
     /// <summary>The expiry-verifier runtime code that the EIP-8141 deployment transaction creates at <see cref="ExpiryVerifierAddress"/>.</summary>
     public static readonly byte[] ExpiryVerifierCode = Bytes.FromHexString("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd");
 
-    public static readonly ValueHash256 ExpiryVerifierCodeHash = ValueKeccak.Compute(ExpiryVerifierCode);
+    /// <summary>Keccak-256 of <see cref="ExpiryVerifierCode"/>.</summary>
+    // 0x073bd5d901c353367a8bd156f5c32573ced30df9143b5060e807ce86809c3698
+    public static readonly ValueHash256 ExpiryVerifierCodeHash = new((ReadOnlySpan<byte>)[0x07, 0x3b, 0xd5, 0xd9, 0x01, 0xc3, 0x53, 0x36, 0x7a, 0x8b, 0xd1, 0x56, 0xf5, 0xc3, 0x25, 0x73, 0xce, 0xd3, 0x0d, 0xf9, 0x14, 0x3b, 0x50, 0x60, 0xe8, 0x07, 0xce, 0x86, 0x80, 0x9c, 0x36, 0x98]);
 
     /// <summary>Execution gas a well-formed expiry frame must budget to run: its predeploy target's cold account
     /// access plus what <see cref="ExpiryVerifierCode"/> itself draws on the path that does not revert.</summary>
