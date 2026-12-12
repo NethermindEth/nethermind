@@ -126,6 +126,10 @@ public class TimeoutCertificateManagerTests
         yield return new TestCaseData(BuildTimeoutCertificate([.. notEnoughKeys, .. notEnoughKeys]), masterNodes, false)
             .SetName("DuplicatedSignaturesNotEnough");
 
+        PrivateKey[] quorumKeys = [.. keys.Take(quorumCount)];
+        yield return new TestCaseData(BuildTimeoutCertificate([.. quorumKeys, quorumKeys[0]]), masterNodes, true)
+            .SetName("RepeatedSignerWithQuorum");
+
         // Sufficient signature count
         yield return new TestCaseData(BuildTimeoutCertificate([.. keys.Take(quorumCount)]), masterNodes, true)
             .SetName("SufficientSignatureCount");
@@ -145,6 +149,11 @@ public class TimeoutCertificateManagerTests
         Signature[] highOnlySigs = sigs.Select(XdcTestHelper.CreateMalleableSignature).ToArray();
         yield return new TestCaseData(new TimeoutCertificate(1, highOnlySigs, 0), masterNodes, false)
             .SetName("MalleableHighSOnly");
+
+        Signature[] quorumSigs = [.. keys.Take(quorumCount).Select(k => ecdsa.Sign(k, msgHash))];
+        Signature[] foldedRecoveryIdSigs = [XdcTestHelper.CreateFoldedRecoveryIdSignature(quorumSigs[0]), .. quorumSigs[1..]];
+        yield return new TestCaseData(new TimeoutCertificate(1, foldedRecoveryIdSigs, 0), masterNodes, false)
+            .SetName("RecoveryIdAboveOne");
     }
 
     [TestCaseSource(nameof(TcCases))]
