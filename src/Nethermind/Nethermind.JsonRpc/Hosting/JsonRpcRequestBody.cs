@@ -108,7 +108,8 @@ public sealed class JsonRpcRequestBody : IDisposable
     /// <summary>Collects one request body, checking its limit before retaining bytes.</summary>
     /// <param name="reserveDeclaredLength">
     /// Whether to rent the declared <paramref name="contentLength"/> before any body byte arrives. Pass <c>true</c>
-    /// only for trusted callers; otherwise the buffer starts small and grows with the bytes actually received.
+    /// only when the caller is authenticated or the declared length is otherwise bounded before this call
+    /// (e.g. via <paramref name="onRead"/>); otherwise the buffer starts small and grows with the bytes actually received.
     /// </param>
     public async ValueTask ReadAsync(
         HttpContext context,
@@ -117,7 +118,7 @@ public sealed class JsonRpcRequestBody : IDisposable
         bool reserveDeclaredLength,
         CancellationToken cancellationToken, Action<int>? onRead = null)
     {
-        const int MissingContentLengthInitialCapacity = 4096;
+        const int GrowingInitialCapacity = 4096;
 
         if (contentLength is > 0 &&
             maxRequestBodySize is not null &&
@@ -135,12 +136,12 @@ public sealed class JsonRpcRequestBody : IDisposable
             }
             else
             {
-                SetInitialCapacity((int)Math.Min(contentLength.Value, MissingContentLengthInitialCapacity));
+                SetInitialCapacity((int)Math.Min(contentLength.Value, GrowingInitialCapacity));
             }
         }
         else if (contentLength is null or > int.MaxValue)
         {
-            SetInitialCapacity(MissingContentLengthInitialCapacity);
+            SetInitialCapacity(GrowingInitialCapacity);
         }
 
         PipeReader bodyReader = context.Request.BodyReader;

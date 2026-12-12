@@ -17,23 +17,28 @@ public class JsonRpcRequestBodyTests
     private const long DeclaredLength = 16 * 1024 * 1024;
 
     [Test]
-    public async Task ReadAsync_reserves_declared_length_before_the_body_arrives_only_when_asked([Values] bool reserveDeclaredLength)
+    [CancelAfter(10_000)]
+    public async Task ReadAsync_reserves_declared_length_before_the_body_arrives_only_when_asked([Values] bool reserveDeclaredLength, CancellationToken cancellationToken)
     {
         Pipe pipe = new();
         DefaultHttpContext context = new();
         context.Features.Set<IRequestBodyPipeFeature>(new BodyPipeFeature(pipe.Reader));
         using JsonRpcRequestBody body = new();
 
-        Task reading = body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, reserveDeclaredLength, CancellationToken.None).AsTask();
+        Task reading = body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, reserveDeclaredLength, cancellationToken).AsTask();
 
         Assert.That(body.Capacity, reserveDeclaredLength ? Is.GreaterThanOrEqualTo(DeclaredLength) : Is.LessThanOrEqualTo(4096));
 
         byte[] request = Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}""");
-        await pipe.Writer.WriteAsync(request);
+        await pipe.Writer.WriteAsync(request, cancellationToken);
         await pipe.Writer.CompleteAsync();
         await reading;
 
-        Assert.That(body.Memory.ToArray(), Is.EqualTo(request));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(body.Memory.ToArray(), Is.EqualTo(request));
+            Assert.That(body.Capacity, reserveDeclaredLength ? Is.GreaterThanOrEqualTo(DeclaredLength) : Is.LessThanOrEqualTo(4096));
+        }
     }
 
     private sealed class BodyPipeFeature(PipeReader reader) : IRequestBodyPipeFeature
