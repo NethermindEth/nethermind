@@ -82,8 +82,9 @@ theorem mulNat_zero (p : G1 F) : G1.mulNat p 0 = G1.zero := by
 /-- `[n] O` is at infinity. -/
 theorem mulNat_inf (zero : (G1.zero : G1 F).isInfinity = true) (n : Nat) :
     (G1.mulNat (G1.zero : G1 F) n).isInfinity = true := by
+  have negZero : (G1.zero : G1 F).neg.isInfinity = true := zero
   unfold G1.mulNat EthLib.Cryptography.ScalarProduct.naf EthLib.Cryptography.ScalarProduct.joint
-  exact jointSteps_inf zero zero zero zero _ _ _ _ _ _ zero
+  exact jointSteps_inf zero negZero zero zero _ _ _ _ _ _ zero
 
 end
 
@@ -231,7 +232,7 @@ theorem readG1_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
       split at read
       · split at read
         · cases read
-        · subst (Option.some.inj read)
+        · obtain rfl := Option.some.inj read
           exact ⟨g1Encode_decoded lemmas la lb pa va pb vb,
             Or.inr ⟨_, _, not_both_zero lemmas va vb finite, rfl⟩⟩
       · cases read
@@ -268,7 +269,7 @@ theorem readG2_some (lemmas : EthLibLemmas) {subgroupCheck : Bool} {raw : List U
       split at read
       · split at read
         · cases read
-        · subst (Option.some.inj read)
+        · obtain rfl := Option.some.inj read
           exact ⟨g2Encode_decoded lemmas la lb lc ld pa va pb vb pc vc pd vd,
             Or.inr ⟨_, _, not_all_zero lemmas va vb vc vd finite, rfl⟩⟩
       · cases read
@@ -436,6 +437,63 @@ theorem bls12MapFp2ToG2_entry {input : List UInt8} {gas : Nat} (len : input.leng
   simp only [size_mk, data_mk, len, notLess, ne_eq, not_true_eq_false, ↓reduceIte, pure_bind]
   all_goals rfl
 
+section MapFpToG1
+
+variable {blst : Blst} {input : List UInt8} {gas : Nat}
+
+theorem mapFpToG1_slice (len : input.length = 64) :
+    range input blsFpPadBytes blsFpBytes = input.drop blsFpPadBytes := by
+  rw [range, take_of_length len]
+
+theorem mapFpToG1_lengthOk (len : input.length = 64) : mapFpLengthValid input.length = true := by
+  simp [mapFpLengthValid, len]
+
+-- Each step below is rewritten, never reduced, so the kernel never evaluates the map.
+
+theorem mapFpToG1_padBad (len : input.length = 64) (notLess : ¬gas < GAS_G1MAP)
+    (pad : padOk input = false) :
+    (mapFpToG1 blst input).toOption =
+      (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
+  simp only [mapFpToG1, mapFpToG1_lengthOk len, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rw [bls12MapFpToG1_entry len notLess]
+  simp only [validRawFp_pad len pad, unpadFp_pad pad, error_bind, toOption_error, map_none']
+
+theorem mapFpToG1_valueBad (len : input.length = 64) (notLess : ¬gas < GAS_G1MAP)
+    (pad : padOk input = true) (value : valueOk input = false) :
+    (mapFpToG1 blst input).toOption =
+      (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
+  simp only [mapFpToG1, mapFpToG1_lengthOk len, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rw [bls12MapFpToG1_entry len notLess]
+  simp only [validRawFp_value len pad value, unpadFp_ok len pad, field_value value, ok_bind,
+    error_bind, toOption_error, map_none']
+
+theorem mapFpToG1_mapped (valid : blst.Valid) (len : input.length = 64)
+    (notLess : ¬gas < GAS_G1MAP) (pad : padOk input = true) (value : valueOk input = true)
+    {point : G1}
+    (mapped : EthLib.Cryptography.Bls.MapToCurve.mapToG1 (fromBendian (input.drop blsFpPadBytes)) =
+      .ok point) :
+    (mapFpToG1 blst input).toOption =
+      (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
+  simp only [mapFpToG1, mapFpToG1_lengthOk len, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    mapFpToG1_slice len]
+  rw [bls12MapFpToG1_entry len notLess]
+  simp only [validRawFp_ok len pad value, unpadFp_ok len pad, field_ok value, ok_bind, mapped,
+    Except.mapError, pure_ok, toOption_ok, map_some', data_mk]
+  rw [valid.mapG1_eq _ _ mapped]
+  rfl
+
+theorem mapFpToG1_lengthBad (len : ¬input.length = 64) :
+    (mapFpToG1 blst input).toOption =
+      (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
+  have lengthBad : mapFpLengthValid input.length = false := by simp [mapFpLengthValid, len]
+  have size : (⟨input.toArray⟩ : ByteArray).size ≠ 64 := by rw [size_mk]; exact len
+  simp only [mapFpToG1, lengthBad, Bool.not_false, ↓reduceIte, toOption_error]
+  unfold bls12MapFpToG1
+  simp only [size, ne_eq, not_false_eq_true, ↓reduceIte, throw_error, error_bind, toOption_error,
+    map_none']
+
+end MapFpToG1
+
 /-- MAP_FP_TO_G1 with its price paid returns EthLib's output, or fails where EthLib does. -/
 theorem mapFpToG1_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
     (input : List UInt8) {gas : Nat} (enough : GAS_G1MAP ≤ gas) :
@@ -443,24 +501,13 @@ theorem mapFpToG1_eq (lemmas : EthLibLemmas) {blst : Blst} (valid : blst.Valid)
       (bls12MapFpToG1 ⟨input.toArray⟩ gas).toOption.map (·.data.toList) := by
   have notLess : ¬gas < GAS_G1MAP := Nat.not_lt.mpr enough
   by_cases len : input.length = 64
-  · have lengthOk : mapFpLengthValid input.length = true := by simp [mapFpLengthValid, len]
-    have slice : range input blsFpPadBytes blsFpBytes = input.drop blsFpPadBytes := by
-      rw [range, take_of_length len]
-    simp only [mapFpToG1, lengthOk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, slice]
-    rw [bls12MapFpToG1_entry len notLess]
-    -- Each step is rewritten, never reduced, so the kernel never evaluates the map.
-    cases pad : padOk input
-    · simp only [validRawFp_pad len pad, unpadFp_pad pad, error_bind, toOption_error, map_none']
+  · cases pad : padOk input
+    · exact mapFpToG1_padBad len notLess pad
     cases value : valueOk input
-    · simp only [validRawFp_value len pad value, unpadFp_ok len pad, field_value value, ok_bind,
-        error_bind, toOption_error, map_none']
-    obtain ⟨point, mapped⟩ := lemmas.mapToG1_ok (fromBendian (input.drop blsFpPadBytes))
-    simp only [validRawFp_ok len pad value, unpadFp_ok len pad, field_ok value, ok_bind, mapped,
-      Except.mapError, pure_ok, toOption_ok, map_some', data_mk]
-    rw [valid.mapG1_eq _ _ mapped]
-    rfl
-  · have lengthBad : mapFpLengthValid input.length = false := by simp [mapFpLengthValid, len]
-    simp [mapFpToG1, lengthBad, bls12MapFpToG1, size_mk, len]
+    · exact mapFpToG1_valueBad len notLess pad value
+    obtain ⟨_, mapped⟩ := lemmas.mapToG1_ok (fromBendian (input.drop blsFpPadBytes))
+    exact mapFpToG1_mapped valid len notLess pad value mapped
+  · exact mapFpToG1_lengthBad len
 
 /-- MAP_FP2_TO_G2 with its price paid returns EthLib's output, or fails where EthLib does. -/
 theorem mapFp2ToG2_eq {blst : Blst} (valid : blst.Valid) (input : List UInt8) {gas : Nat}
