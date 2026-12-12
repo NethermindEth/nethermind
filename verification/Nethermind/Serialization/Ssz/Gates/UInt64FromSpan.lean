@@ -50,16 +50,10 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have small : bytes.length < 2 ^ 31 := by rw [sized]; decide
   have valid : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ memory = .ok () :=
     SpanView.validate_of_read wellFormed (by simpa using loaded) (by decide) small
-  obtain ⟨entered, enter⟩ := entry.checked memory _ wellFormed valid rfl rfl
+  obtain ⟨_, enter⟩ := entry.checked memory _ wellFormed valid rfl rfl
   have frame := enter.frame []
-  have old := SpanView.allocation_below valid wellFormed rfl
-  have kept := enter.entryMemory.kept
-  have validEntered : SpanView.validate ⟨.address base, bytes.length, 1, false⟩ entered = .ok () := by
-    rw [kept.spanView_validate old]; exact valid
-  have readEntered : read entered base bytes.length 1 = .ok bytes := by
-    rw [kept.read base old]; exact loaded
-  have readField : read entered base uint64Bytes 1 = .ok bytes := by
-    have h := readEntered
+  have readField : read memory base uint64Bytes 1 = .ok bytes := by
+    have h := loaded
     rwa [sized] at h
   have bound := byteNumber_lt bytes
   rw [sized] at bound
@@ -67,7 +61,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have encoded : numberBytes (byteNumber bytes) uint64Bytes = bytes := by
     have back := numberBytes_byteNumber bytes
     rwa [sized] at back
-  have field : read entered base uint64Bytes 1 =
+  have field : read memory base uint64Bytes 1 =
       .ok (numberBytes (BitVec.ofNat (8 * uint64Bytes) (byteNumber bytes)).toNat uint64Bytes) := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits, encoded]
     exact readField
@@ -75,16 +69,15 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt fits] at loadedField
   have transfer (rest : List Value) :
       memoryInstruction (.binaryRead uint64Bytes false false false)
-        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) entered =
-      .ok (entered, .scalar (.i64 (BitVec.ofNat 64 (byteNumber bytes))) :: rest) := by
+        (.bufferSpan ⟨.address base, bytes.length, 1, false⟩ :: rest) memory =
+      .ok (memory, .scalar (.i64 (BitVec.ofNat 64 (byteNumber bytes))) :: rest) := by
     simp only [memoryInstruction, binaryTransferInstruction, loadTransfer]
     simp [unspecifiedOperands, CIL.MemoryOp.argumentCount, CIL.Safety.Value.hasUnspecified,
-      CIL.Value.hasUnspecified, validEntered, checkedAt, loadedField, numericOfWidth, endianValue,
+      CIL.Value.hasUnspecified, valid, checkedAt, loadedField, numericOfWidth, endianValue,
       Except.mapError, Bind.bind, Except.bind, Pure.pure, Except.pure] <;>
       simp [sized]
-  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, validEntered,
-    readEntered, readField, small, loadedField, transfer]
-  all_goals fail "remaining goal"
+  cil_contract_steps (snapshots := frame.snapshots) [enter.setup, valid, readField,
+    small, loadedField, transfer]
   all_goals refine ⟨?_, _, rfl, ?_⟩
   all_goals first
     | exact Confined.refl _ _
