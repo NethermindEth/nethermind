@@ -207,7 +207,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         return copy.Options;
     }
 
-    private static byte[] SerializeHostResult(object scriptResult)
+    private static ReadOnlyMemory<byte> SerializeHostResult(object scriptResult)
     {
         JsonSerializerOptions options = GetHostResultOptions();
         ArrayBufferWriter<byte> buffer = new();
@@ -222,7 +222,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         }
 
         writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        return buffer.WrittenMemory;
     }
 
     /// <summary>
@@ -256,7 +256,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
                 if (_captureErrors) throw new JavaScriptTraceFailure(failure);
                 throw failure;
             }
-            byte[] json = scriptResult is IJavaScriptObject
+            ReadOnlyMemory<byte> json = scriptResult is IJavaScriptObject
                 ? Encoding.UTF8.GetBytes(_engine.StringifyResult(scriptResult, EthereumJsonSerializer.JsonOptions.MaxDepth, out observedNullThrow))
                 : SerializeHostResult(scriptResult);
             if (_captureErrors)
