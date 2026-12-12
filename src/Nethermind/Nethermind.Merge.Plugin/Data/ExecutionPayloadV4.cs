@@ -71,9 +71,15 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
 
         block.EncodedBlockAccessList = encodedBlockAccessList;
         block.Header.BlockAccessListHash = blockAccessListHash;
-        block.Header.SlotNumber = SlotNumber;
 
         return baseResult;
+    }
+
+    private protected override BlockHeader BuildHeader(UInt256? totalDifficulty)
+    {
+        BlockHeader header = base.BuildHeader(totalDifficulty);
+        header.SlotNumber = SlotNumber;
+        return header;
     }
 
     internal bool TryDecodeBlockAccessList(
@@ -171,19 +177,30 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     private static bool IsValidWithinItemLimit(byte[] encodedBlockAccessList, ulong gasLimit, [NotNullWhen(false)] out string? error, out bool isOverItemLimit)
     {
         isOverItemLimit = false;
-        int itemCount;
-        try
+        if (!IsWellFormed(encodedBlockAccessList, out int itemCount, out error))
         {
-            itemCount = BlockAccessListDecoder.Validate(encodedBlockAccessList);
-        }
-        catch (RlpReaderException e)
-        {
-            error = $"Error decoding block access list: {e.Message}";
             return false;
         }
 
         isOverItemLimit = !IsWithinItemLimit(itemCount, gasLimit, out error);
         return !isOverItemLimit;
+    }
+
+    /// <summary>Checks the encoding of a block access list without decoding it.</summary>
+    internal static bool IsWellFormed(byte[] encodedBlockAccessList, out int itemCount, [NotNullWhen(false)] out string? error)
+    {
+        try
+        {
+            itemCount = BlockAccessListDecoder.Validate(encodedBlockAccessList);
+            error = null;
+            return true;
+        }
+        catch (RlpReaderException e)
+        {
+            itemCount = 0;
+            error = $"Error decoding block access list: {e.Message}";
+            return false;
+        }
     }
 
     private static bool IsWithinItemLimit(byte[] encodedBlockAccessList, ulong gasLimit, [NotNullWhen(false)] out string? error, out bool isOverItemLimit)

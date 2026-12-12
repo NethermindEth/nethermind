@@ -8,6 +8,7 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
@@ -230,15 +231,35 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             return withdrawalsCountError;
         }
 
-        byte[][] encodedTransactions = Transactions;
-
         Result<Transaction[]> transactions = TryGetTransactions();
         if (transactions.IsError)
         {
             return transactions.Error;
         }
 
-        BlockHeader header = new(
+        Block block = new(BuildHeader(totalDifficulty), new BlockBody(transactions.Data, [], Withdrawals))
+        {
+            EncodedTransactions = Transactions
+        };
+        return block;
+    }
+
+    /// <summary>Calculates the block hash from the payload fields without decoding the transactions or the block access list.</summary>
+    /// <returns>The block hash, or <c>null</c> when the withdrawals cannot form a block.</returns>
+    /// <remarks>Hashes the encoded transactions and the encoded block access list, so a rejection path does no decoding.</remarks>
+    internal Hash256? CalculateHashWithoutDecoding()
+    {
+        if (PayloadAttributes.GetWithdrawalsCountError(Withdrawals) is not null) return null;
+
+        BlockHeader header = BuildHeader(totalDifficulty: null);
+        if (BlockAccessList is { } encodedBlockAccessList) header.BlockAccessListHash = Keccak.Compute(encodedBlockAccessList);
+        return header.CalculateHash();
+    }
+
+    /// <summary>Builds the block header from the payload fields.</summary>
+    /// <remarks>Does not set <see cref="BlockHeader.BlockAccessListHash"/>, which needs the block access list checked first.</remarks>
+    private protected virtual BlockHeader BuildHeader(UInt256? totalDifficulty) =>
+        new(
             ParentHash,
             Keccak.OfAnEmptySequenceRlp,
             FeeRecipient,
@@ -259,16 +280,9 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             Author = FeeRecipient,
             IsPostMerge = true,
             TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
+            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(Transactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
         };
-
-        Block block = new(header, new BlockBody(transactions.Data, [], Withdrawals))
-        {
-            EncodedTransactions = encodedTransactions
-        };
-        return block;
-    }
 
     internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
 

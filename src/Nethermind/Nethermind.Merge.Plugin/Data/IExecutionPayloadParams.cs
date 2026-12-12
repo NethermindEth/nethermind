@@ -18,16 +18,25 @@ public interface IExecutionPayloadParams
 
     /// <summary>Validates request parameters and bounds the transaction count before decoding when supported.</summary>
     /// <remarks>The default preserves validation behavior for existing plugin implementations.</remarks>
-    /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects the payload; otherwise <c>null</c>.</param>
+    /// <param name="latestValidHash">The latest valid ancestor known when the guard rejects a payload with a correct block hash; otherwise <c>null</c>.</param>
     internal ValidationResult ValidateParams(IReleaseSpec spec, int version, PayloadTransactionCountGuard? transactionCountGuard, out string? error, out Hash256? latestValidHash, Action? startTransactionWork = null)
     {
         latestValidHash = null;
         ValidationResult result = ValidateParams(spec, version, out error);
-        return result == ValidationResult.Success && transactionCountGuard is not null &&
-            !transactionCountGuard.IsWithinParentGasLimit(ExecutionPayload, spec, out error, out latestValidHash)
-            ? ValidationResult.Invalid
-            : result;
+        if (result != ValidationResult.Success || transactionCountGuard is null ||
+            transactionCountGuard.IsWithinParentGasLimit(ExecutionPayload, spec, out error, out latestValidHash))
+        {
+            return result;
+        }
+
+        latestValidHash = NameIfBlockHashIsCorrect(ExecutionPayload, latestValidHash);
+        return ValidationResult.Invalid;
     }
+
+    /// <summary>Keeps <paramref name="latestValidHash"/> only when the payload's block hash is correct.</summary>
+    /// <remarks>execution-apis shanghai.md: a payload that fails the block hash check gets a <c>null</c> latest valid hash.</remarks>
+    internal static Hash256? NameIfBlockHashIsCorrect(ExecutionPayload payload, Hash256? latestValidHash) =>
+        latestValidHash is not null && payload.CalculateHashWithoutDecoding() == payload.BlockHash ? latestValidHash : null;
 }
 
 public enum ValidationResult : byte { Success, Fail, Invalid };
@@ -153,6 +162,18 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
         ulong boundedGasLimit = executionPayload.GasLimit;
         if (transactionCountGuard is not null && !transactionCountGuard.IsWithinParentGasLimit(executionPayload, spec, out error, out latestValidHash, out isParentUnknown, out boundedGasLimit))
         {
+            // execution-apis amsterdam.md: a malformed access list gets a null latest valid hash.
+            if (latestValidHash is not null && spec.BlockLevelAccessListsEnabled &&
+                executionPayload.BlockAccessList is { } encodedAccessList &&
+                !ExecutionPayloadV4.IsWellFormed(encodedAccessList, out _, out string? accessListError))
+            {
+                error = accessListError;
+                latestValidHash = null;
+                return ValidationResult.Invalid;
+            }
+
+            executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
+            latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, latestValidHash);
             return ValidationResult.Invalid;
         }
 
@@ -179,7 +200,12 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                     : ExecutionPayloadV4.TryDecodeBlockAccessList(encodedBlockAccessList, boundedGasLimit, out _, out error, out isOverItemLimit);
                 if (!decoded)
                 {
-                    if (isOverItemLimit) latestValidHash = transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash);
+                    if (isOverItemLimit)
+                    {
+                        executionPayload.ParentBeaconBlockRoot = parentBeaconBlockRoot;
+                        latestValidHash = IExecutionPayloadParams.NameIfBlockHashIsCorrect(executionPayload, transactionCountGuard?.GetLatestValidHashOfInvalidChild(executionPayload.ParentHash));
+                    }
+
                     return ValidationResult.Invalid;
                 }
             }

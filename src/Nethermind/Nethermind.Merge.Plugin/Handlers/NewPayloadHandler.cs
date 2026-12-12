@@ -292,7 +292,11 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, blockAccessListError));
                 Hash256 parentHeaderHash = parentHeader.GetOrCalculateHash();
-                return NewPayloadV1Result.Invalid(isOverItemLimit && _blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? parentHeaderHash : null, blockAccessListError);
+                // Paris reports a PoW latest valid ancestor as zero.
+                Hash256? latestValidHash = !isOverItemLimit || !_blockTree.WasProcessed(parentHeader.Number, parentHeaderHash) ? null
+                    : _poSSwitcher.IsPostMerge(parentHeader) ? parentHeaderHash
+                    : Keccak.Zero;
+                return NewPayloadV1Result.Invalid(latestValidHash, blockAccessListError);
             }
 
             block.BlockAccessList = blockAccessList;
