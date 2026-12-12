@@ -217,6 +217,11 @@ public static partial class EvmInstructions
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
         CodeInfo codeInfo = vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+        if (ProtocolVerifiers.IsActive(codeSource, spec))
+        {
+            codeInfo = ProtocolVerifiers.HaltingCode;
+            delegated = null;
+        }
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {
@@ -252,10 +257,6 @@ public static partial class EvmInstructions
             codeInfo = TOpCall.HasOpcodeHooks
                 ? vm.ResolveDelegatedCodeInfo(codeSource, delegated, spec)
                 : vm.CodeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
-        }
-        else if (ProtocolVerifiers.IsActive(codeSource, spec))
-        {
-            codeInfo = ProtocolVerifiers.HaltingCode;
         }
 
         // EIP-150: forward the requested gas to the child frame, capped at 63/64 of remaining.

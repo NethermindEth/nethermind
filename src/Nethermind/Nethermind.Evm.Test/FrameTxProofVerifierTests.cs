@@ -12,6 +12,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -104,9 +105,11 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
     /// valid proof as its input.</summary>
     [Test]
     public void CallToProtocolVerifier_HaltsConsumingItsGas(
-        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call,
+        [Values] bool verifierDelegates)
     {
         ulong callGas = Eip8141Constants.Secp256k1VerifierGasCost + CallGasSlack;
+        if (verifierDelegates) DesignateToStoppingCode(Eip8141Constants.Secp256k1VerifierAddress);
 
         (bool succeeded, _, ulong spent) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas, call);
         (_, _, ulong spentWithMoreGas) = CallVerifier(Eip8141Constants.Secp256k1VerifierAddress, Secp256k1Input(), callGas + CallGasSlack, call);
@@ -267,6 +270,15 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
         Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
         byte[] output = tracer.ReturnValue!;
         return (!new UInt256(output.AsSpan(32, 32), isBigEndian: true).IsZero, new UInt256(output.AsSpan(0, 32), isBigEndian: true), tracer.GasSpent);
+    }
+
+    private void DesignateToStoppingCode(Address account)
+    {
+        TestState.CreateAccount(TestItem.AddressF, 0);
+        TestState.InsertCode(TestItem.AddressF, Prepare.EvmCode.STOP().Done, Spec);
+        TestState.CreateAccount(account, 0);
+        TestState.InsertCode(account, (byte[])[.. Eip7702Constants.DelegationHeader, .. TestItem.AddressF.Bytes], Spec);
+        TestState.Commit(Spec);
     }
 
     private IPrecompile Verifier(Address verifier) =>
