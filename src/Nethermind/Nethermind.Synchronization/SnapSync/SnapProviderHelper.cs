@@ -65,6 +65,9 @@ namespace Nethermind.Synchronization.SnapSync
         {
             using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
 
+            if (ContainsEmptyValue(slots))
+                return (AddRangeResult.InvalidProof, true, tree.RootHash, false);
+
             ValueHash256 effectiveLimitHash = limitHash ?? Keccak.MaxValue;
             ValueHash256 effectiveStartingHash = startingHash ?? ValueKeccak.Zero;
 
@@ -109,10 +112,31 @@ namespace Nethermind.Synchronization.SnapSync
             IByteArrayList proofs)
         {
             using ISnapTree<PathWithStorageSlot> tree = factory.CreateStorageTree(account.Path);
+            if (ContainsEmptyValue(slots))
+                return AddRangeResult.InvalidProof;
+
             AddRangeResult result = BuildAndVerifyRoot(
                 tree, slots, startingHash, limitHash, account.Account.StorageRoot, keepLeftLeaf: false, proofs).result;
             if (result == AddRangeResult.OK) tree.Commit(ValueKeccak.Zero, ValueKeccak.MaxValue);
             return result;
+        }
+
+        /// <summary>
+        /// Whether any slot carries an empty value, which a storage range must not contain.
+        /// </summary>
+        /// <remarks>
+        /// An empty value is a deletion, not a slot: the trie drops it, so the root still verifies, while the flat
+        /// layout would store it.
+        /// </remarks>
+        private static bool ContainsEmptyValue(IReadOnlyList<PathWithStorageSlot> slots)
+        {
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (slots[i].SlotRlpValue is not { Length: > 0 })
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>Converts entries to <see cref="PatriciaTree.BulkSetEntry"/>, tracking metrics.</summary>

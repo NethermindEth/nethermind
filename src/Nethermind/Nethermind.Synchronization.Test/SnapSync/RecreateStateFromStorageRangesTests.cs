@@ -101,6 +101,23 @@ namespace Nethermind.Synchronization.Test.SnapSync
             Assert.That(result, Is.EqualTo(AddRangeResult.OK));
         }
 
+        [TestCase(0, "0000000000000000000000000000000000000000000000000000000001101233")]
+        [TestCase(1, "0000000000000000000000000000000000000000000000000000000001101235")]
+        [TestCase(6, "0000000000000000000000000000000000000000000000000000000001123458")]
+        public void AddStorageRange_SlotWithEmptyValue_Rejected(int index, string path)
+        {
+            Hash256 rootHash = _inputStorageTree!.RootHash;
+            PathWithStorageSlot[] slots = [.. TestItem.Tree.SlotsWithPaths[..index], new(new Hash256(path), []), .. TestItem.Tree.SlotsWithPaths[index..]];
+
+            using IContainer container = CreateContainer();
+            SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+            StorageRange storageRange = PrepareStorageRequest(TestItem.Tree.AccountAddress0, rootHash, Keccak.Zero);
+            AddRangeResult result = snapProvider.AddStorageRangeForAccount(storageRange, 0, slots);
+
+            Assert.That(result, Is.EqualTo(AddRangeResult.InvalidProof));
+        }
+
         [Test]
         public void RecreateAccountStateFromMultipleRange()
         {
