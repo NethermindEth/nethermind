@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
@@ -142,6 +143,12 @@ namespace Nethermind.TxPool
         };
 
         public static bool CanPayBaseFee(this Transaction tx, UInt256 currentBaseFee) => (UInt256)tx.MaxFeePerGas >= currentBaseFee;
+
+        /// <summary>Whether <paramref name="tx"/> can pay <paramref name="currentBaseFee"/> in the next block.</summary>
+        /// <remarks>An EIP-8141 <c>max_fee</c> must also cover <c>required_max_fee</c>, which prices intrinsic gas that
+        /// the per-gas view leaves out, so it is checked at the base fee as block building checks it; the blob fee is left to block building.</remarks>
+        internal static bool CanPayBaseFee(this Transaction tx, in UInt256 currentBaseFee, IReleaseSpec spec) =>
+            tx.CanPayBaseFee(currentBaseFee) && FrameTxValidation.CoversRequiredMaxFee(tx, spec, currentBaseFee, UInt256.Zero);
 
         public static bool CanPayForBlobGas(this Transaction tx, UInt256 currentPricePerBlobGas) =>
             !tx.CarriesBlobs || !tx.IsBelowBlobBaseFee(currentPricePerBlobGas);

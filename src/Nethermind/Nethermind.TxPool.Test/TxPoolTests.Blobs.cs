@@ -6692,6 +6692,27 @@ namespace Nethermind.TxPool.Test
                 "an expired blob-carrying frame tx must be evicted from the blob pool on a new head");
         }
 
+        // EIP-8141: rebroadcast prices a frame tx by its frames, which the blob pool's light record does not keep.
+        // The max_fee covers the frames' gas budget but not GasLimit, so a record priced without frames is not sent.
+        [Test]
+        public async Task Local_blob_carrying_frame_tx_is_rebroadcast_on_new_head()
+        {
+            const ulong gasBudgetAboveFrames = 200_000;
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetBogotaSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            RecordingTxPoolPeer peer = new(TestItem.PublicKeyA);
+            _txPool.AddPeer(peer);
+
+            MempoolTransaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1,
+                maxFee: (UInt256)(gasBudgetAboveFrames + Eip4844Constants.GasPerBlob) * 1.GWei, withSidecar: true);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).WithTimestamp(FixtureHeadTimestamp + 12).WithBaseFeePerGas(1.GWei).TestObject);
+
+            Assert.That(peer.Sent, Has.Exactly(2).Matches<Transaction>(sent => sent.Hash == tx.Transaction.Hash),
+                "a local blob-carrying frame tx is announced on submission and again on the new head");
+        }
+
         /// <summary>Head timestamp the expiry cases below are stated against, so each deadline names its own
         /// side of the boundary rather than repeating a literal the head could drift away from.</summary>
         private const ulong ExpiryHeadTimestamp = FixtureHeadTimestamp + 1_500;
