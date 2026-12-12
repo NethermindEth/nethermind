@@ -158,7 +158,6 @@ public class ReceiptsMessageSerializerTests
 
     private static IEnumerable<TestCaseData> EmptyResponses()
     {
-        yield return new TestCaseData(Array.Empty<byte>()).SetArgDisplayNames("no bytes");
         yield return new TestCaseData(RlpTestHelper.OfEmptyList).SetArgDisplayNames("empty list");
     }
 
@@ -174,6 +173,35 @@ public class ReceiptsMessageSerializerTests
         {
             Assert.That(second, Is.Not.SameAs(first));
             Assert.That(second.TxReceipts.ToArray(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Deserialize_rejects_no_bytes()
+    {
+        ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
+
+        Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize([]));
+    }
+
+    [TestCase("f90102817f", true, TestName = "Deserialize_old_form_bloom_with_its_header")]
+    [TestCase("f90102817e", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_last_header_byte")]
+    [TestCase("f90102807f", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_inner_prefix")]
+    public void Deserialize_checks_the_old_form_bloom_header(string bloomHeader, bool isValid)
+    {
+        // [[[status, gasUsed, bloom, logs]]] with the bloom in the old sequence form some nodes send.
+        string receipt = "f90108" + "01" + "01" + bloomHeader + new string('0', 2 * Bloom.ByteLength) + "c0";
+        byte[] bytes = Bytes.FromHexString("f9010e" + "f9010b" + receipt);
+        ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
+
+        if (isValid)
+        {
+            using ReceiptsMessage message = serializer.Deserialize(bytes);
+            Assert.That(message.TxReceipts[0][0].Bloom, Is.EqualTo(Bloom.Empty));
+        }
+        else
+        {
+            Assert.Throws(Is.InstanceOf<RlpReaderException>(), () => serializer.Deserialize(bytes));
         }
     }
 
