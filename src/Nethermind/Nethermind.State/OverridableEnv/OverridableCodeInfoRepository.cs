@@ -43,18 +43,24 @@ public class OverridableCodeInfoRepository(
                 : result;
         }
 
-        return codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation, vmSpec, out delegationAddress);
+        // Always resolve the designator without following it here, then route through GetDelegatedCodeInfo so a
+        // restored precompile (stale override bytecode still in state) answers empty code. Letting the inner
+        // repository followDelegation would skip that check for authorization-set designators (#16464).
+        CodeInfo innerCodeInfo = codeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec, out delegationAddress);
+        return followDelegation && delegationAddress is not null
+            ? GetDelegatedCodeInfo(delegationAddress, vmSpec)
+            : innerCodeInfo;
     }
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A code override, including one at a precompile's address, runs as code. A precompile's address otherwise
-    /// resolves to its code in the world state, as in geth, so code an earlier block's override left there still runs.
-    /// A move destination resolves to its own code, not to the precompile moved there.
+    /// A code override that turns off a precompile runs as code through delegation. When the native precompile is
+    /// active again (no override in this block), EIP-7702 treats a delegation target as empty code even if an earlier
+    /// override left bytecode in the state. A move destination resolves to its own code, not to the precompile moved
+    /// there.
     /// </remarks>
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec) =>
         TryGetCodeOverride(target, vmSpec, out CodeInfo? result, forDelegation: true) ? result
-        : vmSpec.IsPrecompile(target) ? new CodeInfo(worldState.GetCode(target))
         : codeInfoRepository.GetDelegatedCodeInfo(target, vmSpec);
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
