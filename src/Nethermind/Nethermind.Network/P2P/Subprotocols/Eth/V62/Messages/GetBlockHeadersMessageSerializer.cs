@@ -10,7 +10,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
     public class GetBlockHeadersMessageSerializer : IMessageSerializer<GetBlockHeadersMessage>
     {
-        private const byte HashPrefix = 0x80 + Hash256.Size;
+        private const byte HashPrefix = Rlp.EmptyByteArrayByte + Hash256.Size;
 
         public static GetBlockHeadersMessage Deserialize(ref RlpReader reader)
         {
