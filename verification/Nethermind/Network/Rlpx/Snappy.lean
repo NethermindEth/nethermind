@@ -245,9 +245,8 @@ macro "elements_simp" : tactic => `(tactic|
 set_option hygiene false in
 /-- Closes one case of `elements_eq` once its tests are decided: each `if` of both loops is
     decided by `omega` from the case, and a step that goes on in both meets the induction. -/
-macro "elements_leaf" : tactic => `(tactic| (
+macro "elements_leaf_core" : tactic => `(tactic| (
   try simp only [List.length_drop, List.length_take, List.drop_drop, List.drop_one] at *
-  try simp only [ofLE_toVector] at *
   try simp (disch := omega) only [t, Nat.reduceBEq, beq_self_eq_true, if_pos, if_neg, beq_iff_eq,
     copyBytes_eq_ok, copyBytes_short, Bool.false_eq_true, ↓reduceIte]
   first
@@ -259,6 +258,16 @@ macro "elements_leaf" : tactic => `(tactic| (
              List.length_take, List.length_drop]; omega)
          | (simp (disch := omega) only [copyOut_size, ByteArray.size_append, List.size_toByteArray,
              List.length_take, List.length_drop]; done))))
+
+set_option hygiene false in
+/-- `elements_leaf_core`, and failing that, the same after reading each offset through `ofLEList`:
+    an `ofLE` in a vector's length index blocks the rewrite of the copy width's test. -/
+macro "elements_leaf" : tactic => `(tactic|
+  first
+    | elements_leaf_core
+    | (try simp only [List.length_drop, List.length_take, List.drop_drop, List.drop_one] at *
+       try simp only [ofLE_toVector] at *
+       elements_leaf_core))
 
 /-- The loop of `IsValid` follows EthLib's element loop: it ends with the output length exactly
     when EthLib's ends with an output, of that length. -/
