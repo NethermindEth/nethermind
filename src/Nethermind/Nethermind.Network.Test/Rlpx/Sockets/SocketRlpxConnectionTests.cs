@@ -390,17 +390,22 @@ public class SocketRlpxConnectionTests
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TimeSpan readTimeout = TimeSpan.FromSeconds(1);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
         // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
         byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
-        long received = test.Socket.Received;
+        byte[] sent = [.. FakeHandshakeService.Message, .. frames];
 
-        await test.Peer.SendAsync(frames);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
+        // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
+        // delay of the test that would count as the peer being idle.
+        test.Start();
+        await test.Peer.SendAsync(sent);
+        await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+        await test.Initialized.Task.WaitAsync(Timeout);
+        Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
         // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
         await Task.Delay(readTimeout * 1.5);
         int[] heldBuffers = test.Pool.Outstanding;
@@ -1103,9 +1108,10 @@ public class SocketRlpxConnectionTests
             int maxReceiveLength = int.MaxValue,
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
+            long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding: null, onReceive);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(
