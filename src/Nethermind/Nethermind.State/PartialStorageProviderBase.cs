@@ -30,8 +30,8 @@ namespace Nethermind.State
         protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
-        private OptimizedDictionary<AddressAsKey, int>? _lastCellByAddress;
-        private List<(int Position, int Previous)>? _cellLinks;
+        private readonly OptimizedDictionary<AddressAsKey, int> _lastCellByAddress = [];
+        private readonly List<(int Position, int Previous)> _cellLinks = [];
         private int _indexedChanges;
 
         private const int CachedPositions = 128;
@@ -217,9 +217,9 @@ namespace Nethermind.State
 
             if (_indexedChanges != 0)
             {
-                _lastCellByAddress!.ClearAndTrim();
-                _cellLinks!.Clear();
-                if (_cellLinks.Capacity > Core.Collections.CollectionExtensions.DefaultTrimAboveCapacity) _cellLinks = null;
+                _lastCellByAddress.ClearAndTrim();
+                _cellLinks.Clear();
+                if (_cellLinks.Capacity > Core.Collections.CollectionExtensions.DefaultTrimAboveCapacity) _cellLinks.Capacity = 0;
                 _indexedChanges = 0;
             }
             ClearIntraBlockCache(trim);
@@ -387,15 +387,13 @@ namespace Nethermind.State
             throw new InvalidOperationException($"{GetType().Name} cannot restore storage clear journal entry {journalIndex}");
 
         /// <summary>
-        /// Clear all storage at specified address
+        /// Clear cached values so a contract revived with CREATE2 in the same block cannot read them.
         /// </summary>
         /// <param name="address">Contract address</param>
         public virtual void ClearStorage(Address address)
         {
             if (_intraBlockCache.Count == 0) return;
 
-            _lastCellByAddress ??= [];
-            _cellLinks ??= [];
             ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
             for (; _indexedChanges < changes.Length; _indexedChanges++)
             {
@@ -411,7 +409,7 @@ namespace Nethermind.State
             while (link >= 0)
             {
                 (int position, int previous) = _cellLinks[link];
-                StorageCell cell = changes[position].StorageCell;
+                StorageCell cell = _changes[position].StorageCell;
                 ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
                 ClearSlot(in cell, ref head, exists: true);
                 link = previous;
@@ -420,12 +418,12 @@ namespace Nethermind.State
 
         private void RestoreCellIndex(int snapshot)
         {
-            while (_cellLinks!.Count > 0 && _cellLinks[^1].Position > snapshot)
+            while (_cellLinks.Count > 0 && _cellLinks[^1].Position > snapshot)
             {
                 (int position, int previous) = _cellLinks[^1];
                 Address address = _changes[position].StorageCell.Address;
-                if (previous < 0) _lastCellByAddress!.Remove(address);
-                else _lastCellByAddress![address] = previous;
+                if (previous < 0) _lastCellByAddress.Remove(address);
+                else _lastCellByAddress[address] = previous;
                 _cellLinks.RemoveAt(_cellLinks.Count - 1);
             }
             _indexedChanges = snapshot + 1;
