@@ -191,7 +191,13 @@ public static class EthereumEcdsaExtensions
     private static class SigningMessages
     {
         internal const int MaxLength = 640;
-        private static readonly Entry?[] Entries = new Entry?[4096];
+        private static readonly Bucket?[] Entries = new Bucket?[2048];
+
+        private sealed class Bucket
+        {
+            internal Entry? Newest;
+            internal Entry? Previous;
+        }
 
         private sealed class Entry
         {
@@ -199,6 +205,10 @@ public static class EthereumEcdsaExtensions
             internal int Length;
             internal byte Parity;
             internal Address? Sender;
+
+            internal bool Matches(Signature signature, ReadOnlySpan<byte> payload) =>
+                Length == payload.Length && Parity == signature.RecoveryId &&
+                signature.Bytes.SequenceEqual(Bytes.AsSpan(0, 64)) && payload.SequenceEqual(Bytes.AsSpan(64, Length));
         }
 
         internal static void Clear() => Array.Clear(Entries);
@@ -207,10 +217,13 @@ public static class EthereumEcdsaExtensions
 
         internal static void Remember(Signature signature, ReadOnlySpan<byte> payload, Address sender)
         {
-            ref Entry? slot = ref Entries[Index(signature)];
-            Entry entry = LazyInitializer.EnsureInitialized(ref slot, static () => new Entry());
-            lock (entry)
+            ref Bucket? slot = ref Entries[Index(signature)];
+            Bucket bucket = LazyInitializer.EnsureInitialized(ref slot, static () => new Bucket());
+            lock (bucket)
             {
+                Entry entry = bucket.Previous ?? new Entry();
+                bucket.Previous = bucket.Newest;
+                bucket.Newest = entry;
                 signature.Bytes.CopyTo(entry.Bytes);
                 payload.CopyTo(entry.Bytes.AsSpan(64));
                 entry.Length = payload.Length;
@@ -221,16 +234,13 @@ public static class EthereumEcdsaExtensions
 
         internal static bool TryGet(Signature signature, ReadOnlySpan<byte> payload, [NotNullWhen(true)] out Address? sender)
         {
-            if (Volatile.Read(ref Entries[Index(signature)]) is { } entry)
+            if (Volatile.Read(ref Entries[Index(signature)]) is { } bucket)
             {
-                lock (entry)
+                lock (bucket)
                 {
-                    if (entry.Sender is { } cached && entry.Length == payload.Length && entry.Parity == signature.RecoveryId &&
-                        signature.Bytes.SequenceEqual(entry.Bytes.AsSpan(0, 64)) && payload.SequenceEqual(entry.Bytes.AsSpan(64, entry.Length)))
-                    {
-                        sender = cached;
-                        return true;
-                    }
+                    sender = bucket.Newest is { } first && first.Matches(signature, payload) ? first.Sender
+                        : bucket.Previous is { } second && second.Matches(signature, payload) ? second.Sender : null;
+                    return sender is not null;
                 }
             }
             sender = null;
