@@ -10,6 +10,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.State;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -149,16 +150,21 @@ internal struct AccountPrecondition
         AccountFields fields = Fields;
         if (fields == AccountFields.None) return true;
         Address address = Address;
+        if (fields == AccountFields.Balance) return state.GetBalance(address) == Balance && Balance >= MinimumBalance;
         if ((fields & AccountFields.Existence) != 0 && state.AccountExists(address) != Exists) return false;
-        if ((fields & AccountFields.Liveness) != 0 && state.IsDeadAccount(address) != IsDead) return false;
-        if ((fields & AccountFields.Nonce) != 0 && state.GetNonce(address) != Nonce) return false;
+        if (fields == AccountFields.Existence) return true;
+
+        // A missing and an existing empty account have identical field values. Existence is checked separately above.
+        Account? current = state is WorldState world ? world.GetAccount(address) : null;
+        if ((fields & AccountFields.Liveness) != 0 && (current?.IsEmpty ?? state.IsDeadAccount(address)) != IsDead) return false;
+        if ((fields & AccountFields.Nonce) != 0 && (current?.Nonce ?? state.GetNonce(address)) != Nonce) return false;
         if ((fields & (AccountFields.Balance | AccountFields.MinimumBalance)) != 0)
         {
-            ref readonly UInt256 balance = ref state.GetBalance(address);
+            ref readonly UInt256 balance = ref current is null ? ref state.GetBalance(address) : ref current.Balance;
             if (((fields & AccountFields.Balance) != 0 && balance != Balance) || balance < MinimumBalance) return false;
         }
 
-        if ((fields & AccountFields.Code) != 0 && state.GetCodeHash(address) != CodeHash) return false;
+        if ((fields & AccountFields.Code) != 0 && (current is null ? state.GetCodeHash(address) : current.CodeHash.ValueHash256) != CodeHash) return false;
         return true;
     }
 }

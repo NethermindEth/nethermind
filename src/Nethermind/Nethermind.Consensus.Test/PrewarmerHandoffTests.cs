@@ -461,6 +461,32 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
+    public void Account_preconditions_distinguish_missing_and_empty_accounts([Values] bool create)
+    {
+        IWorldState world = ProcessingScope.Resolve<IWorldState>();
+        using IDisposable scope = world.BeginScope(Parent);
+        Address address = new("0xdead00000000000000000000000000000000beef");
+        Assert.That(world.AccountExists(address), Is.False);
+        if (create) world.CreateAccount(address, UInt256.Zero);
+
+        AccountPrecondition check = new()
+        {
+            Address = address,
+            Fields = AccountFields.Existence | AccountFields.Liveness | AccountFields.Code | AccountFields.Balance | AccountFields.Nonce,
+            Exists = create,
+            IsDead = true,
+            CodeHash = Keccak.OfAnEmptyString.ValueHash256
+        };
+        Assert.That(check.IsMet(world), Is.True);
+        check.Exists = !create;
+        Assert.That(check.IsMet(world), Is.False);
+        check.Fields &= ~AccountFields.Existence;
+        Assert.That(check.IsMet(world), Is.True);
+        check.Nonce = 1;
+        Assert.That(check.IsMet(world), Is.False);
+    }
+
+    [Test]
     public void The_writes_of_a_transaction_block_processing_executes_reach_the_footprints()
     {
         UInt256 paidTo;
