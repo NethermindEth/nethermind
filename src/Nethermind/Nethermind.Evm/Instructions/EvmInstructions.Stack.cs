@@ -992,40 +992,56 @@ public static partial class EvmInstructions
         return stack.PushZero<TTracingInst, OnFlag>();
     }
 
+    // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void TryMultiplyAfterPush32(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    internal static ushort ReadPair(ref EvmStack stack, nint pc) =>
+        Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsDupMultiply(ushort pair)
     {
-        // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
-        ref byte next = ref Unsafe.Add(ref stack.Code, pc);
-        ushort pair = Unsafe.ReadUnaligned<ushort>(ref next);
-        if (!BitConverter.IsLittleEndian) pair = BinaryPrimitives.ReverseEndianness(pair);
         const int dup1Mul = (byte)Instruction.DUP1 | (byte)Instruction.MUL << 8;
-        int offset = pair - dup1Mul;
-        if (offset is < 1 or > 15) return;
+        return pair - dup1Mul is >= 1 and <= 15;
+    }
 
-        // DUP still needs a free slot even though the fused path never writes it.
-        const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
-        if (stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost) return;
-
-        ref byte slot = ref stack.PeekBytesByRefUnchecked();
-        ref UInt256 factor = ref Unsafe.As<byte, UInt256>(ref slot);
-        UInt256.Multiply(in Unsafe.Subtract(ref factor, offset), in factor, out UInt256 product);
-        gas -= cost;
-        pc += 2;
-        opCodeCount += 2;
-
-        if (Unsafe.Add(ref next, 2) == (byte)Instruction.ADD && gas >= GasCostOf.VeryLow)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void MultiplyAfterPush32(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    {
+        do
         {
-            ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
-            UInt256.Add(in accumulator, in product, out accumulator);
+            int offset = Unsafe.Add(ref stack.Code, pc) - (byte)Instruction.DUP1;
+            // DUP still needs a free slot even though the fused path never writes it.
+            const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
+            if (stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost) return;
+
+            ref byte slot = ref stack.PeekBytesByRefUnchecked();
+            ref UInt256 factor = ref Unsafe.As<byte, UInt256>(ref slot);
+            UInt256.Multiply(in Unsafe.Subtract(ref factor, offset), in factor, out UInt256 product);
+            gas -= cost;
+            pc += 2;
+            opCodeCount += 2;
+
+            if (Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.ADD && gas >= GasCostOf.VeryLow)
+            {
+                ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+                UInt256.Add(in accumulator, in product, out accumulator);
+                gas -= GasCostOf.VeryLow;
+                pc++;
+                opCodeCount++;
+            }
+            else
+            {
+                EvmStack.WriteUInt256ToSlot(ref slot, in product);
+            }
+
+            // The product either kept the PUSH32 slot or freed it. DUP already checked room for one more.
+            if (Unsafe.Add(ref stack.Code, pc) != (byte)Instruction.PUSH32 || gas < GasCostOf.VeryLow) return;
+
+            _ = Op32.Push<OffFlag, OffFlag, OffFlag>(ref stack, pc + 1);
             gas -= GasCostOf.VeryLow;
-            pc++;
+            pc += 1 + Op32.Count;
             opCodeCount++;
-        }
-        else
-        {
-            EvmStack.WriteUInt256ToSlot(ref slot, in product);
-        }
+        } while (IsDupMultiply(ReadPair(ref stack, pc)));
     }
 
     /// <summary>

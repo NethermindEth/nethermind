@@ -43,7 +43,7 @@ public class OpcodeChainBenchmarks
     private int _codeIndex;
     private byte[] _input = new byte[96];
 
-    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "Push32MulAdd", "Push32MulPop", "Push32MulAddWide", "Push32MulPopWide", "Push32MulSub", "Push32DupXor", "Push32Xor", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating", "MemoryByteDisjoint", "MemoryByteCarried", "MemoryByteDisjointCarried", "MemoryByteRun", "MemoryByteAfterUnalignedWord")]
+    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "Push32MulAdd", "Push32MulPop", "Push32MulAddWide", "Push32MulPopWide", "Push32MulSub", "Push32MulSeries", "Push32DupXor", "Push32Xor", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating", "MemoryByteDisjoint", "MemoryByteCarried", "MemoryByteDisjointCarried", "MemoryByteRun", "MemoryByteAfterUnalignedWord")]
     public string Chain { get; set; } = "Arithmetic";
 
     [Params(false, true)]
@@ -92,6 +92,7 @@ public class OpcodeChainBenchmarks
             "Push32MulAddWide" => (UInt256)((BigInteger)WideFactor *
                 BigInteger.ModPow((BigInteger)WideFactor + 1, BodyOpcodeCount / 4, BigInteger.One << 256) % (BigInteger.One << 256)),
             "Push32MulPopWide" => WideFactor,
+            "Push32MulSeries" => ExpectedSeries(),
             "BalanceColdPair" or "BalanceColdExistingPair" => (UInt256)(BodyOpcodeCount / 8 + 1),
             "BalanceColdSingle" => (UInt256)(BodyOpcodeCount / 5 + 1),
             "Arithmetic" => (UInt256)(BodyOpcodeCount / 2 + 1),
@@ -148,6 +149,23 @@ public class OpcodeChainBenchmarks
         _stateScope?.Dispose();
         _processingScope?.Dispose();
         _container?.Dispose();
+    }
+
+    private const int SeriesOpcodes = 30;
+
+    private static UInt256 ExpectedSeries()
+    {
+        BigInteger modulus = BigInteger.One << 256;
+        BigInteger factor = (BigInteger)WideFactor;
+        BigInteger value = BigInteger.One;
+        for (int i = 0; i < BodyOpcodeCount / SeriesOpcodes; i++)
+        {
+            BigInteger sum = (4 * value * factor + factor) % modulus;
+            if (sum >= modulus / 2) sum -= modulus;
+            BigInteger scaled = ((sum >> 128) * 257) >> 8;
+            value = (4 * value + scaled + modulus) % modulus;
+        }
+        return (UInt256)value;
     }
 
     private CodeInfo BuildCode()
@@ -219,6 +237,18 @@ public class OpcodeChainBenchmarks
                     (byte)Instruction.DUP2, (byte)Instruction.XOR, (byte)Instruction.POP], 4),
                 "Push32MulSub" => ([(byte)Instruction.PUSH32, .. new UInt256(2).ToBigEndian(),
                     (byte)Instruction.DUP2, (byte)Instruction.MUL, (byte)Instruction.SUB], 4),
+                // Four products feed one signed rescaling step. Keep the output live across repetitions.
+                "Push32MulSeries" => ([
+                    (byte)Instruction.DUP1, (byte)Instruction.DUP1, (byte)Instruction.DUP1,
+                    (byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(), (byte)Instruction.DUP5, (byte)Instruction.MUL,
+                    (byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(), (byte)Instruction.DUP5, (byte)Instruction.MUL, (byte)Instruction.ADD,
+                    (byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(), (byte)Instruction.DUP4, (byte)Instruction.MUL, (byte)Instruction.ADD,
+                    (byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(), (byte)Instruction.DUP3, (byte)Instruction.MUL, (byte)Instruction.ADD,
+                    (byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(), (byte)Instruction.ADD,
+                    (byte)Instruction.PUSH1, 128, (byte)Instruction.SAR,
+                    (byte)Instruction.PUSH2, 1, 1, (byte)Instruction.MUL,
+                    (byte)Instruction.PUSH1, 8, (byte)Instruction.SAR, (byte)Instruction.ADD,
+                    (byte)Instruction.ADD, (byte)Instruction.ADD, (byte)Instruction.ADD], SeriesOpcodes),
                 // ADD multiplies by factor + 1. An even factor keeps the chain from converging to zero.
                 "Push32MulAdd" or "Push32MulPop" or "Push32MulAddWide" or "Push32MulPopWide" =>
                     ([(byte)Instruction.PUSH32, .. (wideMultiply ? WideFactor : new UInt256(2)).ToBigEndian(),
