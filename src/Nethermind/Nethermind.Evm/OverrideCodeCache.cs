@@ -14,32 +14,35 @@ namespace Nethermind.Evm;
 /// Remembers the Keccak hash and the analysed <see cref="CodeInfo"/> of code that arrives in state overrides.
 /// </summary>
 /// <remarks>
-/// RPC clients replaying calls send the same override code again and again, and every call hashed it and
-/// built (and later jump-analysed) a fresh <see cref="CodeInfo"/>. A small direct-mapped table keyed by a fast
-/// content hash answers repeats; every hit is verified byte for byte, so the hash and the CodeInfo always
-/// belong to exactly the bytes the caller passed. Entries are immutable and replaced whole, so concurrent
-/// requests at worst compute an entry twice. A shared CodeInfo has no per-call state other than its lazily
-/// built jump-destination bitmap, which uses the same protocol that lets the code cache share CodeInfo
-/// between block processing and RPC.
+/// Each of four tables uses different bits of the content hash, so codes that collide in one can coexist
+/// in the next. Every hit compares all bytes. Immutable entries move as a unit, so a concurrent lookup
+/// can miss an entry in transit but never observes a hash paired with another contract's code.
+/// Reusing the CodeInfo also preserves its jump analysis and any attached frame runner state.
 /// </remarks>
 internal static class OverrideCodeCache
 {
-    private const int Slots = 256; // power of two
+    private const int TableBits = 6;
+    private const int TableSize = 1 << TableBits;
+    private const int TableCount = 4;
     private const int MaxCachedLength = 64 * 1024;
 
-    private sealed class Entry(in ValueHash256 hash, CodeInfo info)
+    private sealed class Entry(in ValueHash256 hash, CodeInfo info, int tag)
     {
+        public readonly int Tag = tag;
         public readonly ValueHash256 Hash = hash;
         public readonly CodeInfo Info = info;
     }
 
-    [InlineArray(Slots)]
+    [InlineArray(TableSize * TableCount)]
     private struct EntryTable
     {
         private Entry? _element0;
     }
 
     private static EntryTable _entries;
+
+    private static ref Entry? Slot(int tag, int table) =>
+        ref _entries[table * TableSize + ((tag >> (table * TableBits)) & (TableSize - 1))];
 
     /// <summary>Returns the Keccak hash and a <see cref="CodeInfo"/> of <paramref name="code"/>.</summary>
     /// <param name="code">
@@ -55,17 +58,24 @@ internal static class OverrideCodeCache
             return;
         }
 
-        ref Entry? slot = ref _entries[((ReadOnlySpan<byte>)code).FastHash() & (Slots - 1)];
-        Entry? entry = Volatile.Read(ref slot);
-        if (entry is not null && entry.Info.CodeSpan.SequenceEqual(code))
+        int tag = ((ReadOnlySpan<byte>)code).FastHash();
+        for (int table = 0; table < TableCount; table++)
         {
-            codeHash = entry.Hash;
-            codeInfo = entry.Info;
-            return;
+            Entry? entry = Volatile.Read(ref Slot(tag, table));
+            // An entry only moves past a slot when replaced. Occupied slots never become empty.
+            if (entry is null) break;
+            if (entry.Tag == tag && entry.Info.CodeSpan.SequenceEqual(code))
+            {
+                codeHash = entry.Hash;
+                codeInfo = entry.Info;
+                return;
+            }
         }
 
         codeHash = ValueKeccak.Compute(code);
         codeInfo = new CodeInfo(code);
-        Volatile.Write(ref slot, new Entry(codeHash, codeInfo));
+        Entry? insert = new(codeHash, codeInfo, tag);
+        for (int table = 0; table < TableCount && insert is not null; table++)
+            insert = Interlocked.Exchange(ref Slot(insert.Tag, table), insert);
     }
 }
