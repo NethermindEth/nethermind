@@ -7,6 +7,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -14,6 +15,8 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Facade.Proxy.Models.Simulate;
 
 namespace Nethermind.Facade.Simulate;
 
@@ -29,15 +32,39 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
     private int _currentTxIndex = 0;
     private BlockHeader? _header;
     private IReleaseSpec? _spec;
+    private ulong _txGasLimitCap = ulong.MaxValue;
     public TransactionResult Execute(Transaction transaction, ITxTracer txTracer)
     {
         // The non-BAL / validation:false paths never run the block executor's pre-check, so resolve the gas
         // here; on the BAL path this repeats it with the same budget, leaving the accepted limit unchanged.
         PrepareForInclusionCheck(transaction, simulateRequestState.BlockStateGasLeft);
+        TransactionWithSourceDetails call = simulateRequestState.Calls[_currentTxIndex];
         // Like geth's sanitizeCall, an omitted nonce is read when the call runs, after the earlier calls of the block.
-        if (!simulateRequestState.Calls[_currentTxIndex].HadNonceInRequest)
+        if (!call.HadNonceInRequest)
         {
             transaction.Nonce = worldState.GetNonce(transaction.SenderAddress!);
+        }
+
+        // As in geth, a priority fee above the fee cap fails the call when it runs, after its block gas and nonce checks.
+        // The nonce is checked here only because the call fails either way; other calls keep the processor's nonce rules.
+        if (call.TipAboveFeeCap is { } fees)
+        {
+            TransactionResult rejection = TransactionResult.Ok;
+            // A keyed nonce (EIP-8250) is not the account nonce.
+            if (!KeyedNonceManager.UsesKeyedNonce(transaction))
+            {
+                ulong stateNonce = call.HadNonceInRequest ? worldState.GetNonce(transaction.SenderAddress!) : transaction.Nonce;
+                if (simulateRequestState.Validate && transaction.Nonce != stateNonce) rejection = TransactionResult.NonceMismatch(transaction, stateNonce);
+                else if (stateNonce == ulong.MaxValue) rejection = TransactionResult.NonceOverflow;
+            }
+
+            if (rejection)
+            {
+                rejection = TransactionResult.ErrorType.TipAboveFeeCap.WithDetail(
+                    RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(fees.FeeCap, fees.PriorityFee));
+            }
+
+            throw new InvalidTransactionException(_header!, rejection.ErrorDescription, rejection);
         }
 
         transaction.Hash = transaction.CalculateHash();
@@ -73,6 +100,8 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         _currentTxIndex = 0;
         _header = blockExecutionContext.Header;
         _spec = blockExecutionContext.Spec;
+        // EIP-7825 caps the whole gas limit until EIP-8037; with validation a call above the cap fits no block.
+        _txGasLimitCap = simulateRequestState.Validate && !_spec.IsEip8037Enabled ? _spec.GetTxGasLimitCap() : ulong.MaxValue;
         transactionProcessor.SetBlockExecutionContext(in blockExecutionContext);
     }
 
@@ -85,7 +114,13 @@ public class SimulateTransactionProcessorAdapter(ITransactionProcessor transacti
         ulong blockGasAvailable = GetBlockGasAvailable(stateGasAvailable);
         if (!simulateRequestState.Calls[_currentTxIndex].HadGasLimitInRequest)
         {
-            transaction.GasLimit = Math.Min(blockGasAvailable, simulateRequestState.TotalGasLeft);
+            transaction.GasLimit = Math.Min(Math.Min(blockGasAvailable, _txGasLimitCap), simulateRequestState.TotalGasLeft);
+        }
+        else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock > _txGasLimitCap)
+        {
+            TransactionResult result = TransactionResult.ErrorType.GasLimitExceedsCap.WithDetail(
+                TxErrorMessages.TxGasLimitCapExceeded(simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock!.Value, _txGasLimitCap));
+            throw new InvalidTransactionException(_header!, result.ErrorDescription, result);
         }
         else if (simulateRequestState.Calls[_currentTxIndex].GasLimitToFitBlock is { } requestedGas
             && !FitsBlock(transaction, requestedGas, blockGasAvailable, stateGasAvailable, out ulong remaining, out ulong required))
