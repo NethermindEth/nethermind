@@ -27,6 +27,13 @@ namespace Nethermind.JsonRpc.Modules.Eth
     //General executor
     public partial class EthRpcModule
     {
+        private static IReleaseSpec GetCallSpec(ISpecProvider provider, BlockHeader header, BlockOverride? overrides)
+        {
+            // Preserve ApplyTo's overflow check even with an uncapped RPC gas limit.
+            if (overrides?.GasLimit > long.MaxValue) return provider.GetSpec(overrides.ApplyTo(header));
+            return provider.GetSpec(overrides?.Number ?? header.Number, overrides?.Time ?? header.Timestamp);
+        }
+
         // Single call executor
         private abstract class TxExecutor<TResult>(IBlockchainBridge blockchainBridge, IBlockFinder blockFinder, IJsonRpcConfig rpcConfig, ISpecProvider specProvider)
         {
@@ -104,7 +111,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 // As in Geth, overrides are validated before the call's fee fields.
                 if (BlockchainBridge.GetUnsupportedBlockOverrideError(_blockOverride) is { } blockOverrideError)
                     return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
-                IReleaseSpec spec = specProvider.GetSpec(_blockOverride?.ApplyTo(header) ?? header);
+                IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
                 if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
                     return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
 
