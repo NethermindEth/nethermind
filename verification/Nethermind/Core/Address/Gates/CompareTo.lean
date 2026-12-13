@@ -290,9 +290,9 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have offset16 : (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 *
       BitVec.ofInt 64 (16 : BitVec 32).toInt).toNat = 16 := by decide
   cil_contract_steps (snapshots := frame.snapshots)
-    [enter.setup, selfCall, otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
-      otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
-      otherFormed16, CIL.Safety.add]
+    [enter.setup, selfCall, otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2,
+      otherWord0, otherWord1, otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0,
+      otherFormed8, otherFormed16, CIL.Safety.add]
   iterate 6 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) [])))
