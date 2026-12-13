@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Comparers;
+using Nethermind.Core.Crypto;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -23,6 +24,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.BlockProduction.Boost;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.TxPool;
@@ -893,6 +895,25 @@ public class PayloadPreparationServiceTests
         service.CancelBlockProduction("payload");
 
         Assert.That(disposed, Is.True);
+    }
+
+    [Test]
+    public void Retrieval_prepares_a_large_access_list_for_only_one_consumer()
+    {
+        if (Environment.ProcessorCount == 1) Assert.Ignore("Background preparation requires a second processor.");
+        using TestPayloadPreparationService service = CreateService(Substitute.For<IBlockImprovementContextFactory>());
+        string payloadId = Attributes.GetPayloadId(ParentHeader);
+        ReadOnlyAccountChanges account = new(TestItem.AddressA, [], [], [], [], [new CodeChange(1, new byte[65536])]);
+        byte[] bytes = BlockAccessListDecoder.EncodeToBytes(new ReadOnlyBlockAccessList([account], 1));
+        PayloadBlockAccessList commitment = new(bytes, Keccak.Compute(bytes), 1);
+        BlockToProduce winner = new(ParentHeader.Clone()) { CommittedTransactions = new([]) { AccessList = commitment } };
+        winner.Header.Hash = TestItem.KeccakA;
+        service.Store(payloadId, new MockBlockImprovementContext(winner, DateTimeOffset.UtcNow));
+
+        Retrieve(service, payloadId);
+
+        Assert.That(() => commitment.TakeDecoded(), Is.Not.Null.After((int)WaitTimeout.TotalMilliseconds, 10));
+        Assert.That(commitment.TakeDecoded(), Is.Null);
     }
 
     [Test]

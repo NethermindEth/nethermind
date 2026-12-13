@@ -19,6 +19,7 @@ using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.TxPool;
 
 namespace Nethermind.Merge.Plugin.BlockProduction;
@@ -54,12 +55,37 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
     private readonly ConcurrentDictionary<string, EmptyBlockPreparation> _emptyBlockPreparations = new();
     private Hash256? _txPoolHead;
     private volatile RetrievedTransactions? _lastRetrieved;
+    private int _preparingAccessList;
 
     internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
         _lastRetrieved is { } retrieved && retrieved.Hash == hash && retrieved.Transactions.TryGetTarget(out PayloadTransactions? transactions)
             ? transactions : null;
 
     private sealed record RetrievedTransactions(ValueHash256 Hash, WeakReference<PayloadTransactions> Transactions);
+
+    private void PrepareAccessList(PayloadBlockAccessList list)
+    {
+        if (Environment.ProcessorCount == 1 || list.Encoded.Length < BlockAccessListDecoder.MinParallelPayloadBytes ||
+            Interlocked.CompareExchange(ref _preparingAccessList, 1, 0) != 0) return;
+
+        // Only the served candidate can come back through newPayload. Never delay either request for a hint.
+        ThreadPool.UnsafeQueueUserWorkItem(static state =>
+        {
+            (PayloadPreparationService service, PayloadBlockAccessList list) = state;
+            try
+            {
+                list.Publish(BlockAccessListDecoder.DecodeCommitted(list.Encoded, new Hash256(list.Hash)));
+            }
+            catch (Exception ex)
+            {
+                service._logger.DebugError("Failed to prepare the served block access list", ex);
+            }
+            finally
+            {
+                Volatile.Write(ref service._preparingAccessList, 0);
+            }
+        }, (this, list), preferLocal: false);
+    }
 
     public PayloadPreparationService(
         IBlockProducer blockProducer,
@@ -529,8 +555,16 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
                 // Stopped before reading, so a build finishing later cannot change what this and later calls return.
                 blockContext.DisposeAndCancelOngoingImprovements();
                 BlockProductionSnapshot best = blockContext.Best;
-                _lastRetrieved = best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions }
-                    ? new(hash, new(transactions)) : null;
+                if (best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions })
+                {
+                    bool firstRetrieval = !ReferenceEquals(GetCommittedTransactions(hash), transactions);
+                    _lastRetrieved = new(hash, new(transactions));
+                    if (firstRetrieval && transactions.AccessList is { } list) PrepareAccessList(list);
+                }
+                else
+                {
+                    _lastRetrieved = null;
+                }
                 return best;
             }
             finally
