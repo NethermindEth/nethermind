@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Ethereum.Test.Base;
+using Nethermind.Config;
+using NUnit.Framework;
+
+namespace Ethereum.Blockchain.Pyspec.Test.StorageOnlyAccounts;
+
+/// <summary>
+/// Runs blocks that remove the storage of an account holding storage without a nonce or code, by deploying onto it
+/// and by touching it while empty, through every executor layout.
+/// </summary>
+[TestFixture(false, null)]
+[TestFixture(false, PreWarmMode.Block)]
+[TestFixture(true, null)]
+[TestFixture(true, PreWarmMode.Block)]
+[Parallelizable(ParallelScope.All)]
+public class StorageOnlyAccountTests(bool parallel, PreWarmMode? preWarming) : BlockchainTestBase
+{
+    protected override bool? ParallelExecutionOverride => parallel;
+
+    protected override PreWarmMode? PreWarmingOverride => preWarming;
+
+    [TestCaseSource(nameof(Tests))]
+    public async Task Post_state_matches_the_fixture(BlockchainTest test) =>
+        Assert.That((await RunTest(test)).Pass, Is.True);
+
+    private static IEnumerable<TestCaseData> Tests() =>
+        Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "StorageOnlyAccounts"), "*.json")
+            .Order(StringComparer.Ordinal)
+            .SelectMany(file => JsonToEthereumTest.ConvertToBlockchainTests(File.ReadAllText(file)))
+            .Select(test => new TestCaseData(test).SetName(test.Name));
+}
