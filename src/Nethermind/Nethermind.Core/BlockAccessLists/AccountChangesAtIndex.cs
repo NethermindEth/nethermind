@@ -47,6 +47,13 @@ public class AccountChangesAtIndex(Address address)
     private int _storageChangeCount;
     private readonly HashSet<UInt256> _storageReads = [with(UInt256Comparer.GetOptimized())];
     private bool _storageReadsMayHoldChangedSlots;
+    // The read AddStorageReadUnchecked recorded last, held out of the set: an SSTORE reads its slot just before it writes
+    // it, and a write that changes the slot drops the read, so it never enters the set to leave it again. It counts as a
+    // member: what reads the set, or removes a key that may be it, adds it first.
+    private UInt256 _pendingRead;
+    private bool _hasPendingRead;
+    // Set once StorageReads hands out the set, until Reset: a caller may hold the set, so reads go straight into it.
+    private bool _storageReadsExposed;
 
     /// <summary>The slots changed at this index, each with its change.</summary>
     public StorageChangeView StorageChanges => new(this);
@@ -59,6 +66,8 @@ public class AccountChangesAtIndex(Address address)
     {
         get
         {
+            AddPendingRead();
+            _storageReadsExposed = true;
             if (_storageReadsMayHoldChangedSlots) RemoveChangedSlotsFromReads();
             return _storageReads;
         }
@@ -157,7 +166,11 @@ public class AccountChangesAtIndex(Address address)
         _storageChangeCount = 0;
     }
 
-    public void AddStorageRead(in UInt256 key) => _storageReads.Add(key);
+    public void AddStorageRead(in UInt256 key)
+    {
+        AddPendingRead();
+        _storageReads.Add(key);
+    }
 
     /// <summary>Records a read of <paramref name="key"/>, which may also have a change at this index.</summary>
     /// <remarks>
@@ -166,10 +179,36 @@ public class AccountChangesAtIndex(Address address)
     /// </remarks>
     public void AddStorageReadUnchecked(in UInt256 key)
     {
+        if (_storageReadsExposed)
+        {
+            AddReadOfSlotThatMayHaveChange(key);
+            return;
+        }
+
+        AddPendingRead();
+        _pendingRead = key;
+        _hasPendingRead = true;
+    }
+
+    /// <summary>Moves the read <see cref="AddStorageReadUnchecked"/> holds back into the set.</summary>
+    private void AddPendingRead()
+    {
+        if (!_hasPendingRead) return;
+
+        _hasPendingRead = false;
+        AddReadOfSlotThatMayHaveChange(_pendingRead);
+    }
+
+    private void AddReadOfSlotThatMayHaveChange(in UInt256 key)
+    {
         if (_storageReads.Add(key) && _storageChangeCount != 0) _storageReadsMayHoldChangedSlots = true;
     }
 
-    public bool RemoveStorageRead(in UInt256 key) => _storageReads.Remove(key);
+    public bool RemoveStorageRead(in UInt256 key)
+    {
+        AddPendingRead();
+        return _storageReads.Remove(key);
+    }
 
     /// <summary>
     /// Records a write of <paramref name="after"/> over <paramref name="before"/> to <paramref name="key"/> at
@@ -205,12 +244,13 @@ public class AccountChangesAtIndex(Address address)
         if (slot.PreTx != after)
         {
             slot.Change = new StorageChange(index, after);
+            if (_hasPendingRead && _pendingRead == key) _hasPendingRead = false;
             if (!hadChange)
             {
                 slot.HasChange = true;
                 _storageChangeCount++;
                 // An existing change already excludes this slot from the read set, or the next StorageReads access will.
-                _storageReads.Remove(key);
+                if (_storageReads.Count != 0) _storageReads.Remove(key);
             }
         }
         else
@@ -221,7 +261,7 @@ public class AccountChangesAtIndex(Address address)
                 slot.Change = default;
                 _storageChangeCount--;
             }
-            _storageReads.Add(key);
+            if (!_hasPendingRead || _pendingRead != key) _storageReads.Add(key);
         }
 
         return needsUndo;
@@ -347,12 +387,19 @@ public class AccountChangesAtIndex(Address address)
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;
-        _storageSlotIndex.ClearAndTrim();
-        _storageSlots.Clear();
-        if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
-            _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        // Most accounts a transaction touches hold no slots; skip the clear and trim calls for them.
+        if (_storageSlots.Count != 0)
+        {
+            _storageSlotIndex.ClearAndTrim();
+            _storageSlots.Clear();
+            if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
+                _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        }
+
         _storageChangeCount = 0;
-        _storageReads.ClearAndTrim();
+        if (_storageReads.Count != 0 || _storageReads.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity) _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
+        _hasPendingRead = false;
+        _storageReadsExposed = false;
     }
 }

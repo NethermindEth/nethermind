@@ -81,7 +81,14 @@ jobs:
     env:
       SUMMARY_DIR: /tmp/stateless-glamsterdam
       RUN_NUMBER: ${{ github.run_number }}
+      ZKEVM_CONSTANTS: src/Nethermind/Ethereum.Blockchain.Pyspec.Test/ZkEvmFixtures/Constants.cs
     steps:
+      - name: Check out the tests-zkevm pin
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: ${{ env.ZKEVM_CONSTANTS }}
+          sparse-checkout-cone-mode: false
+
       - name: Select block batches
         id: select
         run: |
@@ -92,46 +99,74 @@ jobs:
 
           curl -fsSL "$CATALOG_ROOT/batches.jsonl" -o "$SUMMARY_DIR/batches.jsonl"
 
-          python3 - "$SUMMARY_DIR/batches.jsonl" "$SUMMARY_DIR/chunks.json" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$SUMMARY_DIR/batches.jsonl" "$SUMMARY_DIR/chunks.json" "$GITHUB_OUTPUT" "$ZKEVM_CONSTANTS" <<'PY'
+          import collections
           import json
           import math
           import os
+          import re
           import sys
 
-          # A GitHub Actions matrix generates at most 256 jobs, so split them between
-          # the guests, pack each guest's batches into at most its share of chunks and
-          # let each job process a chunk.
+          # The guests share the 32 jobs the test matrix runs at once (its max-parallel),
+          # so a run is a single wave of jobs, well within the 12-hour schedule. Each
+          # guest packs its batches into at most its share of chunks and each job
+          # processes a chunk.
           #
-          # Running every block on every guest does not fit the 12-hour schedule, so
-          # SP1 and OpenVM take every batch_stride-th batch, rotated by the run number
-          # so consecutive runs cover different batches. SP1 is the slowest: each
-          # execution spends about a minute setting up before the guest starts.
-          #
-          # minutes_per_block is the per-block time budget; the job timeout scales with
-          # the chunk's block count but is capped at GitHub's 360-minute hosted-runner
-          # limit. block_timeout bounds a single guest execution.
+          # minutes_per_block is the slowest time per block a guest's jobs have taken on
+          # hosted runners; it varies about twofold between jobs. Each job gets at most
+          # the batches that fit in JOB_MINUTES at that rate, so it finishes within
+          # GitHub's 360-minute hosted-runner limit. When a guest's
+          # batches do not all fit in its jobs, it takes every stride-th batch, rotated
+          # by the run number so consecutive runs cover different batches. SP1 is the
+          # slowest: each execution spends about a minute setting up before the guest
+          # starts. block_timeout bounds a single guest execution.
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
-              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 48, "batch_stride": 50, "minutes_per_block": 3, "block_timeout": "15m"},
-              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 48, "batch_stride": 2, "minutes_per_block": 3, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 160, "batch_stride": 1, "minutes_per_block": 3, "block_timeout": "5m"},
+              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.8, "block_timeout": "15m"},
+              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.1, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.17, "block_timeout": "5m"},
           ]
+          JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
 
-          batches_path, chunks_path, output_path = sys.argv[1:]
+          batches_path, chunks_path, output_path, constants_path = sys.argv[1:]
           with open(batches_path, encoding="utf-8") as file:
               batches = [json.loads(line) for line in file if line.strip()]
 
           if not batches:
               sys.exit("No block batches found in the catalog")
 
+          # A batch's statelessOutputBytes starts with new_payload_request_root as defined by
+          # the tests-zkevm release that generated it, so only batches of the release the
+          # guest follows can match its output.
+          with open(constants_path, encoding="utf-8") as file:
+              pin = re.search(r'ArchiveVersion = "tests-zkevm@(v[^"]+)"', file.read())
+          if pin is None:
+              sys.exit(f"No tests-zkevm ArchiveVersion found in {constants_path}")
+          version = pin[1]
+
+          skipped = collections.Counter(batch.get("testsZkevmVersion") for batch in batches if batch.get("testsZkevmVersion") != version)
+          batches = [batch for batch in batches if batch.get("testsZkevmVersion") == version]
+          for other, count in skipped.items():
+              origin = f"carry tests-zkevm {other}" if other else "have no testsZkevmVersion"
+              print(f"::warning title=Batches skipped::{count} batch(es) {origin}; the guest follows {version}")
+
+          if not batches:
+              print(f"::error title=No batches selected::No block batches carry tests-zkevm {version}, which the guest follows")
+              sys.exit(1)
+
           run_number = int(os.environ["RUN_NUMBER"])
           include = []
           # The batch lists travel as an artifact: in the matrix they outgrew GitHub's 1 MiB job-output limit.
           chunks = []
+          batch_blocks = max(batch["artifactCount"] for batch in batches)
           for guest in GUESTS:
-              stride = guest["batch_stride"]
+              batches_per_job = int(JOB_MINUTES / (batch_blocks * guest["minutes_per_block"]))
+              if batches_per_job == 0:
+                  print(f"::error title=Batch too large::A batch of {batch_blocks} blocks does not fit in a {JOB_MINUTES}-minute {guest['vm']} job")
+                  sys.exit(1)
+              stride = math.ceil(len(batches) / (guest["max_jobs"] * batches_per_job))
               selected = batches[run_number % stride::stride]
               chunk_size = math.ceil(len(selected) / guest["max_jobs"])
               for i in range(0, len(selected), chunk_size):
@@ -142,7 +177,7 @@ jobs:
                       "block_timeout": guest["block_timeout"],
                       "selection": "all available batches" if stride == 1 else f"1 in {stride} batches, offset {run_number % stride}",
                       "range": f"{chunk[0]['batchStartBlock']}-{chunk[-1]['batchEndBlock']}",
-                      "timeout": min(MAX_TIMEOUT_MINUTES, sum(batch["artifactCount"] for batch in chunk) * guest["minutes_per_block"]),
+                      "timeout": MAX_TIMEOUT_MINUTES,
                       "chunk": len(chunks),
                   })
                   chunks.append([
@@ -251,12 +286,14 @@ jobs:
           network="$(jq -r '.network' "$SUMMARY_DIR/manifest.json")"
           artifact_count="$(jq -r '.batches.artifactCount' "$SUMMARY_DIR/manifest.json")"
           batch_total="$(jq -r '.batches.count' "$SUMMARY_DIR/manifest.json")"
+          tests_zkevm_version="$(jq -r '.testsZkevmVersion // "unknown"' "$SUMMARY_DIR/manifest.json")"
 
           {
             echo "# Stateless tests"
             echo
             echo "- Catalog: $CATALOG_ROOT"
             echo "- Network: $network"
+            echo "- tests-zkevm: $tests_zkevm_version"
             echo "- Available batches: $batch_total"
             echo "- Available block artifacts: $artifact_count"
             echo "- Guest: $GUEST_VM"
@@ -310,7 +347,8 @@ jobs:
             batch_manifest="$batch_dir/.meta/manifest.json"
 
             echo "Downloading $archive_path"
-            if ! curl -fsSL "$CATALOG_ROOT/$archive_path" -o "$archive"; then
+            # R2 sometimes ends a response early (curl error 18), which plain --retry does not retry
+            if ! curl -fsSL --retry 3 --retry-all-errors "$CATALOG_ROOT/$archive_path" -o "$archive"; then
               record_batch_failure "$archive_name" "failed to download archive"
               continue
             fi

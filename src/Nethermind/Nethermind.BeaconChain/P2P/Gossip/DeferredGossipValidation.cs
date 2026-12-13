@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -23,7 +25,7 @@ namespace Nethermind.BeaconChain.P2P.Gossip;
 /// <para>
 /// Past <paramref name="maxPending"/> messages or <paramref name="maxPendingBytes"/> bytes waiting for a verdict, or a fraction of the
 /// messages from one delivering peer, a new message is <see cref="MessageValidity.Throttled"/>: the router caches no id for it, so a
-/// later copy is checked, and charges its sender nothing. Aggregates and payload attestations are held to their own bound of
+/// later copy is checked, and charges its sender nothing. Attestations, aggregates and payload attestations are held to their own bound of
 /// <paramref name="maxPendingVotes"/> instead, the import worker's vote queue, so their volume cannot take the room of a block.
 /// New peers share a quarter of the vote queue. Each starts with a small allowance and earns one additional pending vote for each accepted
 /// vote, up to one eighth of the queue. After two accepted votes, a peer may use up to twice its earned allowance while fewer than one
@@ -200,6 +202,7 @@ internal sealed class DeferredGossipValidation(
     /// <remarks>The router drops the pending message once the returned task ends, so it ends only after the verdict reached the router.</remarks>
     public async Task ValidateAsync(PeerId source, Message message)
     {
+        long started = Stopwatch.GetTimestamp();
         // A message whose reservation expired before dispatch was released already; it is validated unreserved.
         Action? release = _reservations.TryRemove(message, out Reservation? reservation) ? reservation.Release : null;
         bool vote = reservation?.Vote ?? IsVote(message, message.CalculateSize());
@@ -243,6 +246,10 @@ internal sealed class DeferredGossipValidation(
             }
 
             await verdict.Completion.WaitAsync(timeout, stopping);
+            if (Metrics.BeaconChainGossipVerdictMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainGossipVerdictMicros, started, GossipMessageValidator.TopicKindLabel(message.Topic));
+            }
         }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException)
         {

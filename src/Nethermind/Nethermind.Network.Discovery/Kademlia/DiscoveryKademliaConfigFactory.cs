@@ -24,6 +24,11 @@ internal static class DiscoveryKademliaConfigFactory
                 if (!ReferenceEquals(incoming, existing))
                 {
                     incoming.MergeEnrStateFrom(existing);
+                    // The flag records a PING answered at this endpoint; a node that moved must be checked again.
+                    if (incoming.DiscoveryAddress.Equals(existing.DiscoveryAddress))
+                    {
+                        incoming.ValidatedProtocol ??= existing.ValidatedProtocol;
+                    }
                 }
 
                 return incoming;

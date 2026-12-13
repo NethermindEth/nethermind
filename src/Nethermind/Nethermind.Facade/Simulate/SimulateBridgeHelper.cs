@@ -6,6 +6,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -19,6 +20,7 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Transaction = Nethermind.Core.Transaction;
 
 namespace Nethermind.Facade.Simulate;
@@ -136,7 +138,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             Block callBlock = new(callHeader, AssembleBody(calls, blockCall.BlockOverrides?.Withdrawals, spec));
 
             request.Validate = payload.Validation;
-            request.BlobBaseFeeOverride = spec.IsEip4844Enabled ? blockCall.BlockOverrides?.BlobBaseFee : null;
+            // Without validation the blob base fee is zero unless the block overrides it, as the base fee is.
+            request.BlobBaseFeeOverride = spec.IsEip4844Enabled
+                ? blockCall.BlockOverrides?.BlobBaseFee ?? (payload.Validation ? null : UInt256.Zero)
+                : null;
 
             (Block processedBlock, _) = env.BlockProcessor.ProcessOne(callBlock, processingFlags, cancellationBlockTracer, spec, cancellationToken);
             Hash256 blockHash = FinalizeBlock(processedBlock, spec, env.WorldState, tracer);
@@ -248,7 +253,10 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
         // Base fee could have been overridden.
         if (validate)
         {
-            result.BaseFeePerGas = spec.BaseFeeCalculator.Calculate(parent, spec);
+            if (block.BlockOverrides?.BaseFeePerGas is null)
+                result.BaseFeePerGas = BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 baseFee)
+                    ? baseFee
+                    : throw new ArgumentException(BlockErrorMessages.BaseFeePerGasOverflow);
         }
         else
         {

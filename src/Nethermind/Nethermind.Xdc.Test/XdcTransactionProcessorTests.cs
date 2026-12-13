@@ -65,6 +65,10 @@ internal class XdcTransactionProcessorTests
     public void TearDown() =>
         _worldStateCloser.Dispose();
 
+    [Test]
+    public void ContainsBlacklistedAddressError_does_not_alias_a_core_error() =>
+        Assert.That(Enum.IsDefined(XdcTransactionResult.ContainsBlacklistedAddressError), Is.False);
+
     [TestCase(false, false)]
     [TestCase(true, false)]
     [TestCase(true, true)]

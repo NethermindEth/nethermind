@@ -22,7 +22,7 @@ public class BeaconChainStoreChildrenIndexTests
     public void CreateStore()
     {
         _db = new MemColumnsDb<BeaconChainDbColumns>();
-        _store = new BeaconChainStore(_db);
+        _store = BeaconTestServices.CreateBeaconChainStore(_db);
     }
 
     [TearDown]
@@ -119,7 +119,7 @@ public class BeaconChainStoreChildrenIndexTests
         WriteLegacyBlock(legacy, CreateBlock(100, parent: FromLow(0)));
         _store.SetSchemaVersion(BeaconChainStore.CurrentSchemaVersion);
 
-        BeaconChainStore reopened = new(_db);
+        BeaconChainStore reopened = BeaconTestServices.CreateBeaconChainStore(_db);
         reopened.EnsureSchemaVersion();
 
         Assert.That(reopened.TryGetChildren(legacy, out _, out _), Is.False);

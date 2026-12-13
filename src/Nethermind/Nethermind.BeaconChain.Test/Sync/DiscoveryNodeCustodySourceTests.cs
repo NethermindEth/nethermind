@@ -11,7 +11,6 @@ using Nethermind.BeaconChain.Test.P2P;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Network.Enr;
 
@@ -22,7 +21,7 @@ public class DiscoveryNodeCustodySourceTests
     [Test]
     public async Task Custody_is_derived_from_the_node_id_peers_read_off_the_local_enr()
     {
-        await using BeaconDiscovery discovery = NewDiscovery(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()));
+        await using BeaconDiscovery discovery = NewDiscovery(BeaconTestServices.CreateBeaconChainStore());
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         Hash256 enrNodeId = discovery.LocalNodeRecord.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)!.Decompress().Hash;
 
@@ -35,7 +34,7 @@ public class DiscoveryNodeCustodySourceTests
     [Test]
     public async Task Custody_is_re_derived_when_discovery_advertises_a_different_identity()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         // Fixed identities on both sides, so the two custody sets are known to differ rather than differ by chance.
         store.PutMetadata(BeaconDiscovery.IdentityMetadataKey, TestItem.PrivateKeyA.KeyBytes);
         await using BeaconDiscovery discovery = NewDiscovery(store);

@@ -177,34 +177,12 @@ internal class EpochSwitchManager(
 
     private BlockRoundInfo? GetBlockInfoInCache(ulong estRound, ulong epoch)
     {
-        List<BlockRoundInfo> epochSwitchInCache = [];
-
+        // A replay of a noncanonical block, such as a trace, caches it too, so a match is returned only when it is the
+        // canonical block at its height; otherwise the caller falls back to searching the chain.
         for (ulong r = estRound; r < estRound + epoch; r++)
         {
-            if (Round2EpochBlockInfo.TryGet(r, out BlockRoundInfo blockInfo))
-            {
-                epochSwitchInCache.Add(blockInfo);
-            }
-        }
-
-        if (epochSwitchInCache.Count == 1)
-        {
-            return epochSwitchInCache[0];
-        }
-
-        if (epochSwitchInCache.Count == 0)
-        {
-            return null;
-        }
-
-        foreach (BlockRoundInfo blockInfo in epochSwitchInCache)
-        {
-            BlockHeader header = Tree.FindHeader(blockInfo.BlockNumber);
-            if (header is null)
-            {
-                continue;
-            }
-            if (header.Hash == blockInfo.Hash)
+            if (Round2EpochBlockInfo.TryGet(r, out BlockRoundInfo blockInfo)
+                && Tree.FindHeader(blockInfo.BlockNumber)?.Hash == blockInfo.Hash)
             {
                 return blockInfo;
             }

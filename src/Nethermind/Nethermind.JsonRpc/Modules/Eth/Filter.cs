@@ -101,7 +101,7 @@ public class Filter : IJsonRpcParam
     private const int MaxAddressCount = 1000;
     private const int MaxTopicValuesPerSlot = 1000;
     // LOG4 is the widest log, so a 5th slot can never match; the log index also has one db per slot.
-    private const int MaxTopicSlots = 4;
+    internal const int MaxTopicSlots = 4;
 
     private static HashSet<AddressAsKey>? GetAddress(JsonElement token, JsonSerializerOptions options)
     {

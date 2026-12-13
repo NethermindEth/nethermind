@@ -261,7 +261,6 @@ public class TxPoolInfoProviderTests
     public void Keyed_transactions_of_one_sender_are_all_pending_and_listed_separately()
     {
         MempoolTransaction[] keyed = [KeyedTransaction([1]), KeyedTransaction([2]), KeyedTransaction([3])];
-        _stateReader.GetNonce(_address).Returns(7UL);
         _txPool.GetPendingTransactionsBySender()
             .Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { { _address, keyed } });
 
@@ -275,6 +274,7 @@ public class TxPoolInfoProviderTests
             Assert.That(counts.Pending, Is.EqualTo(keyed.Length));
             Assert.That(counts.Queued, Is.Zero);
         }
+        _stateReader.DidNotReceive().GetNonce(_address);
     }
 
     private Transaction KeyedTransaction(UInt256[] nonceKeys) =>

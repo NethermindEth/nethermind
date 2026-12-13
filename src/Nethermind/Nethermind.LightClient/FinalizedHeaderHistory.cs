@@ -135,7 +135,7 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
                 try
                 {
                     linked.Token.ThrowIfCancellationRequested();
-                    BlockHeader[]? headers = ReadRange(finalized, first, last);
+                    BlockHeader[]? headers = ReadRange(finalized, first, last, linked.Token);
                     if (headers is not null) return headers;
                 }
                 finally { _access.Release(); }
@@ -250,7 +250,7 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
                 if (_first > previous.Number) _anchor = null;
                 lock (_state) Publish(backfilling: true);
             }
-            cachedAnchor = ReadHeader(target.Number, target.BlockHash);
+            cachedAnchor = ReadHeader(target.Number, target.BlockHash.ValueHash256);
         }
         finally { _access.Release(); }
 
@@ -289,7 +289,7 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
         try
         {
             if (_first <= first) return;
-            cursor = ReadHeader(_first, new Hash256(_hashes[Slot(_first)]))
+            cursor = ReadHeader(_first, _hashes[Slot(_first)])
                 ?? throw new InvalidDataException("A verified log history cursor is corrupt.");
         }
         finally { _access.Release(); }
@@ -460,7 +460,7 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
         finally { _access.Release(); }
     }
 
-    private BlockHeader[]? ReadRange(VerifiedHead finalized, ulong first, ulong last)
+    private BlockHeader[]? ReadRange(VerifiedHead finalized, ulong first, ulong last, CancellationToken cancellationToken)
     {
         if (_anchor is null || _first > first || _anchor.Number < finalized.Number) return null;
         if (_hashes[Slot(finalized.Number)] != finalized.BlockHash.ValueHash256)
@@ -468,8 +468,9 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
         BlockHeader[] result = new BlockHeader[checked((int)(last - first + 1))];
         for (int i = 0; i < result.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ulong number = first + (ulong)i;
-            BlockHeader? header = ReadHeader(number, new Hash256(_hashes[Slot(number)]));
+            BlockHeader? header = ReadHeader(number, _hashes[Slot(number)]);
             if (header is null)
             {
                 _anchor = null;
@@ -481,18 +482,18 @@ internal sealed class FinalizedHeaderHistory : IAsyncDisposable
         return result;
     }
 
-    private BlockHeader? ReadHeader(ulong number, Hash256? hash)
+    private BlockHeader? ReadHeader(ulong number, ValueHash256? hash)
     {
         Span<byte> key = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(key, Slot(number));
         Span<byte> bytes = _db.GetSpan(key);
         try
         {
-            if (bytes.Length is 0 or > MaxHeaderBytes || hash is not null && Keccak.Compute(bytes) != hash) return null;
+            if (bytes.Length is 0 or > MaxHeaderBytes || hash is { } expected && ValueKeccak.Compute(bytes) != expected) return null;
             try
             {
                 BlockHeader header = _decoder.DecodeCompleteNotNull(bytes);
-                return header.Number == number && (hash is null || header.Hash == hash) ? header : null;
+                return header.Number == number && (hash is null || header.Hash?.ValueHash256 == hash) ? header : null;
             }
             catch (RlpReaderException) { return null; }
         }

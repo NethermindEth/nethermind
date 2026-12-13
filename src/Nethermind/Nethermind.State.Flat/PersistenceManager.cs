@@ -58,6 +58,11 @@ public class PersistenceManager(
     private readonly ulong _compactSize = configuration.CompactSize;
     private readonly long _maxInMemorySnapshotBytes = (long)configuration.MaxInMemorySnapshotBytes;
     private readonly bool _enableLongFinality = configuration.EnableLongFinality;
+    // Under long finality a forced fold waits one CompactSize past the backstop, so a fold of at most CompactSize
+    // keeps the new base at or below the EIP-8252 window floor (head - backstop) and every
+    // in-window post-state stays reconstructable — including the last finalized block's, which a reorg may fork at.
+    // A wider bulk-imported base is persisted whole; it never held per-block states, so no stored state is lost.
+    private ulong ForcedPersistDepth => _backstopReorgDepth.SaturatingAdd(_enableLongFinality ? _compactSize : 0);
     // SemaphoreSlim rather than a Lock: the AddToPersistence drain awaits the compactor's async
     // Enqueue while holding the mutex, which a Lock.Scope (a ref struct) cannot span.
     private readonly SemaphoreSlim _persistenceLock = new(1, 1);
@@ -113,7 +118,10 @@ public class PersistenceManager(
     ///   <item>Backstop fallback (if the finalized trigger persisted nothing): if
     ///   <c>snapshotsDepth &gt; </c> the backstop depth (<c>LongFinalityMaxReorgDepth</c> when long
     ///   finality is enabled, otherwise <c>MaxReorgDepth</c>, raised to at least
-    ///   <c>MinReorgDepth + CompactSize</c>) -> seed = the committed head.</item>
+    ///   <c>MinReorgDepth + CompactSize</c>) plus <c>CompactSize</c> when long finality is enabled, so a fold of at most <c>CompactSize</c>
+    ///   keeps the new base at or below the window floor (<c>head - backstop</c>), both measured from the forkchoice head
+    ///   (<see cref="IStateHeaderProvider.ForkchoiceHead"/>) -> seed = that head; when it is unknown or at or
+    ///   below the persisted base, the committed head, then the longest chain, then <c>latestSnapshot</c>.</item>
     ///   <item>Otherwise → no candidate; Phase 1 doesn't run, fall through to Phase 2.</item>
     /// </list>
     /// Phase 2 runs only with <see cref="_enableLongFinality"/> enabled AND
@@ -136,6 +144,19 @@ public class PersistenceManager(
         ulong snapshotsDepth = currentPersistedState == StateId.PreGenesis
             ? latestSnapshot.BlockNumber + 1
             : latestSnapshot.BlockNumber.SaturatingSub(currentPersistedState.BlockNumber);
+
+        // The forkchoice-selected head anchors the backstop: a competing branch's newPayload advances the
+        // committed state and `latestSnapshot`, but the forced persist must fold along the chain forkchoice
+        // actually chose, or it prunes the selected head's branch. Use it only when it sits above the base
+        // (a head at or below it is stale/orphaned); null otherwise, and the committed/latest fallback holds.
+        StateId? forkchoiceHead = finalizedStateProvider.ForkchoiceHead is { } fcHeader
+            && (currentPersistedState == StateId.PreGenesis || fcHeader.Number > currentPersistedState.BlockNumber)
+            ? new StateId(fcHeader)
+            : null;
+        StateId forcedAnchor = forkchoiceHead ?? latestSnapshot;
+        ulong forcedDepth = currentPersistedState == StateId.PreGenesis
+            ? forcedAnchor.BlockNumber + 1
+            : forcedAnchor.BlockNumber.SaturatingSub(currentPersistedState.BlockNumber);
 
         // A held persist (the history image of a sync pivot reads the persisted columns) only converts.
         bool held = captureHook is { HoldsFlatPersist: true };
@@ -171,17 +192,18 @@ public class PersistenceManager(
         // persistable candidate (e.g. its synthetic boundary seed matched no live snapshot). An
         // `else if` here would let the always-satisfied finalized depth gate permanently shadow it
         // once MinReorgDepth is configured near the backstop depth, so deep state would never persist.
-        // Seed from the committed head so the forced persist follows the canonical chain rather than an
-        // arbitrary/longest fork (which RemoveSiblingAndDescendents would then orphan); fall back to the
-        // longest chain, then the latest state, only when nothing was committed this session.
-        if (!held && snapshotsDepth > _backstopReorgDepth)
+        // Measure the depth and seed from the forkchoice-selected head so the fold follows the chain
+        // forkchoice chose, not a competing branch whose newPayload advanced the committed state (which
+        // RemoveSiblingAndDescendents would then orphan). Fall back to committed, longest chain, then latest
+        // when the head is unknown or at or below the persisted base.
+        if (!held && forcedDepth > ForcedPersistDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =
-                snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(latestSnapshot), currentPersistedState, _compactSize);
+                snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(forkchoiceHead, latestSnapshot), currentPersistedState, _compactSize);
             if (persisted is not null || inMemory is not null)
             {
                 if (_logger.IsWarn) _logger.Warn(
-                    $"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
+                    $"In-memory state depth {forcedDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
                     $"forcing persistence to bound memory (finalized block {finalizedBlockNumber}).");
                 return (persisted, inMemory, null);
             }
@@ -212,11 +234,11 @@ public class PersistenceManager(
             return (null, byteBudgetPersist, null);
         }
 
-        if (!held && conversion is null && snapshotsDepth > _backstopReorgDepth && _logger.IsWarn
-            && _lastWarnedStall != currentPersistedState)
+        if (!held && conversion is null && forcedDepth > ForcedPersistDepth
+            && _logger.IsWarn && _lastWarnedStall != currentPersistedState)
         {
             _lastWarnedStall = currentPersistedState;
-            _logger.Warn($"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}, " +
+            _logger.Warn($"In-memory state depth {forcedDepth} exceeded the force-persist backstop {_backstopReorgDepth}, " +
                 $"but neither persistence nor conversion found a candidate (persisted {currentPersistedState}, " +
                 $"latest {latestSnapshot}, finalized block {finalizedBlockNumber}).");
         }
@@ -247,8 +269,8 @@ public class PersistenceManager(
             || !snapshotRepository.HasBasePersistedSnapshot(currentPersistedState))
         && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth + _compactSize;
 
-    private StateId ForcedPersistSeed(in StateId latestSnapshot) =>
-        snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;
+    private StateId ForcedPersistSeed(StateId? forkchoiceHead, in StateId latestSnapshot) =>
+        forkchoiceHead ?? snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;
 
     /// <summary>
     /// Byte-pressure fallback of <see cref="DetermineSnapshotAction"/>: the next in-memory snapshot to persist,

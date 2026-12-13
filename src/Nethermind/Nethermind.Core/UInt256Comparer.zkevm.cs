@@ -11,9 +11,10 @@ public sealed partial class UInt256Comparer
 {
     public static partial IEqualityComparer<UInt256>? GetOptimized() => Instance;
 
-    public partial int GetHashCode(UInt256 obj)
+    public partial int GetHashCode(UInt256 obj) => GetHashCode(in obj);
+
+    internal static int GetHashCode(in UInt256 obj)
     {
-        // Passed as words: taking the parameter's address would copy the caller's index into a temporary first.
         ulong hash = SpanExtensions.MixSlotIndex(obj.u0, obj.u1, obj.u2, obj.u3);
         return (int)(hash ^ (hash >> 32));
     }

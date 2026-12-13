@@ -4,147 +4,160 @@
 using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Evm.TransactionProcessing;
+using SenderSnapshot = Nethermind.TxPool.Collections.SnapshotDictionary<Nethermind.Core.AddressAsKey, Nethermind.Core.MempoolTransaction[]>;
 
 namespace Nethermind.TxPool;
 
 public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxPool txPool) : ITxPoolInfoProvider
 {
+    private readonly TxPool? _pool;
+    private volatile CachedCounts? _cachedCounts;
+
+    private sealed record CachedCounts(long StandardId, long BlobId, long AccountVersion, TxPoolCounts Counts);
+
     public TxPoolInfoProvider(IChainHeadInfoProvider chainHeadInfoProvider, ITxPool txPool)
-        : this(chainHeadInfoProvider.ReadOnlyStateProvider, txPool) { }
+        : this(chainHeadInfoProvider.ReadOnlyStateProvider, txPool)
+    {
+        if (txPool is TxPool pool && ReferenceEquals(chainHeadInfoProvider, pool.ChainHeadInfo)) _pool = pool;
+    }
 
     // Blob txs are intentionally not exposed via txpool_content / txpool_contentFrom; matches
     // Geth's BlobPool.Content() returning empty stubs (see core/txpool/blobpool/blobpool.go).
     // GetCounts() still includes blobs for txpool_status parity.
     public TxPoolInfo GetInfo()
     {
-        IDictionary<AddressAsKey, MempoolTransaction[]> standardBySender = txPool.GetPendingTransactionsBySender();
+        IDictionary<AddressAsKey, MempoolTransaction[]> standard = _pool?.GetStandardSnapshot() ?? txPool.GetPendingTransactionsBySender();
+        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pending = [];
+        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> queued = [];
 
-        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pendingTransactions = [with(standardBySender.Count)];
-        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> queuedTransactions = [with(standardBySender.Count)];
-
-        foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in standardBySender)
+        if (standard is SenderSnapshot snapshot)
         {
-            AddSenderToInfo(group.Key, group.Value, blobTransactions: null, pendingTransactions, queuedTransactions);
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in snapshot.Entries) AddSender(group);
+        }
+        else
+        {
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in standard) AddSender(group);
         }
 
-        return new TxPoolInfo(pendingTransactions, queuedTransactions);
+        return new TxPoolInfo(pending, queued);
+
+        void AddSender(KeyValuePair<AddressAsKey, MempoolTransaction[]> group)
+        {
+            (Dictionary<TxPoolTxKey, Transaction>? senderPending, Dictionary<TxPoolTxKey, Transaction>? senderQueued) = SplitByNonce(group.Key, group.Value);
+            if (senderPending is not null)
+            {
+                if (pending.Count == 0) pending.EnsureCapacity(standard.Count);
+                pending[group.Key] = senderPending;
+            }
+            if (senderQueued is not null) queued[group.Key] = senderQueued;
+        }
     }
 
     public TxPoolSenderInfo GetSenderInfo(Address address)
     {
-        MempoolTransaction[] standard = txPool.GetPendingTransactionsBySender(address);
+        MempoolTransaction[] standard = _pool?.GetSenderSnapshot(address) ?? txPool.GetPendingTransactionsBySender(address);
         if (standard.Length == 0) return TxPoolSenderInfo.Empty;
 
-        (IDictionary<TxPoolTxKey, Transaction> pending, IDictionary<TxPoolTxKey, Transaction> queued) =
-            SplitByNonce(standard, blobs: null, accountStateProvider.GetNonce(address));
-        return new TxPoolSenderInfo(pending, queued);
+        (Dictionary<TxPoolTxKey, Transaction>? pending, Dictionary<TxPoolTxKey, Transaction>? queued) = SplitByNonce(address, standard);
+        return new TxPoolSenderInfo(pending ?? [], queued ?? []);
     }
 
     public TxPoolCounts GetCounts()
     {
-        IDictionary<AddressAsKey, MempoolTransaction[]> standardBySender = txPool.GetPendingTransactionsBySender();
-        IDictionary<AddressAsKey, MempoolTransaction[]> blobBySender = txPool.GetPendingLightBlobTransactionsBySender();
+        if (_pool is not { } pool)
+            return CountTransactions(txPool.GetPendingTransactionsBySender(), txPool.GetPendingLightBlobTransactionsBySender());
 
-        int pendingTotal = 0;
-        int queuedTotal = 0;
+        long version = pool.AccountCacheVersion;
+        SenderSnapshot standard = pool.GetStandardSnapshot();
+        SenderSnapshot blobs = pool.GetBlobSnapshot();
+        if (_cachedCounts is { } cached && cached.AccountVersion == version && cached.StandardId == standard.Id && cached.BlobId == blobs.Id)
+            return cached.Counts;
 
-        foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in standardBySender)
+        TxPoolCounts counts = CountTransactions(standard, blobs);
+        if (pool.AccountCacheVersion == version)
+            _cachedCounts = new(standard.Id, blobs.Id, version, counts);
+        return counts;
+    }
+
+    private TxPoolCounts CountTransactions(IDictionary<AddressAsKey, MempoolTransaction[]> standard, IDictionary<AddressAsKey, MempoolTransaction[]> blobs)
+    {
+        int pending = 0;
+        int total = 0;
+        if (standard is SenderSnapshot standardSnapshot)
         {
-            blobBySender.TryGetValue(group.Key, out MempoolTransaction[]? blobTransactions);
-            AddSenderToCounts(group.Key, group.Value, blobTransactions, ref pendingTotal, ref queuedTotal);
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in standardSnapshot.Entries) CountStandard(group);
+        }
+        else
+        {
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in standard) CountStandard(group);
         }
 
-        foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in blobBySender)
+        if (blobs is SenderSnapshot blobSnapshot)
         {
-            if (standardBySender.ContainsKey(group.Key)) continue;
-            AddSenderToCounts(group.Key, standardTransactions: null, group.Value, ref pendingTotal, ref queuedTotal);
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in blobSnapshot.Entries) CountBlobs(group);
+        }
+        else
+        {
+            foreach (KeyValuePair<AddressAsKey, MempoolTransaction[]> group in blobs) CountBlobs(group);
         }
 
-        return new TxPoolCounts(pendingTotal, queuedTotal);
-    }
+        return new TxPoolCounts(pending, total - pending);
 
-    private void AddSenderToInfo(
-        Address sender,
-        MempoolTransaction[]? standardTransactions,
-        MempoolTransaction[]? blobTransactions,
-        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pendingTransactions,
-        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> queuedTransactions)
-    {
-        int total = (standardTransactions?.Length ?? 0) + (blobTransactions?.Length ?? 0);
-        if (total == 0) return;
-
-        (IDictionary<TxPoolTxKey, Transaction> pending, IDictionary<TxPoolTxKey, Transaction> queued) =
-            SplitByNonce(standardTransactions, blobTransactions, accountStateProvider.GetNonce(sender));
-        if (pending.Count != 0) pendingTransactions[sender] = pending;
-        if (queued.Count != 0) queuedTransactions[sender] = queued;
-    }
-
-    private void AddSenderToCounts(
-        Address sender,
-        MempoolTransaction[]? standardTransactions,
-        MempoolTransaction[]? blobTransactions,
-        ref int pendingTotal,
-        ref int queuedTotal)
-    {
-        int total = (standardTransactions?.Length ?? 0) + (blobTransactions?.Length ?? 0);
-        if (total == 0) return;
-
-        int senderPending = CountPending(standardTransactions, blobTransactions, accountStateProvider.GetNonce(sender));
-        pendingTotal += senderPending;
-        queuedTotal += total - senderPending;
-    }
-
-    /// <summary>Splits a sender's transactions into the <c>pending</c> and <c>queued</c> maps of <c>txpool_contentFrom</c>.</summary>
-    /// <remarks>A transaction stays pending while its nonce is contiguous from the account nonce; an EIP-8250 keyed one is
-    /// always pending, its sequence living in the nonce manager rather than the account nonce.</remarks>
-    private static (IDictionary<TxPoolTxKey, Transaction> pending, IDictionary<TxPoolTxKey, Transaction> queued)
-        SplitByNonce(MempoolTransaction[]? standard, MempoolTransaction[]? blobs, ulong accountNonce)
-    {
-        Dictionary<TxPoolTxKey, Transaction> pending = [];
-        Dictionary<TxPoolTxKey, Transaction> queued = [];
-        ulong expectedNonce = accountNonce;
-
-        int i = 0;
-        int j = 0;
-        int n = standard?.Length ?? 0;
-        int m = blobs?.Length ?? 0;
-        while (i < n || j < m)
+        void CountStandard(KeyValuePair<AddressAsKey, MempoolTransaction[]> group)
         {
-            Transaction next = j == m || (i < n && standard![i].Nonce <= blobs![j].Nonce)
-                ? standard![i++].Transaction
-                : blobs![j++].Transaction;
+            MempoolTransaction[]? senderBlobs = null;
+            if (blobs.Count != 0) blobs.TryGetValue(group.Key, out senderBlobs);
+            pending += CountPending(group.Key, group.Value, senderBlobs);
+            total += group.Value.Length + (senderBlobs?.Length ?? 0);
+        }
 
-            if (KeyedNonceManager.UsesKeyedNonce(next))
+        void CountBlobs(KeyValuePair<AddressAsKey, MempoolTransaction[]> group)
+        {
+            if (standard.Count != 0 && standard.ContainsKey(group.Key)) return;
+            pending += CountPending(group.Key, null, group.Value);
+            total += group.Value.Length;
+        }
+    }
+
+    private ulong GetNonce(Address sender) => _pool?.GetCachedNonce(sender) ?? accountStateProvider.GetNonce(sender);
+
+    /// <summary>
+    /// Classifies keyed-nonce transactions and transactions with consecutive nonces starting at the sender's account nonce
+    /// as pending. The remaining transactions are queued.
+    /// </summary>
+    private (Dictionary<TxPoolTxKey, Transaction>? Pending, Dictionary<TxPoolTxKey, Transaction>? Queued)
+        SplitByNonce(Address sender, MempoolTransaction[] transactions)
+    {
+        Dictionary<TxPoolTxKey, Transaction>? pending = null;
+        Dictionary<TxPoolTxKey, Transaction>? queued = null;
+        ulong? expectedNonce = null;
+        foreach (MempoolTransaction entry in transactions)
+        {
+            Transaction tx = entry.Transaction;
+            // EIP-8250 sequences belong to the nonce manager. Multiple keys can have the same sequence.
+            if (KeyedNonceManager.UsesKeyedNonce(tx))
             {
-                pending[KeyOf(next)] = next;
+                (pending ??= [])[new TxPoolTxKey(tx.Hash!)] = tx;
             }
-            else if (next.Nonce == expectedNonce)
+            else if (tx.Nonce == (expectedNonce ??= GetNonce(sender)))
             {
-                pending[KeyOf(next)] = next;
-                expectedNonce = next.Nonce + 1;
+                (pending ??= [])[new TxPoolTxKey(tx.Nonce)] = tx;
+                expectedNonce = tx.Nonce + 1;
             }
             else
             {
                 // Indexer (not Add) so a duplicate nonce should not crash the RPC handler.
-                queued[KeyOf(next)] = next;
+                (queued ??= [])[new TxPoolTxKey(tx.Nonce)] = tx;
             }
         }
 
         return (pending, queued);
     }
 
-    /// <summary>The key under which <paramref name="tx"/> is listed in <c>txpool_content</c>.</summary>
-    /// <remarks>The nonce identifies a sender's transaction, but under EIP-8250 a sender can hold several includable ones
-    /// at the same sequence, so keyed transactions are keyed by hash instead.</remarks>
-    private static TxPoolTxKey KeyOf(Transaction tx) =>
-        KeyedNonceManager.UsesKeyedNonce(tx)
-            ? new TxPoolTxKey(tx.Hash!)
-            : new TxPoolTxKey(tx.Nonce);
-
-    private static int CountPending(MempoolTransaction[]? standard, MempoolTransaction[]? blobs, ulong accountNonce)
+    private int CountPending(Address sender, MempoolTransaction[]? standard, MempoolTransaction[]? blobs)
     {
         int pending = 0;
-        ulong expectedNonce = accountNonce;
+        ulong? expectedNonce = null;
 
         int i = 0;
         int j = 0;
@@ -160,10 +173,10 @@ public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxP
             {
                 pending++;
             }
-            else if (next.Nonce == expectedNonce)
+            else if (next.Nonce == (expectedNonce ??= GetNonce(sender)))
             {
                 pending++;
-                expectedNonce++;
+                expectedNonce = next.Nonce + 1;
             }
         }
 

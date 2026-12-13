@@ -14,6 +14,12 @@ internal sealed class ScopeReadOnlyStateProvider(IWorldStateScopeProvider.IScope
 {
     public Hash256 StateRoot => scope.RootHash;
 
+    /// <inheritdoc/>
+    public void PrefetchAccounts(Span<Address> accounts)
+    {
+        if (scope.SupportsPrefetch) scope.Prefetch(accounts, [], default);
+    }
+
     public bool TryGetAccount(Address address, out AccountStruct account)
     {
         Account? value = scope.Get(address);

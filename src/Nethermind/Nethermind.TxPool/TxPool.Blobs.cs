@@ -99,12 +99,13 @@ namespace Nethermind.TxPool
 
         public BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells)
         {
-            BlobCellMergeResult result = _blobTransactions.MergeCells(hash, cellMask, cells);
+            BlobCellMergeResult result = _blobTransactions.MergeCells(hash, cellMask, cells, out Transaction? recovered);
             if (result != BlobCellMergeResult.Accepted)
             {
                 return result;
             }
 
+            if (recovered is not null) BlobDataReady?.Invoke(this, new TxEventArgs(recovered));
             if (_blobTransactions.TryGetValue(hash, out MempoolTransaction? transaction))
             {
                 _broadcaster.Broadcast(transaction, isPersistent: false);

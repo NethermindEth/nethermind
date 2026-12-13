@@ -18,20 +18,22 @@ namespace Nethermind.Evm.Test;
 /// failure path must all be explicitly exercised.
 /// </summary>
 [Parallelizable(ParallelScope.Self)]
-public class Push2JumpFusionTests : VirtualMachineTestsBase
+[TestFixture(false)]
+[TestFixture(true)]
+public class Push2JumpFusionTests(bool traceActions) : VirtualMachineTestsBase
 {
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
 
     // The fusion path is gated on `!TTracingInst.IsActive`; using the default
     // TestAllTracerWithOutput (IsTracingInstructions = true) selects the OnFlag
-    // specialization and bypasses the fusion. Override with a tracer that still
-    // captures GasSpent but reports no instruction-level tracing so the JIT selects
-    // the OffFlag path and the fused PUSH2+JUMP/JUMPI code is actually executed.
-    protected override TestAllTracerWithOutput CreateTracer() => new NoInstructionTracer();
+    // specialization and bypasses the fusion. Parameterize IsTracingActions so the
+    // fixture exercises both the ordinary OffFlag table and the ActionTracingFlag table.
+    protected override TestAllTracerWithOutput CreateTracer() => new NoInstructionTracer(traceActions);
 
-    private sealed class NoInstructionTracer : TestAllTracerWithOutput
+    private sealed class NoInstructionTracer(bool traceActions) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceActions;
         public override bool IsTracingInstructions => false;
     }
 
