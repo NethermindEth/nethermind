@@ -910,12 +910,20 @@ internal static class NodeRecordBulkSet
             if (hashedCount == 0) return null;
 
             INodeRecordWriteBatch batch = _store.StartWriteBatch(totalLength);
-            Span<byte> buffer = batch.Bytes;
-            for (int i = 0; i < hashedCount; i++)
+            try
             {
-                ref PendingNode node = ref _workingState.Nodes[hashed[i]];
-                int rlpOffset = WriteRecord(ref node, buffer[recordStarts[i]..], messages[i].Length, NodeRecordCodec.NodeKeyHash(_address, node.Path));
-                messages[i] = (recordStarts[i] + rlpOffset, messages[i].Length);
+                Span<byte> buffer = batch.Bytes;
+                for (int i = 0; i < hashedCount; i++)
+                {
+                    ref PendingNode node = ref _workingState.Nodes[hashed[i]];
+                    int rlpOffset = WriteRecord(ref node, buffer[recordStarts[i]..], messages[i].Length, NodeRecordCodec.NodeKeyHash(_address, node.Path));
+                    messages[i] = (recordStarts[i] + rlpOffset, messages[i].Length);
+                }
+            }
+            catch
+            {
+                batch.Dispose();
+                throw;
             }
 
             return batch;
