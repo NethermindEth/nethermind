@@ -200,6 +200,44 @@ public class CallDataLoadTests(bool traceInstructions, bool traceActions) : Virt
     }
 
     [Test]
+    public void Selector_extraction_preserves_value_and_gas([Values(0, 1, 68)] int offset)
+    {
+        byte[] code = Prepare.EvmCode.PushData((byte)offset).Op(Instruction.CALLDATALOAD)
+            .PushData((byte)224).Op(Instruction.SHR)
+            .PushData((byte)0).Op(Instruction.MSTORE)
+            .PushData((byte)32).PushData((byte)0).Op(Instruction.RETURN).Done;
+        (Block block, Transaction tx) = PrepareTx(Activation, 100_000, code, SixtyEightSequential, value: 0);
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
+
+        byte[] expected = new byte[32];
+        SixtyEightSequential.AsSpan(offset, Math.Min(4, SixtyEightSequential.Length - offset)).CopyTo(expected.AsSpan(28));
+        ulong intrinsic = GasCostOf.Transaction + (ulong)SixtyEightSequential.Length * GasCostOf.TxDataNonZeroEip2028;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ReturnValue, Is.EqualTo(expected));
+            Assert.That(tracer.GasSpent, Is.EqualTo(intrinsic + 8 * GasCostOf.VeryLow + GasCostOf.Memory));
+        }
+    }
+
+    [Test]
+    public void Selector_extraction_honors_each_gas_boundary([Values(0, 2, 3, 5, 6)] int remaining)
+    {
+        byte[] code = Prepare.EvmCode.PushData((byte)0).Op(Instruction.CALLDATALOAD)
+            .PushData((byte)224).Op(Instruction.SHR).Done;
+        ulong intrinsic = GasCostOf.Transaction + (ulong)ThirtyTwoSequential.Length * GasCostOf.TxDataNonZeroEip2028;
+        ulong gasLimit = intrinsic + 2 * GasCostOf.VeryLow + (ulong)remaining;
+        (Block block, Transaction tx) = PrepareTx(Activation, gasLimit, code, ThirtyTwoSequential, value: 0);
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(remaining == 6 ? StatusCode.Success : StatusCode.Failure));
+            Assert.That(tracer.GasSpent, Is.EqualTo(gasLimit));
+        }
+    }
+
+    [Test]
     public void CallDataLoad_out_of_gas_halts_exceptionally()
     {
         byte[] code = Prepare.EvmCode
