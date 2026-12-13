@@ -33,6 +33,7 @@ public class StateSyncRunner(
     ISyncConfig syncConfig,
     ISyncModeSelector syncModeSelector,
     ISyncProgressResolver syncProgressResolver,
+    IFullStateFinder fullStateFinder,
     IBeaconSyncStrategy beaconSyncStrategy,
     ISyncPeerPool syncPeerPool,
     ITimestamper timestamper,
@@ -53,6 +54,7 @@ public class StateSyncRunner(
         ISyncConfig syncConfig,
         ISyncModeSelector syncModeSelector,
         ISyncProgressResolver syncProgressResolver,
+        IFullStateFinder fullStateFinder,
         IBeaconSyncStrategy beaconSyncStrategy,
         ISyncPeerPool syncPeerPool,
         ITimestamper timestamper,
@@ -73,6 +75,7 @@ public class StateSyncRunner(
             syncConfig,
             syncModeSelector,
             syncProgressResolver,
+            fullStateFinder,
             beaconSyncStrategy,
             syncPeerPool,
             timestamper,
@@ -378,6 +381,7 @@ public class StateSyncRunner(
         if (syncConfig.VerifyTrieOnStateSyncFinished && !blockTree.IsMainChain(finalPivot))
             throw new PivotReorgedException(finalPivot);
         balHealing.FinalizeSync(finalPivot);
+        fullStateFinder.OnStateSynced(finalPivot.Number);
     }
 
     public async Task RunStateSyncRounds(CancellationToken token)
@@ -418,6 +422,7 @@ public class StateSyncRunner(
                 await VerifyBeforeFinalizing(roundPivot, token);
                 token.ThrowIfCancellationRequested();
                 treeSync.PublishVerifiedRoot(roundPivot);
+                fullStateFinder.OnStateSynced(roundPivot.Number);
                 continue;
             }
 
@@ -442,6 +447,7 @@ public class StateSyncRunner(
             }
 
             treeSync.FinalizeSync(roundPivot);
+            fullStateFinder.OnStateSynced(roundPivot.Number);
             return;
         }
     }
