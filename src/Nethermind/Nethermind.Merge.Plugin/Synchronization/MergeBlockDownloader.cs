@@ -6,10 +6,12 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.History;
@@ -41,6 +43,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
         IInvalidChainTracker invalidChainTracker,
+        IBlockAdmissionDelay admissionDelay,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -57,6 +60,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
             blockProcessingQueue,
             syncConfig,
             balServingWindow,
+            admissionDelay,
             logManager)
     {
         private readonly IBlockTree _blockTree = blockTree;
@@ -92,7 +96,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         protected override void OnInvalidBlockBody(BlockHeader header)
         {
             Hash256 parent = header.ParentHash!;
-            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).IsCompleted
+            bool parentExecuted = !_blockProcessingQueue.WaitUntilRemovedAsync(parent).ConsumeIsCompleted()
                                   || _blockTree.WasProcessed(header.Number - 1, parent);
             if (invalidChainTracker.IsOnKnownInvalidChain(header.Hash!, out Hash256? lastValidHash)
                 && (lastValidHash is not null || !parentExecuted)) return;

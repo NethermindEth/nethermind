@@ -69,6 +69,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<IGossipPolicy>(),
                 Substitute.For<IHistoryPruner>(),
                 Substitute.For<ISpecProvider>(),
+                NoBlockAdmissionDelay.Instance,
                 Substitute.For<ILogManager>());
             NetBridge netBridge = new(enode, syncServer);
             NetRpcModule rpcModule = new(netBridge);
