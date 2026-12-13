@@ -121,7 +121,7 @@ internal ref struct JsonRpcEnvelopeReader
                 int valueStart = (int)reader.TokenStartIndex;
                 // Only attempt the first params. Duplicate fields retain the envelope's last-value semantics.
                 Payload = !hasParams && paramsKind == JsonValueKind.Array && context is { IsAuthenticated: true }
-                    && method is "engine_newPayloadV3" or "engine_newPayloadV4" or "engine_newPayloadV5"
+                    && method is not null
                     ? service?.TryReadPayload(method, context, ref reader)
                     : null;
                 hasParams = true;
