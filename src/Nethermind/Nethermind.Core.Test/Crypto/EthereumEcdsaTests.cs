@@ -638,10 +638,13 @@ namespace Nethermind.Core.Test.Crypto
             }
 
             Address? variantSender = Recover(variant);
+            bool admitted = ecdsa.TryRecoverAddress(variant, out Address? second);
             Address? originalSender = Recover(original);
             Address? variantSenderAgain = Recover(variant);
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(admitted, Is.True);
+                Assert.That(second, Is.EqualTo(variantSender));
                 Assert.That(variant.Hash, Is.EqualTo(original.Hash), "precondition: equal Hash");
                 Assert.That(variantSender, Is.Not.Null.And.Not.EqualTo(TestItem.PrivateKeyA.Address), "the variant recovers another signer");
                 Assert.That(originalSender, Is.EqualTo(TestItem.PrivateKeyA.Address), "the original recovers its signer");
