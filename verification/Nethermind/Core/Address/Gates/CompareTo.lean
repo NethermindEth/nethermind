@@ -281,15 +281,13 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
     addressType]
   all_goals first
     | exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _) ⟨rfl, rfl⟩
-    | (refine run_next_exists _ Extracted.program_method1 Extracted.method1_instruction1
-          (stepField _ _ _ _) ?_
+    | (refine run_next_exists (fun result returned => Confined [] memory result ∧
+          firstByteContract.Returns (object, address, field, storage) memory result returned)
+          Extracted.program_method1 Extracted.method1_instruction1 (stepField _ _ _ _) ?_
        cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start,
          viewed, addressType]
-       all_goals first
-         | exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _)
-             ⟨rfl, rfl⟩
-         | done)
-    | done
+       all_goals exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _)
+         ⟨rfl, rfl⟩)
 
 #print axioms firstByte_holds
 
@@ -342,6 +340,20 @@ theorem words_loaded {memory : Memory} {object : Reference} {address : Address}
     rw [List.map_drop]
     simpa only [Nat.zero_add] using third
 
+set_option hygiene false in
+/-- One walk of `CompareTo` from the current pc with the facts `correctness` names. -/
+local macro "compare_walk" : tactic => `(tactic| first
+  | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
+    [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+      otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+      otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
+      otherFormed16, CIL.Safety.add]
+  | cil_contract_steps (snapshots := frame.snapshots)
+    [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+      otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+      otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
+      otherFormed16, CIL.Safety.add])
+
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨self, other, a, b, selfField, selfStorage, otherField, otherStorage⟩ memory
     ⟨formed, selfAt, otherAt⟩
@@ -379,23 +391,20 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       otherWord2, selfFormed0, selfFormed8,
       selfFormed16, otherFormed0, otherFormed8, otherFormed16, CIL.Safety.add]
   all_goals (repeat (first
-    | (split <;> first
-        | cil_contract_steps (snapshots := frame.snapshots)
-          [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
-            otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
-            otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
-            otherFormed16, CIL.Safety.add]
-        | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
-          [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
-            otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
-            otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
-            otherFormed16, CIL.Safety.add])))
-  all_goals
-    try dsimp only
-    try simp only [addressCompare, compareWords, words]
-    try simp only [BitVec.toNat_eq, BitVec.lt_def, ne_eq, word0_ofBE, word1_ofBE, word2_ofBE] at *
-    repeat' split
-    all_goals first | rfl | decide | (exfalso; omega) | omega | done
+    | (show Exists _
+       compare_walk)
+    | (split <;> (show Exists _
+       compare_walk))))
+  all_goals first
+    | (try dsimp only
+       try simp only [addressCompare, compareWords, words]
+       try simp only [BitVec.toNat_eq, BitVec.lt_def, ne_eq, word0_ofBE, word1_ofBE, word2_ofBE]
+         at *
+       repeat' split
+       all_goals first | rfl | decide | (exfalso; omega) | omega
+       done)
+    | (show Exists _
+       compare_walk)
 
 #print axioms correctness
 
