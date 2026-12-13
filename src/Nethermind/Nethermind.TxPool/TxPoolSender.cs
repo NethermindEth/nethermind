@@ -11,7 +11,7 @@ using Nethermind.Evm.TransactionProcessing;
 
 namespace Nethermind.TxPool
 {
-    public class TxPoolSender(ITxPool txPool, ITxSealer sealer, INonceManager nonceManager, IEthereumEcdsa ecdsa, IChainHeadSpecProvider specProvider) : ITxSender
+    public class TxPoolSender(ITxPool txPool, ITxSealer sealer, INonceManager nonceManager, IEthereumEcdsa ecdsa, IChainHeadSpecProvider specProvider, ITimestamper timestamper) : ITxSender
     {
         private static readonly AcceptTxResult SenderIsNotSigner = AcceptTxResult.Invalid.WithMessage("sender is not the signer");
 
@@ -23,6 +23,7 @@ namespace Nethermind.TxPool
 
         public ValueTask<(Hash256, AcceptTxResult?)> SendTransaction(MempoolTransaction tx, TxHandlingOptions txHandlingOptions)
         {
+            tx.Timestamp = timestamper.UnixTime.Seconds;
             bool manageNonce = (txHandlingOptions & TxHandlingOptions.ManagedNonce) == TxHandlingOptions.ManagedNonce;
 
             // A sender recovered here is the signer; a sender the caller set is checked once the transaction is sealed.
@@ -77,7 +78,7 @@ namespace Nethermind.TxPool
         // so a given sender that is not that account is refused. A frame transaction has no r/s signature: its sender is
         // part of its payload, and r/s it carries are not used.
         private AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions txHandlingOptions, bool senderGiven) =>
-            !_sealer.TrySeal(tx, txHandlingOptions) ? AcceptTxResult.SignFailed
+            !_sealer.TrySeal(tx.Transaction, txHandlingOptions) ? AcceptTxResult.SignFailed
             : senderGiven && tx.Signature is not null && !tx.SupportsFrames && !IsSignedBySender(tx.Transaction) ? SenderIsNotSigner
             : _txPool.SubmitTx(tx, txHandlingOptions);
 

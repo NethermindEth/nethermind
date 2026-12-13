@@ -12,9 +12,9 @@ namespace Nethermind.TxPool
     /// </summary>
     public interface ITxSealer
     {
-        bool TrySeal(MempoolTransaction tx, TxHandlingOptions txHandlingOptions);
+        bool TrySeal(Transaction tx, TxHandlingOptions txHandlingOptions);
 
-        ValueTask Seal(MempoolTransaction tx, TxHandlingOptions txHandlingOptions)
+        ValueTask Seal(Transaction tx, TxHandlingOptions txHandlingOptions)
         {
             if (!TrySeal(tx, txHandlingOptions))
                 throw new InvalidOperationException($"Sealer could not seal transaction for {tx.SenderAddress}.");
