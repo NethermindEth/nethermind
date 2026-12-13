@@ -87,10 +87,7 @@ public class JsonRpcServiceTests
     [TestCase("eth_call", false, false, RpcEndpoint.IPC)]
     public async Task New_payload_cancels_pending_collection_before_dispatch(string? method, bool authenticated, bool cancels, RpcEndpoint endpoint)
     {
-        IGCStrategy strategy = Substitute.For<IGCStrategy>();
-        strategy.PostBlockDelayMs.Returns(60_000);
-        strategy.GetForcedGCParams().Returns((GcLevel.Gen1, GcCompaction.Yes));
-        using GCKeeper keeper = new(strategy, NullLogManager.Instance);
+        using GCKeeper keeper = CreateDelayedGcKeeper();
         Task pending = keeper.ScheduleGCInternal(throttle: false);
         IRpcModuleProvider provider = Substitute.For<IRpcModuleProvider>();
         provider.Check(Arg.Any<string>(), Arg.Any<JsonRpcContext>(), out Arg.Any<string?>(), out Arg.Any<RpcModuleProvider.ResolvedMethodInfo?>())
@@ -436,7 +433,15 @@ public class JsonRpcServiceTests
         }
     }
 
-    private (JsonRpcService Service, JsonRpcContext Context, IEngineRpcModule Module) CreatePayloadService(bool authenticated = true)
+    private static GCKeeper CreateDelayedGcKeeper()
+    {
+        IGCStrategy strategy = Substitute.For<IGCStrategy>();
+        strategy.PostBlockDelayMs.Returns(60_000);
+        strategy.GetForcedGCParams().Returns((GcLevel.Gen1, GcCompaction.Yes));
+        return new GCKeeper(strategy, NullLogManager.Instance);
+    }
+
+    private (JsonRpcService Service, JsonRpcContext Context, IEngineRpcModule Module) CreatePayloadService(bool authenticated = true, GCKeeper? keeper = null)
     {
         IEngineRpcModule module = Substitute.For<IEngineRpcModule>();
         module.engine_newPayloadV4(Arg.Any<ExecutionPayloadV3>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>())
@@ -445,7 +450,7 @@ public class JsonRpcServiceTests
         RpcModuleProvider provider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
         provider.Register(new SingletonModulePool<IEngineRpcModule>(new SingletonFactory<IEngineRpcModule>(module), true));
         JsonRpcContext context = new(RpcEndpoint.Http, url: new JsonRpcUrl("http", "localhost", 8551, RpcEndpoint.Http, authenticated, [ModuleType.Engine]));
-        return (new JsonRpcService(provider, _logManager, config, _gcKeeper), context, module);
+        return (new JsonRpcService(provider, _logManager, config, keeper ?? _gcKeeper), context, module);
     }
 
     private static JsonRpcRequest DecodePayload(JsonRpcService service, JsonRpcContext context, byte[] body, bool early)
@@ -479,11 +484,15 @@ public class JsonRpcServiceTests
     }
 
     [Test]
-    public void Anonymous_payload_keeps_arguments_unbound()
+    public async Task Only_authenticated_payload_binding_cancels_pending_collection_before_dispatch([Values] bool authenticated)
     {
-        (JsonRpcService service, JsonRpcContext context, _) = CreatePayloadService(authenticated: false);
+        using GCKeeper keeper = CreateDelayedGcKeeper();
+        (JsonRpcService service, JsonRpcContext context, _) = CreatePayloadService(authenticated, keeper);
+        Task pending = keeper.ScheduleGCInternal(throttle: false);
         byte[] body = Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":1,{PayloadMethod},{PayloadParameters}}}");
-        DecodePayload(service, context, body, early: false);
+        DecodePayload(service, context, body, early: authenticated);
+        if (authenticated) await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        else Assert.That(pending.IsCompleted, Is.False);
     }
 
     [TestCase("[]")]

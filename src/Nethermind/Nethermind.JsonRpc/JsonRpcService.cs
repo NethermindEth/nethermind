@@ -143,7 +143,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
             return GetErrorResponse(methodName, ErrorCodes.InvalidParams, "non-array args", in request.IdRef);
         }
 
-        // Rented before decoding so that requests the pool queues or sheds do not pay for, or hold, decoded params.
+        // Exclusive pools rent before decoding. Shared Engine payloads can arrive with arguments already bound.
         IRpcModule rpcModule = await _rpcModuleProvider.Rent(method, cancellationToken);
         if (rpcModule is IContextAwareRpcModule contextAwareModule)
         {
@@ -373,9 +373,11 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
     internal PayloadRequest? TryReadPayload(string name, JsonRpcContext context, ref Utf8JsonReader reader)
     {
         // Exclusive modules must still be rented before decoding. Validation and dispatch recheck the resolved method.
-        if (_rpcModuleProvider.Check(name, context, out _, out ResolvedMethodInfo? method) != ModuleResolution.Enabled ||
+        if (name is not ("engine_newPayloadV3" or "engine_newPayloadV4" or "engine_newPayloadV5") ||
+            _rpcModuleProvider.Check(name, context, out _, out ResolvedMethodInfo? method) != ModuleResolution.Enabled ||
             method is not { ModuleType: ModuleType.Engine, ReadOnly: true, HasCancellationToken: false }) return null;
 
+        gcKeeper.CancelPendingGC();
         ExpectedParameter[] expected = method.ExpectedParameters;
         Utf8JsonReader probe = reader;
         object?[] arguments = new object?[expected.Length];
