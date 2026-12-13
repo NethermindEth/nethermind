@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
@@ -10,6 +11,11 @@ namespace Nethermind.Serialization.Rlp;
 
 public static partial class TxsDecoder
 {
+    private static readonly ParallelOptions SmallBatchOptions = new()
+    {
+        MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount)
+    };
+
     private static TransactionDecodingResult DecodeParallel(byte[][] txData, IRlpDecoder<Transaction> rlpDecoder, bool skipErrors, bool borrowMemory)
     {
         Transaction[] decoded = new Transaction[txData.Length];
@@ -19,7 +25,7 @@ public static partial class TxsDecoder
             ParallelUnbalancedWork.For(
                 0,
                 txData.Length,
-                ParallelUnbalancedWork.DefaultOptions,
+                txData.Length < 64 ? SmallBatchOptions : ParallelUnbalancedWork.DefaultOptions,
                 (rlpDecoder, txData, decoded, skipErrors, borrowMemory),
                 static (i, state) =>
                 {

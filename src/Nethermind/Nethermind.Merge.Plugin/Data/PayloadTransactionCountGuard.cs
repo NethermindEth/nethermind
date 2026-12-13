@@ -45,7 +45,10 @@ public sealed class PayloadTransactionCountGuard(IBlockTree? blockTree, IPoSSwit
         boundedGasLimit = payload.GasLimit;
         if (blockTree is null || spec.GasLimitBoundDivisor == 0) return true;
 
-        BlockHeader? parent = blockTree.FindHeader(payload.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+        BlockHeader? head = blockTree.Head?.Header;
+        BlockHeader? parent = head?.Hash is { } hash && hash != Keccak.Zero && hash == payload.ParentHash
+            ? head
+            : blockTree.FindHeader(payload.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parent is null)
         {
             isParentUnknown = true;

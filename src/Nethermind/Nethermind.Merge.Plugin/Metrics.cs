@@ -12,6 +12,10 @@ namespace Nethermind.Merge.Plugin
     public static class Metrics
     {
         [GaugeMetric]
+        [Description("NewPayload parameter validation time in microseconds, including transaction decoding and any access list preparation")]
+        public static long NewPayloadParameterValidationTimeMicroseconds { get; set; }
+
+        [GaugeMetric]
         [Description("NewPayload request execution time")]
         public static long NewPayloadExecutionTime { get; set; }
 
