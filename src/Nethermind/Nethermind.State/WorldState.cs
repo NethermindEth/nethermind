@@ -102,6 +102,12 @@ namespace Nethermind.State
             return _stateProvider.GetAccount(address);
         }
 
+        internal Account? GetAccountOrNull(Address address)
+        {
+            DebugGuardInScope();
+            return _stateProvider.GetAccountOrNull(address);
+        }
+
         public bool TryGetAccount(Address address, out AccountStruct account)
         {
             // Note: This call is for compatibility with `IAccountStateProvider` and should not be called directly by VM. Because its slower.
