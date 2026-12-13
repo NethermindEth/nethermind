@@ -10,7 +10,6 @@ using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
-using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Int256;
 
@@ -40,9 +39,6 @@ public sealed class BlockInfoSkipList(
 {
     private const int CacheSize = 4096;
     private const int KeyLength = 40;
-
-    /// <summary>The number of blocks, a power of two, whose batch entries one worker builds.</summary>
-    private const int PartitionSize = 1024;
 
     private readonly ClockCache<ValueHash256, BlockInfoSkipListEntry> _cache = new(CacheSize);
     private readonly ClockCache<ValueHash256, UInt256> _totalDifficultyCache = new(CacheSize);
@@ -135,10 +131,9 @@ public sealed class BlockInfoSkipList(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The headers are split into partitions aligned to <see cref="PartitionSize"/>, built in parallel: within a
-    /// partition every block but the first has its skip ancestor in the partition, so its entry is a difference of
-    /// prefix sums. The remaining blocks are built afterwards in ascending order from the entries below them; when those
-    /// are not stored yet, as when headers sync inserts downwards, they are left to a later lookup.
+    /// A block whose skip ancestor is in the run or is the run's parent gets its entry as a difference of prefix sums.
+    /// The remaining blocks are built afterwards in ascending order from the entries below them; when those are not
+    /// stored yet, as when headers sync inserts downwards, they are left to a later lookup.
     /// </remarks>
     public void BuildEntries(IReadOnlyList<BlockHeader> headers)
     {
@@ -159,46 +154,30 @@ public sealed class BlockInfoSkipList(
         if (start >= end) return;
 
         ulong firstNumber = headers[start].Number;
-        int count = end - start;
-        UInt256[] prefixSums = new UInt256[count];
-        BlockInfoSkipListEntry?[] entries = new BlockInfoSkipListEntry?[count];
-
-        int firstPartition = (int)(firstNumber / PartitionSize);
-        int lastPartition = (int)((firstNumber + (ulong)count - 1) / PartitionSize);
-        ParallelUnbalancedWork.For(firstPartition, lastPartition + 1, partition =>
+        UInt256[] prefixSums = new UInt256[end - start];
+        UInt256 sum = UInt256.Zero;
+        using (IWriteBatch batch = db.StartWriteBatch())
         {
-            ulong partitionStart = Math.Max((ulong)partition * PartitionSize, firstNumber);
-            ulong partitionEnd = Math.Min((ulong)(partition + 1) * PartitionSize, firstNumber + (ulong)count);
-            UInt256 sum = UInt256.Zero;
-            for (ulong number = partitionStart; number < partitionEnd; number++)
+            for (int index = 0; index < prefixSums.Length; index++)
             {
-                int index = (int)(number - firstNumber);
                 BlockHeader header = headers[start + index];
                 sum += header.Difficulty;
                 prefixSums[index] = sum;
 
-                ulong skipNumber = GetSkipNumber(number);
-                if (skipNumber + 1 < partitionStart) continue;
+                ulong skipNumber = GetSkipNumber(header.Number);
+                if (skipNumber + 1 < firstNumber) continue;
 
-                UInt256 skipDifficulty = skipNumber + 1 == partitionStart ? sum : sum - prefixSums[(int)(skipNumber - firstNumber)];
-                ValueHash256 skipHash = skipNumber + 1 == partitionStart
-                    ? headers[start + (int)(partitionStart - firstNumber)].ParentHash!.ValueHash256
+                UInt256 skipDifficulty = skipNumber + 1 == firstNumber ? sum : sum - prefixSums[(int)(skipNumber - firstNumber)];
+                ValueHash256 skipHash = skipNumber + 1 == firstNumber
+                    ? headers[start].ParentHash!.ValueHash256
                     : headers[start + (int)(skipNumber - firstNumber)].Hash!.ValueHash256;
-                entries[index] = new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty);
-            }
-        });
-
-        using (IWriteBatch batch = db.StartWriteBatch())
-        {
-            for (int index = 0; index < count; index++)
-            {
-                if (entries[index] is { } entry) Store(batch, headers[start + index], entry);
+                Store(batch, header, new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty));
             }
         }
 
-        for (int index = 0; index < count; index++)
+        for (int index = start; index < end; index++)
         {
-            if (entries[index] is null) BuildEntry(headers[start + index], recursive: false);
+            if (GetSkipNumber(headers[index].Number) + 1 < firstNumber) BuildEntry(headers[index], recursive: false);
         }
     }
 

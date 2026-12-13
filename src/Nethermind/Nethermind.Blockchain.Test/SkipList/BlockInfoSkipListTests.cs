@@ -30,13 +30,13 @@ public class BlockInfoSkipListTests
         /// <summary>Headers only; every entry is built by a lookup.</summary>
         Lazy,
 
-        /// <summary>One batch, split across several partitions.</summary>
+        /// <summary>One batch.</summary>
         OneBatch,
 
         /// <summary>Headers sync order: batches from the tip down, so a batch's lowest entries cannot be built yet.</summary>
         BatchesDownwards,
 
-        /// <summary>Batches not aligned to a partition, from genesis up.</summary>
+        /// <summary>Batches not aligned to a power of two, from genesis up.</summary>
         UnalignedBatchesUpwards,
     }
 
