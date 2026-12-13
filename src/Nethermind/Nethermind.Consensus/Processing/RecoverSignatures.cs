@@ -345,8 +345,10 @@ namespace Nethermind.Consensus.Processing
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
+            private const int MinHashBatch = 4;
             private const int MaxClaim = 16;
-            private readonly int _claimSize = encodedTransactions is null || txs.Length < 128 ? 1 : Math.Clamp(txs.Length / (concurrency * 4), 1, MaxClaim);
+            private readonly int _claimSize = encodedTransactions is null || txs.Length < 128
+                ? 1 : GetClaimSize(txs.Length, concurrency);
             private int _recovered;
             private int _nextIndex;
             private int _helpers;
@@ -447,7 +449,7 @@ namespace Nethermind.Consensus.Processing
                         int start = Interlocked.Add(ref _nextIndex, claim) - claim;
                         if (start >= txs.Length) break;
                         int end = Math.Min(start + claim, txs.Length);
-                        if (end - start >= 4 && KeccakHash.MaxBatchWidth != 0) HashRange(start, end);
+                        if (end - start >= MinHashBatch && KeccakHash.MaxBatchWidth != 0) HashRange(start, end);
                         for (int i = start; i < end && !IsCancellationRequested; i++)
                         {
                             Recover(i);
@@ -465,13 +467,28 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
+            private static int GetClaimSize(int count, int concurrency)
+            {
+                // Leave each worker at least one full batch before trading smaller claims for SIMD.
+                int minimum = KeccakHash.MaxBatchWidth != 0 && count / concurrency >= MinHashBatch ? MinHashBatch : 1;
+                return Math.Clamp(count / (concurrency * 4), minimum, MaxClaim);
+            }
+
             private void HashRange(int start, int end)
             {
-                ReadOnlySpan<byte[]> wire = encodedTransactions.AsSpan(start, end - start);
-                // Large transactions already have a hash from decoding.
+                // A large transaction hashed during decoding need not disqualify its neighbours.
                 for (int i = start; i < end; i++)
-                    if (txs[i].IsHashCalculated) return;
+                {
+                    if (!txs[i].IsHashCalculated) continue;
+                    if (i - start >= MinHashBatch) HashBorrowed(start, i);
+                    start = i + 1;
+                }
+                if (end - start >= MinHashBatch) HashBorrowed(start, end);
+            }
 
+            private void HashBorrowed(int start, int end)
+            {
+                ReadOnlySpan<byte[]> wire = encodedTransactions.AsSpan(start, end - start);
                 Span<ValueHash256> hashes = stackalloc ValueHash256[MaxClaim];
                 KeccakBatch.Hash(wire, hashes);
                 for (int i = 0; i < wire.Length; i++)

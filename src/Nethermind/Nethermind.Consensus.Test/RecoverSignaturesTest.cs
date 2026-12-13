@@ -459,6 +459,8 @@ public class RecoverSignaturesTest
         Transaction[] txs = SignedTransactions(count);
         byte[][] encodings = Array.ConvertAll(txs, Encode);
         for (int i = 0; i < count; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        // A precomputed hash in a claim leaves both neighbouring runs eligible for batching.
+        for (int i = 5; i < count; i += 16) _ = txs[i].Hash;
         byte[] original = encodings[0];
         if (replace) encodings[0] = encodings[1];
         RecoverSignatures sut = new(_ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
