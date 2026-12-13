@@ -163,7 +163,7 @@ structure SlotsAt (memory : Memory) (array : Nat) (element : CIL.Extraction.Type
     .ok (⟨array, 0⟩, element, elements.length)
   short : elements.length < 2 ^ 31
   slot : ∀ i (inside : i < elements.length),
-    loadSlot memory ⟨array, objectFieldSlot * i⟩ = .ok (.object (.address elements[i].object))
+    loadSlot memory ⟨array, CIL.objectFieldSlot * i⟩ = .ok (.object (.address elements[i].object))
   live : ∀ i (inside : i < elements.length), LiveObject memory elements[i].object
   fieldAt : ∀ i (inside : i < elements.length),
     objectFieldAddress memory (.address elements[i].object) slotChangesType 0 =
@@ -274,8 +274,8 @@ theorem fieldStorage_old {memory : Memory} {field storage : Reference} {size : N
     (formed : memory.WellFormed) (found : fieldStorage memory field size = .ok storage) :
     field.allocation < memory.nextIdentity := by
   unfold fieldStorage at found
-  cases checked : checkedAt (.address field) objectFieldSlot
-      (access memory field objectFieldSlot ordinaryAccessAlignment false) with
+  cases checked : checkedAt (.address field) CIL.objectFieldSlot
+      (access memory field CIL.objectFieldSlot ordinaryAccessAlignment false) with
   | error fault => simp [checked, Bind.bind, Except.bind] at found
   | ok unit =>
     obtain ⟨allocation, ready⟩ := access_requirements (checkedAt_ok checked)

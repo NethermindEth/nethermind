@@ -170,10 +170,10 @@ theorem fieldStorage_below {before after : Memory} (formed : before.WellFormed)
 /-- A struct-typed class field that yields its storage is readable at its slot. -/
 theorem fieldStorage_access {memory : Memory} {field storage : Reference} {size : Nat}
     (found : fieldStorage memory field size = .ok storage) :
-    access memory field objectFieldSlot ordinaryAccessAlignment false = .ok () := by
+    access memory field CIL.objectFieldSlot ordinaryAccessAlignment false = .ok () := by
   unfold fieldStorage at found
-  cases checked : checkedAt (.address field) objectFieldSlot
-      (access memory field objectFieldSlot ordinaryAccessAlignment false) with
+  cases checked : checkedAt (.address field) CIL.objectFieldSlot
+      (access memory field CIL.objectFieldSlot ordinaryAccessAlignment false) with
   | error fault => simp [checked, Bind.bind, Except.bind] at found
   | ok unit =>
     cases unit
@@ -215,15 +215,18 @@ theorem firstByte_invoke {memory : Memory} {object : Reference} {address : Addre
   have storageFormed : form memory ⟨storage, 0⟩ = .ok ⟨storage, 0⟩ :=
     read_reference_valid _ _ _ _ _ at_.loaded
   have start : add memory ⟨storage, 0⟩ 1 (BitVec.ofNat 64 0) = .ok ⟨storage, 0⟩ := by
-    simp only [add, storageFormed, Bind.bind, Except.bind]
-    rfl
+    simp [add, storageFormed, Bind.bind, Except.bind]
   have viewed : SpanView.validate ⟨.address ⟨storage, 0⟩, 20, 1, false⟩ memory = .ok () :=
     SpanView.validate_of_read (length := 20) (width := 1) (alignment := 1) formed
       (by simpa only [Nat.mul_one] using at_.loaded) (by decide) (by decide)
   have objectFormed := at_.live.formed
   have fieldAt := at_.fieldAt
   have storageAt := at_.storageAt
-  cil_checked_steps [objectFormed, fieldAt, storageAt, storageFormed, start, viewed,
+  have structAt : classStructAddress addressType 0 20 [.object (.address object)] memory =
+      .ok (memory, [.reference (.address ⟨storage, 0⟩)]) := by
+    simp [classStructAddress, fieldAt, storageAt, Bind.bind, Except.bind, Pure.pure,
+      Except.pure]
+  cil_checked_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start, viewed,
     addressType]
 
 /-! ## `CompareTo` -/
@@ -239,8 +242,8 @@ def contract : MethodContract
   footprint := fun _ => []
   post := fun (_, _, a, b, _) _ _ result => result = addressCompare a b
 
-bind_entry entry (initial : Memory) (self other : Reference) (formed : initial.WellFormed) :=
-  Extracted.method0 with [.object (.address self), .object (.address other)]
+bind_entry entry (initial : Memory) (subject other : Reference) (formed : initial.WellFormed) :=
+  Extracted.method0 with [.object (.address subject), .object (.address other)]
     from initial allocating formed
 
 /-- The words `CompareTo` loads from an address's bytes at `storage`. -/
