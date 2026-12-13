@@ -485,6 +485,25 @@ public class JsonRpcServiceTests
     }
 
     [Test]
+    public async Task Payload_v6_dispatch_reuses_the_decoded_inclusion_list()
+    {
+        (JsonRpcService service, JsonRpcContext context, IEngineRpcModule module) = CreatePayloadService();
+        PayloadStatusV2 status = new() { Status = PayloadStatusV1.Accepted.Status };
+        module.engine_newPayloadV6(Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>(), Arg.Any<byte[][]?>())
+            .Returns(ResultWrapper<PayloadStatusV2>.Success(status));
+        byte[] body = Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":1,"method":"engine_newPayloadV6","params":[{"transactions":[]},[],"0x0000000000000000000000000000000000000000000000000000000000000000",[],["0x0102"]]}""");
+        JsonRpcRequest request = DecodePayload(service, context, body, early: true);
+        byte[][] list = (byte[][])((JsonRpcService.PayloadRequest)request).Arguments[4]!;
+        using JsonRpcResponse response = await service.SendRequestAsync(request, context);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(RpcTest.AssertSuccess<PayloadStatusV2>(response), Is.SameAs(status));
+            Assert.That(list.Single(), Is.EqualTo(new byte[] { 1, 2 }));
+        }
+        await module.Received(1).engine_newPayloadV6(Arg.Any<ExecutionPayloadV4>(), Arg.Any<Hash256?[]>(), Keccak.Zero, Arg.Any<byte[][]?>(), list);
+    }
+
+    [Test]
     public async Task Only_authenticated_payload_binding_cancels_pending_collection_before_dispatch([Values] bool authenticated)
     {
         using GCKeeper keeper = CreateDelayedGcKeeper();
