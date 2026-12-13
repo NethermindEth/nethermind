@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -122,7 +123,11 @@ public sealed class SnapshotBundle : IDisposable
     internal Account? GetAccount(Address address, out bool isInCurrentSnapshot) =>
         DoGetAccount(address, excludeChanged: false, out isInCurrentSnapshot);
 
-    private Account? DoGetAccount(Address address, bool excludeChanged, out bool isInCurrentSnapshot)
+    internal Account? GetAccount(Address address, bool promote) =>
+        DoGetAccount(address, excludeChanged: false, out _, promote);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Account? DoGetAccount(Address address, bool excludeChanged, out bool isInCurrentSnapshot, bool promote = false)
     {
         GuardDispose();
 
@@ -135,10 +140,17 @@ public sealed class SnapshotBundle : IDisposable
         }
 
         isInCurrentSnapshot = false;
+        acc = GetPreviousAccount(address, key);
+        // Current writes always take precedence. TryAdd also handles a concurrent reader winning promotion.
+        if (promote) _readAccounts.TryAdd(key, acc);
+        return acc;
+    }
 
+    private Account? GetPreviousAccount(Address address, HashedKey<Address> key)
+    {
         for (int i = _snapshots.Count - 1; i >= 0; i--)
         {
-            if (_snapshots[i].TryGetAccount(key, out acc))
+            if (_snapshots[i].TryGetAccount(key, out Account? acc))
             {
                 return acc;
             }

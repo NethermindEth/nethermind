@@ -634,11 +634,11 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot([Values] bool missing)
     {
         using TestContext ctx = new();
         Address address = TestItem.AddressA;
-        Account account = TestItem.GenerateRandomAccount();
+        Account? account = missing ? null : TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
 
         Assert.That(ctx.Scope.Get(address), Is.EqualTo(account));

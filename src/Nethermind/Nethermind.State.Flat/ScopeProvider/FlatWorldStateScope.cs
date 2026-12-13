@@ -234,10 +234,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public Account? Get(Address address)
     {
-        Account? account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
-
-        // Promotion only: a read rewrites nothing at commit, so its trie path needs no warming.
-        if (!isInCurrentSnapshot) _snapshotBundle.PromoteAccount(address, account);
+        Account? account = _snapshotBundle.GetAccount(address, promote: true);
 
         // A trie-less (history-backed) scope has no trie to verify against — the reader throws on trie-node access,
         // and a historical value verified against the current trie would be wrong anyway.
@@ -329,8 +326,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     {
                         if (sink.StillNeeded(address, out account))
                         {
-                            account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
-                            if (!isInCurrentSnapshot && ac.HasStateChanges) _snapshotBundle.PromoteAccount(address, account);
+                            account = _snapshotBundle.GetAccount(address, promote: ac.HasStateChanges);
                             sink.OnAccountRead(address, account);
                         }
                         else if (ac.HasStateChanges)
@@ -340,8 +336,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     }
                     else
                     {
-                        account = _snapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
-                        if (!isInCurrentSnapshot && ac.HasStateChanges) _snapshotBundle.PromoteAccount(address, account);
+                        account = _snapshotBundle.GetAccount(address, promote: ac.HasStateChanges);
                     }
 
                     if (account is null || accountsOnly) return;
