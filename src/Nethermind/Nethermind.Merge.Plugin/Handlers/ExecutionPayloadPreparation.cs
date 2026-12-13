@@ -20,7 +20,7 @@ namespace Nethermind.Merge.Plugin.Handlers;
 /// <summary>
 /// Owns decoding work and the worker budget for one payload-processing invocation.
 /// </summary>
-internal sealed class ExecutionPayloadPreparation : IDisposable
+internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayload.ITransactionRootSource
 {
     private const int MinTxsForBackgroundRoot = 32;
 
@@ -92,7 +92,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
         finally { _payload.PendingRoot = null; }
     }
 
-    internal Hash256? GetTransactionsRoot(byte[][] transactions)
+    Hash256? ExecutionPayload.ITransactionRootSource.GetTransactionsRoot(byte[][] transactions)
     {
         if (!ReferenceEquals(_encodedTransactions, transactions)) return null;
         _txRootWork!.WaitForCompletion();

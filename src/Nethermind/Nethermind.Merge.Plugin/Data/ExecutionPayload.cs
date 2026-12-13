@@ -9,7 +9,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
-using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -284,7 +283,12 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
-    internal ExecutionPayloadPreparation? PendingRoot { get; set; }
+    internal ITransactionRootSource? PendingRoot { get; set; }
+
+    internal interface ITransactionRootSource
+    {
+        Hash256? GetTransactionsRoot(byte[][] transactions);
+    }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.
