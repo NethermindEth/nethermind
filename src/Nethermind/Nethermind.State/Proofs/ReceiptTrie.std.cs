@@ -23,54 +23,70 @@ public sealed partial class ReceiptTrie
     {
         internal const int MinimumReceiptCount = 192;
         private static readonly ParallelOptions PrefixOptions = new() { MaxDegreeOfParallelism = 2 };
-        private readonly ReceiptEncoder _encoder;
-        private readonly ArrayPoolList<IndexedTrieRoot.NodeReference> _leaves;
-        private readonly int _prefixBatches;
+        private ReceiptEncoder _encoder;
+        private IndexedTrieRoot.NodeReference[]? _leaves;
+        private int _prefixBatches;
+        private readonly Action<int> _calculateBatch;
+        private readonly Action _completePart;
         private ParallelUnbalancedWork.BackgroundWork? _prefix;
-        private Action<Hash256>? _completed;
+        private ParallelUnbalancedWork.BackgroundWork? _suffix;
+        private (Bloom BlockBloom, Hash256 ReceiptsRoot) _result;
         private int _completedParts;
 
-        internal PreparedRoot(int count, IReceiptSpec spec, ReceiptMessageDecoder decoder)
+        internal PreparedRoot()
         {
+            _calculateBatch = CalculateBatch;
+            _completePart = CompletePart;
+        }
+
+        internal PreparedRoot Begin(int count, IReceiptSpec spec, ReceiptMessageDecoder decoder)
+        {
+            if (_leaves is not null) throw new InvalidOperationException("Receipt calculation already active.");
             ArgumentOutOfRangeException.ThrowIfLessThan(count, MinimumReceiptCount);
             Receipts = new TxReceipt[count];
             _encoder = new(decoder, GetBehavior(spec));
-            _leaves = new(SafeArrayPool<IndexedTrieRoot.NodeReference>.Shared, count, count, clearFirst: false);
+            _leaves = SafeArrayPool<IndexedTrieRoot.NodeReference>.Shared.Rent(count);
             _prefixBatches = (count - count / 4) / IndexedTrieRoot.LeafBatchSize;
             Debug.Assert(PrefixCount >= 128);
+            return this;
         }
 
-        public TxReceipt[] Receipts { get; }
+        public TxReceipt[] Receipts { get; private set; } = [];
         public int PrefixCount => _prefixBatches * IndexedTrieRoot.LeafBatchSize;
 
         public void StartPrefix()
         {
             if (_prefix is not null) throw new InvalidOperationException("Receipt prefix already started.");
-            _prefix = ParallelUnbalancedWork.BackgroundFor(0, _prefixBatches, PrefixOptions, CalculatePrefixBatch, CompletePart);
+            _prefix = ParallelUnbalancedWork.BackgroundFor(0, _prefixBatches, PrefixOptions, _calculateBatch, _completePart);
         }
 
-        public void WaitForPrefix() =>
+        public void StartSuffix()
+        {
+            if (_suffix is not null) throw new InvalidOperationException("Receipt suffix already started.");
+            int batchCount = (Receipts.Length - 1) / IndexedTrieRoot.LeafBatchSize + 1;
+            _suffix = ParallelUnbalancedWork.BackgroundFor(_prefixBatches, batchCount,
+                RuntimeInformation.ParallelOptionsLogicalCores, _calculateBatch, _completePart);
+        }
+
+        internal void WaitForPrefix() =>
             (_prefix ?? throw new InvalidOperationException("Receipt prefix has not been started.")).WaitForCompletion();
 
-        public void CompleteSuffix(Action<Hash256> completed)
+        public (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion()
         {
-            long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
-            ParallelUnbalancedWork.For(_prefixBatches, (Receipts.Length - 1) / IndexedTrieRoot.LeafBatchSize + 1,
-                RuntimeInformation.ParallelOptionsLogicalCores, CalculateLeafBatch);
-            if (ExecutionMetricsFlag.IsActive)
-                Evm.Metrics.IncrementReceiptsRootTime(Stopwatch.GetElapsedTime(started).Ticks);
-            _completed = completed;
-            CompletePart();
+            (_suffix ?? throw new InvalidOperationException("Receipt suffix has not been started.")).WaitForCompletion();
+            WaitForPrefix();
+            return _result;
         }
 
-        private void CalculatePrefixBatch(int batch)
+        private void CalculateBatch(int batch)
         {
             long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
             int start = batch * IndexedTrieRoot.LeafBatchSize;
-            for (int position = start; position < start + IndexedTrieRoot.LeafBatchSize; position++)
+            int end = start + Math.Min(IndexedTrieRoot.LeafBatchSize, Receipts.Length - start);
+            for (int position = start; position < end; position++)
                 Receipts[IndexedTrieRoot.GetIndex(position, Receipts.Length)].CalculateBloom();
             long bloomEnd = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
-            CalculateLeafBatch(batch);
+            IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>.CalculateLeafBatch(Receipts, _encoder, batch, _leaves.AsSpan(0, Receipts.Length));
             if (ExecutionMetricsFlag.IsActive)
             {
                 Evm.Metrics.IncrementReceiptsRootTime(Stopwatch.GetElapsedTime(bloomEnd).Ticks);
@@ -78,24 +94,29 @@ public sealed partial class ReceiptTrie
             }
         }
 
-        private void CalculateLeafBatch(int batch) =>
-            IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>.CalculateLeafBatch(Receipts, _encoder, batch, _leaves.AsSpan());
-
         private void CompletePart()
         {
             if (Interlocked.Increment(ref _completedParts) != 2) return;
 
             long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
-            Hash256 root = new IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>(Receipts, _encoder).CalculateBranches(_leaves.AsSpan());
+            Hash256 root = new IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>(Receipts, _encoder).CalculateBranches(_leaves.AsSpan(0, Receipts.Length));
             if (ExecutionMetricsFlag.IsActive)
                 Evm.Metrics.IncrementReceiptsRootTime(Stopwatch.GetElapsedTime(started).Ticks);
-            _completed!(root);
+            _result = (Bloom.FromReceipts(Receipts), root);
         }
 
         public void Dispose()
         {
+            _suffix?.Dispose();
             _prefix?.Dispose();
-            _leaves.Dispose();
+            if (_leaves is null) return;
+            SafeArrayPool<IndexedTrieRoot.NodeReference>.Shared.Return(_leaves);
+            _leaves = null;
+            _prefix = _suffix = null;
+            _encoder = default;
+            _result = default;
+            _completedParts = 0;
+            Receipts = [];
         }
     }
 

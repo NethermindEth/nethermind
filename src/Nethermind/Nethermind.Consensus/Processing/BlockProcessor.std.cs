@@ -25,6 +25,7 @@ public partial class BlockProcessor
 {
     private const int BackgroundReceiptCountThreshold = 16;
     private const int BackgroundLogCountThreshold = 64;
+    private ReceiptTrie.PreparedRoot? _receiptRoot;
 
     partial void TryProcessWithReceiptPrefix(Block block, IBlockTracer blockTracer, ProcessingOptions options,
         IReleaseSpec spec, CancellationToken token, ref TxReceipt[]? receipts)
@@ -40,7 +41,8 @@ public partial class BlockProcessor
 
         using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
         TxReceipt[] results;
-        using (ReceiptTrie.PreparedRoot root = new(block.Transactions.Length, spec, decoder))
+        ReceiptTrie.PreparedRoot root = _receiptRoot ??= new();
+        using (root.Begin(block.Transactions.Length, spec, decoder))
         {
             results = validation.ProcessTransactions(block, options, ReceiptsTracer, token, root);
             if (ReferenceEquals(results, root.Receipts))

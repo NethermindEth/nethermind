@@ -59,38 +59,30 @@ public class ReceiptTrieTests
         [Values(192, 193, 255, 256, 257, 341, 342, 4096)] int count, [Values(1, 2)] int workers)
     {
         using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(workers);
-        using ReceiptTrie.PreparedRoot root = new(count, Osaka.Instance, _decoder);
+        using ReceiptTrie.PreparedRoot root = new ReceiptTrie.PreparedRoot().Begin(count, Osaka.Instance, _decoder);
         for (int i = 0; i < root.PrefixCount; i++)
             root.Receipts[i] = CreateReceipt(i);
         root.StartPrefix();
         if (workers == 2) root.WaitForPrefix();
         for (int i = root.PrefixCount; i < count; i++)
-        {
             root.Receipts[i] = CreateReceipt(i);
-            root.Receipts[i].CalculateBloom();
-        }
-
-        Hash256? actual = null;
-        int completions = 0;
-        root.CompleteSuffix(hash =>
-        {
-            actual = hash;
-            completions++;
-        });
-        if (workers == 1) root.WaitForPrefix();
+        root.StartSuffix();
+        (Bloom bloom, Hash256 actual) = root.WaitForCompletion();
 
         TxReceipt[] reference = new TxReceipt[count];
+        Bloom expectedBloom = new();
         for (int i = 0; i < count; i++)
         {
             reference[i] = CreateReceipt(i);
             reference[i].CalculateBloom();
+            expectedBloom.Accumulate(reference[i].Bloom);
         }
 
         using TrackingCappedArrayPool pool = new();
         ReceiptTrie expected = new(Osaka.Instance, reference, _decoder, pool, canBeParallel: false);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(completions, Is.EqualTo(1));
+            Assert.That(bloom, Is.EqualTo(expectedBloom));
             Assert.That(actual, Is.EqualTo(expected.RootHash));
             Assert.That(root.Receipts.Select(static r => r.Bloom), Is.EqualTo(reference.Select(static r => r.Bloom)));
         }
@@ -105,20 +97,33 @@ public class ReceiptTrieTests
     }
 
     [Test]
-    public void PreparedRoot_WhenPrefixEncodingFails_PropagatesFailure()
+    public void PreparedRoot_WhenEncodingFails_CanProcessAnotherBlock([Values] bool failSuffix)
     {
-        using ReceiptTrie.PreparedRoot root = new(ReceiptTrie.PreparedRoot.MinimumReceiptCount, Osaka.Instance, _decoder);
-        TxReceipt[] receipts = root.Receipts;
-        for (int i = 0; i < receipts.Length; i++)
-            receipts[i] = Build.A.Receipt.TestObject;
-        receipts[0].Logs = null;
+        ReceiptTrie.PreparedRoot root = new();
+        using (root.Begin(ReceiptTrie.PreparedRoot.MinimumReceiptCount, Osaka.Instance, _decoder))
+        {
+            Populate(root.Receipts);
+            TxReceipt invalid = failSuffix ? root.Receipts[^1] : root.Receipts[0];
+            invalid.Logs = null;
+            root.StartPrefix();
+            root.StartSuffix();
+            Assert.That(() => root.WaitForCompletion(), Throws.TypeOf<RlpReaderException>());
+        }
 
-        bool completed = false;
-        root.StartPrefix();
-        root.CompleteSuffix(_ => completed = true);
+        using (root.Begin(ReceiptTrie.PreparedRoot.MinimumReceiptCount + 1, Osaka.Instance, _decoder))
+        {
+            Populate(root.Receipts);
+            root.StartPrefix();
+            root.StartSuffix();
+            Hash256 actual = root.WaitForCompletion().ReceiptsRoot;
+            Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, root.Receipts, _decoder)));
+        }
 
-        Assert.That(root.WaitForPrefix, Throws.TypeOf<RlpReaderException>());
-        Assert.That(completed, Is.False);
+        static void Populate(TxReceipt[] receipts)
+        {
+            for (int i = 0; i < receipts.Length; i++)
+                receipts[i] = Build.A.Receipt.TestObject;
+        }
     }
 
     [Test, NonParallelizable]

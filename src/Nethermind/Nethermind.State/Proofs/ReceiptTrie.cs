@@ -26,8 +26,8 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
         TxReceipt[] Receipts { get; }
         int PrefixCount { get; }
         void StartPrefix();
-        void CompleteSuffix(Action<Hash256> completed);
-        void WaitForPrefix();
+        void StartSuffix();
+        (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion();
     }
 
     private readonly IRlpDecoder<TxReceipt> _decoder;

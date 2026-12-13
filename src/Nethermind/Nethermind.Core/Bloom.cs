@@ -50,6 +50,14 @@ public partial class Bloom : IEquatable<Bloom>
 
     public Bloom(ReadOnlySpan<byte> bytes) => bytes.CopyTo(_bloomData.AsSpan());
 
+    internal static Bloom FromReceipts(ReadOnlySpan<TxReceipt> receipts)
+    {
+        Bloom blockBloom = new();
+        foreach (TxReceipt receipt in receipts)
+            blockBloom.Accumulate(receipt.Bloom);
+        return blockBloom;
+    }
+
     private static Bloom CreateZeroLength()
     {
         Bloom bloom = new();
