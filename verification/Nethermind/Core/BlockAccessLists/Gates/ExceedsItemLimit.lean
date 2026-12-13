@@ -32,9 +32,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) [])))
   -- The method has no home, so leaving its frame keeps the caller's memory.
-  all_goals refine ⟨by first
-    | exact Confined.refl [] memory
-    | exact (frame.leave enter.setup).1, _, rfl, ?_⟩
+  all_goals refine ⟨(frame.leave enter.setup).1, _, rfl, ?_⟩
   all_goals try (show _ = exceedsItemLimit _ _; unfold exceedsItemLimit)
   all_goals try simp only [BitVec.slt_iff_toInt_lt, BitVec.sle_iff_toInt_le, BitVec.lt_def,
     BitVec.le_def, BitVec.not_le, BitVec.not_lt, BitVec.toNat_udiv, BitVec.toNat_ofNat,
