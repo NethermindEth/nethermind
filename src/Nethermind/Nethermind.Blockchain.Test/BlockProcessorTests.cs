@@ -1931,7 +1931,12 @@ public partial class BlockProcessorTests
     [TestCase(1, 1)]
     [TestCase(1, 64)]
     [TestCase(16, 1)]
+    [TestCase(17, 1)]
+    [TestCase(18, 1)]
     [TestCase(65, 1)]
+    [TestCase(127, 1)]
+    [TestCase(128, 1)]
+    [TestCase(129, 1)]
     [TestCase(191, 1)]
     [TestCase(192, 1)]
     [TestCase(193, 1)]
@@ -1975,7 +1980,7 @@ public partial class BlockProcessorTests
         {
             Assert.That(block.Header.Bloom, Is.EqualTo(expectedBloom));
             Assert.That(block.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
-            Assert.That(probe.Prepared, Is.EqualTo(count >= 192 && Environment.ProcessorCount > 1));
+            Assert.That(probe.Prepared, Is.EqualTo(count >= 18 && Environment.ProcessorCount > 1));
             Assert.That(replay.Header.Bloom, Is.EqualTo(expectedBloom));
             Assert.That(replay.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
         }
@@ -2004,9 +2009,52 @@ public partial class BlockProcessorTests
                 CancellationToken token, ReceiptTrie.IPreparedRoot root)
             {
                 TxReceipt[] receipts = ((BlockProcessor.IReceiptPrefixExecutor)inner).ProcessTransactions(block, options, tracer, token, root);
-                probe.Prepared = ReferenceEquals(receipts, root.Receipts);
+                probe.Prepared = ReferenceEquals(receipts, root.Receipts) && root.NextReceiptCount >= receipts.Length;
                 return receipts;
             }
+        }
+    }
+
+    [Test]
+    public void Receipt_streaming_stops_after_an_observer_attaches_without_replaying_transactions()
+    {
+        Block block = BuildParallelValidationBlock(34);
+        using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(2);
+        using ReceiptTrie.PreparedRoot root = new ReceiptTrie.PreparedRoot().Begin(34, Prague.Instance, new ReceiptMessageDecoder());
+        BlockReceiptsTracer tracer = new();
+        tracer.StartNewBlockTrace(block);
+        int executed = 0;
+        List<int> observed = [];
+        BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler handler =
+            Substitute.For<BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler>();
+        handler.HasSubscribers.Returns(_ => executed > 17);
+        handler.When(h => h.OnTransactionProcessed(Arg.Any<TxProcessedEventArgs>()))
+            .Do(call => observed.Add(call.Arg<TxProcessedEventArgs>().Index));
+        ITransactionProcessorAdapter adapter = Substitute.For<ITransactionProcessorAdapter>();
+        adapter.Execute(Arg.Any<Transaction>(), Arg.Any<ITxTracer>()).Returns(call =>
+        {
+            executed++;
+            call.Arg<Transaction>().BlockGasUsed = 21_000;
+            call.Arg<ITxTracer>().MarkAsSuccess(Address.Zero, 21_000, [], []);
+            return TransactionResult.Ok;
+        });
+        using IContainer container = new ContainerBuilder()
+            .AddSingleton<IWorldState>(TestWorldStateFactory.CreateForTest())
+            .AddSingleton<ITransactionProcessorAdapter>(adapter)
+            .AddSingleton<BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler>(handler)
+            .AddScoped<BlockProcessor.IReceiptPrefixExecutor, BlockProcessor.BlockValidationTransactionsExecutor>()
+            .Build();
+        BlockProcessor.IReceiptPrefixExecutor executor = container.Resolve<BlockProcessor.IReceiptPrefixExecutor>();
+
+        TxReceipt[] results = executor.ProcessTransactions(block, ProcessingOptions.None, tracer, CancellationToken.None, root);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.EqualTo(34));
+            Assert.That(observed, Is.EqualTo(Enumerable.Range(17, 17)));
+            Assert.That(results, Has.Length.EqualTo(34));
+            Assert.That(results, Is.Not.SameAs(root.Receipts));
+            Assert.That(root.NextReceiptCount, Is.EqualTo(33));
         }
     }
 
