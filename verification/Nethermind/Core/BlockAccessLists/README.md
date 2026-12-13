@@ -64,18 +64,18 @@ the predicate false.
 ## Not covered
 
 The decoding and checking of a received list happen in `Nethermind.Serialization.Rlp`'s EIP-7928
-decoders, and the index range in `BlockValidator`. `leancil blockers` admits only
-`ExceedsItemLimit` among them, both at the LeanCIL pin and at the later integration head `16de8ef`.
-The blockers at `16de8ef`, with the decoders' static constructors taken as initialized:
+decoders, and the index range in `BlockValidator`. At the LeanCIL pin, `leancil blockers` admits
+`ExceedsItemLimit`, `Address.CompareTo` (gated in [Address](../Address/README.md)),
+`BlockAccessListDecoder.ValidateAccountsAndCountItems` and `AccountChangesDecoder.ContainsStorageChange`;
+the last two are not gated yet. The blockers of the rest, with the decoders' static constructors
+taken as initialized:
 
 | Method | Blockers |
 | --- | --- |
-| `BlockAccessListDecoder.Validate`, `CountItems`; `AccountChangesDecoder.Validate`, `TryReadValidatedSlotKey`; `SlotChangesDecoder.Validate` | exceptions declared in a referenced assembly (`RlpReaderException`, `RlpLimitException` in `Nethermind.Serialization.FluentRlp`); `RlpReader` stores, loads and construction as a struct holding a span field, and the address of its `_buffer`; `UInt256`'s layout and static constructor in a referenced assembly; messages built with `DefaultInterpolatedStringHandler` and logger calls through `ILogger`; `Nullable<RlpLimit>`; open generic calls (`IndexedChangeDecoder<T>.ValidateArray<TReader>`) |
-| `BlockAccessListDecoder.DecodeCommitted` | an exception filter; `System.Exception` |
-| `BlockAccessListDecoder.ValidateAccountsAndCountItems` (account order) | `Address.CompareTo`, below; `RlpReaderException`; `UInt256`'s layout |
-| `Address.CompareTo` | the address of the struct field `_bytes` of an `Address` instance (LeanCIL#850); the `ref readonly byte` return of `Address.FirstByte` (`byte& modreq(InAttribute)`) |
-| `AccountChangesDecoder.ContainsStorageChange` | the address of the `UInt256` field `Key` of a `ReadOnlySlotChanges` instance; `UInt256` in a referenced assembly |
-| `ReadOnlyBlockAccessList` constructor (largest decoded index) | `Dictionary<AddressAsKey, …>`; the `uint?` class field `MaxDecodedAccessIndex`; `UInt256` and `byte[]` fields of the change records |
+| `BlockAccessListDecoder.CountItems`, `CountSequenceItems` | `RlpReader` loads, stores and construction as a struct holding a span field, and the address of its `_buffer`; `RuntimeHelpers.TryEnsureSufficientExecutionStack` |
+| `BlockAccessListDecoder.Validate`; `AccountChangesDecoder.Validate`, `TryReadValidatedSlotKey`; `SlotChangesDecoder.Validate` | the above; `Nullable<RlpLimit>` and `RlpLimitException`; messages built with `DefaultInterpolatedStringHandler`; logger calls through `ILogger`; `ldtoken` and `Type.Name`; the open generic `IndexedChangeDecoder<T>.ValidateArray<TReader>` |
+| `BlockAccessListDecoder.DecodeCommitted` | an exception filter; `System.Exception`; the reachability check on its stack |
+| `ReadOnlyBlockAccessList` constructor (largest decoded index) | `Dictionary<AddressAsKey, …>`; the `uint?` class field `MaxDecodedAccessIndex`; `byte[]` fields of the change records; a generic local function |
 | `BlockValidator.ItemLimitError`, `ValidateBlockLevelAccessListSize`, `ValidateBlockLevelAccessListIndexBounds` | the error message built with `DefaultInterpolatedStringHandler`; logger calls; for the index check, `Block` and its transactions |
 
 So the round trip, the order and uniqueness checks, the index range and the rejection of malformed
