@@ -334,6 +334,36 @@ public class BlockValidatorTests
         Assert.That(error, Does.StartWith(expectedError));
     }
 
+    [Test]
+    public void Blob_accounting_counts_interleaved_transactions([Range(0, 2)] int declared)
+    {
+        BlockValidator validator = new(Always.Valid, Always.Valid, Always.Valid, new TestSingleReleaseSpecProvider(Cancun.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Transaction blob = Build.A.Transaction.WithShardBlobTxTypeAndFields(1).WithMaxFeePerBlobGas(10).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithWithdrawals([]).WithExcessBlobGas(0)
+            .WithBlobGasUsed(BlobGasCalculator.CalculateBlobGas(declared)).WithTransactions(blob, Build.A.Transaction.TestObject, blob).TestObject;
+        Assert.That(validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false), Is.EqualTo(declared == 2), error);
+    }
+
+    [Test]
+    public void Blob_accounting_reports_the_first_underpriced_transaction_even_when_a_later_cap_is_lower()
+    {
+        BlockValidator validator = new(Always.Valid, Always.Valid, Always.Valid, new TestSingleReleaseSpecProvider(Cancun.Instance), LimboLogs.Instance);
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        Transaction first = Build.A.Transaction.WithShardBlobTxTypeAndFields(1).WithMaxFeePerBlobGas(1).WithSenderAddress(TestItem.AddressA).TestObject;
+        Transaction second = Build.A.Transaction.WithShardBlobTxTypeAndFields(1).WithMaxFeePerBlobGas(0).WithSenderAddress(TestItem.AddressB).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithWithdrawals([]).WithExcessBlobGas(Cancun.Instance.BlobBaseFeeUpdateFraction)
+            .WithBlobGasUsed(BlobGasCalculator.CalculateBlobGas(2)).WithTransactions(first, second).TestObject;
+
+        bool valid = validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(valid, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InsufficientMaxFeePerBlobGas(TestItem.AddressA, 1, 2)));
+        }
+    }
+
     // WithPrecompileChanges yields 25 BAL items; the cap is itemCount <= gasLimit / Eip7928Constants.ItemCost.
     [TestCase(50_000ul, true)]
     [TestCase(49_999ul, false)]
