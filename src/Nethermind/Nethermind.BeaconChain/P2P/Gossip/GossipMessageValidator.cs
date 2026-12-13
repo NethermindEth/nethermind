@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
@@ -60,6 +62,26 @@ public sealed class GossipMessageValidator(GossipRouter gossip, ColumnGossipRout
     /// <see cref="MessageValidity.Rejected"/> or <see cref="MessageValidity.Ignored"/>, including for a consumed message.
     /// </returns>
     internal MessageValidity Validate(Message message, GossipVerdict verdict, PeerId? source = null)
+    {
+        long started = Stopwatch.GetTimestamp();
+        MessageValidity validity = ValidateAndRoute(message, verdict, source);
+        if (Metrics.BeaconChainGossipValidationMicros is not NoopMetricObserver)
+        {
+            Metrics.ObserveMicros(Metrics.BeaconChainGossipValidationMicros, started, TopicKindLabel(message.Topic));
+        }
+        return validity;
+    }
+
+    /// <summary>The topic name of <paramref name="topic"/> as a metric label, with every subnet of a subnet topic under one label.</summary>
+    internal static StableStringLabel TopicKindLabel(string topic)
+    {
+        if (!GossipTopics.TryParse(topic, out _, out string? name)) return StableStringLabel.Get(UnhandledTopicLabel);
+        if (GossipTopics.TryParseBeaconAttestationTopicName(name!, out _)) return StableStringLabel.Get("beacon_attestation");
+        if (GossipTopics.TryParseDataColumnSidecarTopicName(name!, out _)) return StableStringLabel.Get("data_column_sidecar");
+        return StableStringLabel.Get(IsHandledName(name!) ? name! : UnhandledTopicLabel);
+    }
+
+    private MessageValidity ValidateAndRoute(Message message, GossipVerdict verdict, PeerId? source)
     {
         bool parsed = GossipTopics.TryParse(message.Topic, out _, out string? name);
         string label = parsed && IsHandledName(name!) ? name! : UnhandledTopicLabel;

@@ -210,12 +210,12 @@ public class BlockchainBridgeTests
         Block block = chain.Add(tx, status, cachedBlock);
 
         // The first lookup reads the receipt from the database, the last one from the receipts cache the full lookup fills.
-        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
         Assert.That(storedReceipt, Is.Not.Null);
         chain.BlockTree.DidNotReceive().FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
 
         chain.LookUpFullBlocks(true);
-        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
 #pragma warning disable NUnit2045 // Keep output variables in the enclosing scope for subsequent checks and actions.
         Assert.That(fullReceipt, Is.Not.Null);
 #pragma warning restore NUnit2045
@@ -646,13 +646,13 @@ public class BlockchainBridgeTests
         _receiptStorage.FindBlockHash(txHash).Returns(blockHash);
         _receiptStorage.Get(block).Returns([receipt]);
 
-        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) result = postEip4844
-            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0)
-            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0);
+        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) result = postEip4844
+            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0, null)
+            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0, null);
 
         if (!isCanonical)
         {
-            result = (null, 0, null, 0);
+            result = (null, 0, null, 0, null);
         }
 
         Assert.That(_blockchainBridge.GetTxReceiptInfo(txHash), Is.EqualTo(result));

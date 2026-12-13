@@ -57,7 +57,6 @@ internal sealed class ImportableBlobBlock
         BeaconStateFulu anchorState = CreateState(pubkeys);
         SignedBeaconBlock anchorBlock = TestChain.CreateBlock(slot: 0, parentRoot: Hash(0x02));
         BeaconBlock anchorMessage = anchorBlock.Message!;
-        anchorMessage.Body!.ExecutionPayload!.BlockHash = anchorState.LatestExecutionPayloadHeader!.BlockHash;
         // Genesis shape: the header's state root is zero until the first process_slot fills it in,
         // which is what makes hash_tree_root(latest_block_header) equal the anchor block root.
         anchorState.LatestBlockHeader = HeaderFor(anchorMessage).Message!;
@@ -79,7 +78,7 @@ internal sealed class ImportableBlobBlock
         body.SyncAggregate = new SyncAggregate { SyncCommitteeBits = new BitArray(Presets.SyncCommitteeSize), SyncCommitteeSignature = new BlsSignature(SignatureSets.G2PointAtInfinity) };
         body.BlobKzgCommitments = commitments;
         ExecutionPayload payload = body.ExecutionPayload!;
-        payload.ParentHash = anchorState.LatestExecutionPayloadHeader.BlockHash;
+        payload.ParentHash = anchorState.LatestExecutionPayloadHeader!.BlockHash;
         payload.PrevRandao = anchorState.GetRandaoMix(0);
         payload.Timestamp = anchorState.GenesisTime + Presets.SecondsPerSlot;
         payload.BlockNumber = 1;

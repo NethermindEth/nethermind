@@ -18,8 +18,10 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Hashing;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Attributes;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Metric;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
@@ -421,6 +423,8 @@ public sealed class BeaconSyncOrchestrator(
         token.ThrowIfCancellationRequested();
 
         Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorBlock, anchorRoot);
+        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
+        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
 
         // Engine kick: point the execution layer at the anchor payload so it starts beacon/snap
         // syncing toward it; SYNCING is the expected (successful) answer here.
@@ -626,6 +630,7 @@ public sealed class BeaconSyncOrchestrator(
             }
 
             long startMs = Environment.TickCount64;
+            long startedAt = Stopwatch.GetTimestamp();
             if (block.ParentRoot != expectedParent || await _importThread.RunAsync(() => importer.Import(block, root, verifySignatures: false)) != BlockImportResult.Imported)
             {
                 break;
@@ -633,6 +638,10 @@ public sealed class BeaconSyncOrchestrator(
 
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get("Replay"));
+            }
 
             if (block is ForkedSignedBeaconBlock.OfGloas && TryReadStoredEnvelope(root, out SignedExecutionPayloadEnvelope? envelope))
             {
@@ -1203,6 +1212,7 @@ public sealed class BeaconSyncOrchestrator(
     {
         Hash256 root = knownRoot ?? block.ComputeMessageRoot();
         long startMs = Environment.TickCount64;
+        long startedAt = Stopwatch.GetTimestamp();
         // Provenance follows the exact signed block: a copy from gossip under the same message root may carry another signature.
         bool isQueued = _pendingRetry.TryGetValue(root, out PendingRetry queued) && IsSameSignedBlock(queued.Block, block);
         HeldFetchedBlock? heldFetched = _heldFetched.TryGet(root, out HeldFetchedBlock? held) && IsSameSignedBlock(held.Block, block) ? held : null;
@@ -1242,6 +1252,10 @@ public sealed class BeaconSyncOrchestrator(
         {
             Interlocked.Increment(ref Metrics.BlocksImportedCount);
             Metrics.BeaconChainLastBlockImportMs = Environment.TickCount64 - startMs;
+            if (Metrics.BeaconChainBlockImportMicros is not NoopMetricObserver)
+            {
+                Metrics.ObserveMicros(Metrics.BeaconChainBlockImportMicros, startedAt, StableStringLabel.Get(origin.ToString()));
+            }
             _importMsSinceProgressLog += Metrics.BeaconChainLastBlockImportMs;
             _pendingRetry.Remove(root);
             RemoveRetryCopies(root);
@@ -2934,7 +2948,9 @@ public sealed class BeaconSyncOrchestrator(
     {
         token.ThrowIfCancellationRequested();
         Hash256 finalized = head.FinalizedExecutionHash ?? _anchorExecutionHash;
-        ForkchoiceHashes sent = new(headExec, head.SafeExecutionHash ?? finalized, finalized);
+        // A genesis anchor's node keeps its default payload's zero hash, as safe and finalized report it in the spec; the head names the execution genesis block instead.
+        Hash256 sentHead = headExec == Hash256.Zero && head.HeadRoot == _anchorRoot ? _anchorExecutionHash : headExec;
+        ForkchoiceHashes sent = new(sentHead, head.SafeExecutionHash ?? finalized, finalized);
         long now = slotClock.UnixMilliseconds;
         if (_lastForkchoice is { } last && last.Hashes == sent && last.Status.Status != PayloadStatus.Invalid
             && now - last.SentAtMs < (long)ForkchoiceResendInterval.TotalMilliseconds)
@@ -3637,10 +3653,12 @@ public sealed class BeaconSyncOrchestrator(
         public Task<T> RunAsync<T>(Func<T> work)
         {
             TaskCompletionSource<T> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            long enqueuedAt = Stopwatch.GetTimestamp();
             lock (_gate)
             {
                 _queue.Enqueue(() =>
                 {
+                    Metrics.ObserveMicros(Metrics.BeaconChainImportQueueWaitMicros, enqueuedAt);
                     try
                     {
                         completion.SetResult(work());

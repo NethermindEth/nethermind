@@ -321,6 +321,28 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
+    public async Task Pending_attnets_that_fail_to_persist_leave_the_discv5_resources_to_dispose()
+    {
+        int sequenceWrites = 0;
+        using GatedEnrMetadata metadata = new(() =>
+        {
+            if (++sequenceWrites == 2) throw new IOException("sequence write failed");
+        });
+        using MemColumnsDb<BeaconChainDbColumns> memory = new();
+        IColumnsDb<BeaconChainDbColumns> columns = Substitute.For<IColumnsDb<BeaconChainDbColumns>>();
+        columns.GetColumnDb(Arg.Any<BeaconChainDbColumns>()).Returns(call => memory.GetColumnDb(call.Arg<BeaconChainDbColumns>()));
+        columns.GetColumnDb(BeaconChainDbColumns.Metadata).Returns(metadata);
+        BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(columns),
+            new RangeSyncTests.FixedIPResolver(PublicIp), Timestamper.Default, LimboLogs.Instance);
+        discovery.UpdateLocalAttnets(Attnets.None.With(5));
+
+        Assert.Throws<IOException>(() => discovery.CreateDiscv5Services(PublicIp));
+        await discovery.DisposeAsync();
+
+        Assert.Throws<ArgumentException>(() => discovery.UpdateLocalAttnets(Attnets.None.With(6)), "disposal must zero the node key the record is signed with");
+    }
+
+    [Test]
     [CancelAfter(15_000)]
     public async Task Concurrent_enr_updates_wait_for_the_earlier_sequence_to_be_persisted(CancellationToken token)
     {
