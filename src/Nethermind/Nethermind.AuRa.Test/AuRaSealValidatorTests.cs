@@ -66,6 +66,29 @@ namespace Nethermind.AuRa.Test
                 _logManager);
         }
 
+        [Test]
+        public void Only_near_future_steps_wait([Values(10UL, 11UL, 12UL, 15UL, 16UL, ulong.MaxValue)] ulong step)
+        {
+            BlockHeader header = Build.A.BlockHeader.WithAura(step, []).TestObject;
+            Assert.That(_sealValidator.ShouldDefer(header), Is.EqualTo(step is 12 or 15));
+            header.IsPostMerge = true;
+            Assert.That(_sealValidator.ShouldDefer(header), Is.False);
+        }
+
+        [Test]
+        public void Near_future_block_becomes_valid_without_a_report()
+        {
+            BlockHeader parent = Build.A.BlockHeader.WithAura(11, []).TestObject;
+            BlockHeader header = Build.A.BlockHeader.WithAura(12, [])
+                .WithDifficulty(AuraDifficultyCalculator.CalculateDifficulty(11, 12)).TestObject;
+            _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), Arg.Any<Address>(), Arg.Any<ulong>(), out _).Returns(true);
+
+            Assert.That(_sealValidator.ValidateParams(parent, header), Is.False);
+            _reportingValidator.DidNotReceive().ReportBenign(Arg.Any<Address>(), Arg.Any<ulong>(), Arg.Any<IReportingValidator.BenignCause>());
+            _auRaStepCalculator.CurrentStep.Returns(12UL);
+            Assert.That(_sealValidator.ValidateParams(parent, header), Is.True);
+        }
+
         public enum Repeat
         {
             No,
@@ -123,7 +146,7 @@ namespace Nethermind.AuRa.Test
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(parentStep + 7, []))
                     .Returns((false, IReportingValidator.BenignCause.FutureBlock)).SetName("Future block.").SetCategory("ValidParams");
 
-                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(parentStep + 3, []))
+                yield return GetTestCaseData(GetParentBlock(), GetBlock().WithAura(parentStep + 2, []))
                     .Returns((false, IReportingValidator.BenignCause.SkippedStep)).SetName("Skipped steps.").SetCategory("ValidParams");
 
                 yield return GetTestCaseData(GetParentBlock(), GetBlock().WithDifficulty(AuraDifficultyCalculator.MaxDifficulty))

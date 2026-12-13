@@ -26,8 +26,10 @@ namespace Nethermind.Consensus.AuRa
         IEthereumEcdsa ecdsa,
         Lazy<IReportingValidator> reportingValidator,
         ITimestamper timestamper,
-        ILogManager logManager) : ISealValidator
+        ILogManager logManager) : ISealValidator, IBlockAdmissionDelay
     {
+        private const ulong MaxStepDrift = 4;
+
         private readonly AuRaChainSpecEngineParameters _parameters = parameters;
         private readonly IAuRaStepCalculator _stepCalculator = stepCalculator;
         private readonly IBlockTree _blockTree = blockTree;
@@ -42,10 +44,17 @@ namespace Nethermind.Consensus.AuRa
 
         private IReportingValidator ReportingValidator => _reportingValidator.Value;
 
+        public bool ShouldDefer(BlockHeader header)
+        {
+            if (header is not AuRaBlockHeader { IsPostMerge: false } aura) return false;
+
+            ulong current = _stepCalculator.CurrentStep;
+            ulong step = aura.AuRaStep;
+            return step > current && step - current <= MaxStepDrift;
+        }
+
         public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
         {
-            const long rejectedStepDrift = 4;
-
             if (header is not AuRaBlockHeader auraHeader)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} is not an AuRa header.");
@@ -93,7 +102,7 @@ namespace Nethermind.Consensus.AuRa
 
             ulong currentStep = _stepCalculator.CurrentStep;
 
-            if (step > currentStep + rejectedStepDrift)
+            if (step > currentStep && step - currentStep > MaxStepDrift)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is from the future. Current step is {currentStep}.");
                 ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
@@ -102,7 +111,7 @@ namespace Nethermind.Consensus.AuRa
 
             // A step accepted above may run ahead of the local clock, so the timestamp gets the same allowance.
             ulong unixTimeSeconds = _timestamper.UnixTime.Seconds;
-            if (header.Timestamp > unixTimeSeconds && header.Timestamp - unixTimeSeconds > AllowedFutureBlockTimeSeconds + rejectedStepDrift * _stepCalculator.CurrentStepDuration)
+            if (header.Timestamp > unixTimeSeconds && header.Timestamp - unixTimeSeconds > AllowedFutureBlockTimeSeconds + MaxStepDrift * _stepCalculator.CurrentStepDuration)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
                 ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
@@ -111,13 +120,8 @@ namespace Nethermind.Consensus.AuRa
 
             if (step > currentStep)
             {
-                const int blockTooEarlyWarningMillisecondThreshold = 1000;
-
-                TimeSpan timeToStep = _stepCalculator.TimeToStep(step);
-                if (timeToStep.TotalMilliseconds > blockTooEarlyWarningMillisecondThreshold)
-                {
-                    if (_logger.IsWarn) _logger.Warn($"Block {header.Number}, hash {header.Hash} step {step} is {timeToStep:g} too early. Current step is {currentStep}.");
-                }
+                if (_logger.IsDebug) _logger.Debug($"Block {header.Number} arrived before step {step}. Current step is {currentStep}.");
+                return false;
             }
 
             // if (!ValidateEmptySteps())
