@@ -98,18 +98,35 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Accumulates_consecutive_products_at_different_depths()
+    public void Dup1_does_not_supply_an_accumulator()
     {
-        byte[] code = Prepare.EvmCode.PushData(7)
-            .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL)
-            .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP3).Op(Instruction.MUL).Op(Instruction.ADD)
+        byte[] code = Prepare.EvmCode.PushData(new UInt256(3).ToBigEndian())
+            .Op(Instruction.DUP1).Op(Instruction.MUL).Op(Instruction.ADD).Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.EqualTo(EvmExceptionType.StackUnderflow.ToString()));
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(4));
+        }
+    }
+
+    private static Prepare ConsecutivePushes(Instruction secondOperation) => Prepare.EvmCode.PushData(7)
+        .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL)
+        .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP3).Op(secondOperation).Op(Instruction.ADD);
+
+    [TestCase(Instruction.MUL, 56, 43130UL)]
+    [TestCase(Instruction.ADD, 33, 43128UL)]
+    public void Checks_the_operation_after_each_duplicate(Instruction secondOperation, int expected, ulong gas)
+    {
+        byte[] code = ConsecutivePushes(secondOperation)
             .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
 
         TestAllTracerWithOutput result = Execute(code);
         using (Assert.EnterMultipleScope())
         {
-            AssertStorage(0, new BigInteger(56));
-            AssertGas(result, 43130UL);
+            AssertStorage(0, new BigInteger(expected));
+            AssertGas(result, gas);
             Assert.That(Machine.OpCodeCount, Is.EqualTo(11));
         }
     }
@@ -121,19 +138,8 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     [TestCase(28UL, 9)]
     public void Preserves_faults_in_the_second_product(ulong executionGas, int opcodes)
     {
-        byte[] code = Prepare.EvmCode.PushData(7)
-            .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL)
-            .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP3).Op(Instruction.MUL).Op(Instruction.ADD)
-            .Op(Instruction.STOP).Done;
-        ulong gasLimit = GasCostOf.Transaction + executionGas;
-        TestAllTracerWithOutput result = Execute(Activation, gasLimit, code);
-
-        using (Assert.EnterMultipleScope())
-        {
-            AssertGas(result, gasLimit);
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(opcodes));
-            Assert.That(result.StatusCode, Is.EqualTo(executionGas == 28 ? StatusCode.Success : StatusCode.Failure));
-        }
+        byte[] code = ConsecutivePushes(Instruction.MUL).Op(Instruction.STOP).Done;
+        AssertGasBoundary(code, executionGas, opcodes, 28);
     }
 
     [TestCase(8UL, 3)]
@@ -145,6 +151,11 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     {
         byte[] code = Prepare.EvmCode.PushData(7).PushData(UInt256.MaxValue.ToBigEndian())
             .Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.ADD).Op(Instruction.STOP).Done;
+        AssertGasBoundary(code, executionGas, opcodes, 17);
+    }
+
+    private void AssertGasBoundary(byte[] code, ulong executionGas, int opcodes, ulong requiredGas)
+    {
         ulong gasLimit = GasCostOf.Transaction + executionGas;
         TestAllTracerWithOutput result = Execute(Activation, gasLimit, code);
 
@@ -152,7 +163,7 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         {
             AssertGas(result, gasLimit);
             Assert.That(Machine.OpCodeCount, Is.EqualTo(opcodes));
-            Assert.That(result.StatusCode, Is.EqualTo(executionGas == 17 ? StatusCode.Success : StatusCode.Failure));
+            Assert.That(result.StatusCode, Is.EqualTo(executionGas >= requiredGas ? StatusCode.Success : StatusCode.Failure));
         }
     }
 

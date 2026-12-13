@@ -992,12 +992,10 @@ public static partial class EvmInstructions
         return stack.PushZero<TTracingInst, OnFlag>();
     }
 
+    // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static ushort ReadPair(ref EvmStack stack, nint pc)
-    {
-        // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
-        return Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
-    }
+    internal static ushort ReadPair(ref EvmStack stack, nint pc) =>
+        Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref stack.Code, pc));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool IsDupMultiply(ushort pair)
