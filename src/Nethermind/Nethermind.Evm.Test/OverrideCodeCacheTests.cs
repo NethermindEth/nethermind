@@ -105,6 +105,7 @@ public class OverrideCodeCacheTests
         for (int attempt = 0; attempt < 5 && !reused; attempt++)
         {
             AccountOverride first = Serializer.Deserialize<AccountOverride>(json);
+            bool hexHit = HexKeyHits(code, first.ResolvedCode);
             AccountOverride second = Serializer.Deserialize<AccountOverride>(json);
             using (Assert.EnterMultipleScope())
             {
@@ -112,7 +113,7 @@ public class OverrideCodeCacheTests
                 Assert.That(second.ResolvedCode?.Hash, Is.EqualTo(ValueKeccak.Compute(code)));
                 Assert.That(second.ResolvedCode?.Code, Is.SameAs(second.Code));
             }
-            reused = ReferenceEquals(second.Code, first.Code) && ReferenceEquals(second.ResolvedCode, first.ResolvedCode);
+            reused = hexHit && ReferenceEquals(second.Code, first.Code) && ReferenceEquals(second.ResolvedCode, first.ResolvedCode);
         }
 
         Assert.That(reused, Is.True);
@@ -191,8 +192,13 @@ public class OverrideCodeCacheTests
         for (int attempt = 0; attempt < 5 && !kept; attempt++)
         {
             OverrideCodeCache.Entry[] first = Array.ConvertAll(codes, c => Resolve(c, byHexText));
-            OverrideCodeCache.Entry[] second = Array.ConvertAll(codes, c => Resolve((byte[])c.Clone(), byHexText));
             kept = true;
+            for (int i = 0; i < codes.Length && byHexText; i++)
+            {
+                kept &= HexKeyHits(codes[i], first[i]);
+            }
+
+            OverrideCodeCache.Entry[] second = Array.ConvertAll(codes, c => Resolve((byte[])c.Clone(), byHexText));
             for (int i = 0; i < codes.Length; i++)
             {
                 Assert.That(second[i].Hash, Is.EqualTo(ValueKeccak.Compute(codes[i])));
@@ -206,6 +212,9 @@ public class OverrideCodeCacheTests
     private static OverrideCodeCache.Entry Resolve(byte[] code, bool byHexText) => byHexText
         ? Serializer.Deserialize<AccountOverride>(CodeJson(code.ToHexString(true))).ResolvedCode ?? throw new AssertionException("The override code was not resolved.")
         : OverrideCodeCache.Resolve(code);
+
+    private static bool HexKeyHits(byte[] code, OverrideCodeCache.Entry? expected) =>
+        OverrideCodeCache.TryGetByHex(Encoding.UTF8.GetBytes(code.ToHexString(true)), out _, out OverrideCodeCache.Entry? hit) && ReferenceEquals(hit, expected);
 
     private static string CodeJson(string code) => $"{{\"code\":\"{code}\"}}";
 }
