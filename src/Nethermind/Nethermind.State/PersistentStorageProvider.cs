@@ -1254,14 +1254,18 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private ulong _lastReadRound;
         private const int SmallSlotCount = 16;
         private UInt256[]? _smallReads;
-        private nuint _smallReadMask;
+        private const int MappedSlotCount = 4;
+        private const uint SmallSlotMask = (1u << SmallSlotCount) - 1;
+        private const uint MappedReadsDisabled = 1u << (SmallSlotCount + MappedSlotCount);
+        private (UInt256 Index, UInt256 Value)[]? _mappedReads;
+        private nuint _readMask;
 
         /// <summary>Drops the memo of the last slot read, for anything that can change what a read returns.</summary>
         /// <remarks>Round 0 is never issued, so it is the "no memo" sentinel.</remarks>
         private void ForgetLastRead()
         {
             _lastReadRound = 0;
-            _smallReadMask = 0;
+            _readMask = 0;
         }
 
         private PersistentStorageProvider Provider =>
@@ -1521,16 +1525,25 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                     return;
                 }
 
-                if ((_smallReadMask & ((nuint)1 << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+                if ((_readMask & ((nuint)1 << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
                 {
                     provider._metrics.IncrementStorageTreeCache();
                     value = _smallReads![slot];
                     return;
                 }
+
+                int bucket = slot & (MappedSlotCount - 1);
+                if ((_readMask & ((nuint)1 << (SmallSlotCount + bucket))) != 0 &&
+                    _mappedReads![bucket].Index.Equals(in storageCell.Index))
+                {
+                    provider._metrics.IncrementStorageTreeCache();
+                    value = _mappedReads[bucket].Value;
+                    return;
+                }
             }
             else
             {
-                _smallReadMask = 0;
+                _readMask = 0;
             }
 
             ref StorageChangeTrace valueChange = ref BlockChange.GetValueRefOrAddDefault(storageCell.Index, out bool exists);
@@ -1557,14 +1570,30 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             else if (storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
             {
                 UInt256[] reads = _smallReads ??= new UInt256[SmallSlotCount];
-                if (_smallReadMask == 0 && _lastReadRound == round && _lastReadIndex.IsUint64 && _lastReadIndex.u0 < SmallSlotCount)
+                if ((_readMask & SmallSlotMask) == 0 && _lastReadRound == round && _lastReadIndex.IsUint64 && _lastReadIndex.u0 < SmallSlotCount)
                 {
                     int previous = (int)_lastReadIndex.u0;
                     reads[previous] = _lastReadValue;
-                    _smallReadMask = (nuint)1 << previous;
+                    _readMask |= (nuint)1 << previous;
                 }
                 reads[slot] = value;
-                _smallReadMask |= (nuint)1 << slot;
+                _readMask |= (nuint)1 << slot;
+            }
+            else if ((_readMask & MappedReadsDisabled) == 0)
+            {
+                int bucket = slot & (MappedSlotCount - 1);
+                nuint bit = (nuint)1 << (SmallSlotCount + bucket);
+                if ((_readMask & bit) != 0)
+                {
+                    // Stop filling on a collision so a scan does not continually replace all four entries.
+                    _readMask = (_readMask & SmallSlotMask) | MappedReadsDisabled;
+                }
+                else
+                {
+                    _mappedReads ??= new (UInt256, UInt256)[MappedSlotCount];
+                    _mappedReads[bucket] = (storageCell.Index, value);
+                    _readMask |= bit;
+                }
             }
 
             _lastReadIndex = storageCell.Index;
