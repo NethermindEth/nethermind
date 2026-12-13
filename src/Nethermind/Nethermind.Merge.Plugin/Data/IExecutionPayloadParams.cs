@@ -184,6 +184,11 @@ public class ExecutionPayloadParams<TVersionedExecutionPayload>(
                 }
             }
         }
+        else if (!isParentUnknown)
+        {
+            // The parent-relative count guard has run. The trie can read the encoded bytes during RLP decoding.
+            startTransactionWork?.Invoke();
+        }
 
         Result<Transaction[]> transactionDecodingResult = executionPayload.TryGetTransactions();
         if (transactionDecodingResult.IsError)

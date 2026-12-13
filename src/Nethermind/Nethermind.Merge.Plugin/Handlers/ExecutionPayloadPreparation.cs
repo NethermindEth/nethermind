@@ -45,7 +45,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
         if (!deferRoot) StartRoot();
     }
 
-    internal bool StartedTransactionWork { get; private set; }
+    internal bool StartedSenderRecovery { get; private set; }
 
     internal CancellationToken SenderRecoveryToken => (_pendingSenderRecovery ??= new()).Token;
 
@@ -56,11 +56,13 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
         ValidationResult result = parameters.ValidateParams(spec, version, guard, out error, out latestValidHash, () =>
         {
             StartRoot();
+            // Without a block access list, leave decoding to parameter validation and start recovery in the handler.
+            if (_payload.BlockAccessList is null) return;
             startRecovery();
-            StartedTransactionWork = true;
+            StartedSenderRecovery = true;
         });
         // Cached and deferred lists skip the decode callback.
-        if (result == ValidationResult.Success && !StartedTransactionWork) StartRoot();
+        if (result == ValidationResult.Success && !StartedSenderRecovery) StartRoot();
         return result;
     }
 

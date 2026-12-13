@@ -119,9 +119,11 @@ public partial class EngineRpcModule : IEngineRpcModule
 
         ResultWrapper<PayloadStatusV1>? ValidateParams(ExecutionPayloadPreparation? preparation = null, Action? startRecovery = null)
         {
+            long validationStart = Stopwatch.GetTimestamp();
             ValidationResult validationResult = preparation is null
                 ? executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash)
                 : preparation.ValidateParams(executionPayloadParams, releaseSpec, version, _transactionCountGuard, startRecovery!, out error, out latestValidHash);
+            Metrics.NewPayloadParameterValidationTimeMicroseconds = (long)Stopwatch.GetElapsedTime(validationStart).TotalMicroseconds;
             if (validationResult == ValidationResult.Success) return null;
             if (_logger.IsWarn) _logger.Warn(error!);
             return validationResult == ValidationResult.Fail
@@ -137,8 +139,10 @@ public partial class EngineRpcModule : IEngineRpcModule
             committed = handler.GetCommittedTransactions(executionPayload.BlockHash);
             amsterdam.PreparedAccessList = committed?.AccessList;
         }
-        bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
-            && Environment.ProcessorCount > 1 && _locker.Wait(0);
+        bool prepareTogether = handler is not null && Environment.ProcessorCount > 1
+            && (executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
+                || (version >= EngineApiVersions.NewPayload.V3 && executionPayload.Transactions.Length >= 128))
+            && _locker.Wait(0);
         if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
 
         if (prepareTogether || await _locker.WaitAsync(LockTimeout))
@@ -146,6 +150,8 @@ public partial class EngineRpcModule : IEngineRpcModule
             long? startTime = null;
             try
             {
+                if (prepareTogether && executionPayload is not ExecutionPayloadV4)
+                    committed = handler!.GetCommittedTransactions(executionPayload.BlockHash);
                 using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, committed, deferRoot: true) : null;
                 if (preparation is not null &&
                     ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)

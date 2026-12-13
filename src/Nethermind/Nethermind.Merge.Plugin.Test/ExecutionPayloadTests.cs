@@ -333,7 +333,7 @@ public class ExecutionPayloadTests
     }
 
     [Test]
-    public void DecodeTxs_skipping_errors_drops_undecodable_entries_in_order([Values(8, 64)] int count)
+    public void DecodeTxs_skipping_errors_drops_undecodable_entries_in_order([Values(8, 32, 63, 64)] int count)
     {
         byte[][] rlps = EncodeTxs(count);
         rlps[1] = [0x01];
@@ -346,6 +346,25 @@ public class ExecutionPayloadTests
         {
             Assert.That(result.Error, Is.Null);
             Assert.That(result.Transactions.Select(tx => tx.Nonce), Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public void V4_preparation_starts_trie_work_without_decoding_for_sender_recovery([Values] bool invalid)
+    {
+        byte[][] transactions = EncodeTxs(128);
+        if (invalid) transactions[^1] = [0x01];
+        ExecutionPayloadV3 payload = new() { Transactions = transactions, Withdrawals = [], BlobGasUsed = 0, ExcessBlobGas = 0 };
+        ExecutionPayloadParams<ExecutionPayloadV3> parameters = new(payload, [], TestItem.KeccakA, []);
+        using ExecutionPayloadPreparation preparation = new(payload, deferRoot: true);
+        ValidationResult result = preparation.ValidateParams(parameters, Osaka.Instance, EngineApiVersions.NewPayload.V4, null,
+            () => Assert.Fail("Recovery must wait for transaction validation"), out string? error, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(invalid ? ValidationResult.Invalid : ValidationResult.Success), error);
+            Assert.That(preparation.StartedSenderRecovery, Is.False);
+            if (invalid) Assert.That(error, Does.StartWith("Transaction 127 is not valid"));
+            else Assert.That(preparation.TryGetBlock().Data!.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
         }
     }
 
@@ -802,6 +821,22 @@ public class ExecutionPayloadTests
             : new PayloadTransactionCountGuard(Substitute.For<IBlockTree>(), AlwaysPoS.Instance);
 
         Assert.That(guard.IsWithinParentGasLimit(Payload(100_000), Osaka.Instance, out _, out _), Is.True);
+    }
+
+    [Test]
+    public void Count_guard_uses_the_head_only_for_a_matching_parent([Values] bool matches)
+    {
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        Block head = Build.A.Block.WithGasLimit(ParentGasLimit).TestObject;
+        tree.Head.Returns(head);
+        ExecutionPayload payload = Payload(100_000);
+        if (matches) payload.ParentHash = head.Hash!;
+        PayloadTransactionCountGuard guard = new(tree, AlwaysPoS.Instance);
+
+        bool accepted = guard.IsWithinParentGasLimit(payload, Osaka.Instance, out _, out _);
+
+        Assert.That(accepted, Is.EqualTo(!matches));
+        tree.Received(matches ? 0 : 1).FindHeader(payload.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
     }
 
     private static PayloadTransactionCountGuard Guard(bool parentProcessed, bool parentPostMerge = true)
