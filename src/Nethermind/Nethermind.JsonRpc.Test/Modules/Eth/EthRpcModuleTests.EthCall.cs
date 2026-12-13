@@ -738,6 +738,7 @@ public partial class EthRpcModuleTests
     [TestCase("0x0c", "invalid opcode: opcode 0xc not defined", TestName = "Unassigned opcode")]
     [TestCase("0x01", "stack underflow (0 <=> 2)", TestName = "Stack underflow")]
     [TestCase("0x600056", "invalid jump destination", TestName = "Invalid jump destination")]
+    [TestCase("0x6001500c", "invalid opcode: opcode 0xc not defined", TestName = "Invalid opcode after stack operations")]
     public async Task Eth_call_execution_failure_is_reported_with_the_standard_text(string code, string expected)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
@@ -784,10 +785,9 @@ public partial class EthRpcModuleTests
     /// <summary>Each call starts from the block's state, whatever an earlier call or run on the same env changed.</summary>
     /// <remarks>
     /// The sender pays for the gas of one run only, and a successful run writes a storage slot that the next run would
-    /// return instead of zero. A failed run consumes all its gas, so the rerun that names the failure has the funds only
-    /// when it starts from the block's state.
+    /// return instead of zero. A failed run consumes all its gas, so the next call needs the block's original state.
     /// </remarks>
-    /// <param name="fails">Whether the call fails with an invalid opcode, which a rerun then names.</param>
+    /// <param name="fails">Whether the call fails with an invalid opcode.</param>
     /// <param name="overridesState">Whether the call runs with a state override, in the env that applies it, rather than in a shared env.</param>
     [Test]
     public async Task Eth_call_repeated_starts_from_the_state_of_the_block([Values] bool fails, [Values] bool overridesState)
@@ -1557,9 +1557,9 @@ public partial class EthRpcModuleTests
         const ulong gas = Eip8037Constants.TxMaxTotalGasLimit + 1;
         ctx.Test.RpcConfig.GasCap = gas * 2;
 
-        string serialized = await RunGasCapCall(ctx, "eth_call", "0xfe", gas);
+        string serialized = await RunGasCapCall(ctx, "eth_call", "0x01", gas);
 
-        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("invalid opcode: INVALID"), serialized);
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("stack underflow (0 <=> 2)"), serialized);
     }
 
     /// <summary>

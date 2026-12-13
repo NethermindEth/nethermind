@@ -118,6 +118,8 @@ public class FlatStateReader(
 
     public bool HasStateForBlock(BlockHeader? baseBlock) => flatDbManager.HasStateForBlock(new StateId(baseBlock));
 
+    bool IStateReader.CallScopeChecksState => GetType() == typeof(FlatStateReader);
+
     /// <summary>
     /// Translates "state unavailable" into <see cref="MissingTrieNodeException"/> — the hash-based reader's
     /// contract — keeping the cause as inner, so JSON-RPC answers resource-unavailable (-32002) for a

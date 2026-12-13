@@ -291,25 +291,38 @@ namespace Nethermind.Facade
         }
 
         private static CallOutput StateUnavailable(BlockHeader header) =>
-            new() { Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
+            new() { MissingState = true, Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
+
+        private sealed class RpcCallTracer : CallOutputTracer, ITraceInvalidOpcode
+        {
+            public Instruction? InvalidOpcode { get; set; }
+        }
 
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
-            CallOutputTracer tracer = new();
+            RpcCallTracer tracer = new();
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
                 : TryCall(txProcessor, tx, in blockContext, tracer.WithCancellation(cancellationToken));
 
             string? error = result.GetErrorMessage(tracer.Error);
-            if (result.TransactionExecuted && error is not null && result.EvmExceptionType is not EvmExceptionType.Revert)
+            EvmExceptionType failure = result.EvmExceptionType;
+            if (result.TransactionExecuted && error is not null &&
+                failure is EvmExceptionType.BadInstruction or EvmExceptionType.StackUnderflow or EvmExceptionType.StackOverflow &&
+                error == failure.GetEvmExceptionDescription())
             {
-                // The call keeps its changes, so the rerun that names the failure must start from the state the call started from.
-                nonceSource.Reset(resetBlockChanges: false);
-                if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, result.EvmExceptionType, error, cancellationToken, out string failureText, ExecutionOptions.SkipTxGasCaps))
+                if (failure == EvmExceptionType.BadInstruction && tracer.InvalidOpcode is { } opcode && !tx.SupportsFrames)
                 {
-                    error = failureText;
+                    ExecutionFailureText.TryDescribeOperation(in blockContext, failure, (byte)opcode, 0, ref error);
+                }
+                else
+                {
+                    // Only a diagnostic replay needs the original state.
+                    nonceSource.Reset(resetBlockChanges: false);
+                    if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, failure, error, cancellationToken, out string failureText, ExecutionOptions.SkipTxGasCaps))
+                        error = failureText;
                 }
             }
 
@@ -738,6 +751,8 @@ namespace Nethermind.Facade
 
         public void RunTreeVisitor<TCtx>(ITreeVisitor<TCtx> treeVisitor, BlockHeader? baseBlock, VisitingStats? diagnostics = null) where TCtx : struct, INodeContext<TCtx>
             => stateReader.RunTreeVisitor(treeVisitor, baseBlock, diagnostics: diagnostics);
+
+        internal bool CallScopeChecksState => GetType() == typeof(BlockchainBridge) && stateReader.CallScopeChecksState;
 
         public bool HasStateForBlock(BlockHeader? baseBlock) => stateReader.HasStateForBlock(baseBlock);
 

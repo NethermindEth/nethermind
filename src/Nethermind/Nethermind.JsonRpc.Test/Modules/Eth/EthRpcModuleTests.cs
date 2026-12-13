@@ -712,6 +712,31 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Eth_call_missing_flat_state_precedes_transaction_errors([Values] bool invalid)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance), useFlatDb: true);
+        BlockHeader header = ctx.Test.BlockTree.Head!.Header;
+        Hash256? root = header.StateRoot;
+        try
+        {
+            header.StateRoot = TestItem.KeccakH;
+            object request = invalid
+                ? new { to = TestItem.AddressB, gasPrice = "0x1", maxFeePerGas = "0x2" }
+                : new { to = TestItem.AddressB };
+            string serialized = await ctx.Test.TestEthRpc("eth_call", request, "latest");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(serialized, Does.Contain("\"code\":-32002"), serialized);
+                Assert.That(serialized, Does.Contain("No state available for block"), serialized);
+            }
+        }
+        finally
+        {
+            header.StateRoot = root;
+        }
+    }
+
+    [Test]
     public async Task Eth_get_storage_at_no_state_reports_state_unavailable_like_sibling_methods()
     {
         // A block with no state must fail with -32002 "No state available", matching eth_getBalance/getCode/

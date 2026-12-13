@@ -8,6 +8,8 @@ using Nethermind.Int256;
 using Nethermind.Trie;
 using Nethermind.Trie.NodeBuffer;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Nethermind.Facade")]
+
 namespace Nethermind.State
 {
     public interface IStateReader
@@ -41,5 +43,8 @@ namespace Nethermind.State
         void RunTreeVisitor<TCtx>(INodeRecordVisitor<TCtx> visitor, BlockHeader? baseBlock, VisitingOptions? visitingOptions, VisitingStats? diagnostics) where TCtx : struct, INodeContext<TCtx>;
 
         bool HasStateForBlock(BlockHeader? baseBlock);
+
+        /// <summary>Whether opening a read-only call scope also checks state availability for this reader.</summary>
+        internal bool CallScopeChecksState => false;
     }
 }
