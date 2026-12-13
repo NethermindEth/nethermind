@@ -284,10 +284,12 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
     | (refine run_next_exists (fun result returned => Confined [] memory result ∧
           firstByteContract.Returns (object, address, field, storage) memory result returned)
           Extracted.program_method1 Extracted.method1_instruction1 (stepField _ _ _ _) ?_
+       beta_reduce
        cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start,
          viewed, addressType]
-       all_goals exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _)
-         ⟨rfl, rfl⟩)
+       all_goals
+         exact MethodContract.Holds.returns (c := firstByteContract)
+           (Confined.refl _ _) ⟨rfl, rfl⟩)
 
 #print axioms firstByte_holds
 
@@ -340,19 +342,37 @@ theorem words_loaded {memory : Memory} {object : Reference} {address : Address}
     rw [List.map_drop]
     simpa only [Nat.zero_add] using third
 
+/-- `Unsafe.Add` of `k` bytes from the start of a storage allocation, when both ends are formed. -/
+theorem add_of_formed {memory : Memory} {storage k : Nat}
+    (zero : form memory ⟨storage, 0⟩ = .ok ⟨storage, 0⟩)
+    (target : form memory ⟨storage, k⟩ = .ok ⟨storage, k⟩) (offset : BitVec 32)
+    (lands : (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 * BitVec.ofInt 64 offset.toInt).toNat = k) :
+    add memory ⟨storage, 0⟩ 1 (BitVec.ofInt 64 offset.toInt) = .ok ⟨storage, k⟩ := by
+  unfold add
+  rw [zero]
+  show form memory ⟨storage,
+    (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 * BitVec.ofInt 64 offset.toInt).toNat⟩ = _
+  rw [lands]
+  exact target
+
 set_option hygiene false in
 /-- One walk of `CompareTo` from the current pc with the facts `correctness` names. -/
-local macro "compare_walk" : tactic => `(tactic| first
-  | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
-    [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+local macro "compare_walk" : tactic => `(tactic| (
+  have selfAdd8 := add_of_formed selfFormed0 selfFormed8 8 offset8
+  have selfAdd16 := add_of_formed selfFormed0 selfFormed16 16 offset16
+  have otherAdd8 := add_of_formed otherFormed0 otherFormed8 8 offset8
+  have otherAdd16 := add_of_formed otherFormed0 otherFormed16 16 offset16
+  first
+    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
+      [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
       otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
       otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
-      otherFormed16, CIL.Safety.add]
-  | cil_contract_steps (snapshots := frame.snapshots)
-    [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+      otherFormed16, selfAdd8, selfAdd16, otherAdd8, otherAdd16, CIL.Safety.add]
+    | cil_contract_steps (snapshots := frame.snapshots)
+      [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
       otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
       otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
-      otherFormed16, CIL.Safety.add])
+      otherFormed16, selfAdd8, selfAdd16, otherAdd8, otherAdd16, CIL.Safety.add]))
 
 theorem correctness : contract.Holds Extracted.program 0 := by
   rintro ⟨self, other, a, b, selfField, selfStorage, otherField, otherStorage⟩ memory
@@ -393,8 +413,7 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   all_goals (repeat (first
     | (show Exists _
        compare_walk)
-    | (split <;> (show Exists _
-       compare_walk))))
+    | (split <;> (show Exists _; compare_walk))))
   all_goals first
     | (try dsimp only
        try simp only [addressCompare, compareWords, words]
