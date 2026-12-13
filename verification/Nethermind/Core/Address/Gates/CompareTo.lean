@@ -319,7 +319,8 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   dsimp only [contract]
   cil_contract_steps (snapshots := frame.snapshots)
     [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
-      otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1, otherWord2, selfFormed0, selfFormed8,
+      otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+      otherWord2, selfFormed0, selfFormed8,
       selfFormed16, otherFormed0, otherFormed8, otherFormed16, CIL.Safety.add]
   iterate 6 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
