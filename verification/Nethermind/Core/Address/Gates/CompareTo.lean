@@ -233,7 +233,9 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
       Except.pure]
   cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start, viewed,
     addressType]
-  all_goals exact ⟨Confined.refl _ _, _, rfl, rfl, rfl⟩
+  all_goals first
+    | exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _) ⟨rfl, rfl⟩
+    | done
 
 #print axioms firstByte_holds
 
@@ -322,10 +324,10 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
       otherWord2, selfFormed0, selfFormed8,
       selfFormed16, otherFormed0, otherFormed8, otherFormed16, CIL.Safety.add]
-  iterate 6 (all_goals (try (split <;> first
-    | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
-    | cil_contract_steps (snapshots := frame.snapshots) [])))
-  all_goals refine ⟨(frame.leave enter.setup).1, _, rfl, ?_⟩
+  all_goals (repeat (first
+    | (split <;> first
+        | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
+        | cil_contract_steps (snapshots := frame.snapshots) [])))
   all_goals
     have a0 := reverse_ofBE (a.toList.take 8) 64 (by simp)
     have a1 := reverse_ofBE ((a.toList.drop 8).take 8) 64 (by simp)
@@ -333,11 +335,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
     have b0 := reverse_ofBE (b.toList.take 8) 64 (by simp)
     have b1 := reverse_ofBE ((b.toList.drop 8).take 8) 64 (by simp)
     have b2 := reverse_ofBE (b.toList.drop 16) 32 (by simp)
-    simp only [addressCompare, compareWords, words] at *
-    simp only [BitVec.toNat_eq, BitVec.lt_def, BitVec.ult, decide_eq_true_eq, ne_eq] at *
-    simp only [a0, a1, a2, b0, b1, b2] at *
+    simp only [List.map_take, List.map_drop] at a0 a1 a2 b0 b1 b2
+    try dsimp only
+    try simp only [addressCompare, compareWords, words]
+    try simp only [BitVec.toNat_eq, BitVec.lt_def, ne_eq, a0, a1, a2, b0, b1, b2] at *
     repeat' split
-    all_goals first | rfl | (exfalso; omega) | omega
+    all_goals first | rfl | (exfalso; omega) | omega | done
 
 #print axioms correctness
 
