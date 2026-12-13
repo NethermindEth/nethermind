@@ -426,7 +426,7 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
 
         try
         {
-            if (!JsonRpcRequestDecoder.TryReadSingleObjectRequest(body, out directRequest))
+            if (!JsonRpcRequestDecoder.TryReadSingleObjectRequest(body, out directRequest, _jsonRpcService as JsonRpcService, context))
             {
                 isBatch = JsonRpcRequestDecoder.TryGetBatchBody(body, out batchBody, out batchCount);
             }

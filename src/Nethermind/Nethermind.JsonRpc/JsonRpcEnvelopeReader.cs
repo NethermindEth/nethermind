@@ -43,7 +43,9 @@ internal ref struct JsonRpcEnvelopeReader
         return new JsonRpcEnvelope(jsonRpc, in id, method, hasParams, hasParams ? paramsElement.ValueKind : JsonValueKind.Undefined, 0, 0, hasUnsupportedId);
     }
 
-    public bool TryRead(out JsonRpcEnvelope envelope)
+    internal JsonRpcRequest? Payload { get; private set; }
+
+    public bool TryRead(out JsonRpcEnvelope envelope, JsonRpcService? service = null, JsonRpcContext? context = null)
     {
         Utf8JsonReader reader = new(_body, isFinalBlock: true, state: default);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
@@ -52,7 +54,7 @@ internal ref struct JsonRpcEnvelopeReader
             return false;
         }
 
-        envelope = ReadObject(ref reader);
+        envelope = ReadObject(ref reader, service, context);
         ObjectLength = (int)reader.BytesConsumed;
         return true;
     }
@@ -62,8 +64,9 @@ internal ref struct JsonRpcEnvelopeReader
     /// <paramref name="reader"/> must read the body this instance was created over: token positions, and with them
     /// <see cref="JsonRpcEnvelope.ParamsStart"/>, are offsets into it.
     /// </remarks>
-    public readonly JsonRpcEnvelope ReadObject(ref Utf8JsonReader reader)
+    public JsonRpcEnvelope ReadObject(ref Utf8JsonReader reader, JsonRpcService? service = null, JsonRpcContext? context = null)
     {
+        Payload = null;
         string? jsonRpc = null;
         JsonRpcId id = JsonRpcId.Missing;
         bool hasUnsupportedId = false;
@@ -105,6 +108,7 @@ internal ref struct JsonRpcEnvelopeReader
             if (reader.ValueTextEquals("method"u8))
             {
                 ReadValue(ref reader);
+                Payload = null;
                 method = reader.TokenType == JsonTokenType.String ? KnownRpcMethodNames.Intern(ref reader) : null;
                 SkipValue(ref reader);
                 continue;
@@ -113,10 +117,15 @@ internal ref struct JsonRpcEnvelopeReader
             if (reader.ValueTextEquals("params"u8))
             {
                 ReadValue(ref reader);
-                hasParams = true;
                 paramsKind = GetValueKind(reader.TokenType);
                 int valueStart = (int)reader.TokenStartIndex;
-                SkipValue(ref reader);
+                // Only attempt the first params. Duplicate fields retain the envelope's last-value semantics.
+                Payload = !hasParams && paramsKind == JsonValueKind.Array && context is { IsAuthenticated: true }
+                    && method is "engine_newPayloadV3" or "engine_newPayloadV4" or "engine_newPayloadV5"
+                    ? service?.TryReadPayload(method, context, ref reader)
+                    : null;
+                hasParams = true;
+                if (Payload is null) SkipValue(ref reader);
                 paramsStart = valueStart;
                 paramsLength = (int)reader.BytesConsumed - valueStart;
                 continue;

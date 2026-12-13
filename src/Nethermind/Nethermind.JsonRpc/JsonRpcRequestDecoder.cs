@@ -48,11 +48,13 @@ internal static class JsonRpcRequestDecoder
     /// </remarks>
     public static bool TryReadSingleObjectRequest(
         ReadOnlyMemory<byte> memory,
-        [NotNullWhen(true)] out JsonRpcRequest? request)
+        [NotNullWhen(true)] out JsonRpcRequest? request,
+        JsonRpcService? service = null,
+        JsonRpcContext? context = null)
     {
         request = null;
         ReadOnlyMemory<byte> body = memory[CountLeadingJsonWhitespace(memory.Span)..];
-        if (body.IsEmpty || !TryReadObjectRequest(body, out request))
+        if (body.IsEmpty || !TryReadObjectRequest(body, out request, service, context))
         {
             request = null;
             return false;
@@ -128,13 +130,15 @@ internal static class JsonRpcRequestDecoder
     /// <returns><c>false</c> if <paramref name="objectBody"/> is not exactly one JSON object followed by optional whitespace.</returns>
     private static bool TryReadObjectRequest(
         ReadOnlyMemory<byte> objectBody,
-        [NotNullWhen(true)] out JsonRpcRequest? request)
+        [NotNullWhen(true)] out JsonRpcRequest? request,
+        JsonRpcService? service,
+        JsonRpcContext? context)
     {
         request = null;
 
         JsonRpcEnvelopeReader envelopeReader = new(objectBody.Span);
         // Trailing data is checked before CreateRequest, so a body that is not valid JSON is never answered as an Invalid Request.
-        if (!envelopeReader.TryRead(out JsonRpcEnvelope envelope) || HasNonWhitespace(objectBody.Span[envelopeReader.ObjectLength..]))
+        if (!envelopeReader.TryRead(out JsonRpcEnvelope envelope, service, context) || HasNonWhitespace(objectBody.Span[envelopeReader.ObjectLength..]))
         {
             return false;
         }
@@ -143,7 +147,7 @@ internal static class JsonRpcRequestDecoder
             ? objectBody.Slice(envelope.ParamsStart, envelope.ParamsLength)
             : default;
 
-        request = CreateRequest(envelope, paramsElement: default, paramsUtf8);
+        request = CreateRequest(envelope, paramsElement: default, paramsUtf8, envelopeReader.Payload);
         return true;
     }
 
@@ -214,22 +218,21 @@ internal static class JsonRpcRequestDecoder
         new(options.InputMode == JsonRpcInputMode.MultipleDocuments ? SocketJsonReaderOptions : default);
 
     /// <exception cref="JsonRpcInvalidRequestException">The envelope has an ID of an unsupported type.</exception>
-    private static JsonRpcRequest CreateRequest(JsonRpcEnvelope envelope, JsonElement paramsElement, ReadOnlyMemory<byte> paramsUtf8)
+    private static JsonRpcRequest CreateRequest(JsonRpcEnvelope envelope, JsonElement paramsElement, ReadOnlyMemory<byte> paramsUtf8, JsonRpcRequest? request = null)
     {
         if (envelope.HasUnsupportedId)
         {
             ThrowUnsupportedId();
         }
 
-        return new()
-        {
-            JsonRpc = envelope.JsonRpc!,
-            Id = envelope.Id,
-            Method = envelope.Method!,
-            Params = paramsElement,
-            ParamsUtf8 = paramsUtf8,
-            ParamsKind = envelope.HasParams ? envelope.ParamsKind : JsonValueKind.Undefined
-        };
+        request ??= new();
+        request.JsonRpc = envelope.JsonRpc!;
+        request.Id = envelope.Id;
+        request.Method = envelope.Method!;
+        request.Params = paramsElement;
+        request.ParamsUtf8 = paramsUtf8;
+        request.ParamsKind = envelope.HasParams ? envelope.ParamsKind : JsonValueKind.Undefined;
+        return request;
 
         [DoesNotReturn, StackTraceHidden]
         static void ThrowUnsupportedId() =>

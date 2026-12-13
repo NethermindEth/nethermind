@@ -323,6 +323,12 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         parameters = null;
         parameterCount = 0;
         returnParametersToPool = false;
+        if (request is PayloadRequest payload && ReferenceEquals(payload.Target, method))
+        {
+            parameters = payload.Arguments;
+            parameterCount = parameters.Length;
+            return null;
+        }
         int reservedParameterCount = methodCancellation is null ? 0 : 1;
         ReadOnlyMemory<byte> providedParametersUtf8 = request.ParamsUtf8;
         ExpectedParameter[] expectedParameters = method.ExpectedParameters;
@@ -355,6 +361,42 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         }
 
         return error;
+    }
+
+    internal sealed class PayloadRequest(ResolvedMethodInfo method, object?[] parameters) : JsonRpcRequest
+    {
+        internal ResolvedMethodInfo Target => method;
+        internal object?[] Arguments => parameters;
+    }
+
+    /// <summary>Reads the common, fully specified Engine request while the envelope reader is already on its params.</summary>
+    internal PayloadRequest? TryReadPayload(string name, JsonRpcContext context, ref Utf8JsonReader reader)
+    {
+        // Exclusive modules must still be rented before decoding. Validation and dispatch recheck the resolved method.
+        if (_rpcModuleProvider.Check(name, context, out _, out ResolvedMethodInfo? method) != ModuleResolution.Enabled ||
+            method is not { ModuleType: ModuleType.Engine, ReadOnly: true, HasCancellationToken: false }) return null;
+
+        ExpectedParameter[] expected = method.ExpectedParameters;
+        Utf8JsonReader probe = reader;
+        object?[] arguments = new object?[expected.Length];
+        try
+        {
+            for (int i = 0; i < expected.Length; i++)
+            {
+                if (!probe.Read() || probe.TokenType == JsonTokenType.EndArray || IsMissingParameterMarker(in probe)
+                    || expected[i].ValueReader is null || expected[i].Kind == ParameterKind.JsonElement) return null;
+                arguments[i] = DeserializeParameter(ref probe, expected[i]);
+            }
+            if (!probe.Read() || probe.TokenType != JsonTokenType.EndArray) return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Let the regular binder distinguish malformed JSON, argument errors and invalid envelopes.
+            return null;
+        }
+
+        reader = probe;
+        return new PayloadRequest(method, arguments);
     }
 
     private JsonRpcErrorResponse? PrepareNoParameters(

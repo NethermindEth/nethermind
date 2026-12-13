@@ -43,6 +43,8 @@ using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.Modules.Web3;
 using Nethermind.JsonRpc.Test.Modules;
 using Nethermind.Logging;
+using Nethermind.Merge.Plugin;
+using Nethermind.Merge.Plugin.Data;
 using Nethermind.Serialization.Json;
 using Nethermind.State;
 using Nethermind.Trie;
@@ -432,6 +434,68 @@ public class JsonRpcServiceTests
         {
             TimeoutTestHelper.DisposeIfNotAlreadyObserved(timeout);
         }
+    }
+
+    private (JsonRpcService Service, JsonRpcContext Context, IEngineRpcModule Module) CreatePayloadService(bool authenticated = true)
+    {
+        IEngineRpcModule module = Substitute.For<IEngineRpcModule>();
+        module.engine_newPayloadV4(Arg.Any<ExecutionPayloadV3>(), Arg.Any<Hash256?[]>(), Arg.Any<Hash256?>(), Arg.Any<byte[][]?>())
+            .Returns(ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Accepted));
+        IJsonRpcConfig config = _configurationProvider.GetConfig<IJsonRpcConfig>();
+        RpcModuleProvider provider = new(new RealFileSystem(), config, new EthereumJsonSerializer(), LimboLogs.Instance);
+        provider.Register(new SingletonModulePool<IEngineRpcModule>(new SingletonFactory<IEngineRpcModule>(module), true));
+        JsonRpcContext context = new(RpcEndpoint.Http, url: new JsonRpcUrl("http", "localhost", 8551, RpcEndpoint.Http, authenticated, [ModuleType.Engine]));
+        return (new JsonRpcService(provider, _logManager, config, _gcKeeper), context, module);
+    }
+
+    private static JsonRpcRequest DecodePayload(JsonRpcService service, JsonRpcContext context, byte[] body, bool early)
+    {
+        bool decoded = JsonRpcRequestDecoder.TryReadSingleObjectRequest(body, out JsonRpcRequest? request, service, context);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded, Is.True);
+            Assert.That(request is JsonRpcService.PayloadRequest, Is.EqualTo(early));
+        }
+        return request!;
+    }
+
+    private const string PayloadMethod = """ "method":"engine_newPayloadV4" """;
+    private const string PayloadParameters = """ "params":[{"transactions":["0x01"]},[],"0x0000000000000000000000000000000000000000000000000000000000000000",[]] """;
+
+    [TestCase(PayloadMethod + "," + PayloadParameters, true)]
+    [TestCase(PayloadParameters + "," + PayloadMethod, false)]
+    [TestCase(PayloadMethod + ",\"params\":[{}]," + PayloadParameters, false)]
+    [TestCase(PayloadMethod + "," + PayloadParameters + "," + PayloadMethod, false)]
+    public async Task Payload_binding_respects_envelope_order(string fields, bool early)
+    {
+        (JsonRpcService service, JsonRpcContext context, IEngineRpcModule module) = CreatePayloadService();
+        byte[] body = Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":1,{fields}}}");
+        JsonRpcRequest request = DecodePayload(service, context, body, early);
+        using JsonRpcResponse response = await service.SendRequestAsync(request, context);
+        Assert.That(RpcTest.AssertSuccess<PayloadStatusV1>(response), Is.SameAs(PayloadStatusV1.Accepted));
+        await module.Received(1).engine_newPayloadV4(
+            Arg.Is<ExecutionPayloadV3>(p => p.Transactions.Length == 1 && p.Transactions[0][0] == 1),
+            Arg.Any<Hash256?[]>(), Keccak.Zero, Arg.Any<byte[][]?>());
+    }
+
+    [Test]
+    public void Anonymous_payload_keeps_arguments_unbound()
+    {
+        (JsonRpcService service, JsonRpcContext context, _) = CreatePayloadService(authenticated: false);
+        byte[] body = Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":1,{PayloadMethod},{PayloadParameters}}}");
+        DecodePayload(service, context, body, early: false);
+    }
+
+    [TestCase("[]")]
+    [TestCase("[{},1]")]
+    [TestCase("[{\"transactions\":false},[],null,[]]")]
+    public async Task Invalid_payload_arguments_keep_the_normal_binding_error(string parameters)
+    {
+        (JsonRpcService service, JsonRpcContext context, _) = CreatePayloadService();
+        byte[] body = Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":1,{PayloadMethod},\"params\":{parameters}}}");
+        JsonRpcRequest request = DecodePayload(service, context, body, early: false);
+        using JsonRpcResponse response = await service.SendRequestAsync(request, context);
+        AssertJsonRpcError(response, ErrorCodes.InvalidParams);
     }
 
     private JsonRpcService CreateServiceFor(IMetadataTestRpcModule module)
