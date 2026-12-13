@@ -150,10 +150,12 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
 
     public bool AccountExists(Address address) => GetThroughCache(address) is not null;
 
-    public Account GetAccount(Address address)
+    public Account GetAccount(Address address) => GetAccountOrNull(address) ?? Account.TotallyEmpty;
+
+    internal Account? GetAccountOrNull(Address address)
     {
         _overwritableChange = -1;
-        return GetThroughCache(address) ?? Account.TotallyEmpty;
+        return GetThroughCache(address);
     }
 
     public bool IsDeadAccount(Address address)

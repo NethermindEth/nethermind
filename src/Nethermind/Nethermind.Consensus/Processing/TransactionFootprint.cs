@@ -151,11 +151,17 @@ internal struct AccountPrecondition
         if (fields == AccountFields.None) return true;
         Address address = Address;
         if (fields == AccountFields.Balance) return state.GetBalance(address) == Balance && Balance >= MinimumBalance;
-        if ((fields & AccountFields.Existence) != 0 && state.AccountExists(address) != Exists) return false;
-        if (fields == AccountFields.Existence) return true;
+        if (fields == AccountFields.Existence) return state.AccountExists(address) == Exists;
 
-        // A missing and an existing empty account have identical field values. Existence is checked separately above.
-        Account? current = state is WorldState world ? world.GetAccount(address) : null;
+        Account? current = null;
+        if (state is WorldState world)
+        {
+            current = world.GetAccountOrNull(address);
+            if ((fields & AccountFields.Existence) != 0 && (current is not null) != Exists) return false;
+            current ??= Account.TotallyEmpty;
+        }
+        else if ((fields & AccountFields.Existence) != 0 && state.AccountExists(address) != Exists) return false;
+
         if ((fields & AccountFields.Liveness) != 0 && (current?.IsEmpty ?? state.IsDeadAccount(address)) != IsDead) return false;
         if ((fields & AccountFields.Nonce) != 0 && (current?.Nonce ?? state.GetNonce(address)) != Nonce) return false;
         if ((fields & (AccountFields.Balance | AccountFields.MinimumBalance)) != 0)
