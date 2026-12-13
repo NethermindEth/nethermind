@@ -310,6 +310,9 @@ public sealed class SnapshotContent : IDisposable, IResettable
     /// </remarks>
     public readonly ConcurrentDictionary<HashedKey<Address>, Account?> ReadAccounts = new();
 
+    // Call scopes reuse the entry array across leases instead of allocating a concurrent map node per read.
+    internal Dictionary<HashedKey<Address>, Account?>? CallReadAccounts;
+
     // Kept across resets so each build reuses the arrays of an earlier one. Rebuilt in place, which is safe for the
     // same reason Reset is: no reader holds the previous snapshot.
     private readonly SnapshotContentFilters _filters = new();
@@ -339,6 +342,7 @@ public sealed class SnapshotContent : IDisposable, IResettable
         // the lock-free clear skips ~thousands of inflated Monitor acquisitions per return.
         Accounts.NoLockClear();
         ReadAccounts.NoLockClear();
+        CallReadAccounts?.Clear();
         Storages.NoLockClear();
         SelfDestructedStorageAddresses.NoLockClear();
         StateRootPointer = 0;

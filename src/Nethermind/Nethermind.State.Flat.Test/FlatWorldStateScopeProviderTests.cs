@@ -599,7 +599,7 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void GetAccount_ReportsWhetherAccountIsInCurrentSnapshot([Values] bool isNull)
+    public void GetAccount_CurrentWriteSkipsPersistence([Values] bool isNull)
     {
         using TestContext ctx = new();
         Address address = TestItem.AddressA;
@@ -607,30 +607,21 @@ public class FlatWorldStateScopeProviderTests
 
         ctx.SnapshotBundle.SetAccount(address, account);
 
-        Account? result = ctx.SnapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.EqualTo(account));
-            Assert.That(isInCurrentSnapshot, Is.True);
-        }
+        Assert.That(ctx.SnapshotBundle.GetAccount(address), Is.EqualTo(account));
+        ctx.PersistenceReader.DidNotReceive().GetAccount(address);
     }
 
     [Test]
-    public void GetAccount_ReportsAccountFromPersistenceIsNotInCurrentSnapshot()
+    public void GetAccount_UnpromotedReadReturnsToPersistence()
     {
         using TestContext ctx = new();
         Address address = TestItem.AddressA;
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
 
-        Account? result = ctx.SnapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.EqualTo(account));
-            Assert.That(isInCurrentSnapshot, Is.False);
-        }
+        Assert.That(ctx.SnapshotBundle.GetAccount(address), Is.EqualTo(account));
+        Assert.That(ctx.SnapshotBundle.GetAccount(address), Is.EqualTo(account));
+        ctx.PersistenceReader.Received(2).GetAccount(address);
     }
 
     [Test]
@@ -641,14 +632,33 @@ public class FlatWorldStateScopeProviderTests
         Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
 
-        Assert.That(ctx.Scope.Get(address), Is.EqualTo(account));
-
-        Account? promoted = ctx.SnapshotBundle.GetAccount(address, out bool isInCurrentSnapshot);
+        Account? result = ctx.Scope.Get(address);
+        Account? promoted = ctx.SnapshotBundle.GetAccount(address);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(result, Is.EqualTo(account));
             Assert.That(promoted, Is.EqualTo(account));
-            Assert.That(isInCurrentSnapshot, Is.True);
         }
+        ctx.PersistenceReader.Received(1).GetAccount(address);
+    }
+
+    [Test]
+    public void Call_reads_cache_missing_accounts_only_until_the_bundle_is_returned()
+    {
+        using TestContext ctx = new();
+        Address address = TestItem.AddressA;
+        using (SnapshotBundle bundle = CreateSnapshotBundle(ctx.ResourcePool, ctx.NodeRecordBuffer, ctx.PersistenceReader))
+        {
+            Assert.That(bundle.GetAccount(address, promote: true), Is.Null);
+            Parallel.For(0, 64, _ => bundle.PromoteAccount(address, new Account(1, 2)));
+            Assert.That(bundle.GetAccount(address), Is.Null);
+            ctx.PersistenceReader.Received(1).GetAccount(address);
+        }
+
+        Account account = new(3, 4);
+        ctx.PersistenceReader.GetAccount(address).Returns(account);
+        using SnapshotBundle next = CreateSnapshotBundle(ctx.ResourcePool, ctx.NodeRecordBuffer, ctx.PersistenceReader);
+        Assert.That(next.GetAccount(address), Is.EqualTo(account));
     }
 
     [Test]

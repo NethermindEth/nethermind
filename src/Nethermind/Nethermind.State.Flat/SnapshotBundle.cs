@@ -45,6 +45,7 @@ public sealed class SnapshotBundle : IDisposable
     // These maps are direct reference from members in _currentPooledContent.
     private ConcurrentDictionary<HashedKey<Address>, Account?> _changedAccounts = null!;
     private ConcurrentDictionary<HashedKey<Address>, Account?> _readAccounts = null!;
+    private Dictionary<HashedKey<Address>, Account?>? _callReadAccounts;
     private ConcurrentDictionary<HashedKey<(Address, UInt256)>, UInt256?> _changedSlots = null!;
     private ConcurrentDictionary<Hash256, ulong> _changedStorageRoots = null!;
     private ConcurrentDictionary<HashedKey<Address>, bool> _selfDestructedAccountAddresses = null!;
@@ -113,37 +114,44 @@ public sealed class SnapshotBundle : IDisposable
     {
         _changedAccounts = _currentPooledContent.Accounts;
         _readAccounts = _currentPooledContent.ReadAccounts;
+        _callReadAccounts = _usage == ResourcePool.Usage.ReadOnlyProcessingEnv
+            ? _currentPooledContent.CallReadAccounts ??= []
+            : null;
         _changedSlots = _currentPooledContent.Storages;
         _changedStorageRoots = _currentPooledContent.StorageRoots;
         _selfDestructedAccountAddresses = _currentPooledContent.SelfDestructedStorageAddresses;
     }
 
-    public Account? GetAccount(Address address) => DoGetAccount(address, excludeChanged: false, out _);
-
-    internal Account? GetAccount(Address address, out bool isInCurrentSnapshot) =>
-        DoGetAccount(address, excludeChanged: false, out isInCurrentSnapshot);
-
-    internal Account? GetAccount(Address address, bool promote) =>
-        DoGetAccount(address, excludeChanged: false, out _, promote);
+    public Account? GetAccount(Address address) => GetAccount(address, promote: false);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Account? DoGetAccount(Address address, bool excludeChanged, out bool isInCurrentSnapshot, bool promote = false)
+    internal Account? GetAccount(Address address, bool promote)
     {
         GuardDispose();
 
         HashedKey<Address> key = new(address);
 
-        if (!excludeChanged && (_changedAccounts.TryGetValue(key, out Account? acc) || _readAccounts.TryGetValue(key, out acc)))
-        {
-            isInCurrentSnapshot = true;
-            return acc;
-        }
+        if (_changedAccounts.TryGetValue(key, out Account? acc) || TryGetReadAccount(key, out acc)) return acc;
 
-        isInCurrentSnapshot = false;
         acc = GetPreviousAccount(address, key);
         // Current writes always take precedence. TryAdd also handles a concurrent reader winning promotion.
-        if (promote) _readAccounts.TryAdd(key, acc);
+        if (promote) AddReadAccount(key, acc);
         return acc;
+    }
+
+    private bool TryGetReadAccount(HashedKey<Address> key, out Account? account)
+    {
+        if (_callReadAccounts is not { } calls) return _readAccounts.TryGetValue(key, out account);
+        lock (calls) return calls.TryGetValue(key, out account);
+    }
+
+    private void AddReadAccount(HashedKey<Address> key, Account? account)
+    {
+        if (_callReadAccounts is { } calls)
+        {
+            lock (calls) calls.TryAdd(key, account);
+        }
+        else _readAccounts.TryAdd(key, account);
     }
 
     private Account? GetPreviousAccount(Address address, HashedKey<Address> key)
@@ -400,11 +408,10 @@ public sealed class SnapshotBundle : IDisposable
 
     internal void PromoteAccount(Address address, Account? account)
     {
-        // ContainsKey is lock-free; TryAdd alone would take the bucket lock on every hot re-promote.
         HashedKey<Address> key = new(address);
-        if (!_changedAccounts.ContainsKey(key) && !_readAccounts.ContainsKey(key))
+        if (!_changedAccounts.ContainsKey(key) && (_callReadAccounts is not null || !_readAccounts.ContainsKey(key)))
         {
-            _readAccounts.TryAdd(key, account);
+            AddReadAccount(key, account);
         }
     }
 
@@ -454,7 +461,7 @@ public sealed class SnapshotBundle : IDisposable
     {
         GuardDispose();
 
-        Account? account = DoGetAccount(address, excludeChanged: true, out _);
+        Account? account = GetPreviousAccount(address, new(address));
         bool isNewAccount = account == null || account.StorageRoot == Keccak.EmptyTreeHash;
 
         _selfDestructedAccountAddresses.TryAdd(address, isNewAccount);
@@ -578,7 +585,14 @@ public sealed class SnapshotBundle : IDisposable
     /// The clear takes the stripe locks because a warmer can still be promoting into this content, and it keeps the
     /// grown table for the next block that reuses the pooled content.
     /// </remarks>
-    private static void DropReadAccounts(SnapshotContent content) => content.ReadAccounts.NoResizeClear();
+    private static void DropReadAccounts(SnapshotContent content)
+    {
+        content.ReadAccounts.NoResizeClear();
+        if (content.CallReadAccounts is { } calls)
+        {
+            lock (calls) calls.Clear();
+        }
+    }
 
     private void SwapTransientResource()
     {
@@ -600,6 +614,7 @@ public sealed class SnapshotBundle : IDisposable
         _changedSlots = null!;
         _changedAccounts = null!;
         _readAccounts = null!;
+        _callReadAccounts = null;
         _changedStorageRoots = null!;
         _selfDestructedAccountAddresses = null!;
 
