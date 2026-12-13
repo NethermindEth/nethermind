@@ -95,6 +95,10 @@ public partial class BlockProcessor(
             ValidateProcessedBlock(suggestedBlock, options, block, receipts);
             _blockTransactionsExecutor.PublishTransactionProcessedEvents();
         }
+        catch (InvalidBlockException ex) when (_balManager.ParallelExecutionEnabled && ReadsStorageOnlyAccount(ex))
+        {
+            throw new BlockAccessListSequentialRetryException(suggestedBlock.Header, ex.Message, ex);
+        }
         catch (InvalidBlockException ex) when (IsBlockAccessListFailure(ex))
         {
             if (_balManager.ParallelExecutionEnabled)
@@ -134,6 +138,10 @@ public partial class BlockProcessor(
     // The manager resets its generated access list in place for the next block, so the bad-block store gets a copy.
     private static void KeepGeneratedBlockAccessList(Block suggestedBlock, GeneratedBlockAccessList? generated) =>
         suggestedBlock.EncodedGeneratedBlockAccessList = generated is null ? null : BlockAccessListDecoder.EncodeToBytes(generated);
+
+    private static bool ReadsStorageOnlyAccount(InvalidBlockException e) =>
+        e is BlockAccessListBasedWorldState.StorageOnlyAccountException
+            or BlockAccessListManager.ParallelExecutionException { InnerException: BlockAccessListBasedWorldState.StorageOnlyAccountException };
 
     private static bool IsBlockAccessListFailure(InvalidBlockException e) =>
         e is BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException

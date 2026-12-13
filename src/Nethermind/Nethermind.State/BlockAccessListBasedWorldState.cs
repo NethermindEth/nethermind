@@ -109,6 +109,13 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         internal bool UndeclaredAccess { get; init; }
     }
 
+    /// <summary>
+    /// The block reads an account that holds storage while empty, whose storage removal a block access list cannot
+    /// express, so the block needs ordinary sequential execution.
+    /// </summary>
+    public class StorageOnlyAccountException(BlockHeader block, Address address)
+        : InvalidBlockException(block, $"Account {address} holds storage while empty, so its block access list cannot express the storage removal.");
+
     public override void AddToBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance) => oldBalance = GetBalance(address);
 
     /// <inheritdoc/>
@@ -559,10 +566,16 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         // and must not be masked by the undeclared-address InvalidBlockException.
         GetParentReader();
         ReadOnlyAccountChanges accountChanges = GetAccountChangesOrThrow(address);
+        if (IsStorageOnlyParentAccount(address)) ThrowStorageOnlyAccount(address);
         _contextChanges = accountChanges;
         _contextAccount = address;
         return accountChanges;
     }
+
+    private bool IsStorageOnlyParentAccount(Address address)
+        => _parentWorldState is { } parent
+            ? ReadParentAccount(parent, address) is { IsEmpty: true, HasStorage: true }
+            : _parentReader!.TryGetAccount(address, out AccountStruct account) && account is { IsEmpty: true, HasStorage: true };
 
     /// <remarks>
     /// EIP-8298: adopted bytecode is declared at a lower block access index or is in the pre-block state.
@@ -604,6 +617,10 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowNotInitialized(string fieldName)
         => throw new InvalidOperationException($"{fieldName} was not initialized.");
+
+    [DoesNotReturn, StackTraceHidden]
+    private void ThrowStorageOnlyAccount(Address address)
+        => throw new StorageOnlyAccountException(SuggestedBlockHeader, address);
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowParentReaderAlreadyAttached()

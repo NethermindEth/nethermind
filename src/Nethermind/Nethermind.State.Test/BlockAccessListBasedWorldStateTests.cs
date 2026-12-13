@@ -287,7 +287,7 @@ public class BlockAccessListBasedWorldStateTests
             Build.An.AccountChanges.WithAddress(cell.Address).WithStorageReads(cell.Index).TestObject).TestObject;
         (BlockAccessListBasedWorldState bws, IDisposable scope) = CreateBlockAccessListState(1, bal, ws =>
         {
-            ws.CreateAccount(cell.Address, 0);
+            ws.CreateAccount(cell.Address, 1);
             ws.Set(in cell, new UInt256(7));
         });
         using (scope)
@@ -1190,7 +1190,7 @@ public class BlockAccessListBasedWorldStateTests
             suggestedBal: bal,
             genesisSetup: ws =>
             {
-                ws.CreateAccount(TestItem.AddressA, 0);
+                ws.CreateAccount(TestItem.AddressA, 1);
                 ws.Set(cell, new UInt256((ReadOnlySpan<byte>)[0x2A], isBigEndian: true));
             });
 
@@ -1224,7 +1224,7 @@ public class BlockAccessListBasedWorldStateTests
             suggestedBal: bal,
             genesisSetup: ws =>
             {
-                ws.CreateAccount(TestItem.AddressA, 0);
+                ws.CreateAccount(TestItem.AddressA, 1);
                 ws.Set(cell, new UInt256((ReadOnlySpan<byte>)[0x2A], isBigEndian: true));
             },
             readCoverage: useCoverage ? plan.CreateCoverage() : null);
