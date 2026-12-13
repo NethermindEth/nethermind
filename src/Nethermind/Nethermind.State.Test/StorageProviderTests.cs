@@ -102,6 +102,25 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        StorageCell other = new(ctx.Address1, 2);
+        provider.Set(cell, 1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.Set(cell, 2);
+        provider.Restore(snapshot);
+
+        provider.Get(cell, out UInt256 afterRestore);
+        provider.Set(other, 3);
+        provider.Set(cell, 4);
+        provider.Get(cell, out UInt256 rewritten);
+        Assert.That((afterRestore, rewritten), Is.EqualTo(((UInt256)1, (UInt256)4)));
+    }
+
+    [Test]
     public void Alternating_mapping_reads_survive_collisions_writes_and_restore([Values(1, 4)] int stride)
     {
         using Context ctx = new(useFlat);
@@ -127,25 +146,6 @@ public partial class StorageProviderTests(bool useFlat)
         provider.Get(b, out _);
         provider.Get(a, out UInt256 restored);
         Assert.That((updated, restored), Is.EqualTo(((UInt256)33, (UInt256)11)));
-    }
-
-    [Test]
-    public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
-    {
-        using Context ctx = new(useFlat);
-        WorldState provider = BuildStorageProvider(ctx);
-        StorageCell cell = new(ctx.Address1, 1);
-        StorageCell other = new(ctx.Address1, 2);
-        provider.Set(cell, 1);
-        Snapshot snapshot = provider.TakeSnapshot();
-        provider.Set(cell, 2);
-        provider.Restore(snapshot);
-
-        provider.Get(cell, out UInt256 afterRestore);
-        provider.Set(other, 3);
-        provider.Set(cell, 4);
-        provider.Get(cell, out UInt256 rewritten);
-        Assert.That((afterRestore, rewritten), Is.EqualTo(((UInt256)1, (UInt256)4)));
     }
 
     [Test]
