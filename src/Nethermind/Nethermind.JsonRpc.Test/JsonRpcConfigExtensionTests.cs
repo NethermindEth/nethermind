@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
-using System.Threading.Tasks;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test;
@@ -161,7 +160,26 @@ public class JsonRpcConfigExtensionTests
         int strayCancels = 0;
         int missedCancels = 0;
 
-        Parallel.For(0, Environment.ProcessorCount, _ =>
+        // Dedicated threads, so the timer callbacks that end the blocking waits do not compete with them for pool threads.
+        Thread[] workers = new Thread[Environment.ProcessorCount];
+        for (int w = 0; w < workers.Length; w++)
+        {
+            workers[w] = new Thread(RunLeases);
+            workers[w].Start();
+        }
+
+        foreach (Thread worker in workers)
+        {
+            worker.Join();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(strayCancels, Is.Zero, "a lease saw the cancel of an earlier lease");
+            Assert.That(missedCancels, Is.Zero, "a lease past its deadline was not cancelled");
+        }
+
+        void RunLeases()
         {
             for (int i = 0; i < 2_000; i++)
             {
@@ -181,12 +199,6 @@ public class JsonRpcConfigExtensionTests
                 JsonRpcConfigExtension.ReturnTimeoutCancellationToken(inner);
                 JsonRpcConfigExtension.ReturnTimeoutCancellationToken(outer);
             }
-        });
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(strayCancels, Is.Zero, "a lease saw the cancel of an earlier lease");
-            Assert.That(missedCancels, Is.Zero, "a lease past its deadline was not cancelled");
         }
     }
 
