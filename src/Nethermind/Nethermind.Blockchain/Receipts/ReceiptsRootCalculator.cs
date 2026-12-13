@@ -13,7 +13,7 @@ namespace Nethermind.Blockchain.Receipts;
 public class ReceiptsRootCalculator : IReceiptsRootCalculator
 {
     public static readonly ReceiptsRootCalculator Instance = new();
-    private static IRlpDecoder<TxReceipt> _decoder => field ??= Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie);
+    internal static IRlpDecoder<TxReceipt> Decoder => field ??= Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie);
     private static ReceiptMessageDecoder _skipStateDecoder => field ??= new(skipStateAndStatus: true);
 
     /// <inheritdoc/>
@@ -23,7 +23,7 @@ public class ReceiptsRootCalculator : IReceiptsRootCalculator
 
     public Hash256 GetReceiptsRoot(TxReceipt[] receipts, IReceiptSpec spec, Hash256? suggestedRoot)
     {
-        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _decoder);
+        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, Decoder);
         if (!spec.ValidateReceipts && receiptsRoot != suggestedRoot)
         {
             Hash256 skipStateAndStatusReceiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _skipStateDecoder);

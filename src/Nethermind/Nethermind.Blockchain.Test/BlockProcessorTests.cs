@@ -1932,17 +1932,26 @@ public partial class BlockProcessorTests
     [TestCase(1, 64)]
     [TestCase(16, 1)]
     [TestCase(65, 1)]
+    [TestCase(191, 1)]
+    [TestCase(192, 1)]
+    [TestCase(193, 1)]
     public async Task Block_processing_preserves_receipt_logs_without_a_log_tracer(int count, int logCount)
     {
+        ReceiptPrefixProbe probe = new();
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false }));
+            .AddSingleton<IMainProcessingModule>(probe)
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
+            .WithGenesisPostProcessor(static (genesis, _) => genesis.Header.GasLimit = 30_000_000));
         byte[] code = Enumerable.Repeat(Prepare.EvmCode.Log(32, 0, [TestItem.KeccakA]).Done, logCount)
             .SelectMany(bytes => bytes).ToArray();
         Transaction[] transactions = Enumerable.Range(0, count).Select(i => Build.A.Transaction.WithTo(null)
             .WithNonce((ulong)i).WithCode(code)
             .WithGasLimit(logCount > 1 ? 250_000ul : 100_000ul).SignedAndResolved(TestItem.PrivateKeyB).TestObject).ToArray();
 
+        BlockHeader parent = chain.BlockTree.Head!.Header;
         Block block = await chain.AddBlock(transactions);
+        probe.Prepared = false;
+        Block replay = chain.BranchProcessor.Process(parent, [Historical(block)], ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance)[0];
 
         TxReceipt[] receipts = chain.ReceiptStorage.Get(block);
         Assert.That(receipts, Has.Length.EqualTo(count));
@@ -1966,6 +1975,38 @@ public partial class BlockProcessorTests
         {
             Assert.That(block.Header.Bloom, Is.EqualTo(expectedBloom));
             Assert.That(block.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
+            Assert.That(probe.Prepared, Is.EqualTo(count >= 192 && Environment.ProcessorCount > 1));
+            Assert.That(replay.Header.Bloom, Is.EqualTo(expectedBloom));
+            Assert.That(replay.Header.ReceiptsRoot, Is.EqualTo(expectedRoot));
+        }
+    }
+
+    private sealed class ReceiptPrefixProbe : Module, IMainProcessingModule
+    {
+        public bool Prepared { get; set; }
+
+        protected override void Load(ContainerBuilder builder) =>
+            builder.AddDecorator<IBlockProcessor.IBlockTransactionsExecutor>((_, inner) => new Executor(inner, this));
+
+        private sealed class Executor(IBlockProcessor.IBlockTransactionsExecutor inner, ReceiptPrefixProbe probe)
+            : IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.IReceiptPrefixExecutor
+        {
+            public bool CanPrepareReceiptPrefix => inner is BlockProcessor.IReceiptPrefixExecutor { CanPrepareReceiptPrefix: true };
+
+            public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(context);
+            public void PublishTransactionProcessedEvents() => inner.PublishTransactionProcessedEvents();
+            public void ClearTransactionProcessedEvents() => inner.ClearTransactionProcessedEvents();
+
+            public TxReceipt[] ProcessTransactions(Block block, ProcessingOptions options, BlockReceiptsTracer tracer, CancellationToken token) =>
+                inner.ProcessTransactions(block, options, tracer, token);
+
+            public TxReceipt[] ProcessTransactions(Block block, ProcessingOptions options, BlockReceiptsTracer tracer,
+                CancellationToken token, ReceiptTrie.IPreparedRoot root)
+            {
+                TxReceipt[] receipts = ((BlockProcessor.IReceiptPrefixExecutor)inner).ProcessTransactions(block, options, tracer, token, root);
+                probe.Prepared = ReferenceEquals(receipts, root.Receipts);
+                return receipts;
+            }
         }
     }
 

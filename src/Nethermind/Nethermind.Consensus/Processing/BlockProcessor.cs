@@ -32,6 +32,7 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.State;
+using Nethermind.State.Proofs;
 using static Nethermind.Consensus.Processing.IBlockProcessor;
 
 namespace Nethermind.Consensus.Processing;
@@ -234,7 +235,11 @@ public partial class BlockProcessor(
         PrepareIncrementalPayloadState(block, blockTracer, spec, ref prepared);
         if (!prepared) ApplyPreExecutionChanges(block, spec, blockTracer);
 
-        TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
+        TxReceipt[]? receipts = null;
+        TryProcessWithReceiptPrefix(block, blockTracer, options, spec, token, ref receipts);
+        if (receipts is not null) return receipts;
+
+        receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
         if (!ZkEvmFlag.IsActive && blockTracer is PayloadImprovementTracer { Discarded: true }) return receipts;
 
@@ -244,6 +249,9 @@ public partial class BlockProcessor(
 
         return FinalizeBlock(block, blockTracer, options, spec, receipts);
     }
+
+    partial void TryProcessWithReceiptPrefix(Block block, IBlockTracer blockTracer, ProcessingOptions options,
+        IReleaseSpec spec, CancellationToken token, ref TxReceipt[]? receipts);
 
     partial void PrepareIncrementalPayloadState(Block block, IBlockTracer tracer, IReleaseSpec spec, ref bool prepared);
 
@@ -267,6 +275,14 @@ public partial class BlockProcessor(
     protected TxReceipt[] FinalizeBlock<TComputesCommitments>(Block block, IBlockTracer blockTracer, IReleaseSpec spec, TxReceipt[] receipts)
         where TComputesCommitments : struct, IFlag
     {
+        using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
+        return FinalizeBlock<TComputesCommitments>(block, blockTracer, spec, receipts, null);
+    }
+
+    private TxReceipt[] FinalizeBlock<TComputesCommitments>(Block block, IBlockTracer blockTracer, IReleaseSpec spec,
+        TxReceipt[] receipts, ReceiptTrie.IPreparedRoot? preparedRoot)
+        where TComputesCommitments : struct, IFlag
+    {
         // EIP-8116: execution relies on running totals, so convert to per-transaction gas once before the receipts root.
         if (spec.IsEip8116Enabled)
         {
@@ -275,16 +291,18 @@ public partial class BlockProcessor(
 
         BlockHeader header = block.Header;
 
-        using ParallelUnbalancedWork.WorkerScope workerScope = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
         (Bloom BlockBloom, Hash256 ReceiptsRoot) receiptResults = default;
         // EIP-7668: ProcessBlock set the zero-length header bloom and the receipts were built with it, so no blooms are computed.
         bool bloomsRemoved = spec.IsEip7668Enabled;
         int firstNewReceipt = ZkEvmFlag.IsActive ? 0 : (block as BlockToProduce)?.ReusedReceiptCount ?? 0;
-        bool inBackground = TComputesCommitments.IsActive && ShouldCalculateReceiptsInBackground(receipts);
+        bool inBackground = preparedRoot is null && TComputesCommitments.IsActive && ShouldCalculateReceiptsInBackground(receipts);
+        bool computeInline = TComputesCommitments.IsActive && preparedRoot is null && !inBackground;
         // Receipts are immutable apart from their blooms now; overlap with the first state commit too.
-        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved ? StartBloomComputation(receipts, firstNewReceipt) : null;
+        preparedRoot?.StartSuffix();
+        using ParallelUnbalancedWork.BackgroundWork? bloomWork = inBackground && !bloomsRemoved
+            ? StartBloomComputation(receipts, firstNewReceipt) : null;
         using ParallelUnbalancedWork.BackgroundWork? receiptWork = bloomWork is not null
-            ? bloomWork.ContinueWith(() => receiptResults = (AccumulateBlockBloom(receipts), CalculateReceiptsRoot(receipts, spec, block)))
+            ? bloomWork.ContinueWith(() => receiptResults = (Bloom.FromReceipts(receipts), CalculateReceiptsRoot(receipts, spec, block)))
             : inBackground
                 ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
                 : null;
@@ -296,7 +314,7 @@ public partial class BlockProcessor(
             header.BlobGasUsed = BlobGasCalculator.CalculateBlobGas(block.Transactions);
         }
 
-        if (receiptWork is null && TComputesCommitments.IsActive)
+        if (computeInline)
         {
             if (!bloomsRemoved)
             {
@@ -315,7 +333,7 @@ public partial class BlockProcessor(
 
         _systemContractHandler.ProcessExecutionRequests(block, _stateProvider, receipts, spec);
 
-        ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: receiptWork is null && TComputesCommitments.IsActive && !bloomsRemoved);
+        ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: computeInline && !bloomsRemoved);
 
         // The last system call has finished the producer's BAL. Join its encoder before the next build can reset the list.
         BlockAccessListManager? producerBal = !ZkEvmFlag.IsActive && inBackground && block is BlockToProduce { PayloadRound: not null }
@@ -347,7 +365,11 @@ public partial class BlockProcessor(
             ComputeStateRoot(header);
         }
 
-        if (receiptWork is not null)
+        if (preparedRoot is not null)
+        {
+            (header.Bloom, header.ReceiptsRoot) = preparedRoot.WaitForCompletion();
+        }
+        else if (receiptWork is not null)
         {
             receiptWork.WaitForCompletion();
             (header.Bloom, header.ReceiptsRoot) = receiptResults;
@@ -408,17 +430,6 @@ public partial class BlockProcessor(
         }
 
         return count;
-    }
-
-    private static Bloom AccumulateBlockBloom(TxReceipt[] receipts)
-    {
-        Bloom blockBloom = new();
-        foreach (TxReceipt? t in receipts)
-        {
-            blockBloom.Accumulate(t.Bloom!);
-        }
-
-        return blockBloom;
     }
 
     protected virtual Hash256 CalculateReceiptsRoot(TxReceipt[] receipts, IReleaseSpec spec, Block block)

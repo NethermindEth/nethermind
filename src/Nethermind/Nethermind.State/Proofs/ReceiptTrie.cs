@@ -21,6 +21,15 @@ namespace Nethermind.State.Proofs;
 /// </summary>
 public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 {
+    internal interface IPreparedRoot : IDisposable
+    {
+        TxReceipt[] Receipts { get; }
+        int PrefixCount { get; }
+        void StartPrefix();
+        void StartSuffix();
+        (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion();
+    }
+
     private readonly IRlpDecoder<TxReceipt> _decoder;
     /// <inheritdoc/>
     /// <param name="receipts">The transaction receipts to build the trie of.</param>
