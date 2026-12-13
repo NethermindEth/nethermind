@@ -1430,13 +1430,7 @@ namespace Nethermind.Evm.TransactionProcessing
             if (validate && tx.Nonce != nonce)
             {
                 if (Logger.IsTrace) TraceLogInvalidTx(tx, $"WRONG_TRANSACTION_NONCE: {tx.Nonce} (expected {nonce})");
-                // Geth core/state_transition.go ErrNonceTooHigh / ErrNonceTooLow.
-                string sender = tx.SenderAddress?.ToString(withEip55Checksum: true) ?? "unknown";
-                return tx.Nonce > nonce
-                    ? TransactionResult.ErrorType.TransactionNonceTooHigh.WithDetail(
-                        $"nonce too high: address {sender}, tx: {tx.Nonce} state: {nonce}")
-                    : TransactionResult.ErrorType.TransactionNonceTooLow.WithDetail(
-                        $"nonce too low: address {sender}, tx: {tx.Nonce} state: {nonce}");
+                return TransactionResult.NonceMismatch(tx, nonce);
             }
 
             if (nonce == ulong.MaxValue && IsNonStrictSimulation(opts))
@@ -2257,6 +2251,14 @@ namespace Nethermind.Evm.TransactionProcessing
 
         public static TransactionResult WithDetail(ErrorType errorType, string detail) => new(errorType, errorDescription: detail);
 
+        public static TransactionResult NonceMismatch(Transaction tx, ulong stateNonce)
+        {
+            string sender = tx.SenderAddress?.ToString(withEip55Checksum: true) ?? "unknown";
+            return tx.Nonce > stateNonce
+                ? new(ErrorType.TransactionNonceTooHigh, errorDescription: $"nonce too high: address {sender}, tx: {tx.Nonce} state: {stateNonce}")
+                : new(ErrorType.TransactionNonceTooLow, errorDescription: $"nonce too low: address {sender}, tx: {tx.Nonce} state: {stateNonce}");
+        }
+
         // A property rather than a static field: a struct holding a string cannot be preinitialized by ILC, so a
         // field would make every hot success return pay a class-constructor check in the zkVM guest.
         public static TransactionResult Ok => new();
@@ -2295,6 +2297,7 @@ namespace Nethermind.Evm.TransactionProcessing
             // A violated EIP-8037 state-gas accounting invariant (internal accounting bug, not the sender's fault).
             StateGasInvariantViolated,
             GasLimitExceedsCap,
+            TipAboveFeeCap,
         }
     }
 
