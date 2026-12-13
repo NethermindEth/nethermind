@@ -23,8 +23,8 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
     // empty, which on 64 cores took about 0.75 µs, some 10% of applying a tiny snap storage range, as the pooled snap
     // buffer is cleared after every range. Roots are rare in comparison: only the overlay buffer indexes them, about once
     // per trie, so a plain dictionary under _lock is cheaper.
-    private readonly Dictionary<(Hash256? Address, ValueHash256 Root), ulong> _roots = [];
-    private Generation?[] _generations = new Generation?[InitialGenerationSlots];
+    private Dictionary<(Hash256? Address, ValueHash256 Root), ulong>? _roots;
+    private Generation?[] _generations = [];
     private ulong _firstGeneration = 1;
     private Generation? _active;
     private int _pinCount;
@@ -94,14 +94,14 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
     public ulong FindRoot(Hash256? address, in ValueHash256 root, ulong boundary)
     {
         ulong pointer;
-        lock (_lock) pointer = _roots.GetValueOrDefault((address, root));
+        lock (_lock) pointer = _roots?.GetValueOrDefault((address, root)) ?? 0;
         return pointer < boundary ? pointer : 0;
     }
 
     /// <inheritdoc/>
     public void SetRoot(Hash256? address, in ValueHash256 root, ulong rootPointer)
     {
-        lock (_lock) _roots[(address, root)] = rootPointer;
+        lock (_lock) (_roots ??= [])[(address, root)] = rootPointer;
     }
 
     /// <summary>Frees every record and root; later records get pointers past the freed ones.</summary>
@@ -111,7 +111,7 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _roots.Clear();
+            _roots?.Clear();
             if (_active is null) return;
 
             ulong next = NodeRecordBuffer.NextGeneration(_active.Id);
@@ -149,7 +149,7 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
         }
         else
         {
-            Array.Resize(ref generations, generations.Length * 2);
+            Array.Resize(ref generations, generations.Length == 0 ? InitialGenerationSlots : generations.Length * 2);
             generations[index] = generation;
             Volatile.Write(ref _generations, generations);
         }
@@ -160,7 +160,7 @@ internal sealed class PrivateNodeRecordBuffer(int generationBytes) : INodeRecord
     private void FreeGenerations()
     {
         Generation?[] generations = _generations;
-        Volatile.Write(ref _generations, new Generation?[InitialGenerationSlots]);
+        Volatile.Write(ref _generations, []);
         foreach (Generation? generation in generations) ((IDisposable?)generation?.Data)?.Dispose();
     }
 
