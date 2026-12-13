@@ -53,6 +53,7 @@ public class FrameCodeRunnerTests : VirtualMachineTestsBase
     {
         public int PollCount { get; private set; }
 
+        public override bool IsTracingActions => false;
         public override bool IsTracingInstructions => false;
         public override bool IsTracingStack => false;
         public override bool IsTracingMemory => false;

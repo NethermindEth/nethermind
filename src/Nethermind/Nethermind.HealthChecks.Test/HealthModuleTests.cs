@@ -15,9 +15,13 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Nethermind.Api.Monitoring;
 using Nethermind.JsonRpc;
+using Nethermind.JsonRpc.Hosting;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Logging;
 using Nethermind.Network;
 using NSubstitute;
@@ -47,6 +51,165 @@ namespace Nethermind.HealthChecks.Test
                 Assert.That(execution.LastExecuted, Is.GreaterThan(DateTime.MinValue));
             }
             nodeHealthService.Received(1).CheckHealth();
+        }
+
+        [Test]
+        public void Configurer_registers_health_services_for_websocket_only_health_url()
+        {
+            INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+            HealthChecksConfig healthChecksConfig = new() { Enabled = true, UIEnabled = true };
+            JsonRpcConfig jsonRpcConfig = new() { Enabled = true, Host = "localhost", Port = 1, EnabledModules = [ModuleType.Health] };
+            ServiceCollection services = new();
+            JsonRpcUrlCollection urls = new(LimboLogs.Instance, jsonRpcConfig, includeWebSockets: false);
+            urls[1].RpcEndpoint = RpcEndpoint.Ws;
+
+            new HealthCheckJsonRpcConfigurer(
+                nodeHealthService,
+                healthChecksConfig,
+                Substitute.For<IIPResolver>(),
+                new MetricsConfig(),
+                jsonRpcConfig,
+                LimboLogs.Instance).Configure(services, urls);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(services.Any(descriptor => descriptor.ServiceType == typeof(HealthCheckService)), Is.True);
+                Assert.That(services.Any(descriptor => descriptor.ServiceType == typeof(IHealthCheckReportCollector)), Is.True);
+            }
+        }
+
+        [TestCase(true, "http://127.0.0.1:2/health")]
+        [TestCase(false, "http://localhost:1/health")]
+        public async Task Ui_collects_health_from_preferred_scoped_endpoint(bool additionalOnly, string endpoint)
+        {
+            INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+            nodeHealthService.CheckHealth().Returns(CreateResult(true, "Current status"));
+            JsonRpcConfig jsonRpcConfig = new()
+            {
+                Enabled = true,
+                Host = "localhost",
+                Port = 1,
+                EnabledModules = additionalOnly ? [ModuleType.Eth] : [ModuleType.Health],
+                AdditionalRpcUrls = ["http://127.0.0.1:2|http|health"]
+            };
+            JsonRpcUrlCollection urls = new(LimboLogs.Instance, jsonRpcConfig, includeWebSockets: false);
+            using ServiceProvider provider = CreateUiServices(nodeHealthService, jsonRpcConfig: jsonRpcConfig, urlCollection: urls);
+            using IServiceScope scope = provider.CreateScope();
+            await InitializeUi(scope, endpoint);
+
+            await scope.ServiceProvider.GetRequiredService<IHealthCheckReportCollector>().Collect(CancellationToken.None);
+
+            nodeHealthService.Received(1).CheckHealth();
+        }
+
+        [Test]
+        public async Task Configurer_registers_one_ui_worker_and_shared_history_for_two_health_hosts()
+        {
+            INodeHealthService nodeHealthService = Substitute.For<INodeHealthService>();
+            HealthChecksConfig healthChecksConfig = new() { Enabled = true, UIEnabled = true };
+            JsonRpcConfig jsonRpcConfig = new() { Enabled = true, Host = "localhost", Port = 1 };
+            HealthCheckJsonRpcConfigurer configurer = new(
+                nodeHealthService,
+                healthChecksConfig,
+                Substitute.For<IIPResolver>(),
+                new MetricsConfig(),
+                jsonRpcConfig,
+                LimboLogs.Instance);
+            JsonRpcUrlCollection publicUrls = new(LimboLogs.Instance, new JsonRpcConfig(), includeWebSockets: false)
+            {
+                [1] = new JsonRpcUrl("http", "localhost", 1, RpcEndpoint.Http, false, [ModuleType.Health])
+            };
+            JsonRpcUrlCollection engineUrls = new(LimboLogs.Instance, new JsonRpcConfig(), includeWebSockets: false)
+            {
+                [2] = new JsonRpcUrl("http", "localhost", 2, RpcEndpoint.Http, true, [ModuleType.Health])
+            };
+            ServiceCollection publicServices = new();
+            ServiceCollection engineServices = new();
+            IHostedService existingHostedService = Substitute.For<IHostedService>();
+            IHostApplicationLifetime publicLifetime = Substitute.For<IHostApplicationLifetime>();
+            IHostApplicationLifetime engineLifetime = Substitute.For<IHostApplicationLifetime>();
+            engineServices.AddSingleton(existingHostedService);
+            publicServices.AddSingleton(publicLifetime);
+            engineServices.AddSingleton(engineLifetime);
+
+            configurer.Configure(publicServices, publicUrls);
+            configurer.Configure(engineServices, engineUrls);
+
+            publicServices.AddLogging();
+            publicServices.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            engineServices.AddLogging();
+            engineServices.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            using ServiceProvider publicProvider = publicServices.BuildServiceProvider();
+            using ServiceProvider engineProvider = engineServices.BuildServiceProvider();
+            using IServiceScope publicScope = publicProvider.CreateScope();
+            using IServiceScope engineScope = engineProvider.CreateScope();
+            HealthChecksDb publicDb = publicScope.ServiceProvider.GetRequiredService<HealthChecksDb>();
+            HealthChecksDb engineDb = engineScope.ServiceProvider.GetRequiredService<HealthChecksDb>();
+            IHostedService[] publicUiHostedServices = publicProvider.GetKeyedServices<IHostedService>(JsonRpcHosting.HostedServiceKey).ToArray();
+            publicDb.Configurations.Add(new HealthCheckConfiguration { Name = "health", Uri = "http://localhost:1/health" });
+            await publicDb.SaveChangesAsync();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(publicUiHostedServices, Has.Length.EqualTo(3));
+                Assert.That(publicUiHostedServices.Count(static service => service is HealthUiCollectorHostedService), Is.EqualTo(1));
+                Assert.That(engineProvider.GetKeyedServices<IHostedService>(JsonRpcHosting.HostedServiceKey), Is.Empty);
+                Assert.That(engineServices.Count(descriptor => descriptor.ServiceType == typeof(IHostedService)), Is.EqualTo(2));
+                Assert.That(engineServices.Any(descriptor => ReferenceEquals(descriptor.ImplementationInstance, existingHostedService)), Is.True);
+                Assert.That(await engineDb.Configurations.CountAsync(), Is.EqualTo(1));
+            }
+        }
+
+        [Test]
+        public async Task Ui_collector_waits_for_collection_before_disposing_scope_when_stop_token_expires()
+        {
+            TaskCompletionSource collectionStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource collectionCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseCollection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource scopeDisposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenSource applicationStarted = new();
+            IHostApplicationLifetime lifetime = Substitute.For<IHostApplicationLifetime>();
+            lifetime.ApplicationStarted.Returns(applicationStarted.Token);
+            GatedReportCollector collector = new(collectionStarted, collectionCanceled, releaseCollection, scopeDisposed);
+            ServiceCollection services = new();
+            services.AddLogging();
+            services.AddSingleton(lifetime);
+            services.AddScoped<IHealthCheckReportCollector>(_ => collector);
+            using ServiceProvider provider = services.BuildServiceProvider();
+            HealthUiCollectorHostedService hostedService = new(
+                provider,
+                TimeSpan.FromSeconds(1),
+                lifetime,
+                provider.GetRequiredService<ILogger<HealthUiCollectorHostedService>>());
+            Task stopTask = null;
+
+            try
+            {
+                await hostedService.StartAsync(CancellationToken.None);
+                applicationStarted.Cancel();
+                await collectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                using CancellationTokenSource expiredStopToken = new();
+                expiredStopToken.Cancel();
+                stopTask = hostedService.StopAsync(expiredStopToken.Token);
+                await collectionCanceled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(stopTask.IsCompleted, Is.False);
+                    Assert.That(scopeDisposed.Task.IsCompleted, Is.False);
+                }
+
+                releaseCollection.TrySetResult();
+                await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+                await scopeDisposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                releaseCollection.TrySetResult();
+                if (stopTask is not null) await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+                hostedService.Dispose();
+            }
         }
 
         [Test]
@@ -144,20 +307,22 @@ namespace Nethermind.HealthChecks.Test
         };
 
         private static ServiceProvider CreateUiServices(INodeHealthService nodeHealthService, IHealthCheckFailureNotifier notifier = null,
-            IHealthCheckReportCollector httpCollector = null)
+            IHealthCheckReportCollector httpCollector = null, JsonRpcConfig jsonRpcConfig = null, IJsonRpcUrlCollection urlCollection = null)
         {
             ServiceCollection services = new();
             services.AddLogging();
             services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
             services.AddSingleton(Substitute.For<IServer>());
             services.AddSingleton(Substitute.For<IHostApplicationLifetime>());
-            new HealthCheckJsonRpcConfigurer(
+            HealthCheckJsonRpcConfigurer configurer = new(
                 nodeHealthService,
                 new HealthChecksConfig { Enabled = true, UIEnabled = true },
                 Substitute.For<IIPResolver>(),
                 new MetricsConfig(),
-                new JsonRpcConfig { Host = "localhost", Port = 1 },
-                LimboLogs.Instance).Configure(services);
+                jsonRpcConfig ?? new JsonRpcConfig { Host = "localhost", Port = 1 },
+                LimboLogs.Instance);
+            if (urlCollection is null) configurer.Configure(services);
+            else configurer.Configure(services, urlCollection);
             services.AddSingleton(notifier ?? Substitute.For<IHealthCheckFailureNotifier>());
             services.AddSingleton(new DbContextOptionsBuilder<HealthChecksDb>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
             if (httpCollector is not null)
@@ -169,11 +334,11 @@ namespace Nethermind.HealthChecks.Test
             return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         }
 
-        private static async Task<HealthChecksDb> InitializeUi(IServiceScope scope)
+        private static async Task<HealthChecksDb> InitializeUi(IServiceScope scope, string endpoint = "http://localhost:1/health")
         {
             HealthChecksDb db = scope.ServiceProvider.GetRequiredService<HealthChecksDb>();
             await db.Database.EnsureCreatedAsync();
-            db.Configurations.Add(new HealthCheckConfiguration { Name = "health", Uri = "http://localhost:1/health" });
+            db.Configurations.Add(new HealthCheckConfiguration { Name = "health", Uri = endpoint });
             await db.SaveChangesAsync();
             return db;
         }
@@ -182,6 +347,22 @@ namespace Nethermind.HealthChecks.Test
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
                 throw new InvalidOperationException("Unexpected HTTP health poll");
+        }
+
+        private sealed class GatedReportCollector(
+            TaskCompletionSource collectionStarted,
+            TaskCompletionSource collectionCanceled,
+            TaskCompletionSource releaseCollection,
+            TaskCompletionSource scopeDisposed) : IHealthCheckReportCollector, IDisposable
+        {
+            public async Task Collect(CancellationToken cancellationToken)
+            {
+                using CancellationTokenRegistration registration = cancellationToken.Register(() => collectionCanceled.TrySetResult());
+                collectionStarted.TrySetResult();
+                await releaseCollection.Task;
+            }
+
+            public void Dispose() => scopeDisposed.TrySetResult();
         }
 
         [Test]

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Autofac;
 using BenchmarkDotNet.Attributes;
@@ -201,6 +202,23 @@ public class ReadOnlySnapshotBundleSlotFilterBenchmark
         UInt256? value;
         if (Filtered) bundle.GetSlotFiltered(-1, _misses[_missIndex++ & (MissCount - 1)], out value);
         else bundle.GetSlot(-1, _misses[_missIndex++ & (MissCount - 1)], out value);
+        return value;
+    }
+
+    /// <summary>Four same-head misses that completed assembly before the first publication. Each caller then reads a slot.</summary>
+    [Benchmark]
+    public UInt256? PublishColdHeadBurst()
+    {
+        ConcurrentDictionary<StateId, ReadOnlySnapshotBundle> cache = new();
+        StateId head = _layers[^1].To;
+        UInt256? value = null;
+        for (int i = 0; i < 4; i++)
+        {
+            using ReadOnlySnapshotBundle reader = FlatDbManager.PublishReadOnlyBundle(cache, head, CreateBundle());
+            if (Filtered) reader.GetSlotFiltered(-1, _misses[i], out value);
+            else reader.GetSlot(-1, _misses[i], out value);
+        }
+        cache[head].Dispose();
         return value;
     }
 }
