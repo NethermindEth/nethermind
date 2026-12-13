@@ -6,6 +6,7 @@ import CIL.Safety.MethodContract
 import CIL.Safety.SymbolicExecution
 import CIL.Safety.ObjectFields
 import CIL.Safety.LoopScaffold
+import CIL.Safety.LocalCalls
 
 /-!
 # `AccountChangesDecoder.ContainsStorageChange`
@@ -26,6 +27,8 @@ set_option maxRecDepth 100000
 set_option pp.deepTerms true
 set_option pp.maxSteps 100000000
 set_option pp.proofs true
+
+attribute [local instance] Classical.propDecidable
 
 /-- The class identity of `Nethermind.Core.BlockAccessLists.ReadOnlySlotChanges`. -/
 def slotChangesType : CIL.Extraction.TypeExpr :=
@@ -81,7 +84,7 @@ theorem byteNumber_words (bytes : List (BitVec 8)) (length : bytes.length = 32) 
     simp only [Nat.reducePow, Nat.reduceMul, Nat.reduceAdd] at *
     omega
   · have bound := byteNumber_lt ((bytes.drop (8 * i)).take 8)
-    have short : ((bytes.drop (8 * i)).take 8).length ≤ 8 := by simp
+    have short : ((bytes.drop (8 * i)).take 8).length ≤ 8 := List.length_take_le _ _
     have grows := Nat.pow_le_pow_right (by decide : 0 < 256) short
     simp only [word]
     simp only [Nat.reducePow] at grows ⊢
@@ -131,7 +134,7 @@ theorem compare_holds : compareContract.Holds Extracted.program compareTo := by
   cil_contract_steps [a0, a1, a2, a3, b0, b1, b2, b3, aForm0, aForm1, aForm2, aForm3, bForm0,
     bForm1, bForm2, bForm3, CIL.Safety.add]
   iterate 8 (all_goals (try (split <;> cil_contract_steps [])))
-  all_goals refine MethodContract.Holds.returns (Confined.refl _ _) ⟨_, rfl, ?_⟩
+  all_goals refine MethodContract.Holds.returns (Confined.refl _ _) ?_
   all_goals
     obtain ⟨aWords, aBound⟩ := byteNumber_words a aLength
     obtain ⟨bWords, bBound⟩ := byteNumber_words b bLength
@@ -159,11 +162,13 @@ structure Element where
     the 32 bytes at the start of its own storage, with the keys strictly ascending. -/
 structure SlotsAt (memory : Memory) (array : Nat) (element : CIL.Extraction.TypeExpr)
     (elements : List Element) : Prop where
+  arrayLive : LiveObject memory ⟨array, 0⟩
   arrayAt : referenceArrayOf memory (.address ⟨array, 0⟩) =
     .ok (⟨array, 0⟩, element, elements.length)
   short : elements.length < 2 ^ 31
   slot : ∀ i (inside : i < elements.length),
-    loadSlot memory ⟨array, CIL.objectFieldSlot * i⟩ = .ok (.object (.address elements[i].object))
+    loadSlot memory ⟨array, CIL.objectFieldSlot * i⟩ =
+      .ok (.object (.address elements[i].object))
   live : ∀ i (inside : i < elements.length), LiveObject memory elements[i].object
   fieldAt : ∀ i (inside : i < elements.length),
     objectFieldAddress memory (.address elements[i].object) slotChangesType 0 =
@@ -209,7 +214,7 @@ private abbrev State (initial : Memory) (h0 h1 h2 h3 : Reference) :=
 bind_cutpoint header (initial : Memory) (array keyId : Nat) (h0 h1 h2 h3 : Reference)
     (state : State initial h0 h1 h2 h3) :=
   body at loop.latch matching (· matches .ble _)
-  with entry.frame initial array keyId h0 h1 h2 h3,
+  with entry.frame h0 h1 h2 h3,
     [.scalar (.i32 state.values.2.1), .scalar (.i32 state.values.1)], state.memory
 
 /-- The search window `[low, high]`: every key left of it is below `key`, every key right of it
@@ -281,15 +286,6 @@ theorem fieldStorage_old {memory : Memory} {field storage : Reference} {size : N
     obtain ⟨allocation, ready⟩ := access_requirements (checkedAt_ok checked)
     exact (formed.allocations _ _ ready.present).1
 
-theorem referenceArrayOf_old {memory : Memory} {array : Nat}
-    {found : Reference × CIL.Extraction.TypeExpr × Nat} (formed : memory.WellFormed)
-    (located : referenceArrayOf memory (.address ⟨array, 0⟩) = .ok found) :
-    array < memory.nextIdentity := by
-  cases present : memory.allocations array with
-  | none => simp [referenceArrayOf, liveAllocation, present, checkedAt, Except.mapError,
-      Bind.bind, Except.bind] at located
-  | some allocation => exact (formed.allocations _ _ present).1
-
 theorem referenceArrayOf_below {watermark : Nat} {before after : Memory}
     (kept : MemoryBelow watermark before after) {array : Nat} (old : array < watermark) :
     referenceArrayOf after (.address ⟨array, 0⟩) =
@@ -325,6 +321,7 @@ theorem fieldStorage_below {before after : Memory} (formed : before.WellFormed)
     simp only [liveAllocation, form, kept.allocations _ storageOld]
   · rfl
 
+set_option maxHeartbeats 0 in
 theorem terminates (holds : compareContract.Holds Extracted.program compareTo)
     (initial : Memory) (array keyId : Nat) (element : CIL.Extraction.TypeExpr)
     (elements : List Element) (key : List (BitVec 8)) (formed : initial.WellFormed)
@@ -364,7 +361,7 @@ theorem terminates (holds : compareContract.Holds Extracted.program compareTo)
     rw [← jDef] at midNat
     have jInside : j < elements.length := by omega
     have grows : initial.nextIdentity ≤ m.nextIdentity := frame.confined.grows
-    have arrayOld : array < initial.nextIdentity := referenceArrayOf_old formed slots.arrayAt
+    have arrayOld : array < initial.nextIdentity := slots.arrayLive.old
     have live := slots.live j jInside
     have fieldOld := fieldStorage_old formed (slots.storageAt j jInside)
     have storageOld := read_old formed (slots.loaded j jInside)
@@ -443,6 +440,7 @@ theorem terminates (holds : compareContract.Holds Extracted.program compareTo)
           rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_sub, midNat]
           split <;> simp <;> omega
 
+set_option maxHeartbeats 0 in
 /-- From the entry, the loop starts with the window `[0, length - 1]`. -/
 theorem searches (compare : compareContract.Holds Extracted.program compareTo)
     (input : Nat × CIL.Extraction.TypeExpr × List Element × Nat × List (BitVec 8)) :
@@ -455,24 +453,13 @@ theorem searches (compare : compareContract.Holds Extracted.program compareTo)
   rintro args initial ⟨rfl, formed, slots, keyLength, keyLoaded⟩
   obtain ⟨h0, h1, h2, h3, entered, enter⟩ := entry.checked initial array keyId formed
   have short := slots.short
-  have arrayForm : formObject initial (.address ⟨array, 0⟩) =
-      .ok (.object (.address ⟨array, 0⟩)) := by
-    cases present : initial.allocations array with
-    | none =>
-      have := slots.arrayAt
-      simp [referenceArrayOf, liveAllocation, present, checkedAt, Except.mapError, Bind.bind,
-        Except.bind] at this
-    | some allocation =>
-      have := slots.arrayAt
-      simp only [referenceArrayOf, liveAllocation, present] at this
-      simp only [formObject, liveAllocation, present]
-      split at this <;> simp_all [checkedAt, Except.mapError, Bind.bind, Except.bind]
+  have arrayForm := slots.arrayLive.formed
   have keyForm := read_reference_valid _ _ _ _ _ keyLoaded
   have started : LoopTerminates Extracted.program containsStorageChange
       (contract.args (array, element, elements, keyId, key))
       (fun final values => Confined [] initial final ∧
         values = [.scalar (.i32 (if found elements key then 1 else 0))])
-      ⟨0, entry.frame initial array keyId h0 h1 h2 h3, [], entered⟩ := by
+      ⟨0, entry.frame h0 h1 h2 h3, [], entered⟩ := by
     cil_loop_recurse
       (terminates compare initial array keyId element elements key formed slots keyLength
         keyLoaded (contract.args (array, element, elements, keyId, key)))
@@ -484,7 +471,7 @@ theorem searches (compare : compareContract.Holds Extracted.program compareTo)
         rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_sub]
         simp only [BitVec.toNat_ofNat]
         split <;> simp <;> omega
-  exact ⟨body, entry.frame initial array keyId h0 h1 h2 h3, entered, containsStorageChange.found,
+  exact ⟨body, entry.frame h0 h1 h2 h3, entered, containsStorageChange.found,
     by simp [contract, checkedValue, arrayForm, keyForm, List.mapM_cons, Bind.bind, Except.bind,
       Pure.pure, Except.pure], enter.setup, started⟩
 

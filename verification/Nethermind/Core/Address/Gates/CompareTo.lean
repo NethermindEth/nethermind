@@ -207,11 +207,16 @@ theorem AddressAt.below {memory after : Memory} {object : Reference} {address : 
 
 /-- `FirstByte` of `address`'s object returns a read-only reference to the start of its bytes and
     changes nothing. -/
-theorem firstByte_invoke {memory : Memory} {object : Reference} {address : Address}
-    {field : Reference} {storage : Nat} (formed : memory.WellFormed)
-    (at_ : AddressAt memory object address field storage) :
-    ∃ fuel, invoke Extracted.program fuel 1 [.object (.address object)] memory =
-      .ok (memory, [.readOnlyReference (.address ⟨storage, 0⟩)]) := by
+def firstByteContract : MethodContract (Reference × Address × Reference × Nat) where
+  args := fun (object, _, _, _) => [.object (.address object)]
+  pre := fun (object, address, field, storage) memory =>
+    memory.WellFormed ∧ AddressAt memory object address field storage
+  footprint := fun _ => []
+  post := fun (_, _, _, storage) initial final values =>
+    final = initial ∧ values = [.readOnlyReference (.address ⟨storage, 0⟩)]
+
+theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
+  rintro ⟨object, address, field, storage⟩ memory ⟨formed, at_⟩
   have storageFormed : form memory ⟨storage, 0⟩ = .ok ⟨storage, 0⟩ :=
     read_reference_valid _ _ _ _ _ at_.loaded
   have start : add memory ⟨storage, 0⟩ 1 (BitVec.ofNat 64 0) = .ok ⟨storage, 0⟩ := by
@@ -226,8 +231,23 @@ theorem firstByte_invoke {memory : Memory} {object : Reference} {address : Addre
       .ok (memory, [.reference (.address ⟨storage, 0⟩)]) := by
     simp [classStructAddress, fieldAt, storageAt, Bind.bind, Except.bind, Pure.pure,
       Except.pure]
-  cil_checked_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start, viewed,
+  cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start, viewed,
     addressType]
+  all_goals exact MethodContract.Holds.returns (Confined.refl _ _) ⟨rfl, rfl⟩
+
+#print axioms firstByte_holds
+
+/-- `FirstByte` of `address`'s object, as an invocation that leaves memory as it was. -/
+theorem firstByte_invoke {memory : Memory} {object : Reference} {address : Address}
+    {field : Reference} {storage : Nat} (formed : memory.WellFormed)
+    (at_ : AddressAt memory object address field storage) :
+    ∃ fuel, invoke Extracted.program fuel 1 [.object (.address object)] memory =
+      .ok (memory, [.readOnlyReference (.address ⟨storage, 0⟩)]) := by
+  obtain ⟨final, values, call⟩ :=
+    firstByte_holds.result (object, address, field, storage) ⟨formed, at_⟩
+  obtain ⟨same, rfl⟩ := call.post
+  subst same
+  exact call.invoked
 
 /-! ## `CompareTo` -/
 
@@ -292,10 +312,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       BitVec.ofInt 64 (8 : BitVec 32).toInt).toNat = 8 := by decide
   have offset16 : (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 *
       BitVec.ofInt 64 (16 : BitVec 32).toInt).toNat = 16 := by decide
+  have selfObject := selfAt.live.formed
+  have otherObject := otherAt.live.formed
   cil_contract_steps (snapshots := frame.snapshots)
-    [enter.setup, selfCall, otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2,
-      otherWord0, otherWord1, otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0,
-      otherFormed8, otherFormed16, CIL.Safety.add]
+    [enter.setup, selfObject, otherObject, selfCall, otherCall, offset8, offset16, selfWord0,
+      selfWord1, selfWord2, otherWord0, otherWord1, otherWord2, selfFormed0, selfFormed8,
+      selfFormed16, otherFormed0, otherFormed8, otherFormed16, CIL.Safety.add]
   iterate 6 (all_goals (try (split <;> first
     | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
     | cil_contract_steps (snapshots := frame.snapshots) [])))
