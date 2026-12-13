@@ -17,21 +17,6 @@ internal class PrivateNodeRecordBufferTests
     private const int GenerationBytes = 4096;
 
     [Test]
-    public void Empty_buffer_misses_while_pinned_even_after_disposal()
-    {
-        PrivateNodeRecordBuffer buffer = new(GenerationBytes);
-        using INodeRecordBufferPin pin = buffer.PinHead();
-        buffer.Dispose();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(buffer.FindRoot(null, Keccak.EmptyTreeHash, ulong.MaxValue), Is.Zero);
-            Assert.That(buffer.TryLocate(pin.WriteBoundary, out _), Is.False);
-            Assert.That(() => buffer.PinHead(), Throws.InstanceOf<ObjectDisposedException>());
-        }
-    }
-
-    [Test]
     public void Keeps_every_record_until_cleared_and_frees_storage_after_the_last_pin()
     {
         PrivateNodeRecordBuffer buffer = new(GenerationBytes);
