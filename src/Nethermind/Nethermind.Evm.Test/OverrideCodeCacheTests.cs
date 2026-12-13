@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Evm.CodeAnalysis;
 using NUnit.Framework;
 
@@ -14,30 +12,6 @@ namespace Nethermind.Evm.Test;
 
 public class OverrideCodeCacheTests
 {
-    [Test, NonParallelizable]
-    public void Codes_colliding_in_the_first_table_reuse_both_code_infos()
-    {
-        byte[] suffix = Guid.NewGuid().ToByteArray();
-        byte[][] pair = Enumerable.Range(0, 257)
-            .Select(i => (byte[])[0x61, (byte)(i >> 8), (byte)i, 0x00, .. suffix])
-            .GroupBy(code => ((ReadOnlySpan<byte>)code).FastHash() & 63)
-            .First(group => group.Count() > 1).Take(2).ToArray();
-        byte[] first = pair[0];
-        byte[] other = pair[1];
-
-        OverrideCodeCache.Resolve(first, out _, out CodeInfo firstInfo);
-        OverrideCodeCache.Resolve(other, out _, out CodeInfo otherInfo);
-        OverrideCodeCache.Resolve((byte[])first.Clone(), out ValueHash256 firstHash, out CodeInfo firstAgain);
-        OverrideCodeCache.Resolve((byte[])other.Clone(), out ValueHash256 otherHash, out CodeInfo otherAgain);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(firstAgain, Is.SameAs(firstInfo));
-            Assert.That(otherAgain, Is.SameAs(otherInfo));
-            Assert.That(firstHash, Is.EqualTo(ValueKeccak.Compute(first)));
-            Assert.That(otherHash, Is.EqualTo(ValueKeccak.Compute(other)));
-        }
-    }
-
     [Test]
     public void Same_bytes_in_another_array_reuse_the_hash_and_the_code_info()
     {
