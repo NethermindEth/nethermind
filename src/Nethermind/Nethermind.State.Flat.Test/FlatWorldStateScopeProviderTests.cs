@@ -634,11 +634,11 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot([Values] bool missing)
+    public void Get_PromotesAccountFromPersistenceIntoCurrentSnapshot()
     {
         using TestContext ctx = new();
         Address address = TestItem.AddressA;
-        Account? account = missing ? null : TestItem.GenerateRandomAccount();
+        Account account = TestItem.GenerateRandomAccount();
         ctx.PersistenceReader.GetAccount(address).Returns(account);
 
         Assert.That(ctx.Scope.Get(address), Is.EqualTo(account));
@@ -675,12 +675,12 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public void Get_AfterCommit_ReturnsWriteOfAccountReadEarlierInTheBlock()
+    public void Get_AfterCommit_ReturnsWriteOfAccountReadEarlierInTheBlock([Values] bool missing)
     {
         using TestContext ctx = new();
         FlatWorldStateScope scope = ctx.Scope;
         Address address = TestItem.AddressA;
-        Account before = TestItem.GenerateIndexedAccount(1);
+        Account? before = missing ? null : TestItem.GenerateIndexedAccount(1);
         Account after = TestItem.GenerateIndexedAccount(2);
         ctx.PersistenceReader.GetAccount(address).Returns(before);
 
