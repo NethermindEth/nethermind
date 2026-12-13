@@ -42,7 +42,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     private (ValueHash256 Hash, ulong Pointer) _initialTrieRoot;
     // Null in a trie-less scope, and in a deferred one until its first write batch or commit.
     private NodeRecordTrie? _stateTrie;
-    private readonly Dictionary<AddressAsKey, FlatStorageTree> _storages = [];
+    private Dictionary<AddressAsKey, FlatStorageTree>? _storages;
     private ConcurrentDictionary<AddressAsKey, FlatStorageTree?>? _hintWarmStorages;
     private bool _isDisposed = false;
 
@@ -753,7 +753,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private FlatStorageTree CreateStorageTreeImpl(Address address)
     {
-        ref FlatStorageTree? storage = ref CollectionsMarshal.GetValueRefOrAddDefault(_storages, address, out bool exists);
+        ref FlatStorageTree? storage = ref CollectionsMarshal.GetValueRefOrAddDefault(_storages ??= [], address, out bool exists);
         if (exists) return storage!;
 
         Hash256 storageRoot = Get(address)?.StorageRoot ?? Keccak.EmptyTreeHash;
@@ -844,6 +844,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private void ReleaseStorageTrees()
     {
+        if (_storages is null) return;
         if (_earlyApplier is not null)
         {
             foreach (KeyValuePair<AddressAsKey, FlatStorageTree> storage in _storages) storage.Value.ReleaseTrie();
@@ -853,7 +854,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private void CommitStorageTrees()
     {
-        if (_storages.Count == 0) return;
+        if (_storages is not { Count: > 0 }) return;
 
         using Dictionary<AddressAsKey, FlatStorageTree>.ValueCollection.Enumerator storages = _storages.Values.GetEnumerator();
         do
