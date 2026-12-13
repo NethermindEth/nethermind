@@ -9,6 +9,9 @@ import EthLib.Execution.Evm.Precompiles.Modexp.Core
 import EthLib.Execution.Proofs.Blocks.BlockAccessList
 import EthLib.Execution.Transactions.Inclusion
 import EthLib.Execution.Transactions.Settlement
+import EthLib.Networking.Proofs.Snappy.Block
+import EthLib.Networking.Rlpx.Frame
+import EthLib.Networking.Snappy.Block
 import EthLib.Serialization.Proofs.Rlp.Item
 import EthLib.Serialization.Proofs.Rlp.Strict
 import EthLib.Serialization.Rlp.Decode

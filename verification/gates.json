@@ -37,6 +37,24 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "CalculatePadding-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Network/release/Nethermind.Network.dll",
+      "method": "Frame::CalculatePadding(int)",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Network/Rlpx/Gates/CalculatePadding.lean",
+      "theorem": "RlpxProof.CalculatePadding.correctness"
+    },
+    {
+      "name": "IsWithinSizeLimit-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Network/release/Nethermind.Network.dll",
+      "method": "SnappyDecoder::IsWithinSizeLimit(int)",
+      "initializedTypes": [],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Network/Rlpx/Gates/IsWithinSizeLimit.lean",
+      "theorem": "RlpxProof.IsWithinSizeLimit.correctness"
     }
   ]
 }
