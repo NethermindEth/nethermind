@@ -217,9 +217,15 @@ theorem holds : contract.Holds Extracted.program 0 := by
     state_element laneValid, stateOld, slot1, slot2, slot3, slot4, slot5, slot6, slot7, slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15, slot16, slot17, slot18, slot19, slot20, slot21, slot22, slot23, slot24, slot25, slot26, slot27, slot28, slot29, slot30, slot31, slot32, slot33, slot34, slot35, slot36, slot37, slot38, slot39, slot40, slot41, slot42, slot43, slot44, slot45, slot46, slot47, slot48, slot49, slot50, slot51, slot52, slot53, slot54, slot55, slot56, slot57, slot58, slot59, slot60, slot61, List.getElem?_set, List.length_set, frameLength,
     spanView_home]
   have laneValid := (‹ValidCall _ [⟨state, 200⟩] [⟨state, 200⟩]› : ValidCall _ _ _)
+  have laneZeroForm : form _ { state with offset := state.offset + 0 } = .ok { state with offset := state.offset + 0 } :=
+    laneValid.output_offset_formed ⟨state, 200⟩ (by simp) 0 (show 0 + 1 ≤ 200 by decide)
+  have laneZeroLoad : loadValue _ (.address { state with offset := state.offset + 0 }) 8 =
+      .ok (.i64 (ArgumentView.word ⟨state, 200⟩ memory 0)) :=
+    load_word64_of_read (valid.input_word_read_after_below walkBelow ⟨state, 200⟩ (by simp) 0
+      (show 0 + 8 ≤ 200 by decide))
   cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) 5 [homesSet, state_span_load laneValid, state_add laneValid,
     state_element laneValid, stateOld, slot1, slot2, slot3, slot4, slot5, slot6, slot7, slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15, slot16, slot17, slot18, slot19, slot20, slot21, slot22, slot23, slot24, slot25, slot26, slot27, slot28, slot29, slot30, slot31, slot32, slot33, slot34, slot35, slot36, slot37, slot38, slot39, slot40, slot41, slot42, slot43, slot44, slot45, slot46, slot47, slot48, slot49, slot50, slot51, slot52, slot53, slot54, slot55, slot56, slot57, slot58, slot59, slot60, slot61, List.getElem?_set, List.length_set, frameLength,
-    spanView_home]
+    spanView_home, laneZeroForm, laneZeroLoad]
   cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) 7 [homesSet, slot1, slot2, slot3, slot4, slot5, slot6, slot7, slot8, slot9, slot10, slot11, slot12, slot13, slot14, slot15, slot16, slot17, slot18, slot19, slot20, slot21, slot22, slot23, slot24, slot25, slot26, slot27, slot28, slot29, slot30, slot31, slot32, slot33, slot34, slot35, slot36, slot37, slot38, slot39, slot40, slot41, slot42, slot43, slot44, slot45, slot46, slot47, slot48, slot49, slot50, slot51, slot52, slot53, slot54, slot55, slot56, slot57, slot58, slot59, slot60, slot61,
     List.getElem?_set, List.length_set, frameLength]
   have formedH : storedLocal_25.WellFormed := localFormed_25
@@ -228,7 +234,7 @@ theorem holds : contract.Holds Extracted.program 0 := by
     grows_of_home homesH formedH (index := 2) (kind := .word64) (home := h2) rfl
   have snaps := LocalSnapshots.forget localSnapshots_25
     (known_forget (0, lanesOf (ArgumentView.bytes ⟨state, 200⟩ memory)) _
-      (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul, List.drop_zero])
+      (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul, ArgumentView.word_eq, List.drop_zero])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])
       (by simp only [rememberLocal, Nat.reduceEqDiff, ↓reduceIte, lanesOf, Vector.getElem_ofFn, Nat.reduceMul])

@@ -536,14 +536,30 @@ def entry_snapshot_facts() -> str:
 
     The loads remember lane `k` as `BitVec.ofNat 64 (byteNumber (List.take 8 (List.drop (8 * k) _)))`;
     `simp` matches that with `lanesOf` directly, where a bare `rfl` would make the unifier unfold
-    the state's bytes. The block count (local 63) is the entry's own known value.
+    the state's bytes. Lane 0 is loaded from `lane_zero_facts` as an `ArgumentView.word`, which
+    `ArgumentView.word_eq` unfolds to the same bytes. The block count (local 63) is the entry's own
+    known value.
     """
     select = "rememberLocal, Nat.reduceEqDiff, ↓reduceIte"
     lanes = "lanesOf, Vector.getElem_ofFn, Nat.reduceMul"
-    facts = [f"(by simp only [{select}, {lanes}, List.drop_zero])"]
+    facts = [f"(by simp only [{select}, {lanes}, ArgumentView.word_eq, List.drop_zero])"]
     facts += [f"(by simp only [{select}, {lanes}])"] * 24
     facts += ["(by simp only [rememberLocal, ↓reduceIte])", f"(by simp only [{select}]; rfl)"]
     return "\n".join(f"      {fact}" for fact in facts)
+
+
+# The stepper derives each lane's load by slicing the state's 200-byte read at the lane's offset;
+# at offset 0 (`st[0]`, loaded last) it derives none, so the walk would stop at that `ldind`.
+# Lane 0's load and its reference's form are supplied instead, at the address the element call
+# leaves on the stack.
+LANE_ZERO = "{ state with offset := state.offset + 0 }"
+LANE_ZERO_FACTS = f"""  have laneZeroForm : form _ {LANE_ZERO} = .ok {LANE_ZERO} :=
+    laneValid.output_offset_formed ⟨state, 200⟩ (by simp) 0 (show 0 + 1 ≤ 200 by decide)
+  have laneZeroLoad : loadValue _ (.address {LANE_ZERO}) 8 =
+      .ok (.i64 (ArgumentView.word ⟨state, 200⟩ memory 0)) :=
+    load_word64_of_read (valid.input_word_read_after_below walkBelow ⟨state, 200⟩ (by simp) 0
+      (show 0 + 8 ≤ 200 by decide))
+"""
 
 
 def entry_module() -> str:
@@ -553,11 +569,14 @@ def entry_module() -> str:
         for k in ENTRY_SLOT_INDICES)
     slot_names = ", ".join(f"slot{k}" for k in [1] + ENTRY_SLOT_INDICES)
     lane = """  have laneValid := (‹ValidCall _ [⟨state, 200⟩] [⟨state, 200⟩]› : ValidCall _ _ _)
-  cil_contract_steps (snapshots := {snaps}) 5 [homesSet, state_span_load laneValid, state_add laneValid,
+{zero}  cil_contract_steps (snapshots := {snaps}) 5 [homesSet, state_span_load laneValid, state_add laneValid,
     state_element laneValid, stateOld, {slots}, List.getElem?_set, List.length_set, frameLength,
-    spanView_home]
+    spanView_home{zero_names}]
 """
-    lanes = "".join(lane.format(snaps="snapshotsSet" if i == 0 else "‹LocalSnapshots _ _ _›", slots=slot_names)
+    # The loads run from `st[24]` down, so the last block loads lane 0.
+    lanes = "".join(lane.format(snaps="snapshotsSet" if i == 0 else "‹LocalSnapshots _ _ _›", slots=slot_names,
+                                zero=LANE_ZERO_FACTS if i == 24 else "",
+                                zero_names=", laneZeroForm, laneZeroLoad" if i == 24 else "")
                     for i in range(25))
     homes_list = ", ".join(H.split())
     cut = f"(cutFrame {A})"
