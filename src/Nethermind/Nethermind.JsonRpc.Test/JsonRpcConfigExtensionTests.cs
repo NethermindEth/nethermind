@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test;
@@ -152,7 +153,7 @@ public class JsonRpcConfigExtensionTests
     }
 
     [Test]
-    public void Concurrent_leases_cancel_only_on_their_own_deadline()
+    public async Task Concurrent_leases_cancel_only_on_their_own_deadline()
     {
         Assume.That(Debugger.IsAttached, Is.False, "a debugger gets an unarmed timeout source");
         JsonRpcConfig shortTimeout = new() { Timeout = 1 };
@@ -161,17 +162,13 @@ public class JsonRpcConfigExtensionTests
         int missedCancels = 0;
 
         // Dedicated threads, so the timer callbacks that end the blocking waits do not compete with them for pool threads.
-        Thread[] workers = new Thread[Environment.ProcessorCount];
+        Task[] workers = new Task[Environment.ProcessorCount];
         for (int w = 0; w < workers.Length; w++)
         {
-            workers[w] = new Thread(RunLeases);
-            workers[w].Start();
+            workers[w] = Task.Factory.StartNew(RunLeases, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
-        foreach (Thread worker in workers)
-        {
-            worker.Join();
-        }
+        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(30));
 
         using (Assert.EnterMultipleScope())
         {
