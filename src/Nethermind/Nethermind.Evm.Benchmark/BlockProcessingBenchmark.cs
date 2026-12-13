@@ -4,7 +4,6 @@
 #nullable enable
 
 using System;
-using System.Diagnostics;
 using Autofac;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
@@ -103,7 +102,7 @@ public class BlockProcessingBenchmark
     /// as the rig's validator shape. Flipping onto the validator path is feasible — attach each block's
     /// generated BAL (the header hash is a sync-layer check, not on the processing path) — and is left as a
     /// follow-up because it changes what the arm measures rather than because anything blocks it.</para></remarks>
-    [Params("Osaka", "Amsterdam")]
+    [Params("Osaka")]
     public string Fork { get; set; } = "Osaka";
 
     private IReleaseSpec Spec => Fork switch
@@ -114,7 +113,7 @@ public class BlockProcessingBenchmark
     };
 
     private static readonly byte[] ContractCode = Prepare.EvmCode
-        .PushData(0x01)
+        .Log(32, 0, [TestItem.KeccakA])
         .Op(Instruction.STOP)
         .Done;
 
@@ -411,12 +410,8 @@ public class BlockProcessingBenchmark
     [GlobalSetup]
     public void GlobalSetup()
     {
-        // Pin to a single core to reduce OS scheduler jitter
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
-        {
-            Process.GetCurrentProcess().ProcessorAffinity = new IntPtr(1);
-        }
-
+        if (Environment.ProcessorCount < 2)
+            throw new InvalidOperationException("Receipt validation needs multiple processors.");
         _sender = _senderKey.Address;
 
         _header = Build.A.BlockHeader
@@ -539,6 +534,31 @@ public class BlockProcessingBenchmark
         _branchProcessor = _processingScope.Resolve<IBranchProcessor>();
 
         VerifyScenariosExecute();
+        _transfers200Block = PrepareValidation(_transfers200Block);
+        _contractCall200Block = PrepareValidation(_contractCall200Block);
+    }
+
+    private Block PrepareValidation(Block source)
+    {
+        Block block = _branchProcessor.Process(_parentHeader, [source], ProcessingOptions.NoValidation, NullBlockTracer.Instance)[0];
+        Block replay = _branchProcessor.Process(_parentHeader, [block], ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance)[0];
+        if (block.Hash is null || replay.Hash != block.Hash || block.ReceiptsRoot is null || replay.ReceiptsRoot != block.ReceiptsRoot)
+            throw new InvalidOperationException("Validation replay did not reproduce the prepared block.");
+        return block;
+    }
+
+    [Benchmark(OperationsPerInvoke = N_SMALL)]
+    public Block[] ValidateReceiptsTransfers() => ValidateReceipts(_transfers200Block);
+
+    [Benchmark(OperationsPerInvoke = N_SMALL)]
+    public Block[] ValidateReceiptsLogs() => ValidateReceipts(_contractCall200Block);
+
+    private Block[] ValidateReceipts(Block block)
+    {
+        Block[] result = null!;
+        for (int i = 0; i < N_SMALL; i++)
+            result = _branchProcessor.Process(_parentHeader, [block], ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance);
+        return result;
     }
 
     /// <summary>Refuses to benchmark a failed execution.</summary>
@@ -567,6 +587,8 @@ public class BlockProcessingBenchmark
     [GlobalCleanup]
     public void GlobalCleanup()
     {
+        ReportAllocatedBytes(_transfers200Block, "transfers");
+        ReportAllocatedBytes(_contractCall200Block, "logs");
         _processingScope.Dispose();
         _container.Dispose();
     }
@@ -601,6 +623,15 @@ public class BlockProcessingBenchmark
             result = _branchProcessor.Process(_parentHeader, [_transfers50Block],
                 ProcessingOptions.NoValidation, NullBlockTracer.Instance);
         return result;
+    }
+
+    private void ReportAllocatedBytes(Block block, string scenario)
+    {
+        ValidateReceipts(block);
+        long start = GC.GetTotalAllocatedBytes(precise: true);
+        ValidateReceipts(block);
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - start;
+        Console.WriteLine($"Validation {scenario} process bytes per block = {allocated / N_SMALL}");
     }
 
     [Benchmark(Baseline = true, OperationsPerInvoke = N_SMALL)]
