@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
@@ -40,6 +41,9 @@ public sealed class BlockInfoSkipList(
 {
     private const int CacheSize = 4096;
     private const int KeyLength = 40;
+
+    /// <summary>The number of blocks an entry spans from which it is built in parallel with the rest of a traversal.</summary>
+    private const ulong ParallelSkipLength = 1 << 17;
 
     private readonly ClockCache<ValueHash256, BlockInfoSkipListEntry> _cache = new(CacheSize);
     private readonly ClockCache<ValueHash256, UInt256> _totalDifficultyCache = new(CacheSize);
@@ -165,16 +169,40 @@ public sealed class BlockInfoSkipList(
     /// <returns>The entry, or <see langword="null"/> when an entry it needs is missing and cannot be built.</returns>
     private BlockInfoSkipListEntry? BuildEntry(BlockHeader header)
     {
-        ulong skipNumber = GetSkipNumber(header.Number);
-        UInt256 skipDifficulty = header.Difficulty;
-        ulong number = header.Number - 1;
-        ValueHash256 hash = header.ParentHash!.ValueHash256;
-        while (number > skipNumber)
+        if (SumEntries(header.Number - 1, header.ParentHash!.ValueHash256, GetSkipNumber(header.Number)) is not { } sum) return null;
+
+        BlockInfoSkipListEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, sum.SkipHash, header.Difficulty + sum.SkipDifficulty);
+        Store(db, header, built);
+        return built;
+    }
+
+    /// <summary>Sums the entries from block <paramref name="number"/> down to block <paramref name="downTo"/>, building the missing ones.</summary>
+    /// <returns>The sum and the hash of the block at <paramref name="downTo"/>, or <see langword="null"/> when an entry
+    /// it needs is missing and cannot be built.</returns>
+    /// <remarks>
+    /// An entry spanning at least <see cref="ParallelSkipLength"/> blocks is built in parallel with the rest of the hops.
+    /// Those start from the entry's skip ancestor, whose hash is known only once the entry is built, so they are built
+    /// from every block at its height.
+    /// </remarks>
+    private (UInt256 SkipDifficulty, ValueHash256 SkipHash)? SumEntries(ulong number, ValueHash256 hash, ulong downTo)
+    {
+        UInt256 skipDifficulty = UInt256.Zero;
+        while (number > downTo)
         {
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
             if (entry is null && FindHeader(hash, number) is { } ancestor)
             {
-                entry = BuildEntry(ancestor);
+                ulong nextNumber = GetSkipNumber(number);
+                if (number - nextNumber < ParallelSkipLength || nextNumber <= downTo)
+                {
+                    entry = BuildEntry(ancestor);
+                }
+                else
+                {
+                    Parallel.Invoke(
+                        () => entry = BuildEntry(ancestor),
+                        () => SumEntriesFromEveryBlockAt(nextNumber, downTo));
+                }
             }
 
             if (entry is null) return null;
@@ -183,9 +211,16 @@ public sealed class BlockInfoSkipList(
             hash = entry.Value.SkipHash;
         }
 
-        BlockInfoSkipListEntry built = new(header.ParentHash.ValueHash256, header.Difficulty, hash, skipDifficulty);
-        Store(db, header, built);
-        return built;
+        return (skipDifficulty, hash);
+    }
+
+    private void SumEntriesFromEveryBlockAt(ulong number, ulong downTo)
+    {
+        if (blockTree.FindLevel(number) is not { } level) return;
+        foreach (BlockInfo blockInfo in level.BlockInfos)
+        {
+            SumEntries(number, blockInfo.BlockHash.ValueHash256, downTo);
+        }
     }
 
     private UInt256? GetLegacyTotalDifficulty(ulong number, in ValueHash256 hash)

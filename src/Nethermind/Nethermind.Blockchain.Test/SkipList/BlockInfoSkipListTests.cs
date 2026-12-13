@@ -112,6 +112,23 @@ public class BlockInfoSkipListTests
         });
     }
 
+    [Test, MaxTime(Timeout.LongTestTime)]
+    public void Builds_long_skips_in_parallel_from_every_block_at_the_skip_ancestor_height()
+    {
+        // Block 2^19's entry hops through block 3 * 2^17, whose entry spans 2^17 blocks and is built in parallel
+        // with the hops from height 2^18, where a fork makes two candidates.
+        const int length = 1 << 19;
+        const int forkNumber = 1 << 18;
+        BlockHeader[] chain = BuildChain(Build.A.BlockHeader.WithNumber(0).WithDifficulty(17).TestObject, length, seed: 1);
+        BlockHeader fork = BuildChain(chain[forkNumber - 1], 1, seed: 2)[1];
+        Context context = new(new CumulativeTotalDifficultyStrategy(new SyncConfig()));
+        context.Levels.PersistLevel(forkNumber, new ChainLevelInfo(true, new BlockInfo(chain[forkNumber].Hash!, UInt256.Zero), new BlockInfo(fork.Hash!, UInt256.Zero)));
+        context.Store(chain, Insertion.Lazy);
+        context.Store([fork], Insertion.Lazy);
+
+        AssertTotalDifficulties(context.Index, [fork, chain[length]], n => n == fork.Number ? Sum(chain, 0, forkNumber - 1) + fork.Difficulty : Sum(chain, 0, n));
+    }
+
     [TestCase(new[] { 1, 3 }, TestName = "Gap")]
     [TestCase(new[] { 2, 1 }, TestName = "Decreasing")]
     [TestCase(new[] { 1, -2 }, TestName = "Not the child")]
@@ -142,7 +159,7 @@ public class BlockInfoSkipListTests
         chain[0] = parent;
         for (int i = 1; i <= length; i++)
         {
-            chain[i] = Build.A.BlockHeader.WithParent(chain[i - 1]).WithDifficulty((UInt256)(i * 7919 * seed % 1000 + 1)).TestObject;
+            chain[i] = Build.A.BlockHeader.WithParent(chain[i - 1]).WithDifficulty((UInt256)((long)i * 7919 * seed % 1000 + 1)).TestObject;
         }
 
         return chain;
