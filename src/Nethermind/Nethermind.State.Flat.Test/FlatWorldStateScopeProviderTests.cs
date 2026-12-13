@@ -695,7 +695,12 @@ public class FlatWorldStateScopeProviderTests
         Account after = TestItem.GenerateIndexedAccount(2);
         ctx.PersistenceReader.GetAccount(address).Returns(before);
 
-        Assert.That(scope.Get(address), Is.EqualTo(before));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.Get(address), Is.EqualTo(before));
+            Assert.That(scope.Get(address), Is.EqualTo(before));
+            ctx.PersistenceReader.Received(1).GetAccount(address);
+        }
         using (IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = scope.StartWriteBatch(1))
         {
             writeBatch.Set(address, after);
