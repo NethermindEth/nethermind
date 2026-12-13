@@ -37,6 +37,33 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "InverseMod2Pow62-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release/Nethermind.Evm.Precompiles.dll",
+      "initializedTypes": ["Nethermind.Evm.Precompiles.Bls12381Affine"],
+      "method": "Bls12381Affine::InverseMod2Pow62(long)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Precompiles/Bls12381/Gates/InverseMod2Pow62.lean",
+      "theorem": "Bls12381Proof.InverseMod2Pow62.correctness"
+    },
+    {
+      "name": "Carry-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release/Nethermind.Evm.Precompiles.dll",
+      "initializedTypes": ["Nethermind.Evm.Precompiles.Bls12381Affine"],
+      "method": "Bls12381Affine::Carry(long*)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Precompiles/Bls12381/Gates/Carry.lean",
+      "theorem": "Bls12381Proof.Carry.correctness"
+    },
+    {
+      "name": "Negate-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm.Precompiles/release/Nethermind.Evm.Precompiles.dll",
+      "initializedTypes": ["Nethermind.Evm.Precompiles.Bls12381Affine"],
+      "method": "Bls12381Affine::Negate(long*)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/Precompiles/Bls12381/Gates/Negate.lean",
+      "theorem": "Bls12381Proof.Negate.correctness"
     }
   ]
 }

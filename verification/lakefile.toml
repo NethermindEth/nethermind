@@ -26,10 +26,18 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Evm.Precompiles.Bls12381.Encoding",
+  "Nethermind.Evm.Precompiles.Bls12381.EncodingVectors",
+  "Nethermind.Evm.Precompiles.Bls12381.Contracts",
+  "Nethermind.Evm.Precompiles.Bls12381.Divsteps",
+  "Nethermind.Evm.Precompiles.Bls12381.Limbs",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together
 # with the gate proof that imports them, against the gate's extraction.
 [[lean_lib]]
 name = "GateSupport"
-globs = ["Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+"]
+globs = [
+  "Nethermind.Core.Crypto.Keccak.Gates.KeccakF1600Scalar.+",
+  "Nethermind.Evm.Precompiles.Bls12381.Gates.Carry.+",
+]
