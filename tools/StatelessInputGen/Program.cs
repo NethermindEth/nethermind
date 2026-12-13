@@ -147,6 +147,10 @@ Command CreateConvertCommand()
     {
         Description = "Omit sender and recovery hints for guests that recover signatures directly."
     };
+    Option<bool> hintedOption = new("--hinted")
+    {
+        Description = "Write hinted stateless inputs (.hssz), the stateless inputs with sender and recovery hints, instead of trusted inputs."
+    };
     Command command = new("convert")
     {
         Description = "Converts stateless inputs to trusted inputs, printing for each the result a trusted guest reports and its keccak."
@@ -154,15 +158,22 @@ Command CreateConvertCommand()
     command.Options.Add(sourceOption);
     command.Options.Add(noZiskOption);
     command.Options.Add(noHintsOption);
+    command.Options.Add(hintedOption);
     command.Options.Add(outputOption);
 
-    command.SetAction((parseResult, cancellationToken) => RunCommand(() => InputConverter.Convert(
-        parseResult.GetValue(sourceOption)!,
-        parseResult.GetValue(outputOption)!,
-        !parseResult.GetValue(noZiskOption),
-        !parseResult.GetValue(noHintsOption),
-        cancellationToken
-    )));
+    command.SetAction((parseResult, cancellationToken) => RunCommand(() => parseResult.GetValue(hintedOption)
+        ? InputConverter.ConvertToHinted(
+            parseResult.GetValue(sourceOption)!,
+            parseResult.GetValue(outputOption)!,
+            !parseResult.GetValue(noZiskOption),
+            cancellationToken)
+        : InputConverter.Convert(
+            parseResult.GetValue(sourceOption)!,
+            parseResult.GetValue(outputOption)!,
+            !parseResult.GetValue(noZiskOption),
+            !parseResult.GetValue(noHintsOption),
+            cancellationToken
+        )));
 
     return command;
 }

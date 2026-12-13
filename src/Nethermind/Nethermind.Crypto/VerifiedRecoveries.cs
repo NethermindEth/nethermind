@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
-using Nethermind.Core.Crypto;
+using System.Buffers.Binary;
+using System.Numerics;
 
 namespace Nethermind.Crypto;
 
@@ -14,7 +14,9 @@ internal sealed class VerifiedRecoveries
     private readonly byte[] _signatures;
     private readonly byte[] _recoveryIds;
     private readonly byte[] _keys;
-    private Dictionary<RecoveryKey, int>? _indices;
+    /// <summary>An open-addressing table of index + 1 by the message's first word, built on the first search of a long list.</summary>
+    /// <remarks>Not a dictionary: its instantiation over a key of its own would cost a zkVM guest image kilobytes.</remarks>
+    private int[]? _table;
     private int _next;
 
     internal VerifiedRecoveries(byte[] messages, byte[] signatures, byte[] recoveryIds, byte[] keys)
@@ -35,8 +37,14 @@ internal sealed class VerifiedRecoveries
         {
             if (_recoveryIds.Length > 64)
             {
-                _indices ??= BuildIndex();
-                if (!_indices.TryGetValue(Key(signature, recoveryId, message), out index)) return false;
+                int[] table = _table ??= BuildTable();
+                int mask = table.Length - 1;
+                for (int slot = Slot(message, mask); ; slot = (slot + 1) & mask)
+                {
+                    index = table[slot] - 1;
+                    if (index < 0) return false;
+                    if (Matches(index, signature, recoveryId, message)) break;
+                }
             }
             else
             {
@@ -57,16 +65,19 @@ internal sealed class VerifiedRecoveries
         && message.SequenceEqual(_messages.AsSpan(index * 32, 32))
         && signature.SequenceEqual(_signatures.AsSpan(index * 64, 64));
 
-    private Dictionary<RecoveryKey, int> BuildIndex()
+    private int[] BuildTable()
     {
-        Dictionary<RecoveryKey, int> indices = [with(_recoveryIds.Length)];
+        int[] table = new int[(int)BitOperations.RoundUpToPowerOf2((uint)_recoveryIds.Length * 2)];
+        int mask = table.Length - 1;
         for (int i = 0; i < _recoveryIds.Length; i++)
-            indices.TryAdd(Key(_signatures.AsSpan(i * 64, 64), _recoveryIds[i], _messages.AsSpan(i * 32, 32)), i);
-        return indices;
+        {
+            int slot = Slot(_messages.AsSpan(i * 32, 32), mask);
+            while (table[slot] != 0) slot = (slot + 1) & mask;
+            table[slot] = i + 1;
+        }
+
+        return table;
     }
 
-    private static RecoveryKey Key(ReadOnlySpan<byte> signature, byte recoveryId, ReadOnlySpan<byte> message) =>
-        new(new ValueHash256(message), new ValueHash256(signature[..32]), new ValueHash256(signature[32..]), recoveryId);
-
-    private readonly record struct RecoveryKey(ValueHash256 Message, ValueHash256 R, ValueHash256 S, byte RecoveryId);
+    private static int Slot(ReadOnlySpan<byte> message, int mask) => BinaryPrimitives.ReadInt32LittleEndian(message) & mask;
 }

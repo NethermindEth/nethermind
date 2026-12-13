@@ -301,6 +301,12 @@ public static partial class TrustedInput
     /// <summary>The RLP of the block header <paramref name="input"/> carries, whose keccak is the block hash a guest reports.</summary>
     public static ReadOnlySpan<byte> BlockHeaderOf(ReadOnlySpan<byte> input) => Section(input, BlockHeaderSection);
 
+    /// <summary>The sender hints <paramref name="input"/> carries, empty or one per transaction.</summary>
+    public static ReadOnlySpan<byte> SenderHintsOf(ReadOnlySpan<byte> input) => Section(input, SenderHintsSection);
+
+    /// <summary>The recovery hints <paramref name="input"/> carries.</summary>
+    public static ReadOnlySpan<byte> RecoveryHintsOf(ReadOnlySpan<byte> input) => Section(input, RecoveryHintsSection);
+
     /// <summary>The chain id <paramref name="input"/> declares.</summary>
     public static ulong ChainIdOf(ReadOnlySpan<byte> input) => BinaryPrimitives.ReadUInt64LittleEndian(input[ChainIdOffset..]);
 

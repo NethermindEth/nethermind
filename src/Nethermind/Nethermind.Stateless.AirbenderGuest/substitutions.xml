@@ -13,4 +13,10 @@
       <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
     </type>
   </assembly>
+  <assembly fullname="Nethermind.Serialization.Ssz">
+    <!-- Only libairbender defines airbender_sha256_tree, which merkleization reduces whole trees with. -->
+    <type fullname="Nethermind.Serialization.Ssz.Merkleization.AirbenderSha256TreeFlag">
+      <method signature="System.Boolean get_IsActive()" body="stub" value="true" />
+    </type>
+  </assembly>
 </linker>
