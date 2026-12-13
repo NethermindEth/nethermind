@@ -192,6 +192,20 @@ public class SnapRangeProofBoundaryTests
         }
     }
 
+    [Test]
+    public void Stitching_an_extension_checks_the_unresolved_child_at_its_full_path([Values] bool persisted)
+    {
+        TrieNode child = new(NodeType.Unknown, TestItem.KeccakA);
+        TrieNode extension = Nethermind.Trie.TrieNodeFactory.CreateExtension(new byte[] { 1, 2 }, child);
+        extension.IsBoundaryProofNode = true;
+        using ISnapTree<PathWithStorageSlot> tree = Substitute.For<ISnapTree<PathWithStorageSlot>>();
+        tree.IsPersisted(TreePath.FromHexString("b12"), TestItem.KeccakA.ValueHash256).Returns(persisted);
+
+        PatriciaSnapProof.StitchBoundaries([(extension, TreePath.FromHexString("b"))], tree);
+
+        Assert.That(extension.IsBoundaryProofNode, Is.EqualTo(!persisted));
+    }
+
     // The extension is the storage root: on its own it "proves" that no slot follows the origin.
     [Test]
     public void AddStorageRange_ProofOfAbsenceOfOnlyTheRootExtension_IsAnInvalidProofAndTheAccountIsReprovenFromItsOrigin()

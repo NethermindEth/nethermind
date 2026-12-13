@@ -184,12 +184,11 @@ public sealed class JsonRpcRequestBody : IDisposable
         {
             await bodyReader.CompleteAsync();
         }
-
-        [DoesNotReturn, StackTraceHidden]
-        static void ThrowRequestBodyTooLarge(long maxRequestBodySize) =>
-            throw new Microsoft.AspNetCore.Http.BadHttpRequestException(
-                $"Request body too large. The max request body size is {maxRequestBodySize} bytes.",
-                StatusCodes.Status413PayloadTooLarge);
     }
 
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowRequestBodyTooLarge(long maxRequestBodySize) =>
+        throw new Microsoft.AspNetCore.Http.BadHttpRequestException(
+            $"Request body too large. The max request body size is {maxRequestBodySize} bytes.",
+            StatusCodes.Status413PayloadTooLarge);
 }

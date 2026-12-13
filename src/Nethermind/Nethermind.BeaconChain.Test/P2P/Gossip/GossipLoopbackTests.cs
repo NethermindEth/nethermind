@@ -408,7 +408,7 @@ public class GossipLoopbackTests
     private static BeaconP2P CreateHost(GossipMessageValidator? validator = null)
     {
         BeaconChainConfig config = new() { P2PPort = 0 };
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         return new BeaconP2P(config, Spec, store, new BeaconChainStatusHolder(Spec, Timestamper.Default) { CurrentStatus = PeerSessionNodes.Status }, new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             validator);
     }

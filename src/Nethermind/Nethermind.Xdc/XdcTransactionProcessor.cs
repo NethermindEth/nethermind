@@ -127,11 +127,11 @@ internal class XdcTransactionProcessor(
 
                 if (nonce < tx.Nonce)
                 {
-                    return XdcTransactionResult.NonceTooHigh;
+                    return TransactionResult.TransactionNonceTooHigh;
                 }
                 else if (nonce > tx.Nonce)
                 {
-                    return XdcTransactionResult.NonceTooLow;
+                    return TransactionResult.TransactionNonceTooLow;
                 }
 
                 WorldState.IncrementNonce(tx.SenderAddress);

@@ -947,6 +947,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             in snapshot,
             isStatic: isStatic);
 
+        state.MarkTopLevelStackEphemeral(VirtualMachine);
         // Selected explicitly: the parameterless ExecuteTransaction overload hard-codes OffFlag.
         // DispatchFlags folds the tracing arm out of the zkEVM guest, which compiles no tracing dispatch.
         TransactionSubstate substate = !DispatchFlags.Tracing(isTracingInstructions)

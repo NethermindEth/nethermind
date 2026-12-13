@@ -100,7 +100,7 @@ public class CanonicalIndexReorgTests
     [Test]
     public void Index_changes_set_and_clear_slots_and_record_the_top_slot_together()
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         store.SetCanonicalRoot(7, Keccak.Compute("seven"));
         store.SetCanonicalRoot(8, Keccak.Compute("eight"));
 
