@@ -213,6 +213,7 @@ namespace Nethermind.Consensus.Processing
                 return null;
 
             Transaction[] recovering = current.Transactions;
+            if (ReferenceEquals(recovering, txs)) return current;
             for (int i = 0; i < txs.Length; i++)
             {
                 if (!ReferenceEquals(recovering[i], txs[i]))
@@ -344,6 +345,8 @@ namespace Nethermind.Consensus.Processing
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
+            private const int MaxClaim = 16;
+            private readonly int _claimSize = encodedTransactions is null || txs.Length < 128 ? 1 : Math.Clamp(txs.Length / (concurrency * 4), 1, MaxClaim);
             private int _recovered;
             private int _nextIndex;
             private int _helpers;
@@ -437,12 +440,22 @@ namespace Nethermind.Consensus.Processing
                 int pending = 0;
                 try
                 {
-                    while (until?.SenderAddress is null && TryRecoverNext())
+                    // Helpers stop as soon as their sender lands. Only background workers reserve ranges.
+                    int claim = until is null ? _claimSize : 1;
+                    while (until?.SenderAddress is null && !IsCancellationRequested && Volatile.Read(ref _nextIndex) < txs.Length)
                     {
-                        if (++pending == _progressBatch)
+                        int start = Interlocked.Add(ref _nextIndex, claim) - claim;
+                        if (start >= txs.Length) break;
+                        int end = Math.Min(start + claim, txs.Length);
+                        if (end - start >= 4 && KeccakHash.MaxBatchWidth != 0) HashRange(start, end);
+                        for (int i = start; i < end && !IsCancellationRequested; i++)
                         {
-                            Interlocked.Add(ref _recovered, pending);
-                            pending = 0;
+                            Recover(i);
+                            if (++pending == _progressBatch)
+                            {
+                                Interlocked.Add(ref _recovered, pending);
+                                pending = 0;
+                            }
                         }
                     }
                 }
@@ -452,17 +465,17 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
-            /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
-            private bool TryRecoverNext()
+            private void HashRange(int start, int end)
             {
-                // Cancellation stops claiming instead of passing the token to For, which throws.
-                if (IsCancellationRequested || Volatile.Read(ref _nextIndex) >= txs.Length) return false;
+                ReadOnlySpan<byte[]> wire = encodedTransactions.AsSpan(start, end - start);
+                // Large transactions already have a hash from decoding.
+                for (int i = start; i < end; i++)
+                    if (txs[i].IsHashCalculated) return;
 
-                int i = Interlocked.Increment(ref _nextIndex) - 1;
-                if (i >= txs.Length) return false;
-
-                Recover(i);
-                return true;
+                Span<ValueHash256> hashes = stackalloc ValueHash256[MaxClaim];
+                KeccakBatch.Hash(wire, hashes);
+                for (int i = 0; i < wire.Length; i++)
+                    txs[start + i].TrySetBorrowedHash(wire[i], in hashes[i]);
             }
 
             /// <remarks>
