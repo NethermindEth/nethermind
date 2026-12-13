@@ -175,16 +175,19 @@ public static class EthereumEcdsaExtensions
         RlpWriter writer = RlpWriter.ContentWriter(message);
         _txDecoder.EncodeTx(ref writer, tx, RlpBehaviors.SkipTypedWrapping, true, applyEip155, chainId);
         Rlp.CheckLength(in writer, message.Length);
-        if (SigningMessages.TryGet(signature, message, out ValueHash256 hash))
-            return RecoverAddressCached(ecdsa, signature, in hash, cacheable: true);
+        RlpReader reader = new(message[1..]);
+        RlpReader fields = reader.EnterSequence<OffFlag>(out _);
+        ReadOnlySpan<byte> payload = message[^fields.Remaining..];
+        if (SigningMessages.TryGet(signature, payload, out Address? sender)) return sender;
 
-        hash = ValueKeccak.Compute(message);
-        Address? sender = RecoverAddressCached(ecdsa, signature, in hash, cacheable: true);
-        if (sender is not null) SigningMessages.Remember(signature, message, in hash);
+        ValueHash256 hash = ValueKeccak.Compute(message);
+        sender = RecoverAddressCached(ecdsa, signature, in hash, cacheable: true);
+        if (sender is not null) SigningMessages.Remember(signature, payload, sender);
         return sender;
     }
 
-    // Only the exact signing bytes identify a digest. The signature selects a slot, never a cache hit.
+    // EIP-1559 only. The canonical list contents determine its prefix and include the chain id.
+    // The slot index is just a hint. Every hit compares all fields, r, s and parity.
     private static class SigningMessages
     {
         internal const int MaxLength = 640;
@@ -192,41 +195,45 @@ public static class EthereumEcdsaExtensions
 
         private sealed class Entry
         {
-            internal readonly byte[] Bytes = new byte[MaxLength];
+            internal readonly byte[] Bytes = new byte[MaxLength + 64];
             internal int Length;
-            internal ValueHash256 Hash;
+            internal byte Parity;
+            internal Address? Sender;
         }
 
         internal static void Clear() => Array.Clear(Entries);
 
         private static int Index(Signature signature) => BitConverter.ToUInt16(signature.RAsSpan) & (Entries.Length - 1);
 
-        internal static void Remember(Signature signature, ReadOnlySpan<byte> message, in ValueHash256 hash)
+        internal static void Remember(Signature signature, ReadOnlySpan<byte> payload, Address sender)
         {
             ref Entry? slot = ref Entries[Index(signature)];
             Entry entry = LazyInitializer.EnsureInitialized(ref slot, static () => new Entry());
             lock (entry)
             {
-                message.CopyTo(entry.Bytes);
-                entry.Length = message.Length;
-                entry.Hash = hash;
+                signature.Bytes.CopyTo(entry.Bytes);
+                payload.CopyTo(entry.Bytes.AsSpan(64));
+                entry.Length = payload.Length;
+                entry.Parity = signature.RecoveryId;
+                entry.Sender = sender;
             }
         }
 
-        internal static bool TryGet(Signature signature, ReadOnlySpan<byte> message, out ValueHash256 hash)
+        internal static bool TryGet(Signature signature, ReadOnlySpan<byte> payload, [NotNullWhen(true)] out Address? sender)
         {
             if (Volatile.Read(ref Entries[Index(signature)]) is { } entry)
             {
                 lock (entry)
                 {
-                    if (message.SequenceEqual(entry.Bytes.AsSpan(0, entry.Length)))
+                    if (entry.Sender is { } cached && entry.Length == payload.Length && entry.Parity == signature.RecoveryId &&
+                        signature.Bytes.SequenceEqual(entry.Bytes.AsSpan(0, 64)) && payload.SequenceEqual(entry.Bytes.AsSpan(64, entry.Length)))
                     {
-                        hash = entry.Hash;
+                        sender = cached;
                         return true;
                     }
                 }
             }
-            hash = default;
+            sender = null;
             return false;
         }
     }
@@ -234,7 +241,18 @@ public static class EthereumEcdsaExtensions
     private static Address? RecoverAddress(IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId)
     {
         // The result is this transaction's sender, so an encoding of another transaction must not be hashed.
-        ValueHash256 hash = SignatureHash(ecdsa, tx, signature, encoded, useSignatureChainId, checkOwnership: true);
+        ValueHash256 hash;
+        if (TxDecoder.TryGetSignedPayload(encoded, tx.Type, out ReadOnlySpan<byte> payload) && EndsWithSignature(encoded, payload, signature))
+        {
+            if (!ZkEvmFlag.IsActive && tx.Type == TxType.EIP1559 && tx.ChainId.HasValue && payload.Length <= SigningMessages.MaxLength &&
+                SigningMessages.TryGet(signature, payload, out Address? sender)) return sender;
+            hash = SignedPayloadHash(ecdsa, tx, signature, payload, useSignatureChainId);
+        }
+        else
+        {
+            hash = CalculateSignatureHash(ecdsa, tx, signature, useSignatureChainId);
+        }
+
         // The guest has no pool ingress to warm the cache, so it hashes no key for legacy senders.
         return RecoverAddressCached(ecdsa, signature, in hash, cacheable: !ZkEvmFlag.IsActive || tx.Type != TxType.Legacy);
     }
@@ -377,9 +395,8 @@ public static class EthereumEcdsaExtensions
     // A type whose signed bytes are not a prefix of its encoding, no encoding at all, or, when checked, the encoding
     // of another transaction falls back to encoding the transaction.
     internal static ValueHash256 SignatureHash(
-        IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId, bool checkOwnership = false) =>
+        IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId) =>
         TxDecoder.TryGetSignedPayload(encoded, tx.Type, out ReadOnlySpan<byte> signedPayload)
-            && (!checkOwnership || EndsWithSignature(encoded, signedPayload, signature))
             ? SignedPayloadHash(ecdsa, tx, signature, signedPayload, useSignatureChainId)
             : CalculateSignatureHash(ecdsa, tx, signature, useSignatureChainId);
 
@@ -426,9 +443,7 @@ public static class EthereumEcdsaExtensions
 
         writer.EndSequence(sequence);
 
-        if (ZkEvmFlag.IsActive || tx.Type != TxType.EIP1559 || length > SigningMessages.MaxLength ||
-            !SigningMessages.TryGet(signature, message[..length], out ValueHash256 hash))
-            hash = ValueKeccak.Compute(message[..length]);
+        ValueHash256 hash = ValueKeccak.Compute(message[..length]);
 
         if (rented is not null) SafeArrayPool<byte>.Shared.Return(rented);
 

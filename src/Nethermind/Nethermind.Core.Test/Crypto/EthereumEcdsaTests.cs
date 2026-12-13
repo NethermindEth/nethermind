@@ -596,7 +596,7 @@ namespace Nethermind.Core.Test.Crypto
             });
         }
 
-        public enum SignedField { Nonce, Signature, RecoveryId }
+        public enum SignedField { Nonce, Signature, RecoveryId, SignatureTail }
 
         /// <summary>Transactions that differ only in the nonce, the signature or the recovery id each recover their own signer.</summary>
         /// <remarks>With <paramref name="fromEncoding"/>, each transaction is recovered from its own encoding.</remarks>
@@ -625,6 +625,10 @@ namespace Nethermind.Core.Test.Crypto
                     break;
                 case SignedField.Signature:
                     ecdsa.Sign(TestItem.PrivateKeyB, variant);
+                    break;
+                case SignedField.SignatureTail:
+                    // Keep the entire slot selector and signing message, changing only s.
+                    variant.Signature!.Bytes[63] ^= 1;
                     break;
                 case SignedField.RecoveryId:
                     // Same signing hash, r and s: the other parity recovers another valid key.
