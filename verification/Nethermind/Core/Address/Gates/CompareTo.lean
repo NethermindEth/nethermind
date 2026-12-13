@@ -284,7 +284,7 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
     | (refine run_next_exists (fun result returned => Confined [] memory result ∧
           firstByteContract.Returns (object, address, field, storage) memory result returned)
           Extracted.program_method1 Extracted.method1_instruction1 (stepField _ _ _ _) ?_
-       beta_reduce
+       dsimp only
        cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start,
          viewed, addressType]
        all_goals
@@ -423,7 +423,13 @@ theorem correctness : contract.Holds Extracted.program 0 := by
        all_goals first | rfl | decide | (exfalso; omega) | omega
        done)
     | (show Exists _
-       compare_walk)
+       have selfAdd8 := add_of_formed selfFormed0 selfFormed8 8 offset8
+       have otherAdd8 := add_of_formed otherFormed0 otherFormed8 8 offset8
+       cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
+         [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, offset8,
+           offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1, otherWord2,
+           selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8, otherFormed16,
+           selfAdd8, otherAdd8, CIL.Safety.add])
 
 #print axioms correctness
 
