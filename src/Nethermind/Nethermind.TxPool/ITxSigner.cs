@@ -18,6 +18,6 @@ namespace Nethermind.TxPool
             return default;
         }
 
-        bool ITxSealer.TrySeal(Transaction tx, TxHandlingOptions txHandlingOptions) => TrySign(tx);
+        bool ITxSealer.TrySeal(MempoolTransaction tx, TxHandlingOptions txHandlingOptions) => TrySign(tx.Transaction);
     }
 }

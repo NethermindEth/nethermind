@@ -37,7 +37,7 @@ namespace Nethermind.Facade.Test
         {
             Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).Signed(new EthereumEcdsa(TestBlockchainIds.ChainId), TestItem.PrivateKeyA).TestObject;
             _txSender.SendTransaction(tx, TxHandlingOptions.PersistentBroadcast);
-            _txPool.Received().SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Transaction.Timestamp != UInt256.Zero), TxHandlingOptions.PersistentBroadcast);
+            _txPool.Received().SubmitTx(Arg.Is<MempoolTransaction>(static tx => tx.Timestamp != UInt256.Zero), TxHandlingOptions.PersistentBroadcast);
         }
 
         [Test]

@@ -21,7 +21,7 @@ namespace Nethermind.AuRa.Test.Transactions
         {
             ITxSource innerSource = Substitute.For<ITxSource>();
             ITxSealer txSealer = Substitute.For<ITxSealer>();
-            txSealer.TrySeal(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>()).Returns(true);
+            txSealer.TrySeal(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>()).Returns(true);
             IStateReader stateReader = Substitute.For<IStateReader>();
 
             BlockHeader parent = Build.A.BlockHeader.TestObject;
@@ -35,8 +35,8 @@ namespace Nethermind.AuRa.Test.Transactions
 
             txSource.GetTransactions(parent, targetBlock, gasLimit).ToArray();
 
-            txSealer.Received().TrySeal(generatedTx, TxHandlingOptions.ManagedNonce | TxHandlingOptions.AllowReplacingSignature);
-            txSealer.DidNotReceive().TrySeal(poolTx, Arg.Any<TxHandlingOptions>());
+            txSealer.Received().TrySeal(Arg.Is<MempoolTransaction>(tx => tx.Transaction == generatedTx), TxHandlingOptions.ManagedNonce | TxHandlingOptions.AllowReplacingSignature);
+            txSealer.DidNotReceive().TrySeal(Arg.Is<MempoolTransaction>(tx => tx.Transaction == poolTx), Arg.Any<TxHandlingOptions>());
         }
     }
 }

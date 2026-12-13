@@ -77,7 +77,7 @@ namespace Nethermind.TxPool
         // so a given sender that is not that account is refused. A frame transaction has no r/s signature: its sender is
         // part of its payload, and r/s it carries are not used.
         private AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions txHandlingOptions, bool senderGiven) =>
-            !_sealer.TrySeal(tx.Transaction, txHandlingOptions) ? AcceptTxResult.SignFailed
+            !_sealer.TrySeal(tx, txHandlingOptions) ? AcceptTxResult.SignFailed
             : senderGiven && tx.Signature is not null && !tx.SupportsFrames && !IsSignedBySender(tx.Transaction) ? SenderIsNotSigner
             : _txPool.SubmitTx(tx, txHandlingOptions);
 

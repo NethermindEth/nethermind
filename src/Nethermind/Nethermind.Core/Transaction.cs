@@ -247,8 +247,6 @@ namespace Nethermind.Core
             }
         }
 
-        public UInt256 Timestamp { get; set; }
-
         public int DataLength => Data.Length;
 
         public AccessList? AccessList { get; set; } // eip2930
@@ -353,7 +351,6 @@ namespace Nethermind.Core
             builder.AppendLine($"{indent}Signature: {Signature?.Bytes.ToHexString()}");
             builder.AppendLine($"{indent}V:         {Signature?.V}");
             builder.AppendLine($"{indent}ChainId:   {Signature?.ChainId}");
-            builder.AppendLine($"{indent}Timestamp: {Timestamp}");
 
             if (AccessList is not null)
             {
@@ -402,7 +399,6 @@ namespace Nethermind.Core
                 obj.Data = default;
                 obj.SenderAddress = default;
                 obj.Signature = default;
-                obj.Timestamp = default;
                 obj.AccessList = default;
                 obj.MaxFeePerBlobGas = default;
                 obj.MaxFee = default;
@@ -451,7 +447,6 @@ namespace Nethermind.Core
             tx.Data = Data;
             tx.SenderAddress = SenderAddress;
             tx.Signature = Signature;
-            tx.Timestamp = Timestamp;
             tx.AccessList = AccessList;
             tx.MaxFeePerBlobGas = MaxFeePerBlobGas;
             tx.MaxFee = MaxFee;

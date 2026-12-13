@@ -2943,7 +2943,7 @@ namespace Nethermind.TxPool
                         }
                     }
 
-                    keys[batchCount] = new TxLookupKey(hash, lightTransaction.SenderAddress!, lightTransaction.Timestamp);
+                    keys[batchCount] = new TxLookupKey(hash, lightTransaction.SenderAddress!, blobTransactions[i].Timestamp);
                     hashes[batchCount] = hash;
                     batchCount++;
 

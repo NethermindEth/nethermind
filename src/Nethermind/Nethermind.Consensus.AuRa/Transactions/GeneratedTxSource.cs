@@ -35,7 +35,7 @@ namespace Nethermind.Consensus.AuRa.Transactions
                     if (tx is not GeneratedTransaction) return true;
 
                     tx.Nonce = CalculateNonce(tx.SenderAddress, parent, _nonces);
-                    if (!_txSealer.TrySeal(tx, TxHandlingOptions.ManagedNonce | TxHandlingOptions.AllowReplacingSignature))
+                    if (!_txSealer.TrySeal(mempoolTx, TxHandlingOptions.ManagedNonce | TxHandlingOptions.AllowReplacingSignature))
                     {
                         if (_logger.IsWarn) _logger.Warn($"AuRa sealer could not sign generated transaction from {tx.SenderAddress} — skipping.");
                         return false;
