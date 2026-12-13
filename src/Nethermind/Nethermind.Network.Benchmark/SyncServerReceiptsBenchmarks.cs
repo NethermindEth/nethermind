@@ -175,6 +175,7 @@ public class SyncServerReceiptsBenchmarks
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
             specProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
     }
 
