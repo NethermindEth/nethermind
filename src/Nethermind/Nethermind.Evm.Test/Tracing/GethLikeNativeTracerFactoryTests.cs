@@ -99,13 +99,15 @@ public class GethLikeNativeTracerFactoryTests
 
     [Test]
     public void FlatCallTracer_writes_prefixed_lowercase_byte_payloads(
-        [Values(0, 3, 4096)] int length, [Values(ExecutionType.CALL, ExecutionType.CREATE)] ExecutionType callType)
+        [Values(0, 3, 4096)] int length,
+        [Values(ExecutionType.CALL, ExecutionType.CALLCODE, ExecutionType.DELEGATECALL, ExecutionType.STATICCALL, ExecutionType.CREATE, ExecutionType.CREATE2)] ExecutionType callType)
     {
+        bool create = callType is ExecutionType.CREATE or ExecutionType.CREATE2;
         byte[] payload = new byte[length];
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 127 % 256);
         using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
         tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, payload, callType);
-        if (callType == ExecutionType.CREATE) tracer.ReportActionEnd(50, TestItem.AddressB, payload);
+        if (create) tracer.ReportActionEnd(50, TestItem.AddressB, payload);
         else tracer.ReportActionEnd(50, payload);
         tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), payload, []);
 
@@ -115,8 +117,9 @@ public class GethLikeNativeTracerFactoryTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
-            Assert.That(rows[0].GetProperty("action").GetProperty(callType == ExecutionType.CREATE ? "init" : "input").GetRawText(), Is.EqualTo(expected));
-            Assert.That(rows[0].GetProperty("result").GetProperty(callType == ExecutionType.CREATE ? "code" : "output").GetRawText(), Is.EqualTo(expected));
+            Assert.That(rows[0].GetProperty("action").GetProperty(create ? "creationMethod" : "callType").GetString(), Is.EqualTo(callType.ToString().ToLowerInvariant()));
+            Assert.That(rows[0].GetProperty("action").GetProperty(create ? "init" : "input").GetRawText(), Is.EqualTo(expected));
+            Assert.That(rows[0].GetProperty("result").GetProperty(create ? "code" : "output").GetRawText(), Is.EqualTo(expected));
         }
     }
 

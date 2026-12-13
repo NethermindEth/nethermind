@@ -198,8 +198,17 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         _options.DeadlineScope?.Current?.Token.ThrowIfCancellationRequested();
         bool create = frame.Type is Instruction.CREATE or Instruction.CREATE2;
         bool suicide = frame.Type == Instruction.SELFDESTRUCT;
-        if (!create && !suicide && frame.Type is not (Instruction.CALL or Instruction.STATICCALL or Instruction.CALLCODE or Instruction.DELEGATECALL))
-            throw new InvalidDataException($"unrecognized call frame type: {frame.Type}");
+        string callType = frame.Type switch
+        {
+            Instruction.CALL => "call",
+            Instruction.CALLCODE => "callcode",
+            Instruction.DELEGATECALL => "delegatecall",
+            Instruction.STATICCALL => "staticcall",
+            Instruction.CREATE => "create",
+            Instruction.CREATE2 => "create2",
+            Instruction.SELFDESTRUCT => "suicide",
+            _ => throw new InvalidDataException($"unrecognized call frame type: {frame.Type}")
+        };
         writer.WriteStartObject();
         writer.WritePropertyName("action");
         writer.WriteStartObject();
@@ -211,7 +220,7 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         }
         else
         {
-            writer.WriteString(create ? "creationMethod" : "callType", frame.Type.ToString().ToLowerInvariant());
+            writer.WriteString(create ? "creationMethod" : "callType", callType);
             writer.WriteString("from", frame.From?.ToString());
             writer.WriteString("gas", Quantity(frame.Gas));
             WriteBytes(writer, create ? "init" : "input", frame.Input);
