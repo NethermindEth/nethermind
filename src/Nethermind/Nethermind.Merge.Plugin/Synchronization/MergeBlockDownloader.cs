@@ -6,6 +6,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -42,6 +43,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
         BlockAccessListServingWindow balServingWindow,
         IBlockAccessListStore balStore,
         IInvalidChainTracker invalidChainTracker,
+        IBlockAdmissionDelay admissionDelay,
         ILogManager logManager,
         FinalizedBlockAccessListPolicy? finalizedBalPolicy = null)
         : BlockDownloader(
@@ -58,6 +60,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
             blockProcessingQueue,
             syncConfig,
             balServingWindow,
+            admissionDelay,
             logManager)
     {
         private readonly IBlockTree _blockTree = blockTree;
