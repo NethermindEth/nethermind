@@ -373,7 +373,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
     internal PayloadRequest? TryReadPayload(string name, JsonRpcContext context, ref Utf8JsonReader reader)
     {
         // Exclusive modules must still be rented before decoding. Validation and dispatch recheck the resolved method.
-        if (name is not ("engine_newPayloadV3" or "engine_newPayloadV4" or "engine_newPayloadV5") ||
+        if (name is not ("engine_newPayloadV3" or "engine_newPayloadV4" or "engine_newPayloadV5" or "engine_newPayloadV6") ||
             _rpcModuleProvider.Check(name, context, out _, out ResolvedMethodInfo? method) != ModuleResolution.Enabled ||
             method is not { ModuleType: ModuleType.Engine, ReadOnly: true, HasCancellationToken: false }) return null;
 
