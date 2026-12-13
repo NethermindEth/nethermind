@@ -53,6 +53,29 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Address/Gates/CompareTo.lean",
       "theorem": "AddressProof.CompareTo.correctness"
+    },
+    {
+      "name": "ContainsStorageChange-scalar",
+      "method": "AccountChangesDecoder::ContainsStorageChange(Nethermind.Core.BlockAccessLists.ReadOnlySlotChanges[],Nethermind.Int256.UInt256&)",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Rlp/release/Nethermind.Serialization.Rlp.dll",
+      "references": [
+        "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Rlp/release/Nethermind.Int256.dll",
+        "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Rlp/release/Nethermind.Core.dll"
+      ],
+      "initializedTypes": [
+        "Nethermind.Serialization.Rlp.Eip7928.BlockAccessListDecoder",
+        "Nethermind.Serialization.Rlp.Eip7928.AccountChangesDecoder",
+        "Nethermind.Serialization.Rlp.Eip7928.SlotChangesDecoder",
+        "Nethermind.Serialization.Rlp.RlpLimit",
+        "Nethermind.Serialization.Rlp.Rlp",
+        "Nethermind.Serialization.Rlp.BlockBodyDecoder",
+        "Nethermind.Int256.UInt256, Nethermind.Int256",
+        "Nethermind.Core.Address, Nethermind.Core",
+        "Nethermind.Core.Extensions.Bytes, Nethermind.Core"
+      ],
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Core/BlockAccessLists/Gates/ContainsStorageChange.lean",
+      "theorem": "BalProof.ContainsStorageChange.correctness"
     }
   ]
 }
