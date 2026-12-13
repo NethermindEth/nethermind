@@ -30,10 +30,11 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| Block access lists (EIP-7928) | `Nethermind.Core.Eip7928Constants` | [Nethermind/Core/BlockAccessLists](Nethermind/Core/BlockAccessLists/README.md) |
 
 ## Pins
 
-- LeanCIL `b563bbd553d3d585915167696d3b91163024466f` (Lean 4.35.0): the `integration/nethermind-proofs` branch,
+- LeanCIL `1e9ec423d7fb8090abc5ac58310175d7053eeed4` (Lean 4.35.0): the `integration/nethermind-proofs` branch,
   LeanCIL main with the open LeanCIL pull requests the proofs need merged in.
 - .NET SDK 11.0.101 compiles the assemblies the gates extract (`VERIFICATION_DOTNET_SDK` in the
   workflow). CI selects it exactly, with no roll-forward, because another SDK can emit different IL;
