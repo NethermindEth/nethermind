@@ -93,10 +93,10 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 if (searchResult.Value.IsError) return ResultWrapper<TResult>.Fail(searchResult.Value);
 
                 BlockHeader header = searchResult.Value.Object!;
-                if (!_blockchainBridge.HasStateForBlock(header))
-                {
-                    return ResultWrapper<TResult>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}", ErrorCodes.ResourceUnavailable);
-                }
+                bool checkOnOpen = this is CallTxExecutor && _blockOverride is null && stateOverride is null &&
+                    transactionCall is LegacyTransactionForRpc && transactionCall is not FrameTransactionForRpc &&
+                    _blockchainBridge is BlockchainBridge { CallScopeChecksState: true };
+                if (!checkOnOpen && !_blockchainBridge.HasStateForBlock(header)) return MissingState(header);
 
                 // As in Geth, overrides are validated before the call's fee fields.
                 if (BlockchainBridge.GetUnsupportedBlockOverrideError(_blockOverride) is { } blockOverrideError)
@@ -106,8 +106,13 @@ namespace Nethermind.JsonRpc.Modules.Eth
 
                 Result<Transaction> prepareResult = Prepare(transactionCall, header);
                 return !prepareResult.Success(out Transaction? data, out string? error)
-                    ? ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
+                    ? checkOnOpen && !_blockchainBridge.HasStateForBlock(header)
+                        ? MissingState(header)
+                        : ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
                     : Execute(header, data, stateOverride, _cancellationToken);
+
+                static ResultWrapper<TResult> MissingState(BlockHeader header) =>
+                    ResultWrapper<TResult>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}", ErrorCodes.ResourceUnavailable);
             }
 
             public ResultWrapper<TResult> ExecuteTx(TransactionForRpc transactionCall, BlockParameter? blockParameter, Dictionary<Address, AccountOverride>? stateOverride = null,
@@ -152,6 +157,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
             {
                 CallOutput result = _blockchainBridge.Call(header, tx, stateOverride, BlobBaseFeeOverride, BlockOverrideForExecution, NoBaseFee, token);
 
+                if (result.MissingState) return ResultWrapper<HexBytes>.Fail(result.Error!, ErrorCodes.ResourceUnavailable);
                 if (!result.ExecutionReverted && result.Error is not null)
                 {
                     string message = result.InputError

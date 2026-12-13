@@ -14,6 +14,8 @@ public class CallOutput
     public ulong GasSpent { get; set; }
     public ulong OperationGas { get; set; }
 
+    internal bool MissingState { get; init; }
+
     public bool InputError { get; set; }
 
     public bool ExecutionReverted { get; set; }

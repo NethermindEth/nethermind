@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Evm;
@@ -9,6 +10,8 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.State;
+
+[assembly: InternalsVisibleTo("Nethermind.Facade")]
 
 namespace Nethermind.Blockchain.Tracing;
 
@@ -274,9 +277,13 @@ public static class ExecutionFailureText
             return false;
         }
 
-        if (result.EvmExceptionType != failure || tracer.Opcode is not { } opcode || HasOperandDependentFailure(opcode))
-            return false;
+        return result.EvmExceptionType == failure && tracer.Opcode is { } opcode &&
+            TryDescribeOperation(in blockContext, failure, opcode, tracer.StackLength, ref text);
+    }
 
+    internal static bool TryDescribeOperation(in BlockExecutionContext blockContext, EvmExceptionType failure, byte opcode, int stackLength, ref string text)
+    {
+        if (HasOperandDependentFailure(opcode)) return false;
         Operation? operation = Operations[opcode];
         switch (failure)
         {
@@ -287,10 +294,10 @@ public static class ExecutionFailureText
                 text = operation is null ? $"invalid opcode: opcode 0x{opcode:x} not defined" : $"invalid opcode: {operation.Value.Name}";
                 return true;
             case EvmExceptionType.StackUnderflow when operation is { Pops: not NotOnTheStackTable } known:
-                text = $"stack underflow ({tracer.StackLength} <=> {known.Pops})";
+                text = $"stack underflow ({stackLength} <=> {known.Pops})";
                 return true;
             case EvmExceptionType.StackOverflow when operation is { Pops: not NotOnTheStackTable } known:
-                text = $"stack limit reached {tracer.StackLength} ({StackLimit + known.Pops - known.Pushes})";
+                text = $"stack limit reached {stackLength} ({StackLimit + known.Pops - known.Pushes})";
                 return true;
             default:
                 return false;

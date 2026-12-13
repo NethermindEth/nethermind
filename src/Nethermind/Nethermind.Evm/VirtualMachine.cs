@@ -2373,8 +2373,13 @@ public partial class VirtualMachine<TGasPolicy>(
     private void TraceActionErrorDetailsCore(string error) => _txTracer.ReportActionErrorDetails(error);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void TraceInvalidOpcode(Instruction opcode) =>
-        _txTracer.ReportActionErrorDetails($"invalid opcode: {InstructionNames.GetName(opcode)}", actionOnly: true);
+    internal void TraceInvalidOpcode(Instruction opcode)
+    {
+        if (IsTracingActions)
+            _txTracer.ReportActionErrorDetails($"invalid opcode: {InstructionNames.GetName(opcode)}", actionOnly: true);
+        if (VmState.IsTopLevel && _txTracer.GetTracer<ITraceInvalidOpcode>() is { } tracer)
+            tracer.InvalidOpcode = opcode;
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal void EndInstructionTrace(ulong gasAvailable, EvmExceptionType? evmExceptionType = null)

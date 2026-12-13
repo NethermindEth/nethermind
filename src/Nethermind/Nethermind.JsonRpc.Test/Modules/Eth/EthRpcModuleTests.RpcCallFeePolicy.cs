@@ -196,24 +196,22 @@ public partial class EthRpcModuleTests
         }
     }
 
-    [Test]
-    public async Task RpcCallFeePolicy_failure_text_rerun_runs_through_the_decorator_and_restores_state()
+    [TestCase("fe", "invalid opcode", false)]
+    [TestCase("01", "stack underflow", true)]
+    public async Task RpcCallFeePolicy_failure_text_runs_through_the_decorator_and_restores_state(string opcode, string message, bool replay)
     {
         FeePolicyExecutions executions = new();
         using Context ctx = await FeePolicyContext(executions: executions);
         _ = ctx.Test;
         executions.Options.Clear();
-        // SSTORE then INVALID forces the diagnostic rerun, not the REVERT shortcut. The unfunded sender makes either run
-        // fail on gas funds if it escaped the decorator.
-        JToken response = await FeePolicyCall(ctx, FeePolicyRequest(), FeePolicyState(code: "0x6001600055fe"));
+        // SSTORE first. The unfunded sender makes any run that escapes the decorator fail on gas funds.
+        JToken response = await FeePolicyCall(ctx, FeePolicyRequest(), FeePolicyState(code: "0x6001600055" + opcode));
+        const ExecutionOptions call = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
+        ExecutionOptions[] expected = replay ? [call, ExecutionOptions.CommitAndRestore | ExecutionOptions.SkipTxGasCaps] : [call];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That((string?)response["error"]?["message"], Does.Contain("invalid opcode"), response.ToString());
-            Assert.That(executions.Options, Is.EqualTo(new[]
-            {
-                ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps,
-                ExecutionOptions.CommitAndRestore | ExecutionOptions.SkipTxGasCaps,
-            }), "the call and its diagnostic rerun both run through the decorator");
+            Assert.That((string?)response["error"]?["message"], Does.Contain(message), response.ToString());
+            Assert.That(executions.Options, Is.EqualTo(expected));
         }
         AssertFeePolicyOutput(await FeePolicyCall(ctx, FeePolicyRequest(), FeePolicyState(code: "0x60005460005260206000f3")), FeePolicyWords(0));
     }
