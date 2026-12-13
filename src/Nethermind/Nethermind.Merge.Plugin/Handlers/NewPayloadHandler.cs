@@ -21,6 +21,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -232,10 +233,10 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
             // Let an ancestor already answered VALID finish committing within this request's budget.
-            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
             {
                 bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(lastValidHash, RemainingBudget(deadline), _timeProvider));
-                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).ConsumeIsCompleted())
                     return NewPayloadV1Result.Syncing;
             }
 

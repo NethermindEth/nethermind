@@ -46,6 +46,7 @@ public class BeaconPivotTests
             Assert.That(pivot.PivotHash, Is.EqualTo(_blockTree.SyncPivot.BlockHash));
             Assert.That(pivot.PivotNumber, Is.EqualTo(_blockTree.SyncPivot.BlockNumber));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(0));
+            Assert.That(pivot.PivotParentHash, Is.Null);
         }
     }
 
@@ -65,6 +66,7 @@ public class BeaconPivotTests
         {
             Assert.That(pivot.PivotHash, Is.EqualTo(pivotHeader.GetOrCalculateHash()));
             Assert.That(pivot.PivotNumber, Is.EqualTo(pivotHeader.Number));
+            Assert.That(pivot.PivotParentHash, Is.EqualTo(pivotHeader.ParentHash));
             Assert.That(pivot.PivotDestinationNumber, Is.EqualTo(expectedPivotDestinationNumber));
         }
     }

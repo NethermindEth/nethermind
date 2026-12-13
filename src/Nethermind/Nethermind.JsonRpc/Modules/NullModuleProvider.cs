@@ -15,7 +15,6 @@ namespace Nethermind.JsonRpc.Modules
     public class NullModuleProvider : IRpcModuleProvider
     {
         public static NullModuleProvider Instance = new();
-        private static readonly ValueTask<IRpcModule> Null = ValueTask.FromResult<IRpcModule>(null!);
 
         private NullModuleProvider()
         {
@@ -40,13 +39,13 @@ namespace Nethermind.JsonRpc.Modules
 
         public ResolvedMethodInfo Resolve(string methodName) => new();
 
-        public ValueTask<IRpcModule> Rent(string methodName, bool canBeShared) => Null;
+        public ValueTask<IRpcModule> Rent(string methodName, bool canBeShared) => ValueTask.FromResult<IRpcModule>(null!);
 
-        public ValueTask<IRpcModule> Rent(ResolvedMethodInfo method) => Null;
+        public ValueTask<IRpcModule> Rent(ResolvedMethodInfo method) => ValueTask.FromResult<IRpcModule>(null!);
 
-        public ValueTask<IRpcModule> Rent(string methodName, bool canBeShared, CancellationToken cancellationToken) => Null;
+        public ValueTask<IRpcModule> Rent(string methodName, bool canBeShared, CancellationToken cancellationToken) => ValueTask.FromResult<IRpcModule>(null!);
 
-        public ValueTask<IRpcModule> Rent(ResolvedMethodInfo method, CancellationToken cancellationToken) => Null;
+        public ValueTask<IRpcModule> Rent(ResolvedMethodInfo method, CancellationToken cancellationToken) => ValueTask.FromResult<IRpcModule>(null!);
 
         public void Return(string methodName, IRpcModule rpcModule) { }
 
