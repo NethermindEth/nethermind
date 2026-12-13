@@ -26,6 +26,10 @@ name = "Nethermind"
 globs = [
   "Nethermind.Core.Crypto.Keccak.RoundConstants",
   "Nethermind.Core.Crypto.Keccak.Round",
+  "Nethermind.Core.Extensions.Bytes.Model",
+  "Nethermind.Synchronization.SnapSync.Model",
+  "Nethermind.Synchronization.SnapSync.Range",
+  "Nethermind.Synchronization.SnapSync.Vectors",
 ]
 
 # Support modules of gates that need the extracted program: `leancil gates` builds them, together

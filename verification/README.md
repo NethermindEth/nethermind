@@ -30,6 +30,8 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| 32-byte equality | `Nethermind.Core.Extensions.Bytes` | [Nethermind/Core/Extensions/Bytes](Nethermind/Core/Extensions/Bytes/README.md) |
+| Snap range check | `Nethermind.Synchronization.SnapSync.SnapProviderHelper` | [Nethermind/Synchronization/SnapSync](Nethermind/Synchronization/SnapSync/README.md) |
 
 ## Pins
 
