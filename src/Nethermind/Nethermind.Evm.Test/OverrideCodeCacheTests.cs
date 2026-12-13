@@ -20,7 +20,7 @@ public class OverrideCodeCacheTests
         byte[] suffix = Guid.NewGuid().ToByteArray();
         byte[][] pair = Enumerable.Range(0, 257)
             .Select(i => (byte[])[0x61, (byte)(i >> 8), (byte)i, 0x00, .. suffix])
-            .GroupBy(code => ((ReadOnlySpan<byte>)code).FastHash() & 255)
+            .GroupBy(code => ((ReadOnlySpan<byte>)code).FastHash() & 63)
             .First(group => group.Count() > 1).Take(2).ToArray();
         byte[] first = pair[0];
         byte[] other = pair[1];

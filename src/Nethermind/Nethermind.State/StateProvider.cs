@@ -80,7 +80,8 @@ internal partial class StateProvider(ILogManager logManager, LocalMetrics metric
     // Invalidates the front cache when a restore/commit/reset recycles the change stacks.
     private void InvalidateFrontCache() => _epoch++;
 
-    // Only the bucket uses the low byte. Equal addresses, including different instances, share one entry.
+    // Indexed by the low address byte. Reads hit only on the same instance; writes match by value, so an update
+    // through another instance still reaches the entry.
     private const int FrontCacheSize = 32;
 
     [InlineArray(FrontCacheSize)]
