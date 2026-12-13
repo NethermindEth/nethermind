@@ -3450,6 +3450,100 @@ public class TraceRpcModuleTests
         }
     }
 
+    /// <summary>The block's system call writes the slot that the call reads, before the call runs.</summary>
+    /// <remarks>A <c>state</c> override replaces the whole storage, so a slot it leaves out reads as zero.</remarks>
+    [Test]
+    public async Task Trace_call_state_override_is_not_replaced_by_the_block_system_calls(
+        [Values] bool beaconRoots, [Values] bool fullState, [Values] bool blockAccessLists, [Values] bool streaming)
+    {
+        const ulong beaconRootsBufferLength = 8191;
+        using Context context = new();
+        await context.Build(new TestSpecProvider(blockAccessLists ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false });
+        BlockHeader head = context.Blockchain.BlockTree.Head!.Header;
+        // Test blocks carry no beacon root, and without one the block makes no EIP-4788 system call.
+        head.ParentBeaconBlockRoot = TestItem.KeccakB;
+
+        Dictionary<string, string> slots = [];
+        Address contract = beaconRoots ? Eip4788Constants.BeaconRootsAddress : Eip2935Constants.BlockHashHistoryAddress;
+        ulong input = beaconRoots ? head.Timestamp : head.Number - 1;
+        ulong slot = input % (beaconRoots ? beaconRootsBufferLength : Eip2935Constants.RingBufferSize);
+        if (beaconRoots)
+        {
+            // The contract returns a root only when the timestamp stored beside it matches the input.
+            slots[Word(slot)] = Word(input);
+            slot += beaconRootsBufferLength;
+        }
+
+        if (!fullState) slots[Word(slot)] = TestItem.KeccakA.ToString();
+
+        string? output = await TraceSystemContractCall(context, streaming, contract, Word(input),
+            fullState ? new { state = slots } : new { stateDiff = slots });
+
+        Assert.That(output, Is.EqualTo(fullState ? Word(0) : TestItem.KeccakA.ToString()));
+
+        static string Word(ulong value) => "0x" + value.ToString("x64");
+    }
+
+    [Test]
+    public async Task Trace_call_code_override_does_not_run_in_the_block_system_calls([Values] bool blockAccessLists, [Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build(new TestSpecProvider(blockAccessLists ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false });
+        // Test blocks carry no beacon root, and without one the block makes no EIP-4788 system call.
+        context.Blockchain.BlockTree.Head!.Header.ParentBeaconBlockRoot = TestItem.KeccakB;
+
+        // Increments a slot outside the EIP-4788 ring buffers and returns it, so the output counts the executions.
+        const string countExecutions = "0x61ffff546001018061ffff555f5260205ff3";
+        string? output = await TraceSystemContractCall(context, streaming, Eip4788Constants.BeaconRootsAddress, "0x", new { code = countExecutions });
+
+        Assert.That(output, Is.EqualTo("0x" + 1.ToString("x64")));
+    }
+
+    /// <summary>A frame transaction can read its own nonce, which is the sender's overridden one.</summary>
+    [Test]
+    public async Task Trace_call_frame_transaction_reads_the_overridden_nonce([Values] bool streaming)
+    {
+        using Context context = new();
+        await context.Build(new TestSpecProvider(Eip8141Prototype.Instance) { AllowTestChainOverride = false });
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressC,
+            To = TestItem.AddressC,
+            MaxFeePerGas = 0,
+            MaxPriorityFeePerGas = 0,
+            Frames = [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressD, ExecutionGas = 50_000, StateGas = 200_000 }
+            ],
+            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }]
+        };
+        Dictionary<string, object> overrides = new()
+        {
+            [TestItem.AddressC.ToString()] = new { nonce = "0x7" },
+            // Stores TXPARAM(1), the transaction's nonce, in slot 0.
+            [TestItem.AddressD.ToString()] = new { code = "0x6001b05f5500" }
+        };
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "stateDiff" }, "latest", overrides);
+
+        JToken? slot = JToken.Parse(response)["result"]?["stateDiff"]?[TestItem.AddressD.ToString()]?["storage"]?["0x" + 0.ToString("x64")];
+        Assert.That((string?)slot?["*"]?["to"], Is.EqualTo("0x" + 7.ToString("x64")), response);
+    }
+
+    /// <summary>The output of a <c>trace_call</c> to <paramref name="contract"/>, checked against that of <c>eth_call</c>.</summary>
+    private static async Task<string?> TraceSystemContractCall(Context context, bool streaming, Address contract, string input, object accountOverride)
+    {
+        context.Blockchain.Container.Resolve<IJsonRpcConfig>().EnableTracingStreamMode = streaming;
+        object call = new { from = TestItem.AddressB.ToString(), to = contract.ToString(), gas = "0xf4240", input };
+        Dictionary<string, object> overrides = new() { [contract.ToString()] = accountOverride };
+        string response = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_call", call, new[] { "trace" }, "latest", overrides);
+        string ethCall = await RpcTest.TestSerializedRequest(context.Blockchain.EthRpcModule, "eth_call", call, "latest", overrides);
+
+        string? output = (string?)JToken.Parse(response)["result"]?["output"];
+        Assert.That(output, Is.EqualTo((string?)JToken.Parse(ethCall)["result"]), $"trace_call: {response}, eth_call: {ethCall}");
+        return output;
+    }
+
     /// <summary>One module instance, so the block access list worker built by the first call serves the later ones.</summary>
     [Test]
     public async Task Trace_call_applies_precompile_overrides_on_bal_path()
@@ -4401,7 +4495,7 @@ public class TraceRpcModuleTests
 
         return new TraceRpcModule(
             receiptFinder,
-            Substitute.For<IOverridableEnv<ITracer>>(),
+            Substitute.For<IOverridableEnv<TraceRpcModule.BlockProcessingComponents>>(),
             blockFinder,
             new JsonRpcConfig(),
             Substitute.For<IBlockchainBridge>(),

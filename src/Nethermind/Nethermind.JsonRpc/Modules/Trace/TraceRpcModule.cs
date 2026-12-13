@@ -53,7 +53,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
     /// </summary>
     public class TraceRpcModule(
         IReceiptFinder receiptFinder,
-        IOverridableEnv<ITracer> tracerEnv,
+        IOverridableEnv<TraceRpcModule.BlockProcessingComponents> tracerEnv,
         IBlockFinder blockFinder,
         IJsonRpcConfig jsonRpcConfig,
         IBlockchainBridge blockchainBridge,
@@ -346,13 +346,13 @@ namespace Nethermind.JsonRpc.Modules.Trace
                     using StreamingParityLikeBlockTracer streamingTracer = new(
                         parityTypes, ParityTraceStreamMode.Replay, includeTxHash: false,
                         writer, pipeWriter, ct, specProvider: specProvider);
-                    using Scope<ITracer> env = tracerEnv.BuildAndOverride(header, stateOverride);
-                    TraceConstructedBlock(env.Component, block, streamingTracer.WithCancellation(ct), isSigned);
+                    using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(header);
+                    TraceConstructedBlock(env.Component, block, streamingTracer.WithCancellation(ct), isSigned, stateOverride);
                 },
                 runBuffered: () =>
                 {
-                    using Scope<ITracer> env = tracerEnv.BuildAndOverride(header, stateOverride);
-                    IReadOnlyCollection<ParityLikeTxTrace> result = TraceBlockDirect(env.Component, block, new(parityTypes, specProvider), isSigned);
+                    using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(header);
+                    IReadOnlyCollection<ParityLikeTxTrace> result = TraceBlockDirect(env.Component, block, new(parityTypes, specProvider), isSigned, stateOverride);
                     // Anything but exactly one trace throws, so no other trace can stand in for the call's own.
                     return new ParityTxTraceFromReplay(result.Single());
                 });
@@ -781,17 +781,16 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
         private IReadOnlyCollection<ParityLikeTxTrace> TraceBlock(Block block, ParityLikeBlockTracer tracer)
         {
-            using Scope<ITracer> env = tracerEnv.BuildAndOverride(block.Header);
-            ITracer tracer2 = env.Component;
+            using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(block.Header);
 
-            return TraceBlockDirect(tracer2, block, tracer);
+            return TraceBlockDirect(env.Component, block, tracer);
         }
 
-        private IReadOnlyCollection<ParityLikeTxTrace> TraceBlockDirect(ITracer tracer, Block block, ParityLikeBlockTracer parityTracer, bool isSigned = false)
+        private IReadOnlyCollection<ParityLikeTxTrace> TraceBlockDirect(BlockProcessingComponents components, Block block, ParityLikeBlockTracer parityTracer, bool isSigned = false, Dictionary<Address, AccountOverride>? stateOverride = null)
         {
             using RentedTimeout timeout = jsonRpcConfig.RentTimeout();
             CancellationToken cancellationToken = timeout.Token;
-            TraceConstructedBlock(tracer, block, parityTracer.WithCancellation(cancellationToken), isSigned);
+            TraceConstructedBlock(components, block, parityTracer.WithCancellation(cancellationToken), isSigned, stateOverride);
             return parityTracer.BuildResult();
         }
 
@@ -799,17 +798,22 @@ namespace Nethermind.JsonRpc.Modules.Trace
         /// Traces constructed <paramref name="block"/>: a signed transaction runs with its own nonce, which the processor
         /// validates with its other state checks, while an unsigned call is traced as eth_call runs it.
         /// </summary>
-        private static void TraceConstructedBlock(ITracer tracer, Block block, IBlockTracer blockTracer, bool isSigned)
+        private void TraceConstructedBlock(BlockProcessingComponents components, Block block, IBlockTracer blockTracer, bool isSigned, Dictionary<Address, AccountOverride>? stateOverride = null)
         {
+            if (stateOverride is not null)
+            {
+                blockTracer = new StateOverrideBlockTracer(blockTracer, components.WorldState, components.CodeInfoRepository, stateOverride, specProvider.GetSpec(block.Header));
+            }
+
             if (isSigned)
             {
-                tracer.ExecuteSigned(block, blockTracer);
+                components.Tracer.ExecuteSigned(block, blockTracer);
                 return;
             }
 
             try
             {
-                tracer.Trace(block, blockTracer);
+                components.Tracer.Trace(block, blockTracer);
             }
             catch (InvalidTransactionException e)
             {
@@ -867,8 +871,8 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 blockToExecute = block.WithReplacedHeader(adjustedHeader);
             }
 
-            using Scope<ITracer> env = tracerEnv.BuildAndOverrideAtTarget(blockToExecute.Header, specOverride: specOverride);
-            ITracer tracer2 = env.Component;
+            using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverrideAtTarget(blockToExecute.Header, specOverride: specOverride);
+            ITracer tracer2 = env.Component.Tracer;
 
             using RentedTimeout timeout = cancellationToken.CanBeCanceled ? default : jsonRpcConfig.RentTimeout();
             CancellationToken token = cancellationToken.CanBeCanceled ? cancellationToken : timeout.Token;
@@ -998,7 +1002,7 @@ namespace Nethermind.JsonRpc.Modules.Trace
 
         private void TraceBlockStreaming(Block block, ParityLikeBlockTracer tracer, CancellationToken ct)
         {
-            using Scope<ITracer> env = tracerEnv.BuildAndOverride(block.Header);
+            using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverride(block.Header);
             TraceConstructedBlock(env.Component, block, tracer.WithCancellation(ct), isSigned: false);
         }
 
@@ -1009,8 +1013,8 @@ namespace Nethermind.JsonRpc.Modules.Trace
             {
                 blockToExecute = block.WithReplacedHeader(AdjustHeaderForSpec(block.Header, baseHeader, specOverride));
             }
-            using Scope<ITracer> env = tracerEnv.BuildAndOverrideAtTarget(blockToExecute.Header, specOverride: specOverride);
-            env.Component.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(ct), blockToExecute, transactionIndex, specOverride));
+            using Scope<BlockProcessingComponents> env = tracerEnv.BuildAndOverrideAtTarget(blockToExecute.Header, specOverride: specOverride);
+            env.Component.Tracer.Execute(blockToExecute, WithTransactionBoundary(tracer.WithCancellation(ct), blockToExecute, transactionIndex, specOverride));
         }
 
         private int FindReplayIndex(Block block, Hash256 txHash, ParityTraceTypes types)
@@ -1042,5 +1046,8 @@ namespace Nethermind.JsonRpc.Modules.Trace
                 ? new SimulateTxExecutor<ParityLikeTxTrace>(blockchainBridge, blockFinder, jsonRpcConfig, specProvider, new ParityStyleSimulateBlockTracerFactory(types: parityTypes), _secondsPerSlot)
                     .Execute(payload, blockParameter, cancellationToken: cancellationToken)
                 : InvalidTraceTypes<IReadOnlyList<SimulateBlockResult<ParityLikeTxTrace>>>();
+
+        /// <summary>The components of the overridable env that traces run in.</summary>
+        public record BlockProcessingComponents(ITracer Tracer, IWorldState WorldState, IOverridableCodeInfoRepository CodeInfoRepository);
     }
 }

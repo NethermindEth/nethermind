@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System.Collections.Generic;
+using Nethermind.Core;
+using Nethermind.Core.Specs;
+using Nethermind.Evm;
+using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
+using Nethermind.Int256;
+
+namespace Nethermind.JsonRpc.Modules.Trace;
+
+/// <summary>Applies the state overrides of a call when its transaction starts, in a block that holds only that call.</summary>
+/// <remarks>
+/// The block's pre-execution system calls (EIP-4788, EIP-2935) have run by then, so they neither replace an overridden
+/// slot nor execute overridden code, as in <c>eth_call</c>.
+/// </remarks>
+internal sealed class StateOverrideBlockTracer(
+    IBlockTracer inner,
+    IWorldState worldState,
+    IOverridableCodeInfoRepository codeInfoRepository,
+    Dictionary<Address, AccountOverride> stateOverride,
+    IReleaseSpec spec) : IBlockTracer
+{
+    private ulong _blockNumber;
+
+    public bool IsTracingRewards => inner.IsTracingRewards;
+
+    public void StartNewBlockTrace(Block block)
+    {
+        _blockNumber = block.Number;
+        inner.StartNewBlockTrace(block);
+    }
+
+    public ITxTracer StartNewTxTrace(Transaction? tx)
+    {
+        if (tx is not null)
+        {
+            worldState.ApplyStateOverrides(codeInfoRepository, stateOverride, spec, _blockNumber, merkleize: false);
+
+            // The processor loaded the nonce before the overrides applied.
+            if (tx.SenderAddress is { } sender && sender != Address.SystemUser) tx.Nonce = worldState.GetNonce(sender);
+        }
+
+        return inner.StartNewTxTrace(tx);
+    }
+
+    public void EndTxTrace() => inner.EndTxTrace();
+
+    public void EndBlockTrace() => inner.EndBlockTrace();
+
+    public void ReportReward(Address author, string rewardType, UInt256 rewardValue) => inner.ReportReward(author, rewardType, rewardValue);
+}
