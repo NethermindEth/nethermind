@@ -54,6 +54,73 @@ public class ReceiptTrieTests
         AssertRootMatches(spec, receipts, new ReceiptMessageDecoder(skipStateAndStatus));
     }
 
+    [Test]
+    public void PreparedRoot_WithDeferredBlooms_MatchesMutableTrie(
+        [Values(192, 193, 255, 256, 257, 341, 342, 4096)] int count, [Values(1, 2)] int workers)
+    {
+        using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(workers);
+        using ReceiptTrie.PreparedRoot root = new(count, Osaka.Instance, _decoder);
+        for (int i = 0; i < root.PrefixCount; i++)
+            root.Receipts[i] = CreateReceipt(i);
+        root.StartPrefix();
+        if (workers == 2) root.WaitForPrefix();
+        for (int i = root.PrefixCount; i < count; i++)
+        {
+            root.Receipts[i] = CreateReceipt(i);
+            root.Receipts[i].CalculateBloom();
+        }
+
+        Hash256? actual = null;
+        int completions = 0;
+        root.CompleteSuffix(hash =>
+        {
+            actual = hash;
+            completions++;
+        });
+        if (workers == 1) root.WaitForPrefix();
+
+        TxReceipt[] reference = new TxReceipt[count];
+        for (int i = 0; i < count; i++)
+        {
+            reference[i] = CreateReceipt(i);
+            reference[i].CalculateBloom();
+        }
+
+        using TrackingCappedArrayPool pool = new();
+        ReceiptTrie expected = new(Osaka.Instance, reference, _decoder, pool, canBeParallel: false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(completions, Is.EqualTo(1));
+            Assert.That(actual, Is.EqualTo(expected.RootHash));
+            Assert.That(root.Receipts.Select(static r => r.Bloom), Is.EqualTo(reference.Select(static r => r.Bloom)));
+        }
+
+        static TxReceipt CreateReceipt(int index) => new()
+        {
+            GasUsedTotal = (ulong)(index + 1) * 21000,
+            StatusCode = (byte)(index & 1),
+            TxType = (TxType)(index % 5),
+            Logs = index % 3 == 0 ? [] : [new LogEntry(TestItem.AddressA, new byte[index % 2176], [TestItem.KeccakA])]
+        };
+    }
+
+    [Test]
+    public void PreparedRoot_WhenPrefixEncodingFails_PropagatesFailure()
+    {
+        using ReceiptTrie.PreparedRoot root = new(ReceiptTrie.PreparedRoot.MinimumReceiptCount, Osaka.Instance, _decoder);
+        TxReceipt[] receipts = root.Receipts;
+        for (int i = 0; i < receipts.Length; i++)
+            receipts[i] = Build.A.Receipt.TestObject;
+        receipts[0].Logs = null;
+
+        bool completed = false;
+        root.StartPrefix();
+        root.CompleteSuffix(_ => completed = true);
+
+        Assert.That(root.WaitForPrefix, Throws.TypeOf<RlpReaderException>());
+        Assert.That(completed, Is.False);
+    }
+
     [Test, NonParallelizable]
     public void Direct_root_matches_at_three_byte_index_boundary([Values(65535, 65536, 65537)] int count)
     {
