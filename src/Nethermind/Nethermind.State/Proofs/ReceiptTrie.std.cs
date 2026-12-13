@@ -3,8 +3,8 @@
 
 using System;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Threading;
-using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Cpu;
@@ -19,62 +19,137 @@ namespace Nethermind.State.Proofs;
 
 public sealed partial class ReceiptTrie
 {
-    internal sealed class PreparedRoot : IPreparedRoot
+    internal sealed class PreparedRoot : IPreparedRoot, IThreadPoolWorkItem
     {
-        internal const int MinimumReceiptCount = 192;
-        private static readonly ParallelOptions PrefixOptions = new() { MaxDegreeOfParallelism = 2 };
+        // The first batch uses receipts 1..16. Leave at least one transaction to overlap.
+        internal const int MinimumReceiptCount = IndexedTrieRoot.LeafBatchSize + 2;
+        private readonly object _gate = new();
+        private (ParallelUnbalancedWork.WorkerScheduler Scheduler, ParallelUnbalancedWork.WorkerScheduler.WorkQueue Queue)? _work;
         private ReceiptEncoder _encoder;
         private IndexedTrieRoot.NodeReference[]? _leaves;
-        private int _prefixBatches;
+        private int _published;
+        private int _claimed;
+        private bool _active;
+        private bool _suffixComplete;
+        private ExceptionDispatchInfo? _failure;
         private readonly Action<int> _calculateBatch;
-        private readonly Action _completePart;
-        private ParallelUnbalancedWork.BackgroundWork? _prefix;
+        private readonly Action _completeSuffix;
         private ParallelUnbalancedWork.BackgroundWork? _suffix;
         private (Bloom BlockBloom, Hash256 ReceiptsRoot) _result;
-        private int _completedParts;
 
         internal PreparedRoot()
         {
             _calculateBatch = CalculateBatch;
-            _completePart = CompletePart;
+            _completeSuffix = CompleteSuffix;
         }
 
         internal PreparedRoot Begin(int count, IReceiptSpec spec, ReceiptMessageDecoder decoder)
         {
             if (_leaves is not null) throw new InvalidOperationException("Receipt calculation already active.");
             ArgumentOutOfRangeException.ThrowIfLessThan(count, MinimumReceiptCount);
+            ParallelUnbalancedWork.WorkerScheduler scheduler = ParallelUnbalancedWork.WorkerScheduler.Current
+                ?? throw new InvalidOperationException("Receipt calculation requires a worker scope.");
+            // A runner can still hold a withdrawn queue. Never move it to another scheduler.
+            _work = (scheduler, new(detached: true));
             Receipts = new TxReceipt[count];
             _encoder = new(decoder, GetBehavior(spec));
             _leaves = SafeArrayPool<IndexedTrieRoot.NodeReference>.Shared.Rent(count);
-            _prefixBatches = (count - count / 4) / IndexedTrieRoot.LeafBatchSize;
-            Debug.Assert(PrefixCount >= 128);
             return this;
         }
 
         public TxReceipt[] Receipts { get; private set; } = [];
-        public int PrefixCount => _prefixBatches * IndexedTrieRoot.LeafBatchSize;
 
-        public void StartPrefix()
+        public int NextReceiptCount
         {
-            if (_prefix is not null) throw new InvalidOperationException("Receipt prefix already started.");
-            _prefix = ParallelUnbalancedWork.BackgroundFor(0, _prefixBatches, PrefixOptions, _calculateBatch, _completePart);
+            get
+            {
+                // Trie order is 1..127, 0, 128..N. Receipt zero stays in the output array.
+                int end = (_published + 1) * IndexedTrieRoot.LeafBatchSize;
+                return end < 128 ? end + 1 : end;
+            }
+        }
+
+        public void PublishBatch()
+        {
+            if (_work is not { } work) throw new InvalidOperationException("Receipt calculation has not started.");
+            lock (_gate)
+            {
+                _published++;
+                if (_active || _failure is not null) return;
+                _active = true;
+            }
+            work.Scheduler.Enqueue(work.Queue, this);
+        }
+
+        void IThreadPoolWorkItem.Execute()
+        {
+            try
+            {
+                while (true)
+                {
+                    int batch;
+                    lock (_gate)
+                    {
+                        if (_claimed == _published)
+                        {
+                            if (_suffixComplete) break;
+                            MarkIdle();
+                            return;
+                        }
+                        batch = _claimed++;
+                    }
+                    CalculateBatch(batch);
+                }
+                CalculateRoot();
+            }
+            catch (Exception ex)
+            {
+                lock (_gate) _failure = ExceptionDispatchInfo.Capture(ex);
+            }
+            lock (_gate) MarkIdle();
+        }
+
+        private void MarkIdle()
+        {
+            _active = false;
+            Monitor.PulseAll(_gate);
+        }
+
+        internal IThreadPoolWorkItem? TryTakePrefix() =>
+            _work is { } work && work.Scheduler.Withdraw(work.Queue) != 0 ? this : null;
+
+        private int ClosePrefix()
+        {
+            lock (_gate)
+            {
+                // The parallel pass takes all unclaimed batches, even if the worker never ran.
+                _published = _claimed;
+                if (_active && TryTakePrefix() is not null) _active = false;
+                return _claimed;
+            }
         }
 
         public void StartSuffix()
         {
             if (_suffix is not null) throw new InvalidOperationException("Receipt suffix already started.");
             int batchCount = (Receipts.Length - 1) / IndexedTrieRoot.LeafBatchSize + 1;
-            _suffix = ParallelUnbalancedWork.BackgroundFor(_prefixBatches, batchCount,
-                RuntimeInformation.ParallelOptionsLogicalCores, _calculateBatch, _completePart);
+            _suffix = ParallelUnbalancedWork.BackgroundFor(ClosePrefix(), batchCount,
+                RuntimeInformation.ParallelOptionsLogicalCores, _calculateBatch, _completeSuffix);
         }
 
-        internal void WaitForPrefix() =>
-            (_prefix ?? throw new InvalidOperationException("Receipt prefix has not been started.")).WaitForCompletion();
+        internal void WaitForPrefix()
+        {
+            lock (_gate)
+            {
+                while (_active) Monitor.Wait(_gate);
+            }
+        }
 
         public (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion()
         {
             (_suffix ?? throw new InvalidOperationException("Receipt suffix has not been started.")).WaitForCompletion();
             WaitForPrefix();
+            _failure?.Throw();
             return _result;
         }
 
@@ -94,10 +169,18 @@ public sealed partial class ReceiptTrie
             }
         }
 
-        private void CompletePart()
+        private void CompleteSuffix()
         {
-            if (Interlocked.Increment(ref _completedParts) != 2) return;
+            lock (_gate)
+            {
+                _suffixComplete = true;
+                if (_active || _failure is not null) return;
+            }
+            CalculateRoot();
+        }
 
+        private void CalculateRoot()
+        {
             long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
             Hash256 root = new IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>(Receipts, _encoder).CalculateBranches(_leaves.AsSpan(0, Receipts.Length));
             if (ExecutionMetricsFlag.IsActive)
@@ -107,15 +190,19 @@ public sealed partial class ReceiptTrie
 
         public void Dispose()
         {
-            _suffix?.Dispose();
-            _prefix?.Dispose();
             if (_leaves is null) return;
+            if (_suffix is null) ClosePrefix();
+            _suffix?.Dispose();
+            WaitForPrefix();
             SafeArrayPool<IndexedTrieRoot.NodeReference>.Shared.Return(_leaves);
             _leaves = null;
-            _prefix = _suffix = null;
+            _suffix = null;
+            _suffixComplete = false;
+            _work = null;
+            _failure = null;
             _encoder = default;
             _result = default;
-            _completedParts = 0;
+            _claimed = _published = 0;
             Receipts = [];
         }
     }

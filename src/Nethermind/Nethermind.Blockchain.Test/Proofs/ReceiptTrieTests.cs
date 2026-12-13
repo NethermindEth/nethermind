@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.IO;
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -56,16 +58,20 @@ public class ReceiptTrieTests
 
     [Test]
     public void PreparedRoot_WithDeferredBlooms_MatchesMutableTrie(
-        [Values(192, 193, 255, 256, 257, 341, 342, 4096)] int count, [Values(1, 2)] int workers)
+        [Values(18, 32, 33, 34, 64, 113, 127, 128, 129, 144, 145, 192, 193, 255, 256, 257, 4096)] int count,
+        [Values(1, 2)] int workers)
     {
         using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(workers);
         using ReceiptTrie.PreparedRoot root = new ReceiptTrie.PreparedRoot().Begin(count, Osaka.Instance, _decoder);
-        for (int i = 0; i < root.PrefixCount; i++)
+        for (int i = 0; i < count; i++)
+        {
             root.Receipts[i] = CreateReceipt(i);
-        root.StartPrefix();
-        if (workers == 2) root.WaitForPrefix();
-        for (int i = root.PrefixCount; i < count; i++)
-            root.Receipts[i] = CreateReceipt(i);
+            if (i + 1 == root.NextReceiptCount && i + 1 < count)
+            {
+                root.PublishBatch();
+                if (workers == 2) root.WaitForPrefix();
+            }
+        }
         root.StartSuffix();
         (Bloom bloom, Hash256 actual) = root.WaitForCompletion();
 
@@ -92,20 +98,22 @@ public class ReceiptTrieTests
             GasUsedTotal = (ulong)(index + 1) * 21000,
             StatusCode = (byte)(index & 1),
             TxType = (TxType)(index % 5),
-            Logs = index % 3 == 0 ? [] : [new LogEntry(TestItem.AddressA, new byte[index % 2176], [TestItem.KeccakA])]
+            Logs = index % 3 == 1 ? [] : [new LogEntry(TestItem.AddressA, new byte[index % 2176], [TestItem.KeccakA])]
         };
     }
 
     [Test]
     public void PreparedRoot_WhenEncodingFails_CanProcessAnotherBlock([Values] bool failSuffix)
     {
+        using ParallelUnbalancedWork.WorkerScope scope = ParallelUnbalancedWork.BeginWorkerScope(2);
         ReceiptTrie.PreparedRoot root = new();
         using (root.Begin(ReceiptTrie.PreparedRoot.MinimumReceiptCount, Osaka.Instance, _decoder))
         {
             Populate(root.Receipts);
-            TxReceipt invalid = failSuffix ? root.Receipts[^1] : root.Receipts[0];
+            TxReceipt invalid = failSuffix ? root.Receipts[^1] : root.Receipts[1];
             invalid.Logs = null;
-            root.StartPrefix();
+            root.PublishBatch();
+            root.WaitForPrefix();
             root.StartSuffix();
             Assert.That(() => root.WaitForCompletion(), Throws.TypeOf<RlpReaderException>());
         }
@@ -113,7 +121,7 @@ public class ReceiptTrieTests
         using (root.Begin(ReceiptTrie.PreparedRoot.MinimumReceiptCount + 1, Osaka.Instance, _decoder))
         {
             Populate(root.Receipts);
-            root.StartPrefix();
+            root.PublishBatch();
             root.StartSuffix();
             Hash256 actual = root.WaitForCompletion().ReceiptsRoot;
             Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, root.Receipts, _decoder)));
@@ -123,6 +131,78 @@ public class ReceiptTrieTests
         {
             for (int i = 0; i < receipts.Length; i++)
                 receipts[i] = Build.A.Receipt.TestObject;
+        }
+    }
+
+    [Test]
+    public void PreparedRoot_QueuesOneWorkerAndSkipsUnpublishedReceipts()
+    {
+        Queue<IThreadPoolWorkItem> pending = new();
+        using ParallelUnbalancedWork.WorkerScope scope = new(3, pending.Enqueue);
+        using ReceiptTrie.PreparedRoot root = new ReceiptTrie.PreparedRoot().Begin(145, Osaka.Instance, _decoder);
+        foreach (int end in new[] { 17, 33, 49, 65, 81, 97, 113, 128, 144 })
+        {
+            Assert.That(root.NextReceiptCount, Is.EqualTo(end));
+            for (int i = 0; i < end; i++)
+                root.Receipts[i] ??= Build.A.Receipt.TestObject;
+            root.PublishBatch();
+        }
+        Assert.That(pending, Has.Count.EqualTo(1));
+        pending.Dequeue().Execute();
+        root.Receipts[^1] = Build.A.Receipt.TestObject;
+        root.StartSuffix();
+        Hash256 actual = root.WaitForCompletion().ReceiptsRoot;
+        Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, root.Receipts, _decoder)));
+    }
+
+    [Test]
+    public void PreparedRoot_WhenTheSuffixFinishesFirst_ThePrefixWorkerBuildsTheRoot()
+    {
+        Queue<IThreadPoolWorkItem> pending = new();
+        using ParallelUnbalancedWork.WorkerScope scope = new(2, pending.Enqueue);
+        using ReceiptTrie.PreparedRoot root = new ReceiptTrie.PreparedRoot().Begin(18, Osaka.Instance, _decoder);
+        for (int i = 0; i < root.Receipts.Length; i++)
+            root.Receipts[i] = Build.A.Receipt.TestObject;
+        root.PublishBatch();
+        // Simulate a runner that took the callback but has not entered Execute yet.
+        IThreadPoolWorkItem? prefix = root.TryTakePrefix();
+        Assert.That(prefix, Is.Not.Null);
+        try
+        {
+            root.StartSuffix();
+            pending.Dequeue().Execute();
+        }
+        finally
+        {
+            prefix.Execute();
+        }
+        Hash256 actual = root.WaitForCompletion().ReceiptsRoot;
+        Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, root.Receipts, _decoder)));
+    }
+
+    [Test]
+    public void PreparedRoot_AbandonedQueueDoesNotTouchTheNextBlock()
+    {
+        Queue<IThreadPoolWorkItem> pending = new();
+        ReceiptTrie.PreparedRoot root = new();
+        using (ParallelUnbalancedWork.WorkerScope scope = new(2, pending.Enqueue))
+        using (root.Begin(33, Osaka.Instance, _decoder))
+        {
+            for (int i = 0; i < 17; i++)
+                root.Receipts[i] = Build.A.Receipt.TestObject;
+            root.PublishBatch();
+        }
+
+        using (ParallelUnbalancedWork.WorkerScope scope = new(2, static _ => { }))
+        using (root.Begin(18, Osaka.Instance, _decoder))
+        {
+            for (int i = 0; i < root.Receipts.Length; i++)
+                root.Receipts[i] = Build.A.Receipt.TestObject;
+            root.PublishBatch();
+            pending.Dequeue().Execute();
+            root.StartSuffix();
+            Hash256 actual = root.WaitForCompletion().ReceiptsRoot;
+            Assert.That(actual, Is.EqualTo(ReceiptTrie.CalculateRoot(Osaka.Instance, root.Receipts, _decoder)));
         }
     }
 

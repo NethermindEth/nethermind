@@ -24,8 +24,8 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     internal interface IPreparedRoot : IDisposable
     {
         TxReceipt[] Receipts { get; }
-        int PrefixCount { get; }
-        void StartPrefix();
+        int NextReceiptCount { get; }
+        void PublishBatch();
         void StartSuffix();
         (Bloom BlockBloom, Hash256 ReceiptsRoot) WaitForCompletion();
     }

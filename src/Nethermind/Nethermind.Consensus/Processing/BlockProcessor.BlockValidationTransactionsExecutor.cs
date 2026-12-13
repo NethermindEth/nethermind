@@ -59,26 +59,29 @@ public partial class BlockProcessor
             {
                 bool shouldValidate = !processingOptions.ContainsFlag(ProcessingOptions.NoValidation);
 
-                int prefixCount = root?.PrefixCount ?? 0;
-                if (root is not null)
+                int processed = 0;
+                while (root is not null)
                 {
-                    ProcessRange(0, prefixCount);
-                    if (!_publishedReceipt && receiptsTracer.TxReceipts.Length == prefixCount)
-                    {
-                        receiptsTracer.TxReceipts.CopyTo(root.Receipts);
-                        root.StartPrefix();
-                    }
-                    else
+                    int end = root.NextReceiptCount;
+                    if (end >= block.Transactions.Length) break;
+                    int start = processed;
+                    ProcessRange(start, end);
+                    processed = end;
+                    if (_publishedReceipt || receiptsTracer.TxReceipts.Length != end)
                     {
                         root = null;
+                        break;
                     }
+
+                    receiptsTracer.TxReceipts[start..end].CopyTo(root.Receipts.AsSpan(start));
+                    root.PublishBatch();
                 }
 
-                ProcessRange(prefixCount, block.Transactions.Length);
+                ProcessRange(processed, block.Transactions.Length);
                 if (root is null || receiptsTracer.TxReceipts.Length != root.Receipts.Length)
                     return [.. receiptsTracer.TxReceipts];
 
-                receiptsTracer.TxReceipts[prefixCount..].CopyTo(root.Receipts.AsSpan(prefixCount));
+                receiptsTracer.TxReceipts[processed..].CopyTo(root.Receipts.AsSpan(processed));
                 return root.Receipts;
 
                 void ProcessRange(int start, int end)
