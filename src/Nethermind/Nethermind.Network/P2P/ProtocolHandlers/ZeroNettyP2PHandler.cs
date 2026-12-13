@@ -58,6 +58,11 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
                 throw exception.ToCorruptedFrameException();
             }
 
+            if (_session.TryRejectMessage(input.PacketType, uncompressedLength))
+            {
+                return;
+            }
+
             if (readableBytes > SnappyParameters.MaxSnappyLength / 4)
             {
                 if (_logger.IsTrace) _logger.Trace($"Big Snappy message of length {readableBytes}");

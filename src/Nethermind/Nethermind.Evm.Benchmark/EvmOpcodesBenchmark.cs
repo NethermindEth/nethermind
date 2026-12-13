@@ -765,6 +765,7 @@ public unsafe class EvmOpcodesBenchmark
         Gas = ref Unsafe.AsRef(in gas),
         OpcodeHandlers = _continuationHandlers,
         Vm = _vm,
+        Memory = ref _vm.VmState.Memory,
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

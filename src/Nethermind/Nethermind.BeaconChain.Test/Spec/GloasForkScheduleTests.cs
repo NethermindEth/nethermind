@@ -22,11 +22,11 @@ public class GloasForkScheduleTests
         Bootnodes = [],
     };
 
-    [TestCase(GloasEpoch - 1, BeaconFork.Fulu)]
-    [TestCase(GloasEpoch, BeaconFork.Gloas)]
-    [TestCase(GloasEpoch + 1_000, BeaconFork.Gloas)]
-    public void ForkAtEpoch_selects_the_expected_fork_around_the_gloas_epoch(ulong epoch, BeaconFork expected) =>
-        Assert.That(SyntheticGloasSpec().ForkAtEpoch(epoch), Is.EqualTo(expected));
+    [TestCase(GloasEpoch - 1, BeaconForkIdent.Fulu)]
+    [TestCase(GloasEpoch, BeaconForkIdent.Gloas)]
+    [TestCase(GloasEpoch + 1_000, BeaconForkIdent.Gloas)]
+    public void ForkAtEpoch_selects_the_expected_fork_around_the_gloas_epoch(ulong epoch, BeaconForkIdent expected) =>
+        Assert.That(SyntheticGloasSpec().ForkAtEpoch(epoch).Ident, Is.EqualTo(expected));
 
     [Test]
     public void ForkAtEpoch_agrees_at_the_exact_boundary_slot()

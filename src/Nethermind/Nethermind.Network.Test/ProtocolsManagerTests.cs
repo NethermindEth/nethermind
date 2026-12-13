@@ -204,7 +204,7 @@ public class ProtocolsManagerTests
         public override string ProtocolCode => code;
         public override int MessageIdSpaceSize => 1;
         public override void Init() => NotifyProtocolInitialized(new ProtocolInitializedEventArgs(this));
-        public override void HandleMessage(Packet message) { }
+        public override void HandleMessage(ZeroPacket message) { }
         public override void DisconnectProtocol(DisconnectReason disconnectReason, string details) { }
         public override void Dispose() { }
     }
@@ -859,6 +859,7 @@ public class ProtocolsManagerTests
 
         public void Dispose() { }
         public void ReceiveMessage(ZeroPacket zeroPacket) => throw new NotSupportedException();
+        public bool TryRejectMessage(int packetType, int size) => throw new NotSupportedException();
         public int DeliverMessage<T>(T message) where T : P2PMessage => throw new NotSupportedException();
         public void EnableSnappy() => throw new NotSupportedException();
         public void AddProtocolHandler(IProtocolHandler handler) => throw new NotSupportedException();

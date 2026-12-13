@@ -201,7 +201,7 @@ jobs:
           # Node creation, then the 1500-minute compare job.
           max_run_duration: 27h
           # Outbound traffic leaves through the subnet's NAT, from the fixed address the nodes allow.
-          subnet: gh-runner-nat
+          subnet: gh-runner-core-nat
           external_ip: false
           zones: ${{ vars.GCP_ZONES }}
           project_id: ${{ vars.GCP_PROJECT_ID }}

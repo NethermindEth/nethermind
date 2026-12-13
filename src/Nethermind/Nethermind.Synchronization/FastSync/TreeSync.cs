@@ -378,6 +378,13 @@ namespace Nethermind.Synchronization.FastSync
 
         public void FinalizeSync(BlockHeader pivotHeader) => _store.FinalizeSync(pivotHeader);
 
+        public bool HasStagedRoot(BlockHeader pivotHeader) => _store.HasStagedRoot(pivotHeader);
+
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => _store.PublishVerifiedRoot(pivotHeader);
+
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            _store.VerifyState(pivotHeader, cancellationToken);
+
         public void ResetStateRoot() => ResetStateRoot(_blockNumber, _rootNode);
 
         public BlockHeader? ResetStateRootToBestSuggested()

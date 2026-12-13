@@ -35,7 +35,7 @@ OPT_FLAGS += \
 # Execution harness. SP1 publishes no image that executes an arbitrary ELF, so
 # this is our own: NethermindEth/bflat-sp1 wraps sp1-sdk v6.9.0 to print the
 # cycle count and public values. SP1_RUNNER overrides it with a host binary.
-SP1_IMAGE ?= nethermindeth/sp1-runner:v6.9.0@sha256:9f3a66911e441c3e988eeebb448f833c2d15fde3792ed963275ee6a5629dddb2
+SP1_IMAGE ?= nethermindeth/sp1-runner:v6.9.0@sha256:ae01dbc37d3e35c01a68a9a212ba1529cfa1751d7b641b4863a48acf7ff8dcaa
 # The native executor maps guest memory through /dev/shm. Docker's 64 MB default
 # fails and so does 1g; 4g is the smallest tested value that carries a mainnet
 # block (~2.7 GB actual). A ceiling, not a reservation, so headroom is free.
