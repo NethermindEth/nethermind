@@ -84,8 +84,6 @@ internal static partial class InputDecoder
         int witnessOffset = DecodeSszOffset(data.Slice(sizeof(uint), sizeof(uint)));
         ulong chainId = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(2 * sizeof(uint), sizeof(ulong)));
         ValidateSszDynamicOffsets(data, InputFixedLength, nameof(StatelessInput<TExecutionPayload>), [requestOffset, witnessOffset]);
-        NewPayloadRequest<TExecutionPayload>.Decode(data.Slice(requestOffset, witnessOffset - requestOffset),
-            out NewPayloadRequest<TExecutionPayload> newPayloadRequest);
 
         // ExecutionWitness: the offsets of its state, code and header lists.
         ReadOnlySpan<byte> witness = data[witnessOffset..];
@@ -117,6 +115,10 @@ internal static partial class InputDecoder
             nodes = DecodeSszOffset(state) / sizeof(uint);
         }
 
+        // Decoded only once the tries hold the nodes: where they have no memory, the generated code decodes the
+        // request, and the guest, which frees nothing, would keep both.
+        NewPayloadRequest<TExecutionPayload>.Decode(data.Slice(requestOffset, witnessOffset - requestOffset),
+            out NewPayloadRequest<TExecutionPayload> newPayloadRequest);
         SszWitnessCodes.Decode(witness.Slice(codesOffset, headersOffset - codesOffset), out SszWitnessCodes[] codes);
         ReadOnlySpan<byte> headerList = witness[headersOffset..];
         if (headerList.Length >= sizeof(uint) && DecodeSszOffset(headerList) / sizeof(uint) > ExecutionWitness.MaxHeaders)
