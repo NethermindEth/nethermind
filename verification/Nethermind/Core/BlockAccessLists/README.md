@@ -64,9 +64,9 @@ the predicate false.
 ## Not covered
 
 The decoding and checking of a received list happen in `Nethermind.Serialization.Rlp`'s EIP-7928
-decoders, and the index range in `BlockValidator`. `leancil blockers` at the LeanCIL pin admits
-only `ExceedsItemLimit` among them. The remaining blockers, with the decoders' static constructors
-taken as initialized:
+decoders, and the index range in `BlockValidator`. `leancil blockers` admits only
+`ExceedsItemLimit` among them, both at the LeanCIL pin and at the later integration head `16de8ef`.
+The blockers at `16de8ef`, with the decoders' static constructors taken as initialized:
 
 | Method | Blockers |
 | --- | --- |

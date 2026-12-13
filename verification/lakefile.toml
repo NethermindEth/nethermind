@@ -5,7 +5,7 @@ defaultTargets = ["Specs", "Nethermind"]
 [[require]]
 name = "leancil"
 git = "https://github.com/NethermindEth/LeanCIL.git"
-rev = "16de8ef7bac1b782e8594fcd441a2548849da09d"
+rev = "244bba01d9490a05c71732f3bd94f7793bacf60b"
 
 # ethereum/EthLib c30c67f with one commit that builds it on Lean 4.35 (see README.md). Lake builds only
 # the modules that this package imports.
