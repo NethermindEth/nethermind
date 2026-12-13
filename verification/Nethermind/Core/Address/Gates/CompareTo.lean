@@ -285,8 +285,12 @@ theorem correctness : contract.Holds Extracted.program 0 := by
   have otherFormed0 := read_reference_valid _ _ _ _ _ otherWord0
   have otherFormed8 := read_reference_valid _ _ _ _ _ otherWord1
   have otherFormed16 := read_reference_valid _ _ _ _ _ otherWord2
+  have offset8 : (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 *
+      BitVec.ofInt 64 (8 : BitVec 32).toInt).toNat = 8 := by decide
+  have offset16 : (BitVec.ofNat 64 0 + BitVec.ofNat 64 1 *
+      BitVec.ofInt 64 (16 : BitVec 32).toInt).toNat = 16 := by decide
   cil_contract_steps (snapshots := frame.snapshots)
-    [enter.setup, selfCall, otherCall, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+    [enter.setup, selfCall, otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
       otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
       otherFormed16, CIL.Safety.add]
   iterate 6 (all_goals (try (split <;> first
