@@ -43,7 +43,7 @@ public class OpcodeChainBenchmarks
     private int _codeIndex;
     private byte[] _input = new byte[96];
 
-    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "Push32MulAdd", "Push32MulPop", "Push32MulAddWide", "Push32MulPopWide", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating", "MemoryByteDisjoint", "MemoryByteCarried", "MemoryByteDisjointCarried", "MemoryByteRun", "MemoryByteAfterUnalignedWord")]
+    [Params("BalanceColdExistingPair", "BalanceColdSingle", "DivIsZero", "MulDup", "Push32MulAdd", "Push32MulPop", "Push32MulAddWide", "Push32MulPopWide", "Push32MulSub", "Push32DupXor", "Push32Xor", "SarAnd", "MemoryCopy", "MemoryHash", "BalanceColdPair", "ExpOne", "ExpCompute", "CallEmpty", "CallIdentity", "StaticIdentity", "StorageWrite", "StorageRead", "TransientRead", "BalanceRead", "SelfBalanceRead", "ExtCodeSizeRead", "DivOne", "ModOne", "DivZero", "ModZero", "DivSmall", "ModSmall", "DivWide", "ModWide", "JumpScattered", "JumpScatteredRotating", "JumpScatteredPush3", "Arithmetic", "AddMod", "MulMod", "AddModZero", "MulModZero", "Bitwise", "Predicate", "Stack", "Byte", "Shift", "Sar", "Clz", "Environment", "SmallValue", "CallData", "CallDataPartial", "CallDataMissing", "Context", "ReturnDataSize", "PrevRandao", "Memory", "MemoryByte", "MemoryBoundary", "CallReturn", "CallRevert", "CallInput", "JumpTaken", "JumpUntaken", "JumpAlternating", "MemoryByteDisjoint", "MemoryByteCarried", "MemoryByteDisjointCarried", "MemoryByteRun", "MemoryByteAfterUnalignedWord")]
     public string Chain { get; set; } = "Arithmetic";
 
     [Params(false, true)]
@@ -212,6 +212,13 @@ public class OpcodeChainBenchmarks
                 "DivIsZero" => ([(byte)Instruction.PUSH1, 3, (byte)Instruction.PUSH1, 7,
                     (byte)Instruction.DIV, (byte)Instruction.ISZERO, (byte)Instruction.POP], 5),
                 "MulDup" => ([(byte)Instruction.PUSH1, 3, (byte)Instruction.MUL, (byte)Instruction.DUP1, (byte)Instruction.POP], 4),
+                // Miss at DUP, miss at MUL, or consume the product without ADD.
+                "Push32Xor" => ([(byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(),
+                    (byte)Instruction.XOR, (byte)Instruction.DUP1, (byte)Instruction.POP], 4),
+                "Push32DupXor" => ([(byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(),
+                    (byte)Instruction.DUP2, (byte)Instruction.XOR, (byte)Instruction.POP], 4),
+                "Push32MulSub" => ([(byte)Instruction.PUSH32, .. new UInt256(2).ToBigEndian(),
+                    (byte)Instruction.DUP2, (byte)Instruction.MUL, (byte)Instruction.SUB], 4),
                 // ADD multiplies by factor + 1. An even factor keeps the chain from converging to zero.
                 "Push32MulAdd" or "Push32MulPop" or "Push32MulAddWide" or "Push32MulPopWide" =>
                     ([(byte)Instruction.PUSH32, .. (wideMultiply ? WideFactor : new UInt256(2)).ToBigEndian(),
