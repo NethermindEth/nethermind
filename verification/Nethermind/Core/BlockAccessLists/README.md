@@ -65,9 +65,9 @@ the predicate false.
 
 The decoding and checking of a received list happen in `Nethermind.Serialization.Rlp`'s EIP-7928
 decoders, and the index range in `BlockValidator`. At the LeanCIL pin, `leancil blockers` admits
-`ExceedsItemLimit`, `Address.CompareTo` (gated in [Address](../Address/README.md)),
+`ExceedsItemLimit`, `Address.CompareTo` (a paused draft in [Address](../Address/README.md)),
 `BlockAccessListDecoder.ValidateAccountsAndCountItems` and `AccountChangesDecoder.ContainsStorageChange`;
-the last two are not gated yet. The blockers of the rest, with the decoders' static constructors
+only `ExceedsItemLimit` is gated yet. The blockers of the rest, with the decoders' static constructors
 taken as initialized:
 
 | Method | Blockers |

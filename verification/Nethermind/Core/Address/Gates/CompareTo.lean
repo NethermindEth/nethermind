@@ -284,7 +284,6 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
     | (refine run_next_exists (fun result returned => Confined [] memory result ∧
           firstByteContract.Returns (object, address, field, storage) memory result returned)
           Extracted.program_method1 Extracted.method1_instruction1 (stepField _ _ _ _) ?_
-       dsimp only
        cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start,
          viewed, addressType]
        all_goals

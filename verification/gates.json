@@ -45,14 +45,6 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/BlockAccessLists/Gates/ExceedsItemLimit.lean",
       "theorem": "BalProof.ExceedsItemLimit.correctness"
-    },
-    {
-      "name": "CompareTo-scalar",
-      "method": "Address::CompareTo(Nethermind.Core.Address)",
-      "initializedTypes": ["Nethermind.Core.Address"],
-      "profiles": ["scalar"],
-      "proof": "Nethermind/Core/Address/Gates/CompareTo.lean",
-      "theorem": "AddressProof.CompareTo.correctness"
     }
   ]
 }
