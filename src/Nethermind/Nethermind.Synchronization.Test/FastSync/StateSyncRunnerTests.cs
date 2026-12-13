@@ -12,8 +12,11 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Int256;
+using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using NSubstitute;
 using NUnit.Framework;
@@ -509,6 +512,265 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             if (stop != at) return;
             shutdown.Cancel();
             if (throws) shutdown.Token.ThrowIfCancellationRequested();
+        }
+    }
+
+    [Test]
+    public async Task Does_not_finalize_when_the_pivot_is_reorged_out_during_verification()
+    {
+        IBlockTree? blockTree = null;
+        List<BlockHeader> verified = [];
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                verified.Add(pivot);
+                blockTree!.DeleteChainSlice(pivot.Number, force: true);
+                return true;
+            })));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        blockTree = container.Resolve<IBlockTree>();
+
+        BlockHeader firstPivot = blockTree.FindHeader(10)!;
+        BlockHeader lastPivot = blockTree.FindHeader(11)!;
+        SeedBals(container, lastPivot);
+
+        _pivot.GetPivotHeader().Returns(lastPivot);
+        _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(TestItem.KeccakA);
+        _healing.ApplyRange(TestItem.KeccakA, firstPivot, lastPivot, Arg.Any<CancellationToken>()).Returns((false, lastPivot.StateRoot));
+        // The pivot leaves the main chain while its (internally consistent) state is being verified.
+        Exception? reorged = await Assert.CatchAsync(() => runner.RunBalHealing(firstPivot, default));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reorged?.Message, Does.Contain("reorged out"));
+            Assert.That(verified, Has.Count.EqualTo(1));
+            Assert.That(verified[0], Is.EqualTo(lastPivot));
+        }
+        _healing.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
+    }
+
+    [Test]
+    public async Task Does_not_finalize_when_the_active_beacon_branch_changes_during_verification()
+    {
+        IBlockTree? blockTree = null;
+        Hash256? alternateHash = null;
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddSingleton<IBeaconSyncStrategy>(_ =>
+            {
+                IBeaconSyncStrategy strategy = Substitute.For<IBeaconSyncStrategy>();
+                strategy.GetTargetBlockHeight().Returns((ulong?)0UL);
+                strategy.GetHeadBlockHash().Returns(_ => alternateHash);
+                return strategy;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                BlockInfo replacement = new(alternateHash!, UInt256.Zero, BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain)
+                {
+                    BlockNumber = pivot.Number,
+                };
+                blockTree!.UpdateBeaconMainChain([replacement], pivot.Number);
+                return true;
+            })));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        blockTree = container.Resolve<IBlockTree>();
+
+        BlockHeader firstPivot = blockTree.FindHeader(10)!;
+        BlockHeader lastPivot = blockTree.FindHeader(11)!;
+        BlockHeader alternate = Build.A.BlockHeader
+            .WithNumber(lastPivot.Number)
+            .WithParentHash(lastPivot.ParentHash!)
+            .WithStateRoot(lastPivot.StateRoot!)
+            .WithExtraData([1])
+            .TestObject;
+        blockTree.Insert(alternate, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+        alternateHash = alternate.Hash;
+
+        BlockInfo pivotInfo = blockTree.GetInfo(lastPivot.Number, lastPivot.Hash!).Info!;
+        pivotInfo.Metadata = BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain;
+        pivotInfo.BlockNumber = lastPivot.Number;
+        blockTree.UpdateBeaconMainChain([pivotInfo], lastPivot.Number);
+        SeedBals(container, lastPivot);
+
+        _pivot.GetPivotHeader().Returns(lastPivot);
+        _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(TestItem.KeccakA);
+        _healing.ApplyRange(TestItem.KeccakA, firstPivot, lastPivot, Arg.Any<CancellationToken>()).Returns((false, lastPivot.StateRoot));
+
+        Exception? reorged = await Assert.CatchAsync(() => runner.RunBalHealing(firstPivot, default));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reorged?.Message, Does.Contain("reorged out"));
+            Assert.That(blockTree.IsMainChain(lastPivot), Is.True, "the execution chain is still canonical");
+        }
+        _healing.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
+    }
+
+    [Test]
+    public async Task Syncs_to_a_new_pivot_when_the_tree_sync_pivot_is_reorged_out_during_verification()
+    {
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
+        remote.StateTree.Commit();
+
+        // Finalizing the patricia store records the pivot as the oldest state block.
+        IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+        IBlockTree? blockTree = null;
+        List<BlockHeader> verified = [];
+        await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                verified.Add(pivot);
+                if (verified.Count == 1) blockTree!.DeleteChainSlice(pivot.Number, force: true);
+                return true;
+            }))
+            .AddSingleton<IStateBoundaryWriter>(stateBoundary));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        blockTree = container.Resolve<IBlockTree>();
+
+        await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
+
+        Assert.That(verified, Has.Count.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verified[1].Hash, Is.Not.EqualTo(verified[0].Hash));
+            Assert.That(blockTree.IsMainChain(verified[1]), Is.True);
+        }
+
+        stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
+    }
+
+    // On a slow chain or a large state, verification outlasts the 128 blocks the full state finder looks back by default.
+    [Test]
+    public async Task Switches_to_full_sync_when_verification_outlasts_the_state_lookback()
+    {
+        const int blocksDuringVerification = 200;
+        RemoteDbContext remote = new(_logManager);
+        remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
+        remote.StateTree.Commit();
+
+        // Headers only, as during a fast sync: the head is still at genesis, so the state has to be found behind the best
+        // suggested header.
+        IBlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+        void InsertHeaders(int count, Hash256 stateRoot)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                BlockHeader header = Build.A.BlockHeader
+                    .WithParent(blockTree.BestSuggestedHeader!)
+                    .WithStateRoot(stateRoot)
+                    .TestObject;
+                blockTree.Insert(header);
+            }
+        }
+
+        InsertHeaders(99, remote.StateTree.RootHash);
+        List<BlockHeader> verified = [];
+        await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddSingleton<IBlockTree>(blockTree)
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+            {
+                verified.Add(pivot);
+                InsertHeaders(blocksDuringVerification, TestItem.KeccakB);
+                return true;
+            })));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+
+        await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
+
+        Assert.That(verified, Has.Count.EqualTo(1));
+        BlockHeader bestHeader = blockTree.BestSuggestedHeader!;
+        Assert.That(bestHeader.Number, Is.EqualTo(verified[0].Number + blocksDuringVerification));
+
+        // The mode selector reads the state through the finder state sync told about the synced pivot.
+        IFullStateFinder fullStateFinder = container.Resolve<IFullStateFinder>();
+        ISyncProgressResolver progress = Substitute.For<ISyncProgressResolver>();
+        progress.FindBestFullState().Returns(_ => fullStateFinder.FindBestFullState());
+        progress.FindBestHeader().Returns(bestHeader.Number);
+        progress.IsFastBlocksHeadersFinished().Returns(true);
+        progress.IsFastBlocksBodiesFinished().Returns(true);
+        progress.IsFastBlocksReceiptsFinished().Returns(true);
+        progress.IsFastBlockAccessListsFinished().Returns(true);
+        progress.SyncPivot.Returns((verified[0].Number, verified[0].Hash!));
+
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        peer.HeadHash.Returns(bestHeader.Hash);
+        peer.HeadNumber.Returns(bestHeader.Number);
+        peer.TotalDifficulty.Returns(bestHeader.TotalDifficulty!.Value);
+        peer.IsInitialized.Returns(true);
+        ISyncPeerPool peerPool = Substitute.For<ISyncPeerPool>();
+        peerPool.InitializedPeers.Returns(_ => [new PeerInfo(peer)]);
+        peerPool.AllPeers.Returns(_ => [new PeerInfo(peer)]);
+
+        MultiSyncModeSelector selector = new(progress, peerPool, container.Resolve<ISyncConfig>(), No.BeaconSync,
+            new TotalDifficultyBetterPeerStrategy(_logManager), _logManager);
+        await selector.StopAsync();
+        selector.Update();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(progress.FindBestFullState(), Is.EqualTo(verified[0].Number));
+            Assert.That(selector.Current & (SyncMode.Full | SyncMode.StateNodes), Is.EqualTo(SyncMode.Full));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Saves_the_checkpoint_again_at_shutdown_during_verification(bool snapResume)
+    {
+        using CancellationTokenSource shutdown = new();
+        using IContainer container = BuildRunnerContainer(builder => builder
+            .AddDecorator<ISyncConfig>((_, cfg) =>
+            {
+                cfg.SnapResume = snapResume;
+                cfg.VerifyTrieOnStateSyncFinished = true;
+                return cfg;
+            })
+            .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (_, _) =>
+            {
+                shutdown.Cancel();
+                return true;
+            })));
+        StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
+        IBlockTree blockTree = container.Resolve<IBlockTree>();
+
+        BlockHeader firstPivot = blockTree.FindHeader(10)!;
+        BlockHeader lastPivot = blockTree.FindHeader(11)!;
+        SeedBals(container, lastPivot);
+        SnapCheckpoint checkpoint = CreateCheckpoint(firstPivot);
+        _snapTrieFactory.LoadCheckpoint().Returns(checkpoint);
+        _pivot.GetPivotHeader().Returns(lastPivot);
+        _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(TestItem.KeccakA);
+        _healing.ApplyRange(TestItem.KeccakA, firstPivot, lastPivot, Arg.Any<CancellationToken>()).Returns((false, lastPivot.StateRoot));
+
+        await Assert.ThatAsync(() => runner.RunSnapSyncWithBalHealing(firstPivot, shutdown.Token), Throws.InstanceOf<OperationCanceledException>());
+
+        _healing.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
+        if (snapResume)
+        {
+            _snapTrieFactory.Received(1).SaveCheckpoint(null);
+            _snapTrieFactory.Received(1).SaveCheckpoint(checkpoint);
+        }
+        else
+        {
+            _snapTrieFactory.DidNotReceiveWithAnyArgs().SaveCheckpoint(default);
         }
     }
 

@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp.TxDecoders;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -248,6 +249,21 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     {
         if (body is null) return;
         foreach (Transaction transaction in body.Transactions) TxDecoder.TxObjectPool.Return(transaction);
+    }
+
+    /// <summary>
+    /// Whether a body from <see cref="DecodeWithEncodedTransactions"/> holds a canonical legacy transaction whose <c>v</c>
+    /// is too wide for a <see cref="ulong"/>, which no full decode of the body accepts.
+    /// </summary>
+    /// <param name="body">The body, with its transactions encoded.</param>
+    internal static bool HasCanonicalLegacyTransactionWithVTooWide(BlockBody body)
+    {
+        foreach (Transaction transaction in body.Transactions)
+        {
+            if (transaction.Type == TxType.Legacy && LegacyTxDecoder.IsCanonicalWithVTooWide(transaction.PreHash)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Checks that the uncles in <paramref name="body"/> are in the encoding that <see cref="IHeaderDecoder"/> writes.</summary>
