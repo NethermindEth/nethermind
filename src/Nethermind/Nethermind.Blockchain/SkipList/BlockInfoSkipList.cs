@@ -8,6 +8,7 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
@@ -130,45 +131,40 @@ public sealed class BlockInfoSkipList(
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Within a run of consecutive headers, an entry is a difference of prefix sums.
-    /// </remarks>
+    /// <remarks>An entry sums the entries already built for the headers between the block and its skip ancestor.</remarks>
     public void BuildPartialEntries(IReadOnlyList<BlockHeader> headers)
     {
-        int start = 0;
-        for (int i = 1; i <= headers.Count; i++)
+        for (int i = 1; i < headers.Count; i++)
         {
-            if (i == headers.Count || headers[i].Number != headers[i - 1].Number + 1 || headers[i].ParentHash != headers[i - 1].Hash)
+            if (headers[i].Number != headers[i - 1].Number + 1 || headers[i].ParentHash != headers[i - 1].Hash)
             {
-                BuildRun(headers, start, i);
-                start = i;
+                throw new ArgumentException($"Header {headers[i].ToString(BlockHeader.Format.Short)} is not the child of the header before it.", nameof(headers));
             }
         }
-    }
 
-    private void BuildRun(IReadOnlyList<BlockHeader> headers, int start, int end)
-    {
-        if (headers[start].Number == 0) start++;
-        if (start >= end) return;
+        if (headers.Count > 0 && headers[0].IsGenesis) headers = headers.Slice(1);
+        if (headers.Count == 0) return;
 
-        ulong firstNumber = headers[start].Number;
-        UInt256[] prefixSums = new UInt256[end - start];
-        UInt256 sum = UInt256.Zero;
+        ulong firstNumber = headers[0].Number;
+        using ArrayPoolList<BlockInfoSkipListEntry> entries = new(headers.Count, headers.Count);
         using IWriteBatch batch = db.StartWriteBatch();
-        for (int index = 0; index < prefixSums.Length; index++)
+        for (int index = 0; index < headers.Count; index++)
         {
-            BlockHeader header = headers[start + index];
-            sum += header.Difficulty;
-            prefixSums[index] = sum;
-
+            BlockHeader header = headers[index];
             ulong skipNumber = GetSkipNumber(header.Number);
             if (skipNumber + 1 < firstNumber) continue;
 
-            UInt256 skipDifficulty = skipNumber + 1 == firstNumber ? sum : sum - prefixSums[(int)(skipNumber - firstNumber)];
-            ValueHash256 skipHash = skipNumber + 1 == firstNumber
-                ? headers[start].ParentHash!.ValueHash256
-                : headers[start + (int)(skipNumber - firstNumber)].Hash!.ValueHash256;
-            Store(batch, header, new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty));
+            UInt256 skipDifficulty = header.Difficulty;
+            ValueHash256 skipHash = header.ParentHash!.ValueHash256;
+            for (ulong number = header.Number - 1; number > skipNumber; number = GetSkipNumber(number))
+            {
+                BlockInfoSkipListEntry entry = entries[(int)(number - firstNumber)];
+                skipDifficulty += entry.SkipDifficulty;
+                skipHash = entry.SkipHash;
+            }
+
+            entries[index] = new BlockInfoSkipListEntry(header.ParentHash.ValueHash256, header.Difficulty, skipHash, skipDifficulty);
+            Store(batch, header, entries[index]);
         }
     }
 

@@ -112,6 +112,18 @@ public class BlockInfoSkipListTests
         });
     }
 
+    [TestCase(new[] { 1, 3 }, TestName = "Gap")]
+    [TestCase(new[] { 2, 1 }, TestName = "Decreasing")]
+    [TestCase(new[] { 1, -2 }, TestName = "Not the child")]
+    public void Rejects_headers_that_are_not_a_chain(int[] numbers)
+    {
+        BlockHeader[] chain = BuildChain(Build.A.BlockHeader.WithNumber(0).WithDifficulty(17).TestObject, 3, seed: 1);
+        BlockHeader[] fork = BuildChain(chain[0], 2, seed: 2);
+        BlockHeader[] headers = numbers.Select(n => n < 0 ? fork[-n] : chain[n]).ToArray();
+
+        Assert.That(() => new Context(new CumulativeTotalDifficultyStrategy(new SyncConfig())).Index.BuildPartialEntries(headers), Throws.ArgumentException);
+    }
+
     private static void AssertTotalDifficulties(BlockInfoSkipList index, BlockHeader[] headers, Func<ulong, UInt256?> expected)
     {
         using (Assert.EnterMultipleScope())
