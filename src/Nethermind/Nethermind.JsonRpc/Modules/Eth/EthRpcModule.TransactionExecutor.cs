@@ -36,6 +36,13 @@ namespace Nethermind.JsonRpc.Modules.Eth
             protected bool NoBaseFee { get; private set; }
             private BlockOverride? _blockOverride;
             private CancellationToken _cancellationToken;
+            public void ClearRequest()
+            {
+                _blockOverride = null;
+                _cancellationToken = default;
+                NoBaseFee = false;
+            }
+
             protected BlockOverride? BlockOverride => _blockOverride;
             protected UInt256? BlobBaseFeeOverride => _blockOverride?.BlobBaseFee;
 

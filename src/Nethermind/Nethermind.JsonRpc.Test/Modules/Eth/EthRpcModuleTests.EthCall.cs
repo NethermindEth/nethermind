@@ -47,6 +47,28 @@ public partial class EthRpcModuleTests
     private const string FreshRecipientAddress = "0xc278000000000000000000000000000000000000";
 
     [Test]
+    public async Task Successive_calls_do_not_share_block_overrides()
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        Address target = TestItem.AddressB;
+        Dictionary<Address, AccountOverride> overrides = new()
+        {
+            [target] = new() { Code = Prepare.EvmCode.Op(Instruction.TIMESTAMP).MSTORE(0).RETURN(0, 32).Done }
+        };
+        ulong timestamp = ctx.Test.BlockTree.Head!.Timestamp;
+        foreach (ulong? time in new ulong?[] { timestamp + 1, null, timestamp + 2, null })
+        {
+            BlockOverride? blockOverride = time is null ? null : new() { Time = time };
+            ResultWrapper<HexBytes> result = ctx.Test.EthRpcModule.eth_call(ProbeCall(target, gasPrice: null), null, overrides, blockOverride);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(new UInt256(result.Data.Bytes.Span, isBigEndian: true), Is.EqualTo((UInt256)(time ?? timestamp)));
+            }
+        }
+    }
+
+    [Test]
     public async Task EthCall_FrameTransactions_RequireActivation([Values] bool enabled)
     {
         IReleaseSpec spec = enabled ? Eip8141Prototype.Instance : Osaka.Instance;
