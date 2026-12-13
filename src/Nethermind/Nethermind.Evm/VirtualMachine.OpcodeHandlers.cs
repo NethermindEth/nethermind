@@ -85,10 +85,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     public static bool IsDefined(Instruction opcode, IReleaseSpec spec)
     {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup = GenerateOpcodeHandlers<OffFlag, OffFlag>(spec);
-        // Every undefined opcode holds the one bad-instruction entry the table was filled with; 0x0c is never assigned.
-        const byte NeverAssigned = 0x0c;
         return (nint)lookup[(byte)opcode] != (nint)lookup[NeverAssigned];
     }
+
+    // Every undefined opcode holds the one bad-instruction entry the table was filled with; 0x0c is never assigned.
+    private const byte NeverAssigned = 0x0c;
 
     /// <summary>Number of entries in a dispatch table, one per opcode byte.</summary>
     internal const int OpcodeTableSize = byte.MaxValue + 1;

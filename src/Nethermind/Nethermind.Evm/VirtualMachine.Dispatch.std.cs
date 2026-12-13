@@ -357,6 +357,22 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (TOpcode.TryExecuteFast(ref stack, ref fastGas, ref state))
                 {
                     gas = GetExecutionGas(ref fastGas);
+                    // Execution padding makes the four-byte probe safe even at the last opcode.
+                    const uint selectorSequence = (uint)Instruction.CALLDATALOAD | ((uint)Instruction.PUSH1 << 8) | (224u << 16) | ((uint)Instruction.SHR << 24);
+                    if (typeof(TOpcode) == typeof(CallDataLoadOpcode<OffFlag, OnFlag>) && !TTracingInst.IsActive && TContinuable.IsActive
+                        && Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref stack.Code, pc)) == selectorSequence
+                        && stack.Head + 1 < EvmStack.MaxStackSize && gas >= 2 * GasPolicy.VeryLowGasCost.GasCost
+                        && (nint)state.OpcodeHandlers[(byte)Instruction.SHR] != (nint)state.OpcodeHandlers[NeverAssigned])
+                    {
+                        // Solidity selector extraction. Leave exceptional cases to the individual handlers.
+                        ref byte word = ref stack.PeekBytesByRefUnchecked();
+                        uint selector = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref word, 28));
+                        Unsafe.InitBlockUnaligned(ref word, 0, EvmStack.WordSize);
+                        Unsafe.WriteUnaligned(ref word, selector);
+                        gas -= 2 * GasPolicy.VeryLowGasCost.GasCost;
+                        pc += 3;
+                        opCodeCount += 2;
+                    }
                     goto FastPathComplete;
                 }
 
