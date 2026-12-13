@@ -554,11 +554,11 @@ def entry_snapshot_facts() -> str:
 # leaves on the stack.
 LANE_ZERO = "{ state with offset := state.offset + 0 }"
 LANE_ZERO_FACTS = f"""  have laneZeroForm : form _ {LANE_ZERO} = .ok {LANE_ZERO} :=
-    laneValid.output_offset_formed ⟨state, 200⟩ (by simp) 0 (by decide)
+    laneValid.output_offset_formed ⟨state, 200⟩ (by simp) 0 (show 0 + 1 ≤ 200 by decide)
   have laneZeroLoad : loadValue _ (.address {LANE_ZERO}) 8 =
       .ok (.i64 (ArgumentView.word ⟨state, 200⟩ memory 0)) :=
     load_word64_of_read (valid.input_word_read_after_below walkBelow ⟨state, 200⟩ (by simp) 0
-      (by decide))
+      (show 0 + 8 ≤ 200 by decide))
 """
 
 
