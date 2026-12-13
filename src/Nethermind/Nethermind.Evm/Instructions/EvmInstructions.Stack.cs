@@ -992,6 +992,28 @@ public static partial class EvmInstructions
         return stack.PushZero<TTracingInst, OnFlag>();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void TryMultiplyAddAfterPush32(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    {
+        const ulong cost = GasCostOf.VeryLow + GasCostOf.Low + GasCostOf.VeryLow;
+        // Untraced code has STOP padding. Each nonzero match permits the next byte read.
+        ref byte next = ref Unsafe.Add(ref stack.Code, pc);
+        int offset = next - (byte)Instruction.DUP1;
+        if (offset is < 1 or > 15 || Unsafe.Add(ref next, 1) != (byte)Instruction.MUL ||
+            Unsafe.Add(ref next, 2) != (byte)Instruction.ADD) return;
+
+        // Leave faults to the original instructions so the gas and opcode count stop at the right boundary.
+        if (stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost) return;
+
+        ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+        ref UInt256 factor = ref Unsafe.Add(ref accumulator, 1);
+        UInt256.Multiply(in factor, in Unsafe.Subtract(ref factor, offset), out UInt256 product);
+        UInt256.Add(in accumulator, in product, out accumulator);
+        gas -= cost;
+        pc += 3;
+        opCodeCount += 3;
+    }
+
     /// <summary>
     /// Executes a PUSH instruction.
     /// Reads immediate data of a fixed length from the code and pushes it onto the stack.
