@@ -536,6 +536,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
                     gas = GetExecutionGas(ref localGas);
+                    if (!TTracingInst.IsActive && TContinuable.IsActive)
+                    {
+                        if (typeof(TOpcode) == typeof(DupOpcode<EvmInstructions.Op1, OffFlag>)
+                            && Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.ISZERO
+                            && gas >= GasPolicy.VeryLowGasCost.GasCost)
+                        {
+                            gas -= GasPolicy.VeryLowGasCost.GasCost;
+                            pc++;
+                            opCodeCount++;
+                            ExecuteCheckedBodyAfterChecks<Math1Opcode<EvmInstructions.OpIsZero, OffFlag>>(ref stack, ref localGas, ref state, ref pc);
+                        }
+                        if (typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op1, OffFlag>)
+                            && Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.PUSH1
+                            && CheckedStackFits<TOpcode>(in stack) && gas >= GasPolicy.VeryLowGasCost.GasCost)
+                        {
+                            gas -= GasPolicy.VeryLowGasCost.GasCost;
+                            pc++;
+                            opCodeCount++;
+                            ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
+                        }
+                    }
                     exceptionType = EvmExceptionType.None;
                 }
                 else

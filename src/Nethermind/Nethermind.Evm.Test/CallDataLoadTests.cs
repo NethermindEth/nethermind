@@ -200,6 +200,44 @@ public class CallDataLoadTests(bool traceInstructions, bool traceActions) : Virt
     }
 
     [Test]
+    public void Adjacent_push_and_zero_test_keep_values_and_gas([Values(0, 128)] byte value)
+    {
+        byte[] code = Prepare.EvmCode.PushData(value).Op(Instruction.DUP1).Op(Instruction.ISZERO)
+            .PushData((byte)0).Op(Instruction.MSTORE)
+            .PushData((byte)32).Op(Instruction.MSTORE)
+            .PushData((byte)64).PushData((byte)0).Op(Instruction.RETURN).Done;
+        (Block block, Transaction tx) = PrepareTx(Activation, 100_000, code, [], value: 0);
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
+
+        byte[] expected = new byte[64];
+        expected[31] = value == 0 ? (byte)1 : (byte)0;
+        expected[63] = value;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.ReturnValue, Is.EqualTo(expected));
+            Assert.That(tracer.GasSpent, Is.EqualTo(GasCostOf.Transaction + 9 * GasCostOf.VeryLow + 2 * GasCostOf.Memory));
+        }
+    }
+
+    [Test]
+    public void Paired_opcodes_honor_the_second_charge([Values] bool duplicate, [Values(2, 3)] int remaining)
+    {
+        byte[] code = duplicate
+            ? Prepare.EvmCode.PushData((byte)1).Op(Instruction.DUP1).Op(Instruction.ISZERO).Done
+            : Prepare.EvmCode.PushData((byte)1).PushData((byte)2).Done;
+        ulong gasLimit = GasCostOf.Transaction + (duplicate ? 2UL : 1UL) * GasCostOf.VeryLow + (ulong)remaining;
+        (Block block, Transaction tx) = PrepareTx(Activation, gasLimit, code, [], value: 0);
+        TestAllTracerWithOutput tracer = CreateTracer();
+        _processor.Execute(tx, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(Activation)), tracer);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.StatusCode, Is.EqualTo(remaining == 3 ? StatusCode.Success : StatusCode.Failure));
+            Assert.That(tracer.GasSpent, Is.EqualTo(gasLimit));
+        }
+    }
+
+    [Test]
     public void Selector_extraction_preserves_value_and_gas([Values(0, 1, 68)] int offset)
     {
         byte[] code = Prepare.EvmCode.PushData((byte)offset).Op(Instruction.CALLDATALOAD)
