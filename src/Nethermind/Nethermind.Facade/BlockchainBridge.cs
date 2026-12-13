@@ -293,19 +293,33 @@ namespace Nethermind.Facade
         private static CallOutput StateUnavailable(BlockHeader header) =>
             new() { MissingState = true, Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
 
-        private sealed class RpcCallTracer : CallOutputTracer, ITraceInvalidOpcode
+        private sealed class RpcCallTracer(CancellationToken token) : CallOutputTracer, ITraceInvalidOpcode
         {
             public Instruction? InvalidOpcode { get; set; }
+            bool ITxTracer.IsCancelable => token.CanBeCanceled;
+            bool ITxTracer.IsCancelled => token.IsCancellationRequested;
+
+            public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
+            {
+                token.ThrowIfCancellationRequested();
+                base.MarkAsSuccess(recipient, in gasSpent, output, logs, stateRoot);
+            }
+
+            public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
+            {
+                token.ThrowIfCancellationRequested();
+                base.MarkAsFailed(recipient, in gasSpent, output, error, stateRoot);
+            }
         }
 
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
-            RpcCallTracer tracer = new();
+            RpcCallTracer tracer = new(cancellationToken);
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
-                : TryCall(txProcessor, tx, in blockContext, tracer.WithCancellation(cancellationToken));
+                : TryCall(txProcessor, tx, in blockContext, tx.SupportsFrames ? tracer.WithCancellation(cancellationToken) : tracer);
 
             string? error = result.GetErrorMessage(tracer.Error);
             EvmExceptionType failure = result.EvmExceptionType;

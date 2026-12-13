@@ -1039,6 +1039,31 @@ public class BlockchainBridgeTests
     }
 
     [Test]
+    public void Call_observes_cancellation_during_execution_and_at_receipt_delivery([Values] bool success)
+    {
+        using CancellationTokenSource source = new();
+        _transactionProcessor.Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), CallOptions)
+            .Returns(call =>
+            {
+                ITxTracer tracer = call.Arg<ITxTracer>();
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(tracer.IsCancelable, Is.True);
+                    Assert.That(tracer.IsCancelled, Is.False);
+                }
+                source.Cancel();
+                Assert.That(tracer.IsCancelled, Is.True);
+                if (success) tracer.MarkAsSuccess(TestItem.AddressB, default, [], []);
+                else tracer.MarkAsFailed(TestItem.AddressB, default, [], "failure");
+                return TransactionResult.Ok;
+            });
+
+        OperationCanceledException? error = Assert.Throws<OperationCanceledException>(() =>
+            _blockchainBridge.Call(Build.A.BlockHeader.TestObject, new Transaction(), cancellationToken: source.Token));
+        Assert.That(error!.CancellationToken, Is.EqualTo(source.Token));
+    }
+
+    [Test]
     public void Call_tx_returns_InsufficientSenderBalanceError()
     {
         BlockHeader header = Build.A.BlockHeader
