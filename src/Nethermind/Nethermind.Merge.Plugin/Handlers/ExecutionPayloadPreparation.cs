@@ -94,7 +94,11 @@ internal sealed class ExecutionPayloadPreparation : IDisposable, ExecutionPayloa
 
     Hash256? ExecutionPayload.ITransactionRootSource.GetTransactionsRoot(byte[][] transactions)
     {
-        if (!ReferenceEquals(_encodedTransactions, transactions)) return null;
+        if (!ReferenceEquals(_encodedTransactions, transactions))
+        {
+            _txRootWork!.Dispose();
+            return null;
+        }
         _txRootWork!.WaitForCompletion();
         return _txRoot;
     }

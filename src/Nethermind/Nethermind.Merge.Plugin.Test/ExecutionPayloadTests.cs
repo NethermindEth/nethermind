@@ -539,7 +539,11 @@ public class ExecutionPayloadTests
     {
         protected override Hash256? BuildWithdrawalsRoot()
         {
-            Assert.That(TransactionsRoot, Is.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(TransactionsRoot, Is.Null);
+                Assert.That(PendingRoot is not null, Is.EqualTo(!Core.Cpu.RuntimeInformation.IsSingleProcessor));
+            }
             return Keccak.EmptyTreeHash;
         }
     }
