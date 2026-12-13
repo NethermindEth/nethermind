@@ -29,7 +29,10 @@ internal class MasternodeVotingContract(
 {
     internal const ulong MainnetCandidatesSlot = (byte)CandidateContractSlots.Candidates;
 
-    /// <remarks>The subnet validator contract has no <c>KYCString</c> mapping, so its later fields sit one slot lower.</remarks>
+    /// <remarks>
+    /// The subnet validator contract has no <c>KYCString</c> mapping, so its later fields sit one slot lower, as
+    /// XDC-Subnet's <c>slotValidatorMapping</c> records.
+    /// </remarks>
     internal const ulong SubnetCandidatesSlot = MainnetCandidatesSlot - 1;
 
     internal static readonly ContractFunction<Address, UInt256> GetCandidateCapFunction = new AbiSignature("getCandidateCap").With(AbiType.Address).Returns(AbiType.UInt256);
@@ -108,6 +111,7 @@ internal class MasternodeVotingContract(
     private Address ReadAddress(IWorldState worldState, in UInt256 slot)
     {
         worldState.Get(new StorageCell(ContractAddress!, slot), out UInt256 value);
+        if (value.IsZero) return Address.Zero;
 
         EvmWord word = value.ToBigEndianWord();
         ReadOnlySpan<byte> raw = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref word, 1));
@@ -149,7 +153,7 @@ internal class MasternodeVotingContract(
         ulong length = (ulong)ReadSlot(worldState, arraySlot);
         UInt256 entrySlot = ArrayEntriesSlot(arraySlot);
 
-        using ArrayPoolList<CandidateStake> candidatesAndStake = new(checked((int)length));
+        using ArrayPoolList<CandidateStake> candidatesAndStake = new((int)Math.Min(length, 256UL));
         for (ulong i = 0; i < length; i++, entrySlot += UInt256.One)
         {
             Address candidate = ReadAddress(worldState, entrySlot);

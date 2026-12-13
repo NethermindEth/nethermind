@@ -263,8 +263,6 @@ internal class PenaltyTests
                 blockHeaders[(int)switchEpoch].PenaltiesAddress?.ToArray() ?? [],
                 new BlockRoundInfo(blockHeaders[(int)switchEpoch].Hash!, switchEpoch, switchEpoch));
         });
-        // As when the head trails the block being validated: earlier penalties must be found from that block.
-        epochSwitchManager.GetBlockByEpochNumber(Arg.Any<ulong>()).Returns((BlockRoundInfo?)null);
 
         ISigningTxCache signingTxCache = new SigningTxCache(blockTree, specProvider);
         PenaltyHandler penaltyHandler = new(blockTree, specProvider, epochSwitchManager, signingTxCache);

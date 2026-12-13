@@ -154,6 +154,7 @@ internal class MasternodeVotingContractTests
             new("0xc7d49d0a2cf198deebd6ce581af465944ec8b2bb"),
             new("0xcfccdea1006a5cfa7d9484b5b293b46964c265c0"),
         ];
+        UInt256[] caps = [10, 30, 20];
         UInt256 arraySlot = candidatesSlot;
         UInt256 entriesSlot = new(Keccak.Compute(arraySlot.ToBigEndian()).Bytes, isBigEndian: true);
         Dictionary<UInt256, UInt256> candidatesArray = new() { [arraySlot] = resignedSlots + (ulong)candidates.Length };
@@ -162,11 +163,21 @@ internal class MasternodeVotingContractTests
             // Clear what the genesis allocation keeps at the head of this slot's array, so the head reads as resigned.
             candidatesArray[entriesSlot + (ulong)i] = UInt256.Zero;
             candidatesArray[entriesSlot + resignedSlots + (ulong)i] = new UInt256(candidates[i].Bytes, isBigEndian: true);
+            candidatesArray[CandidateCapSlot(candidates[i])] = caps[i];
         }
 
         (MasternodeVotingContract masterVoting, _, BlockHeader genesis) = DeployVotingContract(candidatesSlot, candidatesArray);
 
-        Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EquivalentTo(candidates));
+        Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EqualTo(new[] { candidates[1], candidates[2], candidates[0] }));
+    }
+
+    /// <summary>Locates <c>validatorsState[candidate].cap</c>, the second slot of the candidate's struct.</summary>
+    private static UInt256 CandidateCapSlot(Address candidate)
+    {
+        byte[] mappingKey = new byte[64];
+        candidate.Bytes.CopyTo(mappingKey.AsSpan(12));
+        mappingKey[^1] = 1;
+        return new UInt256(Keccak.Compute(mappingKey).Bytes, isBigEndian: true) + 1;
     }
 
     private static (MasternodeVotingContract Contract, IReadOnlyTxProcessingEnvFactory EnvFactory, BlockHeader Genesis) DeployVotingContract(
