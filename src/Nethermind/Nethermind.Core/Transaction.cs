@@ -226,6 +226,17 @@ namespace Nethermind.Core
             _preHashMemoryOwner = preHashMemoryOwner;
         }
 
+        /// <summary>Publishes a batched hash only if this transaction still borrows exactly the bytes hashed.</summary>
+        internal void TrySetBorrowedHash(byte[] source, in ValueHash256 hash)
+        {
+            lock (this)
+            {
+                if (_hash is not null || _preHashMemoryOwner is not null || _preHash.IsEmpty || !_preHash.Equals(source.AsMemory())) return;
+                _hash = new Hash256(hash);
+                _preHash = default;
+            }
+        }
+
         public void ClearPreHash()
         {
             if (_preHash.Length > 0)

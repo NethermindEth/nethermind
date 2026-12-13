@@ -453,6 +453,29 @@ public class RecoverSignaturesTest
     }
 
     [Test]
+    public void Recovery_batches_hash_only_the_borrowed_bytes_and_cover_the_tail([Values] bool replace)
+    {
+        const int count = 513;
+        Transaction[] txs = SignedTransactions(count);
+        byte[][] encodings = Array.ConvertAll(txs, Encode);
+        for (int i = 0; i < count; i++) txs[i].SetPreHashMemoryNoLock(encodings[i]);
+        byte[] original = encodings[0];
+        if (replace) encodings[0] = encodings[1];
+        RecoverSignatures sut = new(_ecdsa, Substitute.For<ISpecProvider>(), LimboLogs.Instance);
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create(), encodings);
+        Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+
+        encodings[0] = original;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.IsHashCalculated), Is.All.True);
+            Assert.That(txs.Select(static tx => tx.Hash), Is.EqualTo(encodings.Select(static bytes => Keccak.Compute(bytes))));
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
+    }
+
+    [Test]
     public void StartRecovery_WhileRunning_PipelineStepLeavesTheBlockAlone()
     {
         using ManualResetEventSlim gate = new();
