@@ -11,6 +11,10 @@ SRC_DIR := /nethermind/src
 # its bindings beside the RV64 ones; --libc openvm32 selects them.
 GUEST_LIBC := openvm32
 GUEST_ARCH := riscv32
+# The order of the moduli and curves in the package is part of the ABI: a guest
+# and a VM that disagree compute in the wrong field and do not fail to load.
+# The package must agree with SdkVmConfig::standard() of runner32/; check both
+# again whenever the pin of Nethermind.OpenVM.Runtime or OPENVM_IMAGE moves.
 GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 
 # MUL on the bigint extension without the frame a call from managed code takes.
