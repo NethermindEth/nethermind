@@ -29,7 +29,7 @@ public class BeaconChainStoreStateSlotIndexTests
     public void Pruning_reads_only_the_index_range_at_or_below_the_finalized_slot([Values] bool seekable)
     {
         using CountingStatesColumnsDb db = new(seekable);
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         const int Below = 3;
         const int Above = 200;
         for (int i = 0; i < Below; i++)
@@ -58,13 +58,13 @@ public class BeaconChainStoreStateSlotIndexTests
     public void Pruning_still_removes_the_finalized_range_after_a_restart()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.EnsureSchemaVersion();
         store.PutState(Root(1), StateAt(10));
         store.PutState(Root(2), StateAt(40));
         store.PutState(Root(3), StateAt(90));
 
-        BeaconChainStore restarted = new(db);
+        BeaconChainStore restarted = BeaconTestServices.CreateBeaconChainStore(db);
         restarted.EnsureSchemaVersion();
         restarted.SetAnchor(Root(2), 40);
 
@@ -79,7 +79,7 @@ public class BeaconChainStoreStateSlotIndexTests
     public void A_state_stored_again_at_a_higher_slot_survives_the_prune_of_its_old_slot([Values] bool staleEntry)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(Root(1), StateAt(10));
         store.PutState(Root(1), StateAt(100));
         Assert.That(IndexKeyCount(db.GetColumnDb(BeaconChainDbColumns.StateSlotIndex)), Is.EqualTo(1), "rewriting a state removes its previous entry");
@@ -105,7 +105,7 @@ public class BeaconChainStoreStateSlotIndexTests
     public void Deleting_a_state_removes_its_index_entry()
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(Root(1), StateAt(10));
         store.PutState(Root(2), StateAt(20));
 
@@ -118,7 +118,7 @@ public class BeaconChainStoreStateSlotIndexTests
     public void State_root_and_slot_indexes_follow_state_rewrites_and_removal([Values] bool prune)
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         Hash256 blockRoot = Root(1);
         Hash256 stateRoot = Root(11);
         SignedBeaconBlock block = BeaconApiTestHost.MinimalBlock(10);
@@ -150,7 +150,7 @@ public class BeaconChainStoreStateSlotIndexTests
     public void Pruning_includes_the_finalized_slot_at_the_uint64_boundaries([Values] bool seekable, [Values(0ul, ulong.MaxValue - 1, ulong.MaxValue)] ulong through)
     {
         using CountingStatesColumnsDb db = new(seekable);
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(Root(1), StateAt(0));
         store.PutState(Root(2), StateAt(ulong.MaxValue - 1));
         store.PutState(Root(3), StateAt(ulong.MaxValue));

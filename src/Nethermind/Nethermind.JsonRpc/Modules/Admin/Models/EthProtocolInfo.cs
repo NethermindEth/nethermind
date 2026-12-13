@@ -14,7 +14,7 @@ namespace Nethermind.JsonRpc.Modules.Admin.Models
         [JsonPropertyName("genesis")]
         public Hash256 GenesisHash { get; set; }
         [JsonPropertyName("head")]
-        public Hash256 HeadHash { get; set; }
+        public Hash256? HeadHash { get; set; }
         [JsonPropertyName("network")]
         public ulong NetworkId { get; set; }
         public ulong ChainId { get; set; }

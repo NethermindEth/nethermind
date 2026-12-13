@@ -53,7 +53,7 @@ public class BeaconPeerTransportTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
-        await using BeaconP2P host = new(new BeaconChainConfig(), ConsensusTests.Spec, new BeaconChainStore(db), status,
+        await using BeaconP2P host = new(new BeaconChainConfig(), ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
             new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance,
             lightClientRequests: lightClient);
         IServiceProvider services = (IServiceProvider)typeof(BeaconP2P).GetField("_serviceProvider", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
@@ -76,7 +76,7 @@ public class BeaconPeerTransportTests
     {
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         BeaconChainStatusHolder status = new(ConsensusTests.Spec, Timestamper.Default);
-        BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db), status,
+        BeaconP2P Create() => new(new BeaconChainConfig { QuicPort = quicPort }, ConsensusTests.Spec, new BeaconChainStore(db, ConsensusTests.Spec), status,
             new LocalMetadataSource(), new DataColumnSidecarPool(), new ExecutionPayloadEnvelopePool(), LimboLogs.Instance);
         if (valid)
         {

@@ -881,7 +881,7 @@ internal sealed class SocketRlpxConnection(
     {
         try
         {
-            ReadOnlyMemory<byte> content = input.Content;
+            ReadOnlyMemory<byte> content = input.ContentMemory;
             if (!SnappyDecoder.IsWithinSizeLimit(content.Length))
             {
                 _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
@@ -897,6 +897,11 @@ internal sealed class SocketRlpxConnection(
             if (!SnappyDecoder.TryGetUncompressedLength(content, out int uncompressedLength, _logger))
             {
                 _session.InitiateDisconnect(DisconnectReason.BreachOfProtocol, "Max message size exceeded");
+                return;
+            }
+
+            if (_session.TryRejectMessage(input.PacketType, uncompressedLength))
+            {
                 return;
             }
 

@@ -302,6 +302,7 @@ namespace Nethermind.Evm.Test
 
         private sealed class OutputCopyTracer(bool traced) : TestAllTracerWithOutput
         {
+            public override bool IsTracingActions => traced;
             public override bool IsTracingInstructions => traced;
             public List<byte[]> StackPushes { get; } = [];
             public override void ReportStackPush(in ReadOnlySpan<byte> stackItem) => StackPushes.Add(stackItem.ToArray());

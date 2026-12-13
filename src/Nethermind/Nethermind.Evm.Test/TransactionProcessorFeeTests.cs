@@ -727,7 +727,7 @@ public class TransactionProcessorFeeTests
 
 /// <summary>
 /// Verifies that a chain can give <c>eth_call</c> fee rules of its own through the processor's overridable fee steps,
-/// composed by an <see cref="Facade.ICallTransactionProcessorDecorator"/>, while consensus execution keeps its own.
+/// composed by an <see cref="Blockchain.ICallTransactionProcessorDecorator"/>, while consensus execution keeps its own.
 /// </summary>
 public class TransactionProcessorCallFeeTests
 {

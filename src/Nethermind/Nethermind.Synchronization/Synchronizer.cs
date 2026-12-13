@@ -378,6 +378,9 @@ public class SynchronizerModule(ISyncConfig syncConfig) : Module
     protected override void Load(ContainerBuilder builder)
     {
         base.Load(builder);
+        builder.RegisterInstance(NoBlockAdmissionDelay.Instance)
+            .As<IBlockAdmissionDelay>()
+            .PreserveExistingDefaults();
 
         builder
             .AddSingleton<ISynchronizer, Synchronizer>()

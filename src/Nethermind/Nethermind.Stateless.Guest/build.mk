@@ -35,7 +35,7 @@ COMMA := ,
 # .NET 11, not 10: both pass the soft-float suite, but 11 is the line it is
 # maintained on. It costs ~2.6% more SP1 cycles and ~2.5% more ZisK steps over
 # the nine stateless-tests blocks, and gives ~6.5% smaller binaries.
-BFLAT_IMAGE ?= nethermindeth/bflat-riscv64-11:3e6703196d4a350e61344168b1332b77ed3e8092@sha256:7433a423863fee75426a5c544cf70b997cdafdf76f70f57f8488261e1750b5cc
+BFLAT_IMAGE ?= nethermindeth/bflat-riscv64-11:144e9282c2c08c98b2897b6a0ce1c5bf26d3bcaf@sha256:6d959464a352344b5885e246f0c7b84e01dcf3c8d6aa906526bd99d26e51d9c4
 
 # Every rv64 target decodes rv64im only and reads the whole .text up front, so even
 # unreachable F/D/C/A instructions reject the guest - fail at build time instead.

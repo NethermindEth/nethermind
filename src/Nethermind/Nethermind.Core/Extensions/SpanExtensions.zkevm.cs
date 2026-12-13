@@ -42,10 +42,10 @@ namespace Nethermind.Core.Extensions
         private static ulong HashFinalizerKey;
         // ILC turns a constant uint mask into two shifts per lane; a seeded field keeps one mask in a register.
         private static ulong HashLaneMask;
-        private static ulong[]? AddressSeeds;
+        private static (ulong First, ulong Middle, ulong Last) AddressSeeds;
         private static ulong[]? ShortHashSeeds;
         // One key per slot-index word MixSlot reads.
-        private static ulong[]? SlotSeeds;
+        private static Int256.UInt256 SlotSeeds;
         // MixSlot's last input and result: one storage access hashes the same cell for each map it probes. Unsynchronised,
         // as the guest hashes on one thread.
         private static ulong LastSlotAddressSum;
@@ -65,9 +65,8 @@ namespace Nethermind.Core.Extensions
             HashLaneMask = uint.MaxValue;
             HashFinalizerKey = MultiplyFold(seed.u0 ^ FinalizerDomain, seed.u3 ^ ~FinalizerDomain) | 1UL;
             ShortHashSeeds = CreateShortHashSeeds(in InstanceRandom);
-            AddressSeeds = [DeriveAddressSeed(seed.u0), DeriveAddressSeed(seed.u1),
-                DeriveAddressSeed(seed.u2), DeriveAddressSeed(seed.u3)];
-            SlotSeeds = [DeriveSlotSeed(seed.u0, 0), DeriveSlotSeed(seed.u1, 1), DeriveSlotSeed(seed.u2, 2), DeriveSlotSeed(seed.u3, 3)];
+            AddressSeeds = (DeriveAddressSeed(seed.u0), DeriveAddressSeed(seed.u1), DeriveAddressSeed(seed.u2));
+            SlotSeeds = new(DeriveSlotSeed(seed.u0, 0), DeriveSlotSeed(seed.u1, 1), DeriveSlotSeed(seed.u2, 2), DeriveSlotSeed(seed.u3, 3));
             // The memo's all-zero key must map to what MixSlot would compute for it.
             LastSlotAddressSum = LastSlot0 = LastSlot1 = LastSlot2 = LastSlot3 = 0;
             LastSlotIndexSum = SumIndexLanes(0, 0, 0, 0);
@@ -169,13 +168,12 @@ namespace Nethermind.Core.Extensions
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ulong SumIndexLanes(ulong i0, ulong i1, ulong i2, ulong i3)
         {
-            Debug.Assert(SlotSeeds is not null, $"{nameof(SeedHashes)} must run before hashing.");
+            Debug.Assert(HashLaneMask != 0, $"{nameof(SeedHashes)} must run before hashing.");
             ulong mask = HashLaneMask;
-            ref ulong seeds = ref MemoryMarshal.GetArrayDataReference(SlotSeeds!);
-            return MixLanes(i0, seeds, mask)
-                + MixLanes(i1, Unsafe.Add(ref seeds, 1), mask)
-                + MixLanes(i2, Unsafe.Add(ref seeds, 2), mask)
-                + MixLanes(i3, Unsafe.Add(ref seeds, 3), mask);
+            return MixLanes(i0, SlotSeeds.u0, mask)
+                + MixLanes(i1, SlotSeeds.u1, mask)
+                + MixLanes(i2, SlotSeeds.u2, mask)
+                + MixLanes(i3, SlotSeeds.u3, mask);
         }
 
         // NH over three words, the last ending at the address' last byte and so overlapping the middle one: the words
@@ -183,12 +181,11 @@ namespace Nethermind.Core.Extensions
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static ulong SumAddressLanes(ref byte b)
         {
-            Debug.Assert(AddressSeeds is not null, $"{nameof(SeedHashes)} must run before hashing.");
+            Debug.Assert(HashLaneMask != 0, $"{nameof(SeedHashes)} must run before hashing.");
             ulong mask = HashLaneMask;
-            ref ulong seeds = ref MemoryMarshal.GetArrayDataReference(AddressSeeds!);
-            return MixLanes(Unsafe.ReadUnaligned<ulong>(ref b), seeds, mask)
-                + MixLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, 8)), Unsafe.Add(ref seeds, 1), mask)
-                + MixLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, Address.Size - sizeof(ulong))), Unsafe.Add(ref seeds, 2), mask);
+            return MixLanes(Unsafe.ReadUnaligned<ulong>(ref b), AddressSeeds.First, mask)
+                + MixLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, 8)), AddressSeeds.Middle, mask)
+                + MixLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref b, Address.Size - sizeof(ulong))), AddressSeeds.Last, mask);
         }
 
         /// <summary>Spreads an NH sum's high bits into the low ones a dictionary buckets on.</summary>

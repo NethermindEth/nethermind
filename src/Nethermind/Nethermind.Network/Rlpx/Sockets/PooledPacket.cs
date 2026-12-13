@@ -26,7 +26,10 @@ internal sealed class PooledPacket(ArrayPool<byte> pool, byte[] buffer, int offs
     private int _length = length;
     private int _references = 1;
 
-    public override Memory<byte> Content => _buffer.AsMemory(_offset, _length);
+    public override ReadOnlySpan<byte> Content => _buffer.AsSpan(_offset, _length);
+
+    /// <summary>Gets the content as memory, for the transport, which owns the packet.</summary>
+    public Memory<byte> ContentMemory => _buffer.AsMemory(_offset, _length);
 
     /// <summary>Gets the rented array, for writing the content while the transport holds the only reference.</summary>
     public byte[] Buffer => _buffer;
@@ -74,7 +77,7 @@ internal sealed class PooledPacket(ArrayPool<byte> pool, byte[] buffer, int offs
     private sealed class Lease(PooledPacket packet) : IMemoryOwner<byte>
     {
         private PooledPacket? _packet = packet;
-        private readonly Memory<byte> _memory = packet.Content;
+        private readonly Memory<byte> _memory = packet.ContentMemory;
 
         public Memory<byte> Memory => _packet is null ? throw new ObjectDisposedException(nameof(Lease)) : _memory;
 
