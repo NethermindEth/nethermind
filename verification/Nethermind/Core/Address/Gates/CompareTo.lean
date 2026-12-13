@@ -3,6 +3,7 @@ import CIL.Verification
 import CIL.Safety.MethodContract
 import CIL.Safety.SymbolicExecution
 import CIL.Safety.ObjectFields
+import CIL.Safety.ObjectSteps
 import CIL.Safety.LoopScaffold
 import CIL.Safety.LocalSnapshotSteps
 import Nethermind.Core.Address.Compare
@@ -140,6 +141,30 @@ theorem reverse_ofBE (us : List UInt8) (w : Nat) (width : w = 8 * us.length) :
   rw [steps]
   exact whole
 
+/-- The first word `CompareTo` reverses, in the form the walk leaves it. -/
+theorem word0_ofBE (a : Address) :
+    (CIL.reverseBytes (BitVec.ofNat 64
+      (byteNumber ((a.toList.map UInt8.toBitVec).take 8)))).toNat =
+      ByteOrder.ofBE (a.toList.take 8) := by
+  rw [← List.map_take]
+  exact reverse_ofBE _ 64 (by simp)
+
+/-- The second word `CompareTo` reverses, in the form the walk leaves it. -/
+theorem word1_ofBE (a : Address) :
+    (CIL.reverseBytes (BitVec.ofNat 64
+      (byteNumber (((a.toList.map UInt8.toBitVec).drop 8).take 8)))).toNat =
+      ByteOrder.ofBE ((a.toList.drop 8).take 8) := by
+  rw [← List.map_drop, ← List.map_take]
+  exact reverse_ofBE _ 64 (by simp)
+
+/-- The last word `CompareTo` reverses, in the form the walk leaves it. -/
+theorem word2_ofBE (a : Address) :
+    (CIL.reverseBytes (BitVec.ofNat 32
+      (byteNumber ((a.toList.map UInt8.toBitVec).drop 16)))).toNat =
+      ByteOrder.ofBE (a.toList.drop 16) := by
+  rw [← List.map_drop]
+  exact reverse_ofBE _ 32 (by simp)
+
 /-! ## Memory facts -/
 
 /-- A read names an allocation already issued. -/
@@ -231,10 +256,39 @@ theorem firstByte_holds : firstByteContract.Holds Extracted.program 1 := by
       .ok (memory, [.reference (.address ⟨storage, 0⟩)]) := by
     simp [classStructAddress, fieldAt, storageAt, Bind.bind, Except.bind, Pure.pure,
       Except.pure]
+  have stepField : ∀ (pc : Nat) (args : List Value) (frame : Frame) (rest : List Value),
+      step Extracted.method1 (.ldflda Extracted.fieldRef0) pc args frame
+        (.object (.address object) :: rest) memory =
+        .ok (.next (pc + 1) (.reference (.address ⟨storage, 0⟩) :: rest) frame memory) := by
+    intro pc args frame rest
+    have own : Extracted.fieldRef0.owner = addressType := rfl
+    have fieldOwner : objectFieldAddress memory (.address object) Extracted.fieldRef0.owner 0 =
+        .ok field := fieldAt
+    first
+      | (rw [step_ldflda_struct_class_eq (body := Extracted.method1) (pc := pc) (args := args)
+            (frame := frame) (memory := memory) Extracted.fieldRef0 0 20
+            (by first | (simp only [cil_code]; done) | (simp [cil_code]; done) | rfl | decide)
+            (.address object) rest, own]
+         simp [classStructAddress, fieldAt, storageAt, Bind.bind, Except.bind, Pure.pure,
+           Except.pure])
+      | (simp [step_ldflda_eq, unspecifiedOperands, Value.hasUnspecified, fieldReference,
+            cil_code, classStructAddress, fieldOwner, storageAt, Bind.bind, Except.bind,
+            Pure.pure, Except.pure])
+      | (simp [step_ldflda_eq, unspecifiedOperands, Value.hasUnspecified, fieldReference,
+            cil_code, own, classStructAddress, fieldAt, storageAt, Bind.bind, Except.bind,
+            Pure.pure, Except.pure])
   cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start, viewed,
     addressType]
   all_goals first
     | exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _) ⟨rfl, rfl⟩
+    | (refine run_next_exists _ Extracted.program_method1 Extracted.method1_instruction1
+          (stepField _ _ _ _) ?_
+       cil_contract_steps [objectFormed, fieldAt, storageAt, structAt, storageFormed, start,
+         viewed, addressType]
+       all_goals first
+         | exact MethodContract.Holds.returns (c := firstByteContract) (Confined.refl _ _)
+             ⟨rfl, rfl⟩
+         | done)
     | done
 
 #print axioms firstByte_holds
@@ -326,21 +380,22 @@ theorem correctness : contract.Holds Extracted.program 0 := by
       selfFormed16, otherFormed0, otherFormed8, otherFormed16, CIL.Safety.add]
   all_goals (repeat (first
     | (split <;> first
-        | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›) []
-        | cil_contract_steps (snapshots := frame.snapshots) [])))
+        | cil_contract_steps (snapshots := frame.snapshots)
+          [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+            otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+            otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
+            otherFormed16, CIL.Safety.add]
+        | cil_contract_steps (snapshots := ‹LocalSnapshots _ _ _›)
+          [enter.setup, selfObject, otherObject, selfObjectEntered, otherObjectEntered, selfCall,
+            otherCall, offset8, offset16, selfWord0, selfWord1, selfWord2, otherWord0, otherWord1,
+            otherWord2, selfFormed0, selfFormed8, selfFormed16, otherFormed0, otherFormed8,
+            otherFormed16, CIL.Safety.add])))
   all_goals
-    have a0 := reverse_ofBE (a.toList.take 8) 64 (by simp)
-    have a1 := reverse_ofBE ((a.toList.drop 8).take 8) 64 (by simp)
-    have a2 := reverse_ofBE (a.toList.drop 16) 32 (by simp)
-    have b0 := reverse_ofBE (b.toList.take 8) 64 (by simp)
-    have b1 := reverse_ofBE ((b.toList.drop 8).take 8) 64 (by simp)
-    have b2 := reverse_ofBE (b.toList.drop 16) 32 (by simp)
-    simp only [List.map_take, List.map_drop] at a0 a1 a2 b0 b1 b2
     try dsimp only
     try simp only [addressCompare, compareWords, words]
-    try simp only [BitVec.toNat_eq, BitVec.lt_def, ne_eq, a0, a1, a2, b0, b1, b2] at *
+    try simp only [BitVec.toNat_eq, BitVec.lt_def, ne_eq, word0_ofBE, word1_ofBE, word2_ofBE] at *
     repeat' split
-    all_goals first | rfl | (exfalso; omega) | omega | done
+    all_goals first | rfl | decide | (exfalso; omega) | omega | done
 
 #print axioms correctness
 
