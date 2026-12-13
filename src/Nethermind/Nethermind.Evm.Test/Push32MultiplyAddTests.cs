@@ -64,6 +64,21 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Does_not_treat_swap1_as_a_duplicate_beyond_dup16()
+    {
+        Prepare program = Prepare.EvmCode;
+        for (byte value = 1; value <= 16; value++)
+            program.PushData(value);
+
+        byte[] code = program.PushData(new UInt256(3).ToBigEndian())
+            .Op(Instruction.SWAP1).Op(Instruction.MUL)
+            .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+
+        Execute(code);
+        AssertStorage(0, new BigInteger(48));
+    }
+
+    [Test]
     public void Preserves_the_source_word_when_the_product_overflows()
     {
         BigInteger source = (BigInteger.One << 255) + (BigInteger.One << 129) + 5;
@@ -122,9 +137,12 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     public void Reads_stop_padding_after_a_truncated_push()
     {
         TestAllTracerWithOutput result = Execute([(byte)Instruction.PUSH32]);
-        Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
-        AssertGas(result, GasCostOf.Transaction + GasCostOf.VeryLow);
-        Assert.That(Machine.OpCodeCount, Is.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertGas(result, 21003);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(1));
+        }
     }
 
     [TestCase(0, EvmExceptionType.StackUnderflow)]
