@@ -175,7 +175,7 @@ public class BlockInfoSkipListTests
             {
                 BlockHeader[] batch = headers[start..Math.Min(start + batchSize, headers.Length)];
                 _headerStore.BulkInsert(batch);
-                if (insertion != Insertion.Lazy) Index.BuildEntries(batch);
+                if (insertion != Insertion.Lazy) Index.BuildPartialEntries(batch);
             }
         }
     }

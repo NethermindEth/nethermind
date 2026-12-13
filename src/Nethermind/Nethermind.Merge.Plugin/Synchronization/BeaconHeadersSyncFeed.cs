@@ -211,7 +211,7 @@ public sealed class BeaconHeadersSyncFeed(
         try
         {
             _blockTree.BulkInsertHeader(headersToAdd, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
-            _blockInfoSkipList.BuildEntries(headersToAdd);
+            _blockInfoSkipList.BuildPartialEntries(headersToAdd);
         }
         finally
         {

@@ -167,7 +167,7 @@ internal sealed partial class EvmExecutor
 
         public UInt256? GetTotalDifficulty(BlockHeader header) => null;
 
-        public void BuildEntries(IReadOnlyList<BlockHeader> headers) { }
+        public void BuildPartialEntries(IReadOnlyList<BlockHeader> headers) { }
     }
 
     private sealed class SimulationBridge(ILifetimeScope environment, Dictionary<ulong, Hash256> simulatedHashes, ISpecProvider specs)

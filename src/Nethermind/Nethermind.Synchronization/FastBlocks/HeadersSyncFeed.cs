@@ -1053,7 +1053,7 @@ namespace Nethermind.Synchronization.FastBlocks
             if (headersToAdd.Count == 0) return;
 
             _blockTree.BulkInsertHeader(headersToAdd);
-            _blockInfoSkipList.BuildEntries(headersToAdd);
+            _blockInfoSkipList.BuildPartialEntries(headersToAdd);
         }
 
         protected void SetExpectedNextHeaderToParent(BlockHeader header) => _expectedNextHeader = new NextHeader(header.ParentHash);

@@ -22,7 +22,7 @@ namespace Nethermind.Blockchain.SkipList;
 /// <para>
 /// The entry of block <c>n</c> records the sum of difficulty over <c>(skip(n), n]</c>, where <c>skip(n)</c> is <c>n</c>
 /// with its lowest set bit cleared. An entry needs only the blocks in that range, so entries are built in any order:
-/// ahead of time and in parallel for inserted header batches, and on demand otherwise.
+/// ahead of time for inserted header batches, and on demand otherwise.
 /// </para>
 /// <para>
 /// A lookup sums entries from the block down to the first anchor of <see cref="ITotalDifficultyStrategy"/>, or a total
@@ -120,7 +120,7 @@ public sealed class BlockInfoSkipList(
             }
             else
             {
-                entry ??= BuildEntry(current!, recursive: true);
+                entry ??= BuildEntry(current!);
                 if (entry is null) return null;
                 accumulated += entry.Value.SkipDifficulty;
                 number = skipNumber;
@@ -131,11 +131,9 @@ public sealed class BlockInfoSkipList(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A block whose skip ancestor is in the run or is the run's parent gets its entry as a difference of prefix sums.
-    /// The remaining blocks are built afterwards in ascending order from the entries below them; when those are not
-    /// stored yet, as when headers sync inserts downwards, they are left to a later lookup.
+    /// Within a run of consecutive headers, an entry is a difference of prefix sums.
     /// </remarks>
-    public void BuildEntries(IReadOnlyList<BlockHeader> headers)
+    public void BuildPartialEntries(IReadOnlyList<BlockHeader> headers)
     {
         int start = 0;
         for (int i = 1; i <= headers.Count; i++)
@@ -156,36 +154,28 @@ public sealed class BlockInfoSkipList(
         ulong firstNumber = headers[start].Number;
         UInt256[] prefixSums = new UInt256[end - start];
         UInt256 sum = UInt256.Zero;
-        using (IWriteBatch batch = db.StartWriteBatch())
+        using IWriteBatch batch = db.StartWriteBatch();
+        for (int index = 0; index < prefixSums.Length; index++)
         {
-            for (int index = 0; index < prefixSums.Length; index++)
-            {
-                BlockHeader header = headers[start + index];
-                sum += header.Difficulty;
-                prefixSums[index] = sum;
+            BlockHeader header = headers[start + index];
+            sum += header.Difficulty;
+            prefixSums[index] = sum;
 
-                ulong skipNumber = GetSkipNumber(header.Number);
-                if (skipNumber + 1 < firstNumber) continue;
+            ulong skipNumber = GetSkipNumber(header.Number);
+            if (skipNumber + 1 < firstNumber) continue;
 
-                UInt256 skipDifficulty = skipNumber + 1 == firstNumber ? sum : sum - prefixSums[(int)(skipNumber - firstNumber)];
-                ValueHash256 skipHash = skipNumber + 1 == firstNumber
-                    ? headers[start].ParentHash!.ValueHash256
-                    : headers[start + (int)(skipNumber - firstNumber)].Hash!.ValueHash256;
-                Store(batch, header, new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty));
-            }
-        }
-
-        for (int index = start; index < end; index++)
-        {
-            if (GetSkipNumber(headers[index].Number) + 1 < firstNumber) BuildEntry(headers[index], recursive: false);
+            UInt256 skipDifficulty = skipNumber + 1 == firstNumber ? sum : sum - prefixSums[(int)(skipNumber - firstNumber)];
+            ValueHash256 skipHash = skipNumber + 1 == firstNumber
+                ? headers[start].ParentHash!.ValueHash256
+                : headers[start + (int)(skipNumber - firstNumber)].Hash!.ValueHash256;
+            Store(batch, header, new BlockInfoSkipListEntry(header.ParentHash!.ValueHash256, header.Difficulty, skipHash, skipDifficulty));
         }
     }
 
     /// <summary>Builds and stores the entry of <paramref name="header"/> from the entries of the blocks after its skip ancestor.</summary>
     /// <param name="header">The block whose entry to build.</param>
-    /// <param name="recursive">Whether to build the missing entries it needs from their stored headers.</param>
     /// <returns>The entry, or <see langword="null"/> when an entry it needs is missing and cannot be built.</returns>
-    private BlockInfoSkipListEntry? BuildEntry(BlockHeader header, bool recursive)
+    private BlockInfoSkipListEntry? BuildEntry(BlockHeader header)
     {
         ulong skipNumber = GetSkipNumber(header.Number);
         UInt256 skipDifficulty = header.Difficulty;
@@ -194,9 +184,9 @@ public sealed class BlockInfoSkipList(
         while (number > skipNumber)
         {
             BlockInfoSkipListEntry? entry = TryLoad(number, hash);
-            if (entry is null && recursive && FindHeader(hash, number) is { } ancestor)
+            if (entry is null && FindHeader(hash, number) is { } ancestor)
             {
-                entry = BuildEntry(ancestor, recursive);
+                entry = BuildEntry(ancestor);
             }
 
             if (entry is null) return null;

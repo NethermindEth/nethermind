@@ -24,6 +24,7 @@ public interface IBlockInfoSkipList
     /// </remarks>
     UInt256? GetTotalDifficulty(BlockHeader header);
 
-    /// <summary>Builds and stores the entries of <paramref name="headers"/>, consecutive blocks in ascending order.</summary>
-    void BuildEntries(IReadOnlyList<BlockHeader> headers);
+    /// <summary>Builds and stores the entries of <paramref name="headers"/>, blocks in ascending order, that need no other header.</summary>
+    /// <remarks>An entry whose skip ancestor is below the parent of the first header is skipped, to be built by a later lookup.</remarks>
+    void BuildPartialEntries(IReadOnlyList<BlockHeader> headers);
 }
