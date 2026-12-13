@@ -521,7 +521,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
                     gas = GetExecutionGas(ref localGas);
                     if (typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op32, OffFlag>))
-                        EvmInstructions.TryMultiplyAddAfterPush32(ref stack, ref gas, ref pc, ref opCodeCount);
+                        EvmInstructions.TryMultiplyAfterPush32(ref stack, ref gas, ref pc, ref opCodeCount);
                     exceptionType = EvmExceptionType.None;
                 }
                 else

@@ -993,25 +993,39 @@ public static partial class EvmInstructions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void TryMultiplyAddAfterPush32(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    internal static void TryMultiplyAfterPush32(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
     {
-        const ulong cost = GasCostOf.VeryLow + GasCostOf.Low + GasCostOf.VeryLow;
-        // Untraced code has STOP padding. Each nonzero match permits the next byte read.
+        // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
         ref byte next = ref Unsafe.Add(ref stack.Code, pc);
-        int offset = next - (byte)Instruction.DUP1;
-        if (offset is < 1 or > 15 || Unsafe.Add(ref next, 1) != (byte)Instruction.MUL ||
-            Unsafe.Add(ref next, 2) != (byte)Instruction.ADD) return;
+        ushort pair = Unsafe.ReadUnaligned<ushort>(ref next);
+        if (!BitConverter.IsLittleEndian) pair = BinaryPrimitives.ReverseEndianness(pair);
+        const int dup1Mul = (byte)Instruction.DUP1 | (byte)Instruction.MUL << 8;
+        int offset = pair - dup1Mul;
+        if (offset is < 1 or > 15) return;
 
-        // Leave faults to the original instructions so the gas and opcode count stop at the right boundary.
+        // DUP still needs a free slot even though the fused path never writes it.
+        const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
         if (stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost) return;
 
-        ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
-        ref UInt256 factor = ref Unsafe.Add(ref accumulator, 1);
-        UInt256.Multiply(in factor, in Unsafe.Subtract(ref factor, offset), out UInt256 product);
-        UInt256.Add(in accumulator, in product, out accumulator);
+        ref byte slot = ref stack.PeekBytesByRefUnchecked();
+        ref UInt256 factor = ref Unsafe.As<byte, UInt256>(ref slot);
+        UInt256.Multiply(in Unsafe.Subtract(ref factor, offset), in factor, out UInt256 product);
         gas -= cost;
-        pc += 3;
-        opCodeCount += 3;
+        pc += 2;
+        opCodeCount += 2;
+
+        if (Unsafe.Add(ref next, 2) == (byte)Instruction.ADD && gas >= GasCostOf.VeryLow)
+        {
+            ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+            UInt256.Add(in accumulator, in product, out accumulator);
+            gas -= GasCostOf.VeryLow;
+            pc++;
+            opCodeCount++;
+        }
+        else
+        {
+            EvmStack.WriteUInt256ToSlot(ref slot, in product);
+        }
     }
 
     /// <summary>

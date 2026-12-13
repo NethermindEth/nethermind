@@ -24,32 +24,36 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Reads_the_selected_word_and_wraps_the_product([Range(2, 16)] int depth)
+    public void Reads_the_selected_word_and_wraps_the_product([Range(2, 16)] int depth, [Values] bool add)
     {
         Prepare program = Prepare.EvmCode;
         for (byte value = 1; value <= 15; value++)
             program.PushData(value);
 
         UInt256 factor = UInt256.MaxValue - 1;
-        byte[] code = program.PushData(factor.ToBigEndian())
+        program.PushData(factor.ToBigEndian())
             .Op(Instruction.DUP1 + (byte)(depth - 1))
-            .Op(Instruction.MUL).Op(Instruction.ADD)
-            .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+            .Op(Instruction.MUL);
+        if (add) program.Op(Instruction.ADD);
+        byte[] code = program.Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
 
         TestAllTracerWithOutput result = Execute(code);
-        UInt256 expected = factor * (uint)(17 - depth) + 15;
+        UInt256 expected = factor * (uint)(17 - depth);
+        if (add) expected += 15;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
             AssertStorage(0, expected);
-            AssertGas(result, 43161);
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(22));
+            AssertGas(result, add ? 43161UL : 43158UL);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(add ? 22 : 21));
         }
     }
 
+    [TestCase(Instruction.MUL, Instruction.POP, 7)]
+    [TestCase(Instruction.MUL, Instruction.SUB, 14)]
     [TestCase(Instruction.MUL, Instruction.XOR, 18)]
     [TestCase(Instruction.ADD, Instruction.ADD, 17)]
-    public void Executes_nonmatching_sequences(Instruction first, Instruction second, int expected)
+    public void Preserves_the_following_instruction(Instruction first, Instruction second, int expected)
     {
         byte[] code = Prepare.EvmCode.PushData(7).PushData(new UInt256(3).ToBigEndian())
             .Op(Instruction.DUP2).Op(first).Op(second)
@@ -80,6 +84,7 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
 
     [TestCase(8UL, 3)]
     [TestCase(13UL, 4)]
+    [TestCase(14UL, 5)]
     [TestCase(16UL, 5)]
     [TestCase(17UL, 6)]
     public void Preserves_gas_fault_boundaries(ulong executionGas, int opcodes)
@@ -95,6 +100,31 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
             Assert.That(Machine.OpCodeCount, Is.EqualTo(opcodes));
             Assert.That(result.StatusCode, Is.EqualTo(executionGas == 17 ? StatusCode.Success : StatusCode.Failure));
         }
+    }
+
+    [Test]
+    public void Stops_after_an_exactly_funded_multiply_at_end_of_code()
+    {
+        byte[] code = Prepare.EvmCode.PushData(7).PushData(UInt256.MaxValue.ToBigEndian())
+            .Op(Instruction.DUP2).Op(Instruction.MUL).Done;
+        ulong gasLimit = GasCostOf.Transaction + 14;
+        TestAllTracerWithOutput result = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertGas(result, gasLimit);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(4));
+        }
+    }
+
+    [Test]
+    public void Reads_stop_padding_after_a_truncated_push()
+    {
+        TestAllTracerWithOutput result = Execute([(byte)Instruction.PUSH32]);
+        Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+        AssertGas(result, GasCostOf.Transaction + GasCostOf.VeryLow);
+        Assert.That(Machine.OpCodeCount, Is.EqualTo(1));
     }
 
     [TestCase(0, EvmExceptionType.StackUnderflow)]
