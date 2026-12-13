@@ -97,6 +97,45 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         }
     }
 
+    [Test]
+    public void Accumulates_consecutive_products_at_different_depths()
+    {
+        byte[] code = Prepare.EvmCode.PushData(7)
+            .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL)
+            .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP3).Op(Instruction.MUL).Op(Instruction.ADD)
+            .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(0, new BigInteger(56));
+            AssertGas(result, 43130UL);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(11));
+        }
+    }
+
+    [TestCase(16UL, 5)]
+    [TestCase(17UL, 6)]
+    [TestCase(20UL, 7)]
+    [TestCase(25UL, 8)]
+    [TestCase(28UL, 9)]
+    public void Preserves_faults_in_the_second_product(ulong executionGas, int opcodes)
+    {
+        byte[] code = Prepare.EvmCode.PushData(7)
+            .PushData(new UInt256(3).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL)
+            .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP3).Op(Instruction.MUL).Op(Instruction.ADD)
+            .Op(Instruction.STOP).Done;
+        ulong gasLimit = GasCostOf.Transaction + executionGas;
+        TestAllTracerWithOutput result = Execute(Activation, gasLimit, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertGas(result, gasLimit);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(opcodes));
+            Assert.That(result.StatusCode, Is.EqualTo(executionGas == 28 ? StatusCode.Success : StatusCode.Failure));
+        }
+    }
+
     [TestCase(8UL, 3)]
     [TestCase(13UL, 4)]
     [TestCase(14UL, 5)]

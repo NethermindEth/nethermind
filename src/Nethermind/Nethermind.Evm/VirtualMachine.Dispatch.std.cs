@@ -313,6 +313,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Debug.Assert(checkedResult == EvmExceptionType.None, "HasCheckedBody must not fail after dispatch validates its preconditions.");
         }
 
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteDupMultiply(ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+        {
+            EvmInstructions.MultiplyAfterPush32(ref stack, ref gas, ref pc, ref opCodeCount);
+            nint next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+            IL.EnsureLocal(in next);
+            IL.Emit.Ldarg(nameof(stack));
+            IL.Emit.Ldarg(nameof(gas));
+            IL.Emit.Ldarg(nameof(state));
+            IL.Emit.Ldarg(nameof(pc));
+            IL.Emit.Ldarg(nameof(opCodeCount));
+            IL.Push(next);
+            IL.Emit.Tail();
+            IL.Emit.Calli(new StandAloneMethodSig(
+                CallingConventions.Standard,
+                TypeRef.Type<EvmExceptionType>(),
+                TypeRef.Type<EvmStack>().MakeByRefType(),
+                TypeRef.Type<ulong>(),
+                TypeRef.Type<DispatchState>().MakeByRefType(),
+                TypeRef.Type<nint>(),
+                TypeRef.Type<nint>()));
+            IL.Emit.Ret();
+            throw IL.Unreachable();
+        }
+
         /// <summary>Untraced PUSH2 counting its fused opcodes in the chain's counter.</summary>
         /// <remarks>The machine goes by reference, so only a fused EIP-7979 <c>CALLSUB</c> loads it.</remarks>
         /// <typeparam name="TCarriedGas">Whether <paramref name="gas"/> holds only the carried gas; see <see cref="RunsFusedOnCarriedGas"/>.</typeparam>
@@ -520,8 +546,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
                     gas = GetExecutionGas(ref localGas);
-                    if (typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op32, OffFlag>))
-                        EvmInstructions.TryMultiplyAfterPush32(ref stack, ref gas, ref pc, ref opCodeCount);
                     exceptionType = EvmExceptionType.None;
                 }
                 else
@@ -563,7 +587,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
-            if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
+            if (carriesExecutionGas && typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op32, OffFlag>))
+            {
+                // Keep PUSH32 a leaf handler. A call to Multiply would spill registers even on a miss.
+                ushort pair = EvmInstructions.ReadPair(ref stack, pc);
+                next = EvmInstructions.IsDupMultiply(pair)
+                    ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecuteDupMultiply
+                    : (nint)state.OpcodeHandlers[(byte)pair];
+            }
+            else if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
                 next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
