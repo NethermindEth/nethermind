@@ -37,6 +37,33 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "SszUInt16FromSpan-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Ssz/release/Nethermind.Serialization.Ssz.dll",
+      "initializedTypes": [],
+      "method": "UInt16SszBasicTypeConverter::FromSpan(System.ReadOnlySpan`1<byte>)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Serialization/Ssz/Gates/UInt16FromSpan.lean",
+      "theorem": "SszProof.UInt16FromSpan.correctness"
+    },
+    {
+      "name": "SszUInt32FromSpan-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Ssz/release/Nethermind.Serialization.Ssz.dll",
+      "initializedTypes": [],
+      "method": "UInt32SszBasicTypeConverter::FromSpan(System.ReadOnlySpan`1<byte>)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Serialization/Ssz/Gates/UInt32FromSpan.lean",
+      "theorem": "SszProof.UInt32FromSpan.correctness"
+    },
+    {
+      "name": "SszUInt64FromSpan-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Serialization.Ssz/release/Nethermind.Serialization.Ssz.dll",
+      "initializedTypes": [],
+      "method": "UInt64SszBasicTypeConverter::FromSpan(System.ReadOnlySpan`1<byte>)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Serialization/Ssz/Gates/UInt64FromSpan.lean",
+      "theorem": "SszProof.UInt64FromSpan.correctness"
     }
   ]
 }
