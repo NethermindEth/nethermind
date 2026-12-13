@@ -89,12 +89,15 @@ public class BlockValidator(
         IReleaseSpec spec = _specProvider.GetSpec(block.Header);
         errorMessage = null;
 
+        // Chain-specific validators can override either pass independently.
+        bool collectBlobs = spec.IsEip4844Enabled && GetType() == typeof(BlockValidator);
+        BlobSummary blobs = default;
         return ValidateBlockSize(block, spec, ref errorMessage) &&
-               ValidateTransactions(block, spec, ref errorMessage) &&
+               (collectBlobs ? ValidateTransactions<OnFlag>(block, spec, ref errorMessage, out blobs) : ValidateTransactions(block, spec, ref errorMessage)) &&
                ValidateHeader<TOrphaned>(block, parent, validateHashes, ref errorMessage) &&
                ValidateUncles<TOrphaned>(block, spec, validateHashes, ref errorMessage) &&
                ValidateTxRootMatchesTxs(block, validateHashes, ref errorMessage) &&
-               ValidateEip4844Fields(block, spec, ref errorMessage) &&
+               (collectBlobs ? ValidateBlobSummary(block, spec, in blobs, ref errorMessage) : ValidateEip4844Fields(block, spec, ref errorMessage)) &&
                ValidateWithdrawals(block, spec, validateHashes, ref errorMessage) &&
                ValidateBlockLevelAccessList(block, spec, ref errorMessage);
     }
@@ -344,8 +347,13 @@ public class BlockValidator(
         return true;
     }
 
-    protected virtual bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage)
+    protected virtual bool ValidateTransactions(Block block, IReleaseSpec spec, ref string? errorMessage) =>
+        ValidateTransactions<OffFlag>(block, spec, ref errorMessage, out _);
+
+    private bool ValidateTransactions<TCollectBlobs>(Block block, IReleaseSpec spec, ref string? errorMessage, out BlobSummary blobs)
+        where TCollectBlobs : struct, IFlag
     {
+        blobs = default;
         Transaction[] transactions = block.Transactions;
         bool isEip2780Enabled = spec.IsEip2780Enabled;
         bool isEip7778Enabled = spec.IsEip7778Enabled;
@@ -375,6 +383,8 @@ public class BlockValidator(
                 errorMessage = isWellFormed.Error;
                 return false;
             }
+
+            if (typeof(TCollectBlobs) == typeof(OnFlag) && transaction.CarriesBlobs) blobs.Add(transaction);
 
             if (isEip7778Enabled)
             {
@@ -415,40 +425,52 @@ public class BlockValidator(
             return true;
         }
 
-        int blobsInBlock = 0;
-        UInt256 feePerBlobGas = UInt256.Zero;
-        Transaction[] transactions = block.Transactions;
+        BlobSummary blobs = default;
+        foreach (Transaction transaction in block.Transactions)
+            if (transaction.CarriesBlobs) blobs.Add(transaction);
+        return ValidateBlobSummary(block, spec, in blobs, ref error);
+    }
 
-        for (int txIndex = 0; txIndex < transactions.Length; txIndex++)
+    private struct BlobSummary
+    {
+        public int Count;
+        public Transaction? LowestCap;
+
+        public void Add(Transaction transaction)
         {
-            Transaction transaction = transactions[txIndex];
+            Count += transaction.BlobVersionedHashes!.Length;
+            if (transaction.MaxFeePerBlobGas is not null && (LowestCap is null || transaction.MaxFeePerBlobGas < LowestCap.MaxFeePerBlobGas))
+                LowestCap = transaction;
+        }
+    }
 
-            if (!transaction.CarriesBlobs)
+    private bool ValidateBlobSummary(Block block, IReleaseSpec spec, in BlobSummary blobs, ref string? error)
+    {
+        int blobsInBlock = blobs.Count;
+        if (blobsInBlock > 0)
+        {
+            if (!BlobGasCalculator.TryCalculateFeePerBlobGas(block.Header, spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas))
             {
-                continue;
-            }
-
-            if (feePerBlobGas.IsZero)
-            {
-                if (!BlobGasCalculator.TryCalculateFeePerBlobGas(block.Header, spec.BlobBaseFeeUpdateFraction, out feePerBlobGas))
-                {
-                    error = BlockErrorMessages.BlobGasPriceOverflow;
-                    if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} {error}.");
-                    return false;
-                }
-            }
-
-            if (transaction.MaxFeePerBlobGas < feePerBlobGas)
-            {
-                // Senders may still be unrecovered here; the error message names the sender.
-                if (transaction.SenderAddress is null && transaction.Signature is not null)
-                    transaction.SenderAddress = _ecdsa.RecoverAddress(transaction, !spec.ValidateChainId);
-                error = BlockErrorMessages.InsufficientMaxFeePerBlobGas(transaction.SenderAddress, transaction.MaxFeePerBlobGas, feePerBlobGas);
-                if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Transaction at index {txIndex} has insufficient {nameof(transaction.MaxFeePerBlobGas)} to cover current blob gas fee: {transaction.MaxFeePerBlobGas} < {feePerBlobGas}.");
+                error = BlockErrorMessages.BlobGasPriceOverflow;
+                if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} {error}.");
                 return false;
             }
 
-            blobsInBlock += transaction.BlobVersionedHashes!.Length;
+            // Only invalid blocks need a second pass to identify the first underpriced transaction.
+            if (blobs.LowestCap?.MaxFeePerBlobGas < feePerBlobGas)
+            {
+                for (int txIndex = 0; txIndex < block.Transactions.Length; txIndex++)
+                {
+                    Transaction transaction = block.Transactions[txIndex];
+                    if (!transaction.CarriesBlobs || transaction.MaxFeePerBlobGas is not { } cap || cap >= feePerBlobGas) continue;
+                    // Senders may still be unrecovered here; the error message names the sender.
+                    if (transaction.SenderAddress is null && transaction.Signature is not null)
+                        transaction.SenderAddress = _ecdsa.RecoverAddress(transaction, !spec.ValidateChainId);
+                    error = BlockErrorMessages.InsufficientMaxFeePerBlobGas(transaction.SenderAddress, transaction.MaxFeePerBlobGas, feePerBlobGas);
+                    if (_logger.IsDebug) _logger.Debug($"{Invalid(block)} Transaction at index {txIndex} has insufficient {nameof(transaction.MaxFeePerBlobGas)} to cover current blob gas fee: {transaction.MaxFeePerBlobGas} < {feePerBlobGas}.");
+                    return false;
+                }
+            }
         }
 
         ulong blobGasUsed = BlobGasCalculator.CalculateBlobGas(blobsInBlock);
