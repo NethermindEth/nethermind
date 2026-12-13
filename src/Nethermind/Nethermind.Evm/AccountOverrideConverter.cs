@@ -82,7 +82,8 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
         bool hexKeyed = reader.TokenType == JsonTokenType.String && !reader.HasValueSequence &&
             options.GetTypeInfo(typeof(byte[])).Converter.GetType() == typeof(ByteArrayConverter);
         ReadOnlySpan<byte> hex = hexKeyed ? reader.ValueSpan : default;
-        if (hexKeyed && OverrideCodeCache.TryGetByHex(hex, out OverrideCodeCache.Entry? cached))
+        int fastHash = 0;
+        if (hexKeyed && OverrideCodeCache.TryGetByHex(hex, out fastHash, out OverrideCodeCache.Entry? cached))
         {
             result.Code = cached.Code;
             result.ResolvedCode = cached;
@@ -92,7 +93,7 @@ public sealed class AccountOverrideConverter : JsonConverter<AccountOverride>
         byte[]? code = TypeInfoJsonSerializer.Deserialize<byte[]>(ref reader, options);
         if (hexKeyed && code is not null)
         {
-            OverrideCodeCache.Entry entry = OverrideCodeCache.ResolveHex(hex, code);
+            OverrideCodeCache.Entry entry = OverrideCodeCache.ResolveHex(hex, fastHash, code);
             result.Code = entry.Code;
             result.ResolvedCode = entry;
             return;

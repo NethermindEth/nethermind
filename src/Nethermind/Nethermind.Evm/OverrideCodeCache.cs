@@ -107,11 +107,14 @@ internal static class OverrideCodeCache
 
     /// <summary>Finds the entry recorded for the JSON hex text <paramref name="hex"/>.</summary>
     /// <remarks>Only valid for text that the default <c>byte[]</c> JSON converter reads.</remarks>
-    public static bool TryGetByHex(ReadOnlySpan<byte> hex, [NotNullWhen(true)] out Entry? entry)
+    /// <param name="fastHash">The fast hash of <paramref name="hex"/> for <see cref="ResolveHex"/> on a miss.</param>
+    public static bool TryGetByHex(ReadOnlySpan<byte> hex, out int fastHash, [NotNullWhen(true)] out Entry? entry)
     {
+        fastHash = 0;
         if (hex.Length > 2 && hex.Length <= MaxCachedHexLength)
         {
-            Span<HexEntry?> ways = HexWays(hex, out int fastHash);
+            fastHash = hex.FastHash();
+            Span<HexEntry?> ways = HexWays(fastHash);
             for (int way = 0; way < Ways; way++)
             {
                 HexEntry? cached = Volatile.Read(ref ways[way]);
@@ -131,23 +134,21 @@ internal static class OverrideCodeCache
     /// Resolves <paramref name="code"/>, the bytes the default <c>byte[]</c> JSON converter read from
     /// <paramref name="hex"/>, and records the result for <see cref="TryGetByHex"/>.
     /// </summary>
-    public static Entry ResolveHex(ReadOnlySpan<byte> hex, byte[] code)
+    /// <param name="fastHash">The fast hash that <see cref="TryGetByHex"/> returned for <paramref name="hex"/>.</param>
+    public static Entry ResolveHex(ReadOnlySpan<byte> hex, int fastHash, byte[] code)
     {
         Entry entry = Resolve(code);
         if (code.Length != 0 && hex.Length <= MaxCachedHexLength && IsPrefixedHexOfLength(hex, code.Length))
         {
-            Span<HexEntry?> ways = HexWays(hex, out int fastHash);
+            Span<HexEntry?> ways = HexWays(fastHash);
             Volatile.Write(ref ways[VictimWay(ways, ref _nextHexWay[fastHash & (Sets - 1)])], new HexEntry(fastHash, entry));
         }
 
         return entry;
     }
 
-    private static Span<HexEntry?> HexWays(ReadOnlySpan<byte> hex, out int fastHash)
-    {
-        fastHash = hex.FastHash();
-        return ((Span<HexEntry?>)_hexEntries).Slice((fastHash & (Sets - 1)) * Ways, Ways);
-    }
+    private static Span<HexEntry?> HexWays(int fastHash) =>
+        ((Span<HexEntry?>)_hexEntries).Slice((fastHash & (Sets - 1)) * Ways, Ways);
 
     private static bool IsPrefixedHexOfLength(ReadOnlySpan<byte> hex, int length) =>
         hex.Length == 2 + 2 * length && hex[0] == (byte)'0' && hex[1] == (byte)'x';
