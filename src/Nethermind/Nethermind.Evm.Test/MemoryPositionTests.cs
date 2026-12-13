@@ -22,6 +22,7 @@ public class MemoryPositionTests(bool tracing) : VirtualMachineTestsBase
 
     private sealed class MemoryChangeTracer(bool traceInstructions) : TestAllTracerWithOutput
     {
+        public override bool IsTracingActions => traceInstructions;
         public override bool IsTracingInstructions => traceInstructions;
         public long? ChangedOffset { get; private set; }
         public byte[]? ChangedBytes { get; private set; }

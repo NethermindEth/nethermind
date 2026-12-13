@@ -956,9 +956,11 @@ public static partial class EvmInstructions
         if (EvmPooledMemory.IsSwizzled)
         {
             // The input is laid out as memory is (see EvmPooledMemory.LoadInputAfterGas).
-            Span<byte> natural = stackalloc byte[EvmStack.WordSize];
-            SwizzledMemory.Read(ref input, natural[..(int)copiedLength]);
-            return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref MemoryMarshal.GetReference(natural), copiedLength);
+            // Use a fixed-size local rather than stackalloc so RyuJIT does not attach a GS security cookie when IsSwizzled is false.
+            Unsafe.SkipInit(out UInt256 natural);
+            ref byte naturalRef = ref Unsafe.As<UInt256, byte>(ref natural);
+            SwizzledMemory.Read(ref input, MemoryMarshal.CreateSpan(ref naturalRef, (int)copiedLength));
+            return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref naturalRef, copiedLength);
         }
 
         return stack.WriteRightPaddedBytes<TTracingInst>(ref slot, ref input, copiedLength);

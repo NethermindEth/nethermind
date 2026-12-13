@@ -15,6 +15,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Snappier;
 
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
@@ -33,6 +34,8 @@ public class BeaconNodeValidatorApiTests
     private static readonly Hash256 HeadRoot = Keccak.Compute("head");
     private static readonly Hash256 SiblingRoot = Keccak.Compute("sibling of the boundary block");
     private static readonly Hash256 OrphanRoot = Keccak.Compute("block off the finalized chain");
+    /// <summary>A block at the last slot before the epoch preceding the head epoch, off the head's chain, so the head epoch's shuffling differs on its chain.</summary>
+    private static readonly Hash256 OtherShufflingRoot = Keccak.Compute("block of another shuffling");
 
     private static readonly ForkChoiceSnapshotNode[] Nodes =
     [
@@ -42,9 +45,12 @@ public class BeaconNodeValidatorApiTests
         Node(EpochStart, SiblingRoot, ParentRoot),
         Node(HeadSlot, HeadRoot, BoundaryRoot),
         Node(EpochStart - 5, OrphanRoot, null),
+        Node(EpochStart - Presets.SlotsPerEpoch - 1, OtherShufflingRoot, Finalized.Root),
     ];
 
     public enum HeadKind { Synced, Optimistic, Gloas }
+
+    public enum GossipFlaw { None, AlreadySeen, NonZeroIndex, UnknownBlock, FailedBlock, CommitteeIndex, WrongSubnet, FutureSlot, StaleEpoch, TargetEpoch, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, UnjoinedSubnet, OtherShuffling }
 
     public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
 
@@ -398,7 +404,7 @@ public class BeaconNodeValidatorApiTests
         IReadOnlyList<SubmissionFailure> failures = await node.Api.SubmitAttestations([valid, submitted], CancellationToken.None);
 
         // One committee a slot at this registry size, so compute_subnet_for_attestation is the slot's position in its epoch.
-        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), $"beacon_attestation_{HeadSlot % Presets.SlotsPerEpoch}");
+        string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), GossipTopics.BeaconAttestationTopicNames[HeadSlot % Presets.SlotsPerEpoch]);
         SingleAttestation[] published = refusal is null ? [valid, submitted] : [valid];
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(refusal is null ? Array.Empty<int>() : [1]));
         using IDisposable scope = Assert.EnterMultipleScope();
@@ -411,6 +417,68 @@ public class BeaconNodeValidatorApiTests
             AttestationData produced = await node.Api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
             return new SingleAttestation { CommitteeIndex = 0, AttesterIndex = (ulong)validatorIndex, Data = produced, Signature = Sign(state, validatorIndex, produced) };
         }
+    }
+
+    // electra/p2p-interface.md beacon_attestation_{subnet_id}: each case breaks one rule, and gets that rule's verdict.
+    [TestCase(GossipFlaw.None, MessageValidity.Accepted)]
+    [TestCase(GossipFlaw.AlreadySeen, MessageValidity.Ignored)]
+    [TestCase(GossipFlaw.NonZeroIndex, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.UnknownBlock, MessageValidity.Ignored)]
+    [TestCase(GossipFlaw.FailedBlock, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.CommitteeIndex, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.WrongSubnet, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.FutureSlot, MessageValidity.Ignored)]
+    [TestCase(GossipFlaw.StaleEpoch, MessageValidity.Ignored)]
+    [TestCase(GossipFlaw.TargetEpoch, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.NotInCommittee, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.Signature, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.TargetNotAncestor, MessageValidity.Rejected)]
+    [TestCase(GossipFlaw.NotFinalizedDescendant, MessageValidity.Ignored)]
+    [TestCase(GossipFlaw.UnjoinedSubnet, MessageValidity.Ignored)]
+    // An attester outside the head's committee may be in the committee of a chain with another shuffling, which the head cannot check.
+    [TestCase(GossipFlaw.OtherShuffling, MessageValidity.Ignored)]
+    public async Task Gossip_attestation_on_a_joined_subnet_gets_the_verdict_of_the_rule_it_breaks_and_only_an_accepted_one_is_voted(GossipFlaw flaw, MessageValidity expected)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
+        ulong subnet = HeadSlot % Presets.SlotsPerEpoch;
+        // The slot's subnet, the next one, and the subnet of the slot after that, for the future-slot case.
+        node.Gossip.SetAttestationSubnets(Attnets.None.With(subnet).With(subnet + 1).With(subnet + 2));
+        node.Orchestrator.RouteGossipEvents();
+        AttestationData data = await node.Api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
+        SingleAttestation attestation = new() { CommitteeIndex = 0, AttesterIndex = (ulong)committee[1], Data = data };
+        switch (flaw)
+        {
+            case GossipFlaw.AlreadySeen:
+                AttestationData boundaryVote = await node.Api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
+                boundaryVote.BeaconBlockRoot = BoundaryRoot;
+                await Deliver(node, subnet, new SingleAttestation { CommitteeIndex = 0, AttesterIndex = attestation.AttesterIndex, Data = boundaryVote, Signature = Sign(state, committee[1], boundaryVote) });
+                break;
+            case GossipFlaw.NonZeroIndex: data.Index = 1; break;
+            case GossipFlaw.UnknownBlock: data.BeaconBlockRoot = Keccak.Compute("unknown block"); break;
+            case GossipFlaw.FailedBlock: data.BeaconBlockRoot = Keccak.Compute("failed block"); node.FailedBlocks.Add(data.BeaconBlockRoot, HeadSlot); break;
+            case GossipFlaw.CommitteeIndex: attestation.CommitteeIndex = 1; break;
+            case GossipFlaw.FutureSlot: data.Slot += 2; break;
+            case GossipFlaw.StaleEpoch: node.Clock.Add(TimeSpan.FromSeconds(2 * Presets.SlotsPerEpoch * node.Spec.SecondsPerSlot)); break;
+            case GossipFlaw.TargetEpoch: data.Target!.Epoch -= 1; break;
+            case GossipFlaw.NotInCommittee: attestation.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
+            case GossipFlaw.OtherShuffling:
+                attestation.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index));
+                data.BeaconBlockRoot = data.Target!.Root = OtherShufflingRoot;
+                break;
+            case GossipFlaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
+            case GossipFlaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
+        }
+        attestation.Signature = Sign(state, flaw == GossipFlaw.Signature ? committee[0] : (int)attestation.AttesterIndex, data);
+        int queuedBefore = node.Orchestrator.QueuedVoteCount;
+
+        MessageValidity validity = await Deliver(node, flaw switch { GossipFlaw.WrongSubnet => subnet + 1, GossipFlaw.UnjoinedSubnet => subnet + 3, _ => data.Slot % Presets.SlotsPerEpoch }, attestation);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(validity, Is.EqualTo(expected));
+        Assert.That(node.Orchestrator.QueuedVoteCount - queuedBefore, Is.EqualTo(expected == MessageValidity.Accepted ? 1 : 0), "an accepted vote waits for fork choice on the worker");
     }
 
     [Test]
@@ -452,12 +520,14 @@ public class BeaconNodeValidatorApiTests
         SingleAttestation otherVote = await SignedAttestation(node, state);
         otherVote.Data!.Source!.Root = Keccak.Compute("different source for the same attester and epoch");
         otherVote.Signature = Sign(state, (int)otherVote.AttesterIndex, otherVote.Data);
+        SingleAttestation malformedVote = await SignedAttestation(node, state);
+        malformedVote.Data!.Index = 1;
 
-        IReadOnlyList<SubmissionFailure> first = await node.Api.SubmitAttestations([attestation, attestation, otherVote], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> first = await node.Api.SubmitAttestations([attestation, attestation, otherVote, malformedVote], CancellationToken.None);
         IReadOnlyList<SubmissionFailure> retry = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(first, Is.Empty);
+        Assert.That(first.Select(failure => failure.Index), Is.EqualTo((int[])[3]), "an accepted pair does not hide a later malformed vote of the same attester");
         Assert.That(retry, Is.Empty);
         Assert.That(node.Published, Has.Count.EqualTo(1));
         Assert.That(node.Orchestrator.QueuedVoteCount, Is.EqualTo(1));
@@ -694,6 +764,15 @@ public class BeaconNodeValidatorApiTests
         GloasTestFixtures.Sign(GloasTestFixtures.ValidatorKey(validatorIndex),
             Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), state.GetDomain(DomainType.BeaconAttester, data.Target!.Epoch)));
 
+    private static async Task<MessageValidity> Deliver(ValidatorNode node, ulong subnet, SingleAttestation attestation)
+    {
+        TaskCompletionSource<MessageValidity> given = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GossipVerdict verdict = new(given.TrySetResult, null);
+        MessageValidity checkedNow = node.Gossip.Handle(GossipTopics.BeaconAttestationTopicNames[subnet], gloasTopic: false, Snappy.CompressToArray(SingleAttestation.Encode(attestation)), verdict);
+        if (!verdict.IsHandedOff) verdict.Complete(checkedNow);
+        return await given.Task;
+    }
+
     private static async Task<BeaconNodeApiError?> Refusal(Func<Task> call)
     {
         try
@@ -730,6 +809,8 @@ public class BeaconNodeValidatorApiTests
         public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
         public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
+        public GossipRouter Gossip => _container.Resolve<GossipRouter>();
+        public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
 
         void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
 

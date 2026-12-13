@@ -90,7 +90,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
                 }
 
                 // gloas/p2p-interface.md: a Gloas-epoch sidecar has the Gloas shape, so a Fulu-shaped one claiming a Gloas slot is invalid.
-                if (Spec.GetEpoch(sidecar.SignedBlockHeader.Message.Slot) >= Spec.GloasForkEpoch)
+                if (Spec.IsGloasSlot(sidecar.SignedBlockHeader.Message.Slot))
                 {
                     failureRecorded = true;
                     RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
@@ -188,7 +188,7 @@ public abstract class DataColumnSidecarsProtocolBase(BeaconChainSpec spec) : Req
                     throw new Eth2ReqRespException("Gloas data column sidecar chunk failed structural validation");
                 }
 
-                if (Spec.GetEpoch(sidecar.Slot) < Spec.GloasForkEpoch)
+                if (!Spec.IsGloasSlot(sidecar.Slot))
                 {
                     failureRecorded = true;
                     RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);

@@ -318,7 +318,8 @@ public sealed class FrameTxValidationTracer(
     /// <see cref="CodeDependencies"/>, and the pool revalidates the transaction when a block touches the account.
     /// A withheld account is not recorded: it holds regular code, which SETCODEFROM can replace only with other regular
     /// code (it refuses an empty or 0xEF-prefixed source) and an EIP-7702 authorization cannot replace at all, so ecRecover
-    /// keeps withholding it.
+    /// keeps withholding it. A vouched account is returned but not recorded: a vouch adds no dependency, since it is a
+    /// transient-storage write made inside the same transaction by the account itself or by a call target already checked.
     /// Without EIP-8298 nothing can flip the result: a key-controlled address cannot be a CREATE, CREATE2 or TCREATE target,
     /// so it only ever holds empty code or a delegation, both of which EIP-8151 passes, and regular code is permanent under
     /// EIP-6780. Trade-off: the per-account cap (FrameTxMaxPendingPerDelegatingCode) bounds re-simulation amplification but

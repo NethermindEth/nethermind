@@ -53,7 +53,11 @@ try
     foreach (var value in new[] { $"Metrics.NodeName={Env("NODE_NAME")}", "Metrics.Enabled=true", "Init.LogRules=Synchronization.Peers.SyncPeersReport:Debug" }) Extra(value);
     if (network.StartsWith("world-", StringComparison.Ordinal)) arguments.AddRange(["--chain", "worldchain"]);
     foreach (var value in Env("NETHERMIND_ARGS").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) Extra(value);
-    if (!op && !taiko) arguments.Add($"--checkpoint-sync-url={Env("CHECKPOINT_URL")}");
+    if (!op && !taiko)
+    {
+        foreach (var value in Env("CL_ARGS").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) arguments.AddRange(["--cl-extra-flag", value]);
+        arguments.Add($"--checkpoint-sync-url={Env("CHECKPOINT_URL")}");
+    }
     var generate = await Sedge(arguments);
     return generate != 0 ? generate : await Sedge(["run", "-p", Path.Combine(Env("GITHUB_WORKSPACE"), "sedge")]);
 }

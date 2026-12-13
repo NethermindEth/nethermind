@@ -88,11 +88,11 @@ inputs:
   network:
     description: VPC network name.
     required: false
-    default: gh-runner
+    default: vpc-core-01
   subnet:
     description: Subnetwork name.
     required: false
-    default: gh-runner
+    default: gh-runner-core
   external_ip:
     description: >-
       Give the VM an ephemeral external address. Set to "false" for a subnet whose outbound
