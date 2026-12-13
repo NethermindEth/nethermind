@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -573,6 +574,28 @@ namespace Nethermind.Core.Test.Crypto
 
         private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
+        [Test]
+        public void Concurrent_recoveries_with_the_same_signature_check_the_entire_message()
+        {
+            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            Transaction original = UniqueTypedTx(ecdsa, 0x7AC001);
+            byte[] encoded = Encode(original);
+            Parallel.For(0, 64, i =>
+            {
+                Transaction tx = Rlp.Decode<Transaction>(encoded, RlpBehaviors.SkipTypedWrapping)!;
+                tx.Nonce += (ulong)i;
+                Address? expected = ecdsa.RecoverAddress(tx);
+                byte[] wire = Encode(tx);
+                for (int j = 0; j < 8; j++)
+                {
+                    using IDisposable assertions = Assert.EnterMultipleScope();
+                    Assert.That(ecdsa.TryRecoverAddress(tx, out Address? sender), Is.True);
+                    Assert.That(sender, Is.EqualTo(expected));
+                    Assert.That(ecdsa.RecoverAddress(tx, wire), Is.EqualTo(expected));
+                }
+            });
+        }
+
         public enum SignedField { Nonce, Signature, RecoveryId }
 
         /// <summary>Transactions that differ only in the nonce, the signature or the recovery id each recover their own signer.</summary>
@@ -590,6 +613,8 @@ namespace Nethermind.Core.Test.Crypto
                 .TestObject;
             byte[] encoded = Encode(signed);
             Transaction original = Rlp.Decode<Transaction>(encoded, RlpBehaviors.SkipTypedWrapping)!;
+
+            Assert.That(ecdsa.TryRecoverAddress(original, out _), Is.True);
 
             // The cache key does not include Hash.
             Transaction variant = Rlp.Decode<Transaction>(encoded, RlpBehaviors.SkipTypedWrapping)!;
