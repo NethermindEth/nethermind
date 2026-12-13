@@ -520,6 +520,31 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Preparation_keeps_the_withdrawals_hook_and_releases_the_worker_after_conversion()
+    {
+        byte[][] transactions = EncodeTxs(64);
+        WithdrawalProbe payload = new() { Transactions = transactions, Withdrawals = [new Withdrawal { Address = TestItem.AddressA }] };
+        using ExecutionPayloadPreparation preparation = new(payload);
+        Block block = preparation.TryGetBlock().Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.SameAs(Keccak.EmptyTreeHash));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(transactions)));
+            Assert.That(payload.PendingRoot, Is.Null);
+        }
+    }
+
+    private sealed class WithdrawalProbe : ExecutionPayload
+    {
+        protected override Hash256? BuildWithdrawalsRoot()
+        {
+            Assert.That(TransactionsRoot, Is.Null);
+            return Keccak.EmptyTreeHash;
+        }
+    }
+
+    [Test]
     public void Preparation_recomputes_tx_root_when_transactions_change([Values] bool decoded)
     {
         byte[][] originalRlps = EncodeTxs(count: 64);

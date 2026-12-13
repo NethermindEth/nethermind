@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
+using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -259,8 +260,8 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             Author = FeeRecipient,
             IsPostMerge = true,
             TotalDifficulty = totalDifficulty,
-            TxRoot = TransactionsRoot ??= TxTrie.CalculateRoot(encodedTransactions),
             WithdrawalsRoot = BuildWithdrawalsRoot(),
+            TxRoot = TransactionsRoot ??= PendingRoot?.GetTransactionsRoot(encodedTransactions) ?? TxTrie.CalculateRoot(encodedTransactions),
         };
 
         Block block = new(header, new BlockBody(transactions.Data, [], Withdrawals))
@@ -283,6 +284,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
     protected Transaction[]? _transactions = null;
 
     internal Hash256? TransactionsRoot { get; set; }
+    internal ExecutionPayloadPreparation? PendingRoot { get; set; }
 
     /// <summary>
     /// Decodes and returns an array of <see cref="Transaction"/> from <see cref="Transactions"/>.
