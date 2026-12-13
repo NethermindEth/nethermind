@@ -476,10 +476,11 @@ public class JsonRpcServiceTests
         (JsonRpcService service, JsonRpcContext context, IEngineRpcModule module) = CreatePayloadService();
         byte[] body = Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":1,{fields}}}");
         JsonRpcRequest request = DecodePayload(service, context, body, early);
+        object? prepared = (request as JsonRpcService.PayloadRequest)?.Arguments[0];
         using JsonRpcResponse response = await service.SendRequestAsync(request, context);
         Assert.That(RpcTest.AssertSuccess<PayloadStatusV1>(response), Is.SameAs(PayloadStatusV1.Accepted));
         await module.Received(1).engine_newPayloadV4(
-            Arg.Is<ExecutionPayloadV3>(p => p.Transactions.Length == 1 && p.Transactions[0][0] == 1),
+            Arg.Is<ExecutionPayloadV3>(p => (!early || ReferenceEquals(p, prepared)) && p.Transactions.Length == 1 && p.Transactions[0][0] == 1),
             Arg.Any<Hash256?[]>(), Keccak.Zero, Arg.Any<byte[][]?>());
     }
 
