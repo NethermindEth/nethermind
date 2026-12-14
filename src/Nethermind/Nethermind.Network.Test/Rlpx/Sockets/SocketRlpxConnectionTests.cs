@@ -401,17 +401,26 @@ public class SocketRlpxConnectionTests
 
         // The frames follow the handshake at once, so the frame loop pauses as the read timeout starts, not after a
         // delay of the test that would count as the peer being idle.
-        test.Start();
-        await test.Peer.SendAsync(sent);
-        await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
-        await test.Initialized.Task.WaitAsync(Timeout);
-        Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
-        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
-        await Task.Delay(readTimeout * 1.5);
-        int[] heldBuffers = test.Pool.Outstanding;
-        long queuedBytes = test.Connection.QueuedReceiveBytes;
-        bool closedWhilePaused = test.Connection.Closed.IsCompleted;
-        handling.SetResult();
+        int[] heldBuffers;
+        long queuedBytes;
+        bool closedWhilePaused;
+        try
+        {
+            test.Start();
+            await test.Peer.SendAsync(sent);
+            await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+            await test.Initialized.Task.WaitAsync(Timeout);
+            Assert.That(() => test.Socket.Received, Is.EqualTo(sent.Length).After(5000, 10), "the packets are in the pipe");
+            await Task.Delay(readTimeout * 1.5);
+            heldBuffers = test.Pool.Outstanding;
+            queuedBytes = test.Connection.QueuedReceiveBytes;
+            closedWhilePaused = test.Connection.Closed.IsCompleted;
+        }
+        finally
+        {
+            handling.TrySetResult();
+        }
+
         await test.WaitForEventsAsync(contents.Length);
         await Task.Delay(readTimeout * 0.7);
 
