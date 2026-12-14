@@ -59,8 +59,8 @@ public partial record BeaconChainSpec
     public ulong ChainId { get; init; }
     /// <summary>Default checkpoint-sync provider for this network, used when no override is configured.</summary>
     public string? CheckpointSyncUrl { get; init; }
-    /// <summary>The <c>BeaconChain.NetworkConfigFile</c> this spec was resolved from, or <c>null</c> for a built-in network.</summary>
-    internal BeaconNetworkConfig? NetworkConfig { get; init; }
+    /// <summary>The network's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for one with none configured.</summary>
+    public string? DepositContractAddress { get; init; }
     /// <summary>Verifies the signatures checked without a <see cref="PubkeyCache"/> key, such as deposits.</summary>
     public ISignatureVerifier SignatureVerifier { get; init; } = BlsSignatureVerifier.Instance;
     public required ulong SecondsPerSlot { get; init; }
@@ -224,7 +224,7 @@ public partial record BeaconChainSpec
         BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
         config.ThrowIfContradicts(spec, execution);
-        return spec with { NetworkConfig = config };
+        return spec;
     }
 
     private static BeaconChainSpec ForExecution(BeaconNetwork network, ISpecProvider execution, string? gloasForkVersion, IEnumerable<ulong>? blobScheduleTimestamps)
@@ -296,6 +296,7 @@ public partial record BeaconChainSpec
         {
             ChainId = network.ChainId,
             CheckpointSyncUrl = network.CheckpointSyncUrl,
+            DepositContractAddress = network.DepositContractAddress,
             Bootnodes = network.Bootnodes,
             SecondsPerSlot = network.SecondsPerSlot,
             SlotsPerEpoch = network.SlotsPerEpoch,

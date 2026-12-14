@@ -48,7 +48,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         HeadSnapshotHolder? heads = publishedHead ? new() { Current = new(first, first.HeadRoot, Hash256.Zero, false) } : null;
         ServiceCollection services = new();
         CommitteeCacheLru committees = new();
-        BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
+        BeaconApiEndpoints.AddServices(services, Spec, ConfigSpecOverrides.For(Spec, new BeaconChainConfig()), status, _host.Clock, _host.Store,
             new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();

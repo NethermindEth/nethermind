@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
 using Autofac;
+using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
@@ -169,6 +170,7 @@ public class BeaconChainSpecTests
 
     [TestCase("PRESET_BASE: 'mainnet'", "PRESET_BASE: 'minimal'", "PRESET_BASE")]
     [TestCase("SLOT_DURATION_MS: 12000", "SLOT_DURATION_MS: 6000", "SLOT_DURATION_MS")]
+    [TestCase("SLOT_DURATION_MS: 12000", "SLOT_DURATION_MS: 12000\nSLOTS_PER_EPOCH: 16", "SLOTS_PER_EPOCH")]
     [TestCase("SHARD_COMMITTEE_PERIOD: 256", "SHARD_COMMITTEE_PERIOD: 64", "SHARD_COMMITTEE_PERIOD")]
     [TestCase("CONFIRMATION_BYZANTINE_THRESHOLD: 25", "CONFIRMATION_BYZANTINE_THRESHOLD: 33", "CONFIRMATION_BYZANTINE_THRESHOLD")]
     [TestCase("DEPOSIT_CHAIN_ID: 3151908", "DEPOSIT_CHAIN_ID: 1", "DEPOSIT_CHAIN_ID")]
@@ -292,7 +294,10 @@ public class BeaconChainSpecTests
         }
         """;
 
-    internal static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false)
+    internal static BeaconChainSpec ForDevnet(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false) =>
+        ForDevnetWithOverrides(config, writeGenesisState, chainspecGenesisTime, throughContainer, scheduleAmsterdam).Spec;
+
+    internal static (BeaconChainSpec Spec, ConfigSpecOverrides Overrides) ForDevnetWithOverrides(string config, bool writeGenesisState, ulong? chainspecGenesisTime, bool throughContainer = false, bool scheduleAmsterdam = false)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
@@ -311,9 +316,10 @@ public class BeaconChainSpecTests
             using IContainer container = BeaconChainTestContainer.Builder(
                 config: new BeaconChainConfig { NetworkConfigFile = configFile },
                 execution: new ChainSpecBasedSpecProvider(chainSpec), chainSpec: chainSpec).Build();
-            return container.Resolve<BeaconChainSpec>();
+            return (container.Resolve<BeaconChainSpec>(), container.Resolve<ConfigSpecOverrides>());
         }
-        return BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
+        BeaconChainSpec spec = BeaconChainSpec.ForNetworkConfig(configFile, new ChainSpecBasedSpecProvider(chainSpec), null, chainSpec.Parameters.BlobSchedule?.Select(static entry => entry.Timestamp));
+        return (spec, ConfigSpecOverrides.For(spec, new BeaconChainConfig { NetworkConfigFile = configFile }));
     }
 
     // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas

@@ -55,6 +55,7 @@ public class DepositContractEndpointTests
         {
             ChainId = 0,
             CheckpointSyncUrl = null,
+            DepositContractAddress = null,
         };
         await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(adHoc);
 

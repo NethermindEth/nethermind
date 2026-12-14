@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Nethermind.BeaconChain.Api;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Test.Spec;
 
@@ -28,9 +29,9 @@ public class ConfigSpecEndpointTests
 
     private static string Unquote(string value) => value.Length >= 2 && value[0] == value[^1] && value[0] is '\'' or '"' ? value[1..^1] : value;
 
-    private static async Task<JsonElement> ServedSpecAsync(BeaconChainSpec spec)
+    private static async Task<JsonElement> ServedSpecAsync(BeaconChainSpec spec, ConfigSpecOverrides? overrides = null)
     {
-        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(spec);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(spec, configSpecOverrides: overrides);
         HttpResponseMessage response = await host.GetAsync("/eth/v1/config/spec", "application/json");
         string raw = await BeaconApiTestHost.ReadSuccessfulBodyAsync(response);
         return JsonDocument.Parse(raw).RootElement.GetProperty("data").Clone();
@@ -161,7 +162,8 @@ public class ConfigSpecEndpointTests
     [Test]
     public async Task A_network_config_file_serves_its_own_value_for_every_key_it_sets([Values] bool throughContainer)
     {
-        JsonElement served = await ServedSpecAsync(BeaconChainSpecTests.ForDevnet(BeaconChainSpecTests.DevnetConfig, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer));
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(BeaconChainSpecTests.DevnetConfig, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer);
+        JsonElement served = await ServedSpecAsync(spec, overrides);
         Dictionary<string, string> configured = Scalars(BeaconChainSpecTests.DevnetConfig);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -170,6 +172,16 @@ public class ConfigSpecEndpointTests
             .Select(entry => $"{entry.Key}={(served.TryGetProperty(entry.Key, out JsonElement actual) ? actual.ToString() : "missing")} (configured {entry.Value})"), Is.Empty);
         Assert.That(served.GetProperty("BLOB_SCHEDULE").EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("MAX_BLOBS_PER_BLOCK").GetString())),
             Is.EqualTo(ScheduleEntry.Matches(BeaconChainSpecTests.DevnetConfig).Select(m => (m.Groups["epoch"].Value, m.Groups["blobs"].Value))));
+    }
+
+    [TestCase("GAS_LIMIT_SCHEDULE: '[]'")]
+    [TestCase("GAS_LIMIT_SCHEDULE:")]
+    public async Task A_network_config_file_scalar_does_not_replace_a_schedule(string gasLimitSchedule)
+    {
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(BeaconChainSpecTests.DevnetConfig.Replace("GAS_LIMIT_SCHEDULE: []", gasLimitSchedule), writeGenesisState: true, chainspecGenesisTime: null);
+        JsonElement served = await ServedSpecAsync(spec, overrides);
+
+        Assert.That(served.GetProperty("GAS_LIMIT_SCHEDULE").ValueKind, Is.EqualTo(JsonValueKind.Array));
     }
 
     // eth-clients hoodi and sepolia metadata/config.yaml.

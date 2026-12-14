@@ -45,7 +45,7 @@ public class BeaconApiErrorMappingTests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         IBeaconChainStatusSource failingStatus = Substitute.For<IBeaconChainStatusSource>();
         failingStatus.CurrentHead.Throws(new InvalidOperationException(UnrelatedInternalDetail));
-        BeaconApiEndpoints.AddServices(builder.Services, Spec, failingStatus, _host.Clock, _host.Store,
+        BeaconApiEndpoints.AddServices(builder.Services, Spec, ConfigSpecOverrides.For(Spec, new BeaconChainConfig()), failingStatus, _host.Clock, _host.Store,
             new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
         _pipeline = builder.Build();
         BeaconApiEndpoints.UseMiddleware(_pipeline, LimboLogs.Instance);

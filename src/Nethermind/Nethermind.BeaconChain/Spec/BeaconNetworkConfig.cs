@@ -97,6 +97,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         {
             ChainId = chainId,
             CheckpointSyncUrl = null,
+            DepositContractAddress = Optional(path, values, "DEPOSIT_CONTRACT_ADDRESS"),
             Bootnodes = [],
             SecondsPerSlot = Presets.SecondsPerSlot,
             SlotsPerEpoch = Presets.SlotsPerEpoch,
@@ -200,6 +201,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
     [
         ("SECONDS_PER_SLOT", Presets.SecondsPerSlot),
         ("SLOT_DURATION_MS", Presets.SecondsPerSlot * 1000),
+        ("SLOTS_PER_EPOCH", Presets.SlotsPerEpoch),
         ("MIN_VALIDATOR_WITHDRAWABILITY_DELAY", Presets.MinValidatorWithdrawabilityDelay),
         ("SHARD_COMMITTEE_PERIOD", Presets.ShardCommitteePeriod),
         ("MIN_BUILDER_WITHDRAWABILITY_DELAY", Presets.MinBuilderWithdrawabilityDelay),
