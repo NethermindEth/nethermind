@@ -419,6 +419,13 @@ and its consensus snapshot stored before the final pivot is synced.
 Intermediate flat states always undergo full trie verification before snapshot creation, even with
 `Sync.VerifyTrieOnStateSyncFinished=false`; large states can make these checks take significant time.
 
+The provider must enable `Sync.SnapServingEnabled` and use HalfPath or flat storage; the shipped Hash layout
+cannot serve snap. Its `Sync.SnapServingMaxDepth` and retained state must cover the oldest requested gap through
+the fixed pivot for the entire sync. Configure retention with `Pruning.PruningBoundary` for HalfPath or
+`FlatDb.MinReorgDepth` for flat storage. The default 128-block snap window is too short for normal XDC epochs.
+Choose a recent canonical pivot and set its matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty`; increasing these windows cannot restore states the provider already pruned or never held.
+
 The bundled XDC profiles keep flat storage disabled to serve legacy `GetNodeData` requests from XDPoSChain
 peers. Flat storage cannot serve those requests. Opting in therefore changes which state-sync clients this node
 can serve, even after it is synced.
