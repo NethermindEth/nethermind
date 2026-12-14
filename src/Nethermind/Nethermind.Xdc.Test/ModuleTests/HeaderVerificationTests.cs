@@ -6,7 +6,6 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Serialization.Rlp;
@@ -204,13 +203,20 @@ internal class HeaderVerificationTests
     }
 
     [Test]
-    public void Block_From_Future_Fails()
+    public async Task Block_From_Future_Fails()
     {
-        XdcBlockHeader blockFromFutureBlock = GetLastHeader(false);
-        BlockHeader? blockFromFutureBlockParent = xdcTestBlockchain.BlockTree.FindHeader(blockFromFutureBlock.ParentHash!);
-        blockFromFutureBlock.Timestamp = (ulong)DateTime.UtcNow.ToUnixTimeSeconds() + 10000;
-        bool result = xdcHeaderValidator.Validate(blockFromFutureBlock, blockFromFutureBlockParent!);
-        Assert.That(result, Is.False);
+        Block block = GetLastBlock(false);
+        BlockHeader? parent = xdcTestBlockchain.BlockTree.FindHeader(block.ParentHash!);
+        block.Header.Timestamp += 16;
+        await xdcTestBlockchain.SealEngine.SealBlock(block, default);
+
+        bool result = xdcHeaderValidator.Validate(block.Header, parent, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Is.EqualTo("Timestamp in header is too far in the future."));
+        }
     }
 
     [Test]

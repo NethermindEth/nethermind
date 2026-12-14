@@ -127,7 +127,12 @@ public class XdcHeaderValidatorTests
             .TestObject;
         XdcHeaderValidator validator = CreateValidator(false, false, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(now)));
 
-        Assert.That(validator.Validate(header, parent, false, out string? error), Is.EqualTo(expected), error);
+        bool result = validator.Validate(header, parent, false, out string? error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expected), error);
+            if (!expected) Assert.That(error, Is.EqualTo("Timestamp in header is too far in the future."));
+        }
     }
 
     private static XdcHeaderValidator CreateValidator(bool withdrawalsEnabled, bool beaconRootEnabled, ITimestamper? timestamper = null)
