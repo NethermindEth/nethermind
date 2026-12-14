@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
-using System.IO;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
@@ -72,8 +71,7 @@ public abstract class LightClientProtocol<TRequest, TResponse>(BeaconChainSpec s
 
             return response;
         }
-        catch (Exception e) when ((e is IOException or OperationCanceledException) &&
-            timeout.IsCancellationRequested && !invocation.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, timeout, invocation))
         {
             throw new ReqRespTimeoutException($"timed out after {Seconds(bound)} waiting for the light-client response", e);
         }

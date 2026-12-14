@@ -86,7 +86,7 @@ public abstract class BlocksProtocolBase(BeaconChainSpec spec) : ReqRespProtocol
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested && !invocation.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(blocks.Count, e);

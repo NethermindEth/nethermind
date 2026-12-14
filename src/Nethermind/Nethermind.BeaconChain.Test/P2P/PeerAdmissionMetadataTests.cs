@@ -27,13 +27,14 @@ public class PeerAdmissionMetadataTests
     [Test]
     public async Task An_admitted_peer_is_announced_once_it_is_in_the_pool(CancellationToken token)
     {
-        Node client = CreateNode();
+        PeerManager? peerManager = null;
+        Node client = CreateNode(peerPool: new(() => peerManager ?? throw new InvalidOperationException()));
         Node other = CreateNode();
         SetMatchingStatus(client, other);
 
         await using PeerHostScope hosts = new(client, other);
         await hosts.StartAsync(token, client.P2P, other.P2P);
-        PeerManager peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
+        peerManager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
         List<(IBeaconSyncPeer Peer, bool InPool, bool CustodyKnown)> announced = [];
         peerManager.PeerAdmitted += peer => announced.Add((peer, peerManager.GetBestPeers(0).Contains(peer), peer.Custody.IsAdvertised));
 
@@ -56,6 +57,7 @@ public class PeerAdmissionMetadataTests
         ISession session = client.P2P.TryGetEstablishedSession(peerId, out ISession? established)
             ? established
             : throw new InvalidOperationException("The admitted peer has no session");
+        Assert.That(peerManager.CanAcceptIdentifyPush(peerId, token), Is.False, "another connection for the same peer cannot change this session's metadata");
         string wanted = new LightClientBootstrapProtocol(BeaconChainSpec.Mainnet).Id;
         string[] saturated = [.. Enumerable.Range(0, BeaconP2P.MaxIdentifyProtocols).Select(static i => $"/other/{i}")];
         client.P2P.RecordIdentify(session, new IdentifyResult

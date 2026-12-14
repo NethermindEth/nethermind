@@ -193,7 +193,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
             .AddSingleton(sp => new IdentifyProtocol(sp.GetRequiredService<IProtocolStackSettings>(), sp.GetRequiredService<IdentifyProtocolSettings>(),
                 loggerFactory: sp.GetService<ILoggerFactory>(), timeProvider: sp.GetService<TimeProvider>()))
             .AddSingleton<IdentifyPushProtocol>(sp => new AdmittedIdentifyPushProtocol(sp.GetRequiredService<IProtocolStackSettings>(),
-                sp.GetRequiredService<IdentifyProtocolSettings>(), sp.GetRequiredService<IPeerStore>(), IsAdmittedPeer))
+                sp.GetRequiredService<IdentifyProtocolSettings>(), _peerStore, CanAcceptIdentifyPush))
             // Keep verified metadata out of discovery until the peer passes admission.
             .AddSingleton<Libp2pStackPeerFactory>(sp =>
             {
@@ -308,6 +308,9 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
 
     // Status, Ping, MetaData and Goodbye stay open to every session, as admission needs them; a host without the peer manager admits no one itself.
     private bool IsAdmittedPeer(PeerId peerId) => _peerPool?.Value is not PeerManager manager || manager.IsAdmitted(peerId);
+
+    private bool CanAcceptIdentifyPush(PeerId peerId, CancellationToken connection) =>
+        _peerPool?.Value is not PeerManager manager || manager.CanAcceptIdentifyPush(peerId, connection);
 
     private void OnStatusServed(PeerId peerId, StatusMessageV2 status)
     {
@@ -507,10 +510,11 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
         return false;
     }
 
-    internal static void RecordIdentify(BeaconPeerStore peerStore, PeerId peerId, IdentifyResult answer, IEnumerable<ProtocolRef> localProtocols)
+    internal static void RecordIdentify(BeaconPeerStore peerStore, PeerId peerId, IdentifyResult answer, IEnumerable<ProtocolRef> localProtocols,
+        BeaconPeerStore.PushSource? push = null)
     {
         List<string> protocols = [];
-        // Like Identify Push, keep the protocols we use even when the advertised list exceeds the cache bound.
+        // Keep the protocols we use even when the advertised list exceeds the cache bound.
         foreach (ProtocolRef local in localProtocols)
         {
             if (protocols.Count == MaxIdentifyProtocols) break;
@@ -521,7 +525,7 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
             if (protocols.Count == MaxIdentifyProtocols) break;
             AddProtocol(protocol);
         }
-        peerStore.RecordIdentify(peerId, protocols, answer);
+        peerStore.RecordIdentify(peerId, protocols, answer, push);
 
         void AddProtocol(string protocol)
         {
@@ -1052,12 +1056,25 @@ public sealed class BeaconP2P : IAsyncDisposable, IGossipPublisher
     }
 
     // Identify pushes may publish discovery addresses, so they must not bypass the peer manager's admission gate.
-    internal sealed class AdmittedIdentifyPushProtocol(IProtocolStackSettings settings, IdentifyProtocolSettings identifySettings, IPeerStore peerStore, Func<PeerId, bool> isAdmitted)
-        : IdentifyPushProtocol(settings, identifySettings, peerStore), ISessionListenerProtocol
+    internal sealed class AdmittedIdentifyPushProtocol(IProtocolStackSettings settings, IdentifyProtocolSettings identifySettings, BeaconPeerStore peerStore,
+        Func<PeerId, CancellationToken, bool> canAcceptPush) : IdentifyPushProtocol(settings, identifySettings), ISessionListenerProtocol
     {
-        public new Task ListenAsync(IChannel channel, ISessionContext context) =>
-            context.State.RemotePeerId is { } peerId && isAdmitted(peerId)
-                ? base.ListenAsync(channel, context)
-                : channel.CloseAsync().AsTask();
+        private readonly IProtocolStackSettings _settings = settings;
+
+        public new async Task ListenAsync(IChannel channel, ISessionContext context)
+        {
+            BeaconPeerStore.PushSource source = new(context, canAcceptPush);
+            if (context.State.RemotePeerId is not { } peerId || !source.IsAdmitted(peerId))
+            {
+                await channel.CloseAsync();
+                return;
+            }
+
+            // Verify without publishing. The connection may close while the Push is being read.
+            if (peerStore.TryGetPeerInfo(peerId, out PeerMetadata? prior) && prior.PeerRecordSequence is { } sequence)
+                context.State.RecordVerifiedPeerRecordSequence(sequence);
+            IdentifyResult answer = await ReadAndVerifyIdentity(channel, context, isPush: true);
+            RecordIdentify(peerStore, peerId, answer, _settings.Protocols is { } stack ? stack.Keys : [], source);
+        }
     }
 }

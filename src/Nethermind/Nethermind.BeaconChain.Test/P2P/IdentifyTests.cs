@@ -259,6 +259,48 @@ public class IdentifyTests
     }
 
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Verifying_a_signed_record_does_not_block_session_registration(CancellationToken token)
+    {
+        Identity remote = new();
+        ByteString envelope = SigningHelper.CreateSignedEnvelope(remote, [AddressOf(remote)], 1);
+        TaskCompletionSource verifying = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim release = new();
+        IPeerStore inner = Substitute.For<IPeerStore>();
+        inner.When(store => store.Discover(envelope)).Do(_ =>
+        {
+            verifying.SetResult();
+            release.Wait(token);
+        });
+        BeaconPeerStore store = new(inner);
+        PeerId other = new Identity().PeerId;
+        Task discovery = Task.Run(() => store.Discover(envelope), token);
+        Task registration = Task.CompletedTask;
+        try
+        {
+            await verifying.Task.WaitAsync(token);
+            registration = Task.Run(() =>
+            {
+                store.Retain(other);
+                store.TryGetPeerInfo(other, out _);
+                store.Release(other);
+            }, token);
+            await registration.WaitAsync(TimeSpan.FromSeconds(5), token);
+            Received.InOrder(() =>
+            {
+                inner.Retain(other);
+                inner.TryGetPeerInfo(other, out _);
+                inner.Release(other);
+            });
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(discovery, registration);
+        }
+    }
+
+    [Test]
     public async Task A_passive_identify_record_sets_the_sequence_without_announcing_addresses(
         [Values(4UL, 5UL, 6UL)] ulong nextSequence, [Values] bool fromSession, [Values] bool configured)
     {
@@ -355,7 +397,34 @@ public class IdentifyTests
     }
 
     [Test]
-    public async Task An_identify_push_updates_only_admitted_peer_metadata([Values] bool admitted, [Values] bool saturated)
+    [CancelAfter(10_000)]
+    public async Task Passing_inbound_status_does_not_allow_identify_push_before_admission(CancellationToken token)
+    {
+        PeerManager? manager = null;
+        PeerSessionNodes.Node local = PeerSessionNodes.Create(peerPool: new(() => manager ?? throw new InvalidOperationException()));
+        await using BeaconP2P host = local.P2P;
+        manager = local.CreatePeerManager();
+        await host.StartAsync(token);
+        ISessionListenerProtocol push = host.LocalPeerForTest?.GetProtocol<BeaconP2P.AdmittedIdentifyPushProtocol>()
+            ?? throw new AssertionException("Identify Push must be registered");
+        Identity remote = new();
+        string address = AddressOf(remote).ToString();
+        manager.ReserveDialingForTest(address);
+        manager.OnInboundStatus(remote.PeerId, local.StatusHolder.CurrentStatus);
+        Assert.That(manager.IsAdmitted(remote.PeerId), Is.True, "a pending peer may already request data");
+
+        Channel channel = new();
+        Task sending = channel.Reverse.WriteSizeAndProtobufAsync(AnswerOf(remote, remote, 1, "/pushed")).AsTask();
+        await push.ListenAsync(channel, ContextFor(SessionWith(remote))).WaitAsync(token);
+        await sending.WaitAsync(token);
+
+        Assert.That(host.HasRecordedPeerInfoForTest(remote.PeerId), Is.False);
+    }
+
+    public enum PushAdmission { Refused, RevokedDuringPush, ClosedDuringPush, Admitted }
+
+    [Test]
+    public async Task An_identify_push_updates_only_admitted_peer_metadata([Values] PushAdmission admission, [Values] bool saturated)
     {
         TimeSpan bound = TimeSpan.FromSeconds(10);
         Identity remote = new(privateKey: null, KeyType.Secp256K1);
@@ -364,16 +433,22 @@ public class IdentifyTests
         int announcements = 0;
         peerStore.OnNewPeer += _ => announcements++;
 
-        ISessionContext context = Substitute.For<ISessionContext>();
-        context.State.Returns(SessionWith(remote));
+        using CancellationTokenSource connection = new();
+        ISessionContext context = ContextFor(SessionWith(remote));
+        context.Token.Returns(connection.Token);
         Channel channel = new();
+        bool allowed = admission != PushAdmission.Refused;
         Task listen = new BeaconP2P.AdmittedIdentifyPushProtocol(new ProtocolStackSettings(), new IdentifyProtocolSettings(), peerStore,
-            peerId => admitted && peerId == remote.PeerId).ListenAsync(channel, context).WaitAsync(bound);
+            (peerId, _) => allowed && peerId == remote.PeerId)
+            .ListenAsync(channel, context).WaitAsync(bound);
         string[] protocols = saturated
             ? [.. Enumerable.Range(0, BeaconP2P.MaxIdentifyProtocols).Select(static i => $"/other/{i}")]
             : ["/pushed"];
-        if (admitted)
+        if (allowed)
         {
+            Assert.That(listen.IsCompleted, Is.False);
+            if (admission == PushAdmission.RevokedDuringPush) allowed = false;
+            if (admission == PushAdmission.ClosedDuringPush) connection.Cancel();
             IdentifyMessage answer = AnswerOf(remote, remote, 1, "/pushed");
             answer.Protocols.Clear();
             answer.Protocols.AddRange(protocols);
@@ -382,6 +457,7 @@ public class IdentifyTests
         }
         await listen;
 
+        bool admitted = admission == PushAdmission.Admitted;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(StoredMetadata(peerStore, remote.PeerId).SupportedProtocols, Is.EqualTo(admitted ? protocols : ["/stored"]));
@@ -404,12 +480,14 @@ public class IdentifyTests
         context.State.Returns(SessionWith(remote));
         Channel channel = new();
 
-        Task listen = new IdentifyPushProtocol(new ProtocolStackSettings(), settings, peerStore).ListenAsync(channel, context);
+        Task listen = new BeaconP2P.AdmittedIdentifyPushProtocol(new ProtocolStackSettings(), settings, peerStore, static (_, _) => true)
+            .ListenAsync(channel, context);
         await channel.Reverse.WriteSizeAndProtobufAsync(update).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         await listen.WaitAsync(TimeSpan.FromSeconds(10));
 
         PeerMetadata stored = StoredMetadata(peerStore, remote.PeerId);
         using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(stored.AgentVersion, Is.EqualTo(protocolsOnly ? ServerAgent : "updated-agent"));
         Assert.That(stored.SupportedProtocols, Is.EqualTo(new[] { protocolsOnly ? "/pushed" : "/stored" }));
         Assert.That(stored.SignedPeerRecord, Is.EqualTo(original.SignedPeerRecord));
         Assert.That(stored.PeerRecordSequence, Is.EqualTo(1UL));
@@ -425,7 +503,8 @@ public class IdentifyTests
         IdentifyProtocolSettings settings = new() { PeerRecordsVerificationPolicy = PeerRecordsVerificationPolicy.RequireCorrect };
 
         Channel channel = new();
-        Task listen = new IdentifyPushProtocol(new ProtocolStackSettings(), settings, new PeerStore()).ListenAsync(channel, ContextFor(SessionWith(remote)));
+        Task listen = new BeaconP2P.AdmittedIdentifyPushProtocol(new ProtocolStackSettings(), settings, new BeaconPeerStore(), static (_, _) => true)
+            .ListenAsync(channel, ContextFor(SessionWith(remote)));
         await channel.Reverse.WriteSizeAndProtobufAsync(update);
         await Assert.ThrowsAsync<PeerConnectionException>(async () => await listen.WaitAsync(TimeSpan.FromSeconds(10)));
     }

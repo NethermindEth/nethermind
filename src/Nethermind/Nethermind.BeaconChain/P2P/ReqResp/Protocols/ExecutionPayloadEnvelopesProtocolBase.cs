@@ -84,7 +84,7 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
                 cts.CancelAfter(RespTimeout);
             }
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested && !invocation.IsCancellationRequested)
+        catch (Exception e) when (IsResponseTimeout(e, cts, invocation))
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(envelopes.Count, e);

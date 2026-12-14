@@ -450,10 +450,7 @@ public class ReqRespLimitsTests
     [CancelAfter(10_000)]
     public async Task Light_client_classifies_an_aborted_read_at_its_response_deadline_as_a_timeout([Values] bool deadlineExpired, CancellationToken token)
     {
-        IChannel channel = Substitute.For<IChannel>();
-        channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
-        channel.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
-            .Returns(call => AbortAsync(call.Arg<CancellationToken>()));
+        IChannel channel = AbortingChannel(deadlineExpired);
         LightClientSizeProbe protocol = new() { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
         ISessionContext context = ReqRespTestChannel.Context();
         context.Token.Returns(token);
@@ -461,6 +458,15 @@ public class ReqRespLimitsTests
         Assert.That(async () => await protocol.DialAsync(channel, context, new(0)), deadlineExpired
             ? Throws.TypeOf<ReqRespTimeoutException>().With.InnerException.TypeOf<IOException>()
             : Throws.TypeOf<IOException>());
+    }
+
+    private static IChannel AbortingChannel(bool deadlineExpired)
+    {
+        IChannel channel = Substitute.For<IChannel>();
+        channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
+        channel.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
+            .Returns(call => AbortAsync(call.Arg<CancellationToken>()));
+        return channel;
 
         async ValueTask<ReadResult> AbortAsync(CancellationToken deadline)
         {
@@ -889,17 +895,32 @@ public class ReqRespLimitsTests
     public async Task Every_response_reader_names_its_overall_bound([Values] ResponseKind kind)
     {
         using DrippingStream response = new([[]], Timeout.InfiniteTimeSpan);
-        TimeSpan bound = TimeSpan.FromMilliseconds(80);
-        ReqRespTimeoutException? cut = await Assert.ThrowsAsync<ReqRespTimeoutException>(() => kind switch
+        ReqRespTimeoutException? cut = await Assert.ThrowsAsync<ReqRespTimeoutException>(() =>
+            ReadStreamedResponseAsync(kind, response, TimeSpan.FromMilliseconds(80)));
+
+        Assert.That(cut!.Message, Is.EqualTo("timed out after 0.1 s, the bound for the whole response, with 0 chunks read"));
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Streamed_response_classifies_an_aborted_read_as_a_timeout_only_at_its_deadline(
+        [Values] ResponseKind kind, [Values] bool deadlineExpired, CancellationToken token)
+    {
+        using ChannelStreamAdapter response = new(AbortingChannel(deadlineExpired));
+        TimeSpan bound = deadlineExpired ? ShortRespTimeout : Timeout.InfiniteTimeSpan;
+        Assert.That(async () => await ReadStreamedResponseAsync(kind, response, bound).WaitAsync(token), deadlineExpired
+            ? Throws.TypeOf<ReqRespTimeoutException>().With.InnerException.TypeOf<IOException>()
+            : Throws.TypeOf<IOException>());
+    }
+
+    private static Task ReadStreamedResponseAsync(ResponseKind kind, Stream response, TimeSpan bound) =>
+        kind switch
         {
             ResponseKind.Blocks => new TestBlocksProtocol(Spec).ReadBlocksAsync(response, 1, bound),
             ResponseKind.FuluColumns => new TestColumnsProtocol(Spec).ReadAsync(response, bound, gloas: false),
             ResponseKind.GloasColumns => new TestColumnsProtocol(Spec).ReadAsync(response, bound, gloas: true),
             _ => new TestEnvelopesProtocol(Spec).ReadAsync(response, bound),
-        });
-
-        Assert.That(cut!.Message, Is.EqualTo("timed out after 0.1 s, the bound for the whole response, with 0 chunks read"));
-    }
+        };
 
     private sealed class TestColumnsProtocol(BeaconChainSpec spec) : DataColumnSidecarsProtocolBase(spec)
     {

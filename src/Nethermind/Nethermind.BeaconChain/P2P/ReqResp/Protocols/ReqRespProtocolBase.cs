@@ -198,6 +198,10 @@ public abstract class ReqRespProtocolBase
     protected static CancellationToken InvocationCancellation(ISessionContext context) =>
         context.UpgradeOptions?.CancellationToken is { CanBeCanceled: true } invocation ? invocation : context.Token;
 
+    // A channel can report an aborted read instead of cancellation when the deadline fires.
+    private protected static bool IsResponseTimeout(Exception error, CancellationTokenSource timeout, CancellationToken invocation) =>
+        error is IOException or OperationCanceledException && timeout.IsCancellationRequested && !invocation.IsCancellationRequested;
+
     /// <summary>Creates a timeout source; re-arm with <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> per chunk.</summary>
     /// <remarks>The channel's own cancellation can also signal normal EOF. The invocation token covers caller and session cancellation separately.</remarks>
     protected static CancellationTokenSource StartTimeout(TimeSpan timeout, CancellationToken invocation)

@@ -268,6 +268,16 @@ public class BeaconDiscoveryTests
             Assert.That(discovery.CreateBootNodes().Select(static node => node.Id), Is.EqualTo(new[] { bootnode.NodeId }),
                 "saved peers must not enter the ordinary bootnode bootstrap");
         }
+
+        // Snapshot the seeded table before live lookups can evict the unresponsive bootnode.
+        discovery.PersistPeers();
+        peerStorage.Received(1).StartBatch();
+        peerStorage.Received(1).Commit();
+        peerStorage.Received(1).UpdateNodes(Arg.Is<IEnumerable<NetworkNode>>(records =>
+            records.Count() == 3 && records.Any(record => record.NodeId == TestItem.PrivateKeyA.PublicKey) &&
+            records.Any(record => record.NodeId == TestItem.PrivateKeyE.PublicKey) &&
+            records.Any(record => record.NodeId == TestItem.PrivateKeyF.PublicKey)));
+
         using CancellationTokenSource stopCandidates = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using IAsyncEnumerator<BeaconPeerCandidate> candidates = discovery.DiscoverPeers(stopCandidates.Token).GetAsyncEnumerator(stopCandidates.Token);
         Task<bool> nextCandidate = candidates.MoveNextAsync().AsTask();
@@ -277,14 +287,6 @@ public class BeaconDiscoveryTests
         catch (OperationCanceledException) when (stopCandidates.IsCancellationRequested) { }
         Assert.That(offeredWithoutLiveAdmission, Is.False,
             "unresponsive cached hints must not enter the dialing queue before live discovery admission");
-
-        discovery.PersistPeers();
-        peerStorage.Received(1).StartBatch();
-        peerStorage.Received(1).Commit();
-        peerStorage.Received(1).UpdateNodes(Arg.Is<IEnumerable<NetworkNode>>(records =>
-            records.Count() == 3 && records.Any(record => record.NodeId == TestItem.PrivateKeyA.PublicKey) &&
-            records.Any(record => record.NodeId == TestItem.PrivateKeyE.PublicKey) &&
-            records.Any(record => record.NodeId == TestItem.PrivateKeyF.PublicKey)));
 
         static NetworkNode Saved(PrivateKey key, IPAddress ip, EnrForkId fork) =>
             new(new BeaconNodeRecordProvider(key, ip, tcpPort: 9000, udpPort: 9001, fork, custodyGroupCount: 4).Current.ToString());

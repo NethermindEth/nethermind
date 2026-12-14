@@ -59,8 +59,9 @@ public class ReqRespFramingTests
         Task writing = WriteAsync(output);
         try
         {
-            using ReadResult actual = await channel.Reverse.ReadAsync((int)expected.Length, token: token);
-            await writing;
+            using ReadResult actual = await channel.Reverse.ReadAsync(0, ReadBlockingMode.WaitAny, token);
+            Assert.That(actual.Length, Is.EqualTo(expected.Length), "the first publication must contain the entire frame");
+            await writing.WaitAsync(token);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(actual.IsOwned, Is.True);

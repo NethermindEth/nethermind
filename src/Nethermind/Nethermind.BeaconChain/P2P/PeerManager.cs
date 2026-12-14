@@ -950,6 +950,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <remarks>A peer that sent its status first may ask for data before this node's status request to it returns (consensus-specs phase0 p2p-interface "Status").</remarks>
     internal bool IsAdmitted(PeerId peerId) => _admittedById.ContainsKey(peerId) || _statusPassedReserved.ContainsKey(peerId);
 
+    // A provisional Status pass permits data requests, but a Push must follow the initial Identify write for this session.
+    internal bool CanAcceptIdentifyPush(PeerId peerId, CancellationToken connection) =>
+        _admittedById.TryGetValue(peerId, out ManagedPeer? peer) && peer.IdentifyRecorded && peer.Session.Closed == connection;
+
     /// <summary>Records the status <paramref name="peerId"/> sent in its own status request, which this node answered.</summary>
     internal void OnInboundStatus(PeerId peerId, StatusMessageV2 status)
     {
@@ -1559,10 +1563,15 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private async Task<bool> ExchangeStatusAndRecordAsync(string address, string peerId, ISession session, BeaconP2P.SessionInfo info, string? enr, CancellationToken token, DialRecord? dial)
     {
-        ManagedPeer peer = new(this, _p2p, address, peerId, session, info.Direction, info.AgentVersion, enr) { Dial = dial, Identify = info.Identify };
+        ManagedPeer peer = new(this, _p2p, address, peerId, session, info.Direction, info.AgentVersion, enr) { Dial = dial };
         if (!await UpdateStatusAsync(peer, token))
         {
             return false;
+        }
+
+        if (info.Identify is { } identify)
+        {
+            peer.IdentifyRecorded = _p2p.RecordIdentify(session, identify);
         }
 
         // The ceiling reads _peers.Count under the same lock.
@@ -1571,11 +1580,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             _peers[address] = peer;
             if (peer.RemotePeerId is { } admittedId) _admittedById[admittedId] = peer;
             Metrics.BeaconChainPeerCount = _peers.Count;
-        }
-
-        if (info.Identify is { } identify)
-        {
-            peer.IdentifyRecorded = _p2p.RecordIdentify(session, identify);
         }
 
         Interlocked.Increment(ref Metrics.PeersConnectedCount);
@@ -2377,16 +2381,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public DialRecord? Dial { get; init; }
         /// <summary>The peer id the session's handshake established, read while the session is open so its removal finds the same key.</summary>
         public PeerId? RemotePeerId { get; } = session.RemotePeerId;
-        /// <summary>The session's initial verified Identify answer.</summary>
-        public IdentifyResult? Identify { get; init; }
-        internal volatile bool IdentifyRecorded;
+        internal bool IdentifyRecorded { get; set; }
         internal IReadOnlyList<string>? KnownProtocols
         {
             get
             {
-                if (Identify is null || IsSessionClosed || RemotePeerId is not { } peerId ||
+                if (!IdentifyRecorded || IsSessionClosed || RemotePeerId is not { } peerId ||
                     !manager._admittedById.TryGetValue(peerId, out ManagedPeer? current) || !ReferenceEquals(current, this)) return null;
-                return (IdentifyRecorded ? p2p.GetPeerMetadata(peerId)?.SupportedProtocols : null) ?? Identify.Protocols;
+                return p2p.GetPeerMetadata(peerId)?.SupportedProtocols;
             }
         }
         /// <inheritdoc/>

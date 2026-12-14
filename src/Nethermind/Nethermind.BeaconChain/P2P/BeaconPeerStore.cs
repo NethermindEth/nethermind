@@ -17,7 +17,10 @@ namespace Nethermind.BeaconChain.P2P;
 /// <summary>Retains admitted peers' signed Identify records for peer exchange without importing their addresses.</summary>
 internal sealed class BeaconPeerStore : IPeerStore
 {
-    private readonly PeerStore _store;
+    private readonly IPeerStore _store;
+    // Discovery can evict a snapshot. Serialize it with mutations that transfer a passive record to a new snapshot,
+    // but keep signature verification outside the lock used by session registration and metadata readers.
+    private readonly Lock _discoveryLock = new();
     private readonly Lock _storeLock = new();
     // Key by the current retained snapshot so passive records follow the underlying store's eviction.
     private readonly ConditionalWeakTable<PeerMetadata, PeerMetadata> _identifyRecords = [];
@@ -28,7 +31,7 @@ internal sealed class BeaconPeerStore : IPeerStore
 
     internal BeaconPeerStore(int maxPeers) : this(new PeerStore(maxPeers)) { }
 
-    private BeaconPeerStore(PeerStore store)
+    internal BeaconPeerStore(IPeerStore store)
     {
         _store = store;
         _store.OnNewPeer += addresses => _addressChange = addresses;
@@ -41,7 +44,7 @@ internal sealed class BeaconPeerStore : IPeerStore
         {
             if (value is null) return;
             List<Multiaddress[]> retained = [];
-            lock (_storeLock)
+            lock (_discoveryLock)
             {
                 _onNewPeer += value;
                 // PeerStore replays retained addresses synchronously when a subscriber is added.
@@ -55,7 +58,7 @@ internal sealed class BeaconPeerStore : IPeerStore
         }
         remove
         {
-            lock (_storeLock) _onNewPeer -= value;
+            lock (_discoveryLock) _onNewPeer -= value;
         }
     }
 
@@ -70,22 +73,42 @@ internal sealed class BeaconPeerStore : IPeerStore
         }
     }
 
-    internal void RecordIdentify(PeerId peerId, IReadOnlyList<string> protocols, IdentifyResult answer)
+    internal readonly struct PushSource(ISessionContext context, Func<PeerId, CancellationToken, bool> canAccept)
     {
-        lock (_storeLock)
+        public Libp2pState State => context.State;
+        public bool IsAdmitted(PeerId peerId) => !context.Token.IsCancellationRequested && canAccept(peerId, context.Token);
+    }
+
+    internal void RecordIdentify(PeerId peerId, IReadOnlyList<string> protocols, IdentifyResult answer, PushSource? push)
+    {
+        Multiaddress[]? changed = null;
+        lock (_discoveryLock)
         {
-            PeerMetadata? prior = PassiveRecord(peerId);
-            _store.SetSupportedProtocols(peerId, protocols);
-            _store.SetAgentVersion(peerId, answer.AgentVersion);
-            if (answer.PeerRecordSequence is { } sequence && !(prior?.PeerRecordSequence >= sequence))
+            PeerMetadata? prior;
+            lock (_storeLock)
             {
-                RetainRecord(peerId, answer.SignedPeerRecord, sequence);
+                // Admission can be revoked before Goodbye closes the session. A replacement records Identify under the same lock.
+                if (push is { } source && !source.IsAdmitted(peerId)) return;
+                prior = PassiveRecord(peerId);
+                // A Push may omit either field. An empty repeated field has no presence bit.
+                if (push is null || answer.Protocols.Count != 0) _store.SetSupportedProtocols(peerId, protocols);
+                if (push is null || answer.AgentVersion is not null) _store.SetAgentVersion(peerId, answer.AgentVersion);
+                if (push is null && answer.PeerRecordSequence is { } sequence && !(prior?.PeerRecordSequence >= sequence))
+                {
+                    RetainRecord(peerId, answer.SignedPeerRecord, sequence);
+                }
+                else
+                {
+                    RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
+                }
             }
-            else
+
+            if (push is { } sender && answer.SignedPeerRecord is { } envelope && answer.PeerRecordSequence is { } verified)
             {
-                RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
+                changed = DiscoverSignedRecord(peerId, envelope, verified, prior, sender.State);
             }
         }
+        if (changed is not null) _onNewPeer?.Invoke(changed);
     }
 
     /// <inheritdoc/>
@@ -99,8 +122,9 @@ internal sealed class BeaconPeerStore : IPeerStore
         }
 
         Multiaddress[]? changed;
-        lock (_storeLock)
+        lock (_discoveryLock)
         {
+            using Lock.Scope metadataScope = _storeLock.EnterScope();
             _addressChange = null;
             PeerMetadata? prior = peerId is null ? null : PassiveRecord(peerId);
             _store.Discover(addrs, isTrusted);
@@ -125,27 +149,34 @@ internal sealed class BeaconPeerStore : IPeerStore
 
         PeerId peerId = new(record.PeerId.ToByteArray());
         Multiaddress[]? changed;
-        lock (_storeLock)
+        lock (_discoveryLock)
         {
-            _addressChange = null;
-            // Sequence checks include the passive record. The underlying store verifies the
-            // envelope and applies configured, signed, and ordinary address precedence.
-            if (PassiveRecord(peerId)?.PeerRecordSequence is { } prior)
-            {
-                if (state is not null && state.RemotePeerId == peerId) state.RecordVerifiedPeerRecordSequence(prior);
-                if (prior >= record.Seq) return;
-            }
-            _store.Discover(signedPeerRecord, state);
-            changed = TakeAddressChange();
+            PeerMetadata? passive;
+            lock (_storeLock) passive = PassiveRecord(peerId);
+            changed = DiscoverSignedRecord(peerId, signedPeerRecord, record.Seq, passive, state);
         }
         if (changed is not null) _onNewPeer?.Invoke(changed);
+    }
+
+    // Called under _discoveryLock. The underlying store verifies the envelope and applies address precedence.
+    private Multiaddress[]? DiscoverSignedRecord(PeerId peerId, ByteString envelope, ulong sequence, PeerMetadata? passive, Libp2pState? state)
+    {
+        _addressChange = null;
+        if (passive?.PeerRecordSequence is { } prior)
+        {
+            if (state is not null && state.RemotePeerId == peerId) state.RecordVerifiedPeerRecordSequence(prior);
+            if (prior >= sequence) return null;
+        }
+        _store.Discover(envelope, state);
+        return TakeAddressChange();
     }
 
     /// <inheritdoc/>
     public void SetAgentVersion(PeerId peerId, string? agentVersion)
     {
-        lock (_storeLock)
+        lock (_discoveryLock)
         {
+            using Lock.Scope metadataScope = _storeLock.EnterScope();
             PeerMetadata? prior = PassiveRecord(peerId);
             _store.SetAgentVersion(peerId, agentVersion);
             RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
@@ -155,8 +186,9 @@ internal sealed class BeaconPeerStore : IPeerStore
     /// <inheritdoc/>
     public void SetSupportedProtocols(PeerId peerId, IReadOnlyList<string> protocols)
     {
-        lock (_storeLock)
+        lock (_discoveryLock)
         {
+            using Lock.Scope metadataScope = _storeLock.EnterScope();
             PeerMetadata? prior = PassiveRecord(peerId);
             _store.SetSupportedProtocols(peerId, protocols);
             RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
