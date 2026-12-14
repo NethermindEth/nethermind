@@ -83,6 +83,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     internal static readonly TimeSpan RequestBudgetWindow = TimeSpan.FromMinutes(1);
     internal const int MaxRequestsPerWindow = 90;
     internal const int MaxBlocksPerWindow = 450;
+    private static long MonotonicTicks() => Environment.TickCount64 * TimeSpan.TicksPerMillisecond;
     private const string PeerIdSeparator = "/p2p/";
 
     // Largest valid multiaddr has 8 slash-separated segments (/ip4/.../udp/.../quic-v1/p2p/...);
@@ -2407,10 +2408,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     {
         private readonly object _requestFailureLock = new();
         private readonly ConcurrentDictionary<string, SemaphoreSlim> _requestSlots = new(StringComparer.Ordinal);
-        private readonly PeerRequestBudget _requestBudget = new(MaxRequestsPerWindow, RequestBudgetWindow);
-        private readonly PeerRequestBudget _blockBudget = new(MaxBlocksPerWindow, RequestBudgetWindow);
-        private readonly PeerRequestBudget _columnBudget = new((long)MaxBlocksPerWindow * Eip7594DasConstants.NumberOfColumns, RequestBudgetWindow);
-        private readonly PeerRequestBudget _envelopeBudget = new(MaxBlocksPerWindow, RequestBudgetWindow);
+        private readonly PeerRequestBudget _requestBudget = new(MaxRequestsPerWindow, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _blockBudget = new(MaxBlocksPerWindow, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _columnBudget = new((long)MaxBlocksPerWindow * Eip7594DasConstants.NumberOfColumns, RequestBudgetWindow, MonotonicTicks);
+        private readonly PeerRequestBudget _envelopeBudget = new(MaxBlocksPerWindow, RequestBudgetWindow, MonotonicTicks);
         private int _requestsInFlight;
         private int _unblamedInARow;
         private volatile bool _heldOutOfSelection;
@@ -2767,7 +2768,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                     throw new OperationCanceledException(waiting.Token);
                 }
 
-                if (!_requestBudget.TryReserve(1, Environment.TickCount64 * TimeSpan.TicksPerMillisecond, objectBudget, objects))
+                if (!_requestBudget.TryReserve(1, objectBudget, objects))
                 {
                     slots.Release();
                     throw new PeerRequestBudgetExhaustedException($"{protocol} to {Id} would exceed its rate limit");
