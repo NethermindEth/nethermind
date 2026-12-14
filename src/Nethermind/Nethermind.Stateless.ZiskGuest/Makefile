@@ -8,6 +8,7 @@ BIN_DIR := /nethermind/bin
 SRC_DIR := /nethermind/src
 
 GUEST_LIBC := zisk
+GUEST_OBJECTS := merkle.o
 # The runtime package of ZisK; build.mk gives its .nupkg to bflat.
 GUEST_PACKAGE := Nethermind.ZiskOS.Runtime
 
@@ -16,11 +17,14 @@ include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 
 # A larger inlining budget and inlinee size limits (values in hex): code size costs
 # a zkVM next to nothing. Measured flat on OpenVM, which does not set them.
+# JitInlineAdditionalMultiplier adds to the inliner's profitability multiplier, so more
+# low-gain candidates are inlined. It replaces the runtime package's 3 (zisk.bflat.manifest).
 OPT_FLAGS += \
 	--codegenopt JitInlineBudget=100 \
 	--codegenopt JitExtDefaultPolicyMaxIL=400 \
 	--codegenopt JitExtDefaultPolicyMaxILRoot=800 \
-	--codegenopt JitExtDefaultPolicyMaxBB=40
+	--codegenopt JitExtDefaultPolicyMaxBB=40 \
+	--codegenopt JitInlineAdditionalMultiplier=6
 
 # Fewer executed instructions for more compile time and code size (values in hex).
 # Tracking every local is most of the gain: the default 0x400 leaves locals of the
@@ -30,7 +34,7 @@ OPT_FLAGS += \
 	--codegenopt JitCloneLoopsSizeLimit=1000 \
 	--codegenopt JitLoopInversionSizeLimit=400 \
 	--codegenopt 'JitOptRepeat=*' \
-	--codegenopt JitOptRepeatCount=2 \
+	--codegenopt JitOptRepeatCount=3 \
 	--codegenopt JitEnableHeadTailMerge=0
 
 ZISK_IMAGE ?= nethermindeth/zisk:1.4.0-alpha@sha256:76bc753857e1807b724979a119ba919af0d857b3ea5deda982fd84b1be2cb930

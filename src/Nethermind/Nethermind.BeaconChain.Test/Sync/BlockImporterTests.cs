@@ -133,7 +133,8 @@ public class BlockImporterTests
     public void Prepared_lineage_block_reuses_the_epoch_shuffling_and_sync_committee_indices()
     {
         UnsignedChain chain = UnsignedChain.Create();
-        BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool());
+        CommitteeCacheLru shared = new();
+        BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), committees: shared);
         UnsignedChain.ChainBlock first = chain.Extend(chain.AnchorRoot, 1, 0xB1);
         Assert.That(importer.Import(first.Block, first.Root, verifySignatures: false), Is.EqualTo(BlockImportResult.Imported));
         BeaconStateFulu parent = ((ForkedBeaconState.OfFulu)importer.GetStateForApi(first.Root)!).State;
@@ -149,6 +150,7 @@ public class BlockImporterTests
         EpochCache after = (EpochCache)cacheField.GetValue(importer)!;
         using IDisposable assertions = Assert.EnterMultipleScope();
         Assert.That(after.GetCommitteeCache(child, child.GetCurrentEpoch()), Is.SameAs(committees));
+        Assert.That(shared.GetOrBuild(child, child.GetCurrentEpoch()), Is.SameAs(committees));
         Assert.That(after.GetSyncCommitteeIndices(child.CurrentSyncCommittee!, child.ValidatorBuffer!.Items), Is.SameAs(members));
     }
 
@@ -158,7 +160,7 @@ public class BlockImporterTests
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         IDataAvailabilityRule availability = Substitute.For<IDataAvailabilityRule>();
         availability.IsDataAvailable(Arg.Any<BeaconBlock>(), Arg.Any<Hash256>(), chain.Spec).Returns(true);
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         Hash256 persistedOnly = new(Enumerable.Repeat((byte)0x5A, Hash256.Size).ToArray());
         store.PutState(persistedOnly, BeaconStateFulu.Encode(chain.AnchorState));
         BlockImporter importer = CreateImporter(chain, custody: null, new DataColumnSidecarPool(), availability: availability, store: store);
@@ -461,13 +463,13 @@ public class BlockImporterTests
     public async Task Factory_built_importer_admits_a_blob_block_once_the_columns_of_the_discovery_identity_are_held()
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         await using BeaconDiscovery discovery = new(new BeaconChainConfig { Discv5Port = 0 }, chain.Spec, store, new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), Timestamper.Default, LimboLogs.Instance);
         discovery.CreateDiscv5Services(IPAddress.Loopback);
         NodeColumnCustody custody = new DiscoveryNodeCustodySource(discovery).Current!;
         DataColumnSidecarPool pool = new();
         Hold(pool, chain, custody.SampledColumns);
-        BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), discovery);
+        BlockImporterFactory factory = new(chain.Spec, store, chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: new(), discovery);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -484,7 +486,7 @@ public class BlockImporterTests
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
         DataColumnSidecarPool pool = new();
         Hold(pool, chain, Enumerable.Range(0, Eip7594DasConstants.NumberOfColumns).Select(c => (ulong)c));
-        BlockImporterFactory factory = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot));
+        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, pool, chain.ClockAtSlot(chain.Block.Message!.Slot), committees: new());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -536,7 +538,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ForkChoiceSnapshotHolder snapshots = new();
-        BlockImporterFactory factory = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), new SlotClock(chain.Spec, Timestamper.Default), forkChoiceSnapshots: snapshots);
+        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), new SlotClock(chain.Spec, Timestamper.Default), committees: new(), forkChoiceSnapshots: snapshots);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         importer.ComputeHead();
@@ -549,7 +551,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ProposerLookaheadHolder lookaheads = new();
-        BlockImporterFactory factory = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), proposerLookaheads: lookaheads);
+        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: new(), proposerLookaheads: lookaheads);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -607,7 +609,7 @@ public class BlockImporterTests
         ImportableBlobBlock chain = ImportableBlobBlock.CreateWithoutBlobs();
         ForkChoiceSnapshotHolder snapshots = new();
         ProposerLookaheadHolder lookaheads = new();
-        BlockImporterFactory factory = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), forkChoiceSnapshots: snapshots, proposerLookaheads: lookaheads);
+        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), clock: chain.ClockAtSlot(chain.Block.Message!.Slot), committees: new(), forkChoiceSnapshots: snapshots, proposerLookaheads: lookaheads);
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
         importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
         importer.ComputeHead();
@@ -648,7 +650,7 @@ public class BlockImporterTests
     {
         ImportableBlobBlock chain = ImportableBlobBlock.Create();
         SlotClock pastTheWindow = chain.ClockAtEpoch(Eip7594DasConstants.MinEpochsForDataColumnSidecarsRequests + 1);
-        BlockImporterFactory factory = new(chain.Spec, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), pastTheWindow);
+        BlockImporterFactory factory = new(chain.Spec, BeaconTestServices.CreateBeaconChainStore(), chain.Pubkeys, new ValidPayloadEngine(), new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(), pastTheWindow, committees: new());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(chain.AnchorBlock), chain.AnchorRoot);
 
         BlockImportResult result = importer.Import(chain.Block, chain.BlockRoot, verifySignatures: true);
@@ -752,7 +754,8 @@ public class BlockImporterTests
     {
         // Sealed by the full hasher, so each import checks the importer's incremental root against an independent one.
         UnsignedChain chain = UnsignedChain.Create(hasher: new FullBeaconStateHasher());
-        BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool());
+        CommitteeCacheLru shared = new();
+        BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), committees: shared);
         // Past every block's slot, so none is timely and no proposer boost confounds the weights.
         importer.OnSlotTick(8);
         UnsignedChain.Equivocation scenario = chain.BuildEquivocation();
@@ -764,6 +767,7 @@ public class BlockImporterTests
         ];
         Hash256 headBeforeSlashing = importer.ComputeHead().HeadRoot;
 
+        CommitteeCache assignment = shared.GetOrBuild(scenario.Voted.PostState, 0);
         BlockImportResult slashingImported = importer.Import(scenario.Slashing.Block, scenario.Slashing.Root, verifySignatures: false);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -772,6 +776,11 @@ public class BlockImporterTests
         Assert.That(slashingImported, Is.EqualTo(BlockImportResult.Imported));
         Assert.That(importer.ComputeHead().HeadRoot, Is.EqualTo(scenario.B.Root), "the slashed validators' votes no longer count, so B's lone vote wins");
         Assert.That(importer.LineageRoot, Is.EqualTo(scenario.B.Root), "a head on a competing branch is a reorg the lineage follows");
+        BeaconStateFulu adopted = ((ForkedBeaconState.OfFulu)importer.GetStateForApi(scenario.B.Root)!).State;
+        FieldInfo cacheField = typeof(BlockImporter).GetField("_lineageCache", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        EpochCache local = (EpochCache)cacheField.GetValue(importer)!;
+        Assert.That(local.GetCommitteeCache(adopted, 0), Is.SameAs(assignment));
+        Assert.That(assignment.ShuffledIndices.ToArray(), Is.EqualTo(CommitteeCache.Build(adopted, 0).ShuffledIndices.ToArray()));
     }
 
     [Test]
@@ -834,7 +843,7 @@ public class BlockImporterTests
         UnsignedChain chain = UnsignedChain.Create();
         ManualTimestamper timestamper = new(DateTime.UnixEpoch);
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(chain.AnchorRoot, BeaconStateFulu.Encode(chain.Anchor.AnchorState));
         TestLogRecorder warnings = new(TestLogLevels.Warn | TestLogLevels.Error);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), warnings, importClock: new SlotClock(chain.Spec, timestamper), store: store);
@@ -881,7 +890,7 @@ public class BlockImporterTests
     {
         UnsignedChain chain = UnsignedChain.Create();
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         UnsignedChain.ChainBlock first = chain.Extend(chain.AnchorRoot, slot: 1, payloadHashByte: 0x81);
         UnsignedChain.ChainBlock second = chain.Extend(first.Root, slot: 2, payloadHashByte: 0x82);
         UnsignedChain.ChainBlock third = chain.Extend(second.Root, slot: 3, payloadHashByte: 0x83);
@@ -945,7 +954,7 @@ public class BlockImporterTests
     {
         UnsignedChain chain = UnsignedChain.Create();
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         UnsignedChain.ChainBlock first = chain.Extend(chain.AnchorRoot, slot: 1, payloadHashByte: 0x81);
         UnsignedChain.ChainBlock second = chain.Extend(first.Root, slot: 2, payloadHashByte: 0x82);
         Hash256 expectedAnchor = SszRoots.HashTreeRoot(chain.Anchor.AnchorState);
@@ -969,7 +978,7 @@ public class BlockImporterTests
     {
         UnsignedChain chain = UnsignedChain.Create();
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         int count = (int)chain.Spec.SlotsPerEpoch + (beyondBound ? 1 : 0);
         List<UnsignedChain.ChainBlock> blocks = [];
         Hash256 parentRoot = chain.AnchorRoot;
@@ -1013,7 +1022,7 @@ public class BlockImporterTests
         UnsignedChain chain = UnsignedChain.Create();
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + 8 * chain.Spec.SecondsPerSlot + 1));
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(chain.AnchorRoot, BeaconStateFulu.Encode(chain.Anchor.AnchorState));
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), importClock: new SlotClock(chain.Spec, timestamper), store: store);
         List<UnsignedChain.ChainBlock> lineage = [];
@@ -1051,7 +1060,7 @@ public class BlockImporterTests
         ulong epochStart = chain.Spec.SlotsPerEpoch;
         ManualTimestamper timestamper = new(DateTime.UnixEpoch.AddSeconds(chain.Spec.GenesisTime + (epochStart + 16) * chain.Spec.SecondsPerSlot));
         using MemColumnsDb<BeaconChainDbColumns> db = new();
-        BeaconChainStore store = new(db);
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore(db);
         store.PutState(chain.AnchorRoot, BeaconStateFulu.Encode(chain.Anchor.AnchorState));
         TestLogRecorder warnings = new(TestLogLevels.Warn | TestLogLevels.Error);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), warnings, importClock: new SlotClock(chain.Spec, timestamper), store: store);
@@ -1860,6 +1869,21 @@ public class BlockImporterTests
     }
 
     [Test]
+    public void Gossip_attestation_refused_by_fork_choice_is_counted()
+    {
+        UnsignedChain chain = UnsignedChain.Create();
+        BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool());
+        importer.OnSlotTick(2);
+        long refusedBefore = RefusedByForkChoice("gossip_attestation");
+
+        bool? accepted = importer.OnGossipAttestation(chain.Vote(1, UnknownBlockRoot));
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(accepted, Is.Null, "a vote for a block fork choice does not hold is ignored, not rejected");
+        Assert.That(RefusedByForkChoice("gossip_attestation") - refusedBefore, Is.EqualTo(1), "the attestation reached fork choice, which refused its unknown head block");
+    }
+
+    [Test]
     public void Gossip_aggregates_naming_epochs_outside_the_window_walk_the_registry_at_most_the_slot_budget()
     {
         UnsignedChain chain = UnsignedChain.Create();
@@ -1953,7 +1977,7 @@ public class BlockImporterTests
         [Values] bool gloas, [Values] bool knownBlock, [Values] bool outOfRange, [Values(2UL, 64UL)] ulong slot)
     {
         UnsignedChain chain = UnsignedChain.Create();
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         store.PutBlock(chain.AnchorRoot, chain.Anchor.AnchorBlock);
         SlotClock clock = chain.Anchor.ClockAtSlot(0);
         BlockImporter importer = CreateImporter(chain.Anchor, custody: null, new DataColumnSidecarPool(), importClock: clock, store: store);
@@ -2338,10 +2362,10 @@ public class BlockImporterTests
     private static long RefusedByForkChoice(string operation) =>
         Metrics.BeaconChainForkChoiceRejections.GetValueOrDefault(new StringLabel(operation));
 
-    private static BlockImporter CreateImporter(ImportableBlobBlock chain, NodeColumnCustody? custody, DataColumnSidecarPool pool, TestLogRecorder? warnings = null, IEngineDriver? engine = null, SlotClock? clock = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null, SlotClock? importClock = null, ProposerLookaheadHolder? proposerLookaheads = null, FailedBlockRoots? failedBlocks = null, IDataAvailabilityRule? availability = null, BeaconChainStore? store = null, UnsignedChain.ChainBlock? anchor = null, PubkeyCache? pubkeys = null) =>
+    private static BlockImporter CreateImporter(ImportableBlobBlock chain, NodeColumnCustody? custody, DataColumnSidecarPool pool, TestLogRecorder? warnings = null, IEngineDriver? engine = null, SlotClock? clock = null, ForkChoiceSnapshotHolder? forkChoiceSnapshots = null, SlotClock? importClock = null, ProposerLookaheadHolder? proposerLookaheads = null, FailedBlockRoots? failedBlocks = null, IDataAvailabilityRule? availability = null, BeaconChainStore? store = null, UnsignedChain.ChainBlock? anchor = null, PubkeyCache? pubkeys = null, CommitteeCacheLru? committees = null) =>
         new(
             chain.Spec,
-            store ?? new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+            store ?? BeaconTestServices.CreateBeaconChainStore(),
             pubkeys ?? chain.Pubkeys,
             engine ?? new ValidPayloadEngine(),
             new BeaconChainConfig(),
@@ -2354,7 +2378,8 @@ public class BlockImporterTests
             anchor?.Root ?? chain.AnchorRoot,
             forkChoiceSnapshots,
             proposerLookaheads,
-            failedBlocks);
+            failedBlocks,
+            committees);
 
     private sealed class AvailableOnce : IDataAvailabilityRule
     {

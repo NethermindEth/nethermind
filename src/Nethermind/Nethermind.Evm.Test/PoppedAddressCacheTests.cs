@@ -109,20 +109,31 @@ public class PoppedAddressCacheTests
     }
 
     [Test]
-    public void GetOrCreate_SlotCollision_ReplacesTheOlderAddress()
+    public void GetOrCreate_SlotCollision_ReusesTwoAddressesThenEvictsTheOldest()
     {
         PoppedAddressCache cache = new();
-        byte[] colliding = Enumerable.Range(1, 100_000)
+        byte[][] colliding = Enumerable.Range(1, 100_000)
             .Select(n => Address.FromNumber((UInt256)(ulong)n).Bytes.ToArray())
-            .First(bytes => SlotOf(bytes) == SlotOf(AddressA) && !bytes.AsSpan().SequenceEqual(AddressA));
-        Address firstA = cache.GetOrCreate(AddressA);
+            .Where(bytes => SlotOf(bytes) == SlotOf(AddressA) && !bytes.AsSpan().SequenceEqual(AddressA))
+            .Take(2).ToArray();
+        Address first = cache.GetOrCreate(AddressA);
+        Address second = cache.GetOrCreate(colliding[0]);
+        Assert.That(cache.GetOrCreate(AddressA), Is.SameAs(first));
 
-        Address other = cache.GetOrCreate(colliding);
-        Address secondA = cache.GetOrCreate(AddressA);
+        Address third = cache.GetOrCreate(colliding[1]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(third.Bytes, Is.SequenceEqualTo(colliding[1]));
+            Assert.That(cache.GetOrCreate(colliding[0]), Is.SameAs(second));
+        }
 
-        Assert.That(other.Bytes, Is.SequenceEqualTo(colliding));
-        Assert.That(secondA, Is.Not.SameAs(firstA));
-        Assert.That(secondA.Bytes, Is.SequenceEqualTo(AddressA));
+        Address reloaded = cache.GetOrCreate(AddressA);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reloaded, Is.Not.SameAs(first));
+            Assert.That(reloaded.Bytes, Is.SequenceEqualTo(AddressA));
+            Assert.That(cache.GetOrCreate(colliding[1]), Is.SameAs(third));
+        }
     }
 
     private static int SlotOf(byte[] bytes) => PoppedAddressCache.Slot(

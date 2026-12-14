@@ -24,6 +24,7 @@ public partial class BlockTree
         LoadBeaconBestKnown();
         LoadForkChoiceInfo();
         FixLowestInsertedBeaconHeader();
+        RaiseHighestCanonicalLevel(Math.Max(BestKnownNumber, BestKnownBeaconNumber));
     }
 
     private void FixLowestInsertedBeaconHeader()

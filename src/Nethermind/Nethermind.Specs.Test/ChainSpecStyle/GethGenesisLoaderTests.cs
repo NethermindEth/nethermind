@@ -847,6 +847,74 @@ public class GethGenesisLoaderTests
             { "0x0000000000000000000000000000000000000001": { "balance": "0x1", "storage": { "{{key}}": "0x01" } } }
             """), Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<JsonException>());
 
+    [Test]
+    [NonParallelizable]
+    public void Reads_unprefixed_alloc_keys_under_strict_hex_format()
+    {
+        bool strictHexFormat = EthereumJsonSerializer.StrictHexFormat;
+        EthereumJsonSerializer.StrictHexFormat = true;
+        try
+        {
+            ChainSpec chainSpec = LoadStandardGethGenesis(allocJson: """
+                {
+                    "000d836201318ec6899a67540690382780743280": { "balance": "0x1" },
+                    "0x0000000000000000000000000000000000000002": { "balance": "0x2" }
+                }
+                """);
+
+            Assert.That(chainSpec.Allocations!.ToDictionary(static a => a.Key, static a => a.Value.Balance), Is.EquivalentTo(new Dictionary<Address, UInt256>
+            {
+                [new Address("0x000d836201318ec6899a67540690382780743280")] = 1,
+                [new Address("0x0000000000000000000000000000000000000002")] = 2
+            }));
+        }
+        finally
+        {
+            EthereumJsonSerializer.StrictHexFormat = strictHexFormat;
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Keeps_the_last_alloc_entry_when_an_address_is_spelled_twice()
+    {
+        bool strictHexFormat = EthereumJsonSerializer.StrictHexFormat;
+        EthereumJsonSerializer.StrictHexFormat = true;
+        try
+        {
+            ChainSpec chainSpec = LoadStandardGethGenesis(allocJson: """
+                {
+                    "0x000d836201318ec6899a67540690382780743280": { "balance": "0x1" },
+                    "000d836201318ec6899a67540690382780743280": { "balance": "0x2" }
+                }
+                """);
+
+            Assert.That(chainSpec.Allocations!.ToDictionary(static a => a.Key, static a => a.Value.Balance), Is.EquivalentTo(new Dictionary<Address, UInt256>
+            {
+                [new Address("0x000d836201318ec6899a67540690382780743280")] = 2
+            }));
+        }
+        finally
+        {
+            EthereumJsonSerializer.StrictHexFormat = strictHexFormat;
+        }
+    }
+
+    [TestCase("00000000000000000000000000000000000000001")]
+    [TestCase("000000000000000000000000000000000000001")]
+    [TestCase("000000000000000000000000000000000000000001")]
+    [TestCase("0x01")]
+    public void Rejects_alloc_key_that_is_not_an_address(string key) =>
+        Assert.That(() => LoadStandardGethGenesis(allocJson: $$"""
+            { "{{key}}": { "balance": "0x1" } }
+            """), Throws.TypeOf<InvalidDataException>());
+
+    [Test]
+    public void Rejects_null_alloc_entry() =>
+        Assert.That(() => LoadStandardGethGenesis(allocJson: """
+            { "0x0000000000000000000000000000000000000001": null }
+            """), Throws.TypeOf<InvalidDataException>().With.InnerException.TypeOf<JsonException>());
+
     public static IEnumerable<TestCaseData> GethGenesisDetectionCases
     {
         get

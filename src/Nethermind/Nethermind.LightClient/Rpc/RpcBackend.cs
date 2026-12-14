@@ -14,6 +14,7 @@ using Nethermind.Facade.Eth;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Data;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Proofs;
 using Nethermind.Int256;
@@ -38,7 +39,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     private readonly ulong _startingBlock = getLatestHead?.Invoke()?.Number ?? 0;
     private static readonly SemaphoreSlim ActiveExecutionData = new(4, 4);
     private readonly ExecutionData? _data = specProvider is null ? null
-        : new(execution, specProvider, chainId, blockForRpcFactory ?? new BlockForRpcFactory(), sendPolicy);
+        : new(execution, specProvider, chainId, blockForRpcFactory ?? new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance), sendPolicy);
     private readonly SemaphoreSlim _historicalStateRequests = new(2, 2);
     private readonly SemaphoreSlim _proofRequests = new(2, 2);
     private readonly MemoryCache _logResults = new(new MemoryCacheOptions { SizeLimit = LogResultCacheCapacity });
@@ -73,9 +74,11 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         using DataRequest admission = new(cancellationToken);
         BlockHeader header = await execution.GetHeaderAsync(latest, cancellationToken);
         IReleaseSpec spec = specProvider.GetSpec(header);
-        if (!spec.IsEip4844Enabled || header.ExcessBlobGas is not { } excess)
+        if (!spec.IsEip4844Enabled || header.ExcessBlobGas is null)
             throw new RpcException(-32001, "Blob fees are unavailable for this authenticated execution head.");
-        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(excess, spec.BlobBaseFeeUpdateFraction, out UInt256 fee))
+        // The next block's blob fee, from the head's blob parameters, as in EthRpcModule (ethereum/execution-apis#1004)
+        ulong nextExcess = BlobGasCalculator.CalculateExcessBlobGas(header, spec) ?? 0;
+        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcess, spec.BlobBaseFeeUpdateFraction, out UInt256 fee))
             throw new RpcException(-32000, "Authenticated blob fee exceeds the supported integer range.");
         return fee;
     }
@@ -446,7 +449,6 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         }
         ulong? first = ParseLogBlockNumber(from);
         ulong? last = ParseLogBlockNumber(to);
-        if (first > last) throw InvalidParameters();
         return new(null, first, last, IsFinalizedTag(from), IsFinalizedTag(to), addresses, topics);
     }
 
@@ -456,9 +458,9 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     internal async Task<SerializedJson> GetLogsAsync(LogQuery query, CancellationToken cancellationToken)
     {
         if (_data is null) throw new RpcException(-32601, "Verified execution data is unavailable.");
+        cancellationToken.ThrowIfCancellationRequested();
         if (query.BlockHash is { } requested)
         {
-            using DataRequest admission = new(cancellationToken);
             VerifiedHead? latest = getLatestHead?.Invoke();
             BlockHeader one;
             if (latest?.BlockHash == requested) one = await execution.GetHeaderAsync(latest, cancellationToken);
@@ -483,7 +485,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         bool latestFrom = query.First is null && !query.FromFinalized;
         bool latestTo = query.Last is null && !query.ToFinalized;
         VerifiedHead? current = latestFrom || latestTo ? await LatestHeadAsync(cancellationToken) : getLatestHead?.Invoke();
-        using DataRequest logAdmission = new(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         bool optimisticFrom = latestFrom || current is not null && query.First == current.Number;
         bool optimisticTo = latestTo || current is not null && query.Last == current.Number;
         if (optimisticFrom && optimisticTo)
@@ -495,9 +497,11 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         if (query.FromFinalized || query.ToFinalized) finalized = FinalizedHead(finalized);
         ulong first = query.First ?? (query.FromFinalized ? finalized.Number : current!.Number);
         ulong last = query.Last ?? (query.ToFinalized ? finalized.Number : current!.Number);
+        ulong upperBound = Math.Max(first, last);
+        VerifiedHead anchor = optimisticFrom || optimisticTo || upperBound > finalized.Number ? current ?? finalized : finalized;
+        if (upperBound > anchor.Number)
+            throw new RpcException(ErrorCodes.InvalidParams, BlockFinderExtensions.BlockRangeInFuture);
         if (first > last) throw InvalidParameters();
-        VerifiedHead anchor = optimisticFrom || optimisticTo || last > finalized.Number ? current ?? finalized : finalized;
-        if (first > anchor.Number || last > anchor.Number) throw InvalidParameters();
         BlockHeader[] headers = await execution.GetLogHeadersAsync(anchor, finalized, first, last, cancellationToken);
         if (last > finalized.Number)
             return await _data.GetLogsAsync(headers, query.Addresses, query.Topics, cancellationToken);
@@ -567,7 +571,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     }
 
     private static bool IsFinalizedTag(JsonElement selector) =>
-        selector.ValueKind == JsonValueKind.String && selector.ValueEquals("finalized"u8);
+        selector.ValueKind == JsonValueKind.String && (selector.ValueEquals("finalized"u8) || selector.ValueEquals("safe"u8));
 
     private static bool IsPendingTag(JsonElement selector) =>
         selector.ValueKind == JsonValueKind.String && selector.ValueEquals("pending"u8);
@@ -589,16 +593,24 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     {
         HashSet<Address> result = [];
         if (value.ValueKind == JsonValueKind.String) Add(value);
-        else if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() <= 16)
+        else if (value.ValueKind == JsonValueKind.Array)
             foreach (JsonElement item in value.EnumerateArray()) Add(item);
         else throw InvalidParameters();
         return result.Count == 0 ? null : result;
 
         void Add(JsonElement item)
         {
-            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } text
-                || text.Length != 42 || !Address.IsValidAddress(text, allowPrefix: true)) throw InvalidParameters();
-            result.Add(new Address(text));
+            if (item.ValueKind != JsonValueKind.String) throw InvalidParameters();
+            const int prefixedHexLength = 2 + Address.Size * 2;
+            ReadOnlySpan<byte> hex = JsonMarshal.GetRawUtf8Value(item)[1..^1];
+            Span<byte> bytes = stackalloc byte[Address.Size];
+            if (hex.Length != prefixedHexLength || !hex.StartsWith("0x"u8) || !HexConverter.TryDecodeFromUtf8(hex[2..], bytes))
+            {
+                if (!hex.Contains((byte)'\\') || item.GetString() is not { Length: prefixedHexLength } text
+                    || !Address.IsValidAddress(text, allowPrefix: true)) throw InvalidParameters();
+                Bytes.FromHexString(text.AsSpan(), bytes);
+            }
+            result.Add(new Address(bytes));
         }
     }
 
@@ -612,7 +624,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
             HashSet<Hash256> choices = [];
             bool wildcard = false;
             if (slot.ValueKind == JsonValueKind.String) choices.Add(new Hash256(ReadParameterData(slot, 32)));
-            else if (slot.ValueKind == JsonValueKind.Array && slot.GetArrayLength() <= 64)
+            else if (slot.ValueKind == JsonValueKind.Array)
             {
                 foreach (JsonElement alternative in slot.EnumerateArray())
                 {
@@ -769,13 +781,12 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     private static void RejectUnavailableTag(JsonElement selector)
     {
         if (IsPendingTag(selector)) throw new RpcException(-32001, "Pending state cannot be authenticated from execution peers.");
-        if (selector.ValueEquals("safe"u8)) throw new RpcException(-32001, "A distinct authenticated safe execution head is unavailable; select finalized or latest explicitly.");
         if (selector.ValueEquals("earliest"u8)) throw new RpcException(-32001, "Genesis is outside the bounded authenticated history; use a recent block selector.");
     }
 
     internal static string Quantity(ulong value) => $"0x{value:x}";
     internal static string Quantity(UInt256 value) => value.ToHexString(skipLeadingZeros: true);
-    private static RpcException InvalidParameters() => new(-32602, "Invalid verified RPC parameters.");
+    internal static RpcException InvalidParameters() => new(-32602, "Invalid verified RPC parameters.");
 
     public void Dispose()
     {

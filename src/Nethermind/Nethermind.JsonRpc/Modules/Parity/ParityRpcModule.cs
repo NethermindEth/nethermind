@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -33,34 +34,26 @@ namespace Nethermind.JsonRpc.Modules.Parity
         IPeerManager peerManager,
         IBlocksConfig blocksConfig) : IParityRpcModule
     {
-        private readonly IEcdsa _ecdsa = ecdsa ?? throw new ArgumentNullException(nameof(ecdsa));
-        private readonly ITxPool _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
-        private readonly IBlockFinder _blockFinder = blockFinder ?? throw new ArgumentNullException(nameof(blockFinder));
-        private readonly IReceiptFinder _receiptFinder = receiptFinder ?? throw new ArgumentNullException(nameof(receiptFinder));
-        private readonly IEnode _enode = enode ?? throw new ArgumentNullException(nameof(enode));
-        private readonly ISignerStore _signerStore = signerStore ?? throw new ArgumentNullException(nameof(signerStore));
-        private readonly IKeyStore _keyStore = keyStore ?? throw new ArgumentNullException(nameof(keyStore));
-        private readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
-        private readonly IPeerManager _peerManager = peerManager ?? throw new ArgumentNullException(nameof(peerManager));
 
         public ResultWrapper<ParityTransaction[]> parity_pendingTransactions(Address? address = null)
         {
-            Transaction[] transactions = address is null
-                 ? _txPool.GetPendingTransactions()
-                 : _txPool.GetPendingTransactionsBySender(address);
-            IReleaseSpec? pendingSpec = TransactionForRpcContext.ForPending(_specProvider, _blockFinder.Head?.Header, blocksConfig.SecondsPerSlot).Spec;
+            MempoolTransaction[] pending = address is null
+                 ? txPool.GetPendingTransactions()
+                 : txPool.GetPendingTransactionsBySender(address);
+            Transaction[] transactions = Array.ConvertAll(pending, static mempoolTx => mempoolTx.Transaction);
+            IReleaseSpec? pendingSpec = TransactionForRpcContext.ForPending(specProvider, blockFinder.Head?.Header, blocksConfig.SecondsPerSlot).Spec;
             return ResultWrapper<ParityTransaction[]>.Success(Array.ConvertAll(transactions, t => new ParityTransaction(t, Rlp.Encode(t),
-                t.IsSigned ? _ecdsa.RecoverPublicKey(t.Signature, t.Hash) : null, pendingSpec: pendingSpec)));
+                t.Signature is { } signature ? ecdsa.RecoverPublicKey(signature, t.Hash ?? t.CalculateHash()) : null, pendingSpec: pendingSpec)));
         }
 
-        public ResultWrapper<IEnumerable<ReceiptForRpc>> parity_getBlockReceipts(BlockParameter blockParameter) => _receiptFinder.GetBlockReceipts(blockParameter, _blockFinder, _specProvider);
+        public ResultWrapper<IEnumerable<ReceiptForRpc>?> parity_getBlockReceipts(BlockParameter blockParameter) => receiptFinder.GetBlockReceipts(blockParameter, blockFinder, specProvider);
 
         public ResultWrapper<bool> parity_setEngineSigner(Address address, string password)
         {
-            (ProtectedPrivateKey? privateKey, Result result) = _keyStore.GetProtectedKey(address, password.Secure());
+            (ProtectedPrivateKey? privateKey, Result result) = keyStore.GetProtectedKey(address, password.Secure());
             if (result == Result.Success && privateKey is not null)
             {
-                _signerStore.SetSigner(privateKey);
+                signerStore.SetSigner(privateKey);
                 return ResultWrapper<bool>.Success(true);
             }
             else
@@ -72,25 +65,25 @@ namespace Nethermind.JsonRpc.Modules.Parity
         public ResultWrapper<bool> parity_setEngineSignerSecret(string privateKey)
         {
             PrivateKey key = new(privateKey);
-            _signerStore.SetSigner(key);
+            signerStore.SetSigner(key);
             return ResultWrapper<bool>.Success(true);
         }
 
         public ResultWrapper<bool> parity_clearEngineSigner()
         {
-            _signerStore.SetSigner((ProtectedPrivateKey)null);
+            signerStore.SetSigner((IProtectedPrivateKey?)null);
             return ResultWrapper<bool>.Success(true);
         }
 
-        public ResultWrapper<string> parity_enode() => ResultWrapper<string>.Success(_enode.ToString());
+        public ResultWrapper<string> parity_enode() => ResultWrapper<string>.Success(enode.Info);
 
         public ResultWrapper<ParityNetPeers> parity_netPeers()
         {
             ParityNetPeers parityNetPeers = new();
-            parityNetPeers.Active = _peerManager.ActivePeersCount;
-            parityNetPeers.Connected = _peerManager.ConnectedPeersCount;
-            parityNetPeers.Max = _peerManager.MaxActivePeers;
-            parityNetPeers.Peers = _peerManager.ActivePeers.Select(static p => new PeerInfo(p)).ToArray();
+            parityNetPeers.Active = peerManager.ActivePeersCount;
+            parityNetPeers.Connected = peerManager.ConnectedPeersCount;
+            parityNetPeers.Max = peerManager.MaxActivePeers;
+            parityNetPeers.Peers = peerManager.ActivePeers.Select(static p => new PeerInfo(p)).ToArray();
             return ResultWrapper<ParityNetPeers>.Success(parityNetPeers);
         }
     }

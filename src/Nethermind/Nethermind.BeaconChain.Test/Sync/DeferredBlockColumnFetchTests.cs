@@ -18,7 +18,6 @@ using Nethermind.BeaconChain.Test.Api;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.SszRest;
@@ -1462,13 +1461,14 @@ public class DeferredBlockColumnFetchTests
         }
 
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.ImportEnvelope(envelope);
-        public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => inner.VerifyEnvelopeSignature(envelope);
+        public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.VerifyGossipEnvelope(envelope);
         public void OnSlotTick(ulong slot) => inner.OnSlotTick(slot);
         public HeadView ComputeHead() => inner.ComputeHead();
         public void OnForkchoiceUpdated(Hash256 headRoot, Hash256 headExecutionHash, PayloadStatusV1 status) => inner.OnForkchoiceUpdated(headRoot, headExecutionHash, status);
         public void OnFinalized(CheckpointRef finalized) => inner.OnFinalized(finalized);
         public bool? OnGossipAggregate(SignedAggregateAndProof aggregate) => inner.OnGossipAggregate(aggregate);
         public bool? OnGossipAggregate(SignedAggregateAndProofGloas aggregate) => inner.OnGossipAggregate(aggregate);
+        public bool? OnGossipAttestation(Attestation attestation) => inner.OnGossipAttestation(attestation);
         public bool? OnGossipAttesterSlashing(AttesterSlashing slashing) => inner.OnGossipAttesterSlashing(slashing);
         public bool? OnGossipAttesterSlashing(AttesterSlashingGloas slashing) => inner.OnGossipAttesterSlashing(slashing);
         public bool? OnGossipPayloadAttestation(PayloadAttestationMessage message) => inner.OnGossipPayloadAttestation(message);
@@ -1505,7 +1505,7 @@ public class DeferredBlockColumnFetchTests
 
     internal sealed class Fixture : IAsyncDisposable
     {
-        private readonly BeaconChainStore _store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        private readonly BeaconChainStore _store = BeaconTestServices.CreateBeaconChainStore();
         private BeaconDiscovery _discovery = null!;
         private ManualTimestamper _time = null!;
         private MutablePool _pool = null!;
@@ -1534,7 +1534,7 @@ public class DeferredBlockColumnFetchTests
             fixture.Sampled = [.. new DiscoveryNodeCustodySource(fixture._discovery).Current!.SampledColumns];
             fixture._time = new ManualTimestamper(DateTimeOffset.FromUnixTimeSeconds((long)(fixture.Chain.Spec.GenesisTime + fixture.Chain.Spec.SlotsPerEpoch * fixture.Chain.Spec.SecondsPerSlot)).UtcDateTime);
             fixture.Clock = new SlotClock(fixture.Chain.Spec, fixture._time);
-            fixture.Importer = new BlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, fixture._discovery)
+            fixture.Importer = new BlockImporterFactory(fixture.Chain.Spec, fixture._store, fixture.Chain.Pubkeys, fixture.Engine, new BeaconChainConfig(), LimboLogs.Instance, fixture.SidecarPool, fixture.Clock, new(), fixture._discovery)
                 .Create(new ForkedBeaconState.OfFulu(fixture.Chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(fixture.Chain.AnchorBlock), fixture.Chain.AnchorRoot);
             return fixture;
         }
@@ -1607,7 +1607,7 @@ public class DeferredBlockColumnFetchTests
                 new BeaconChainConfig(),
                 Chain.Spec,
                 _store,
-                new BlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, _discovery),
+                new BlockImporterFactory(Chain.Spec, _store, Chain.Pubkeys, Engine, new BeaconChainConfig(), LimboLogs.Instance, SidecarPool, Clock, new(), _discovery),
                 Engine,
                 pool,
                 RangeSync,

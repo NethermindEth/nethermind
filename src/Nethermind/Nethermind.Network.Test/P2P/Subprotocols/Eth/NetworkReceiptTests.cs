@@ -7,6 +7,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
@@ -184,7 +185,7 @@ public class NetworkReceiptTests
     [Test]
     public void Leaves_deposit_receipts_to_the_decoder([Values] bool withBloom)
     {
-        TxReceipt[] receipts = [Build.A.Receipt.WithTxType(TxType.DepositTx).WithStatusCode(1).WithCalculatedBloom().TestObject];
+        TxReceipt[] receipts = [Build.A.Receipt.WithTxType((TxType)0x7E).WithStatusCode(1).WithCalculatedBloom().TestObject];
         byte[] message = RlpTestHelper.EncodeSequence(Encode(receipts, withBloom, eip658: true));
 
         using NetworkBlockReceipts? kept = NetworkBlockReceipts.TryCreate(message, withBloom, static (ref RlpReader _) => [],
@@ -254,7 +255,7 @@ public class NetworkReceiptTests
     [Test]
     [TestCase(-1, TxType.Legacy, TestName = "Fewer transactions")]
     [TestCase(1, TxType.Legacy, TestName = "More transactions")]
-    [TestCase(0, TxType.DepositTx, TestName = "Deposit transaction")]
+    [TestCase(0, (TxType)0x7E, TestName = "Deposit transaction")]
     public void Leaves_stored_receipts_that_do_not_match_the_block_to_the_decoder(int extraTransactions, TxType firstType)
     {
         TxReceipt[] receipts = CreateReceipts(eip658: true);
@@ -271,6 +272,90 @@ public class NetworkReceiptTests
         {
             Assert.That(ReceiptArrayStorageDecoder.TryAppendNetworkReceipts(stored, encodedBlock, withBloom: false, eip658: true, eip7668: false, destination), Is.False);
             Assert.That(destination, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Preserves_non_zero_malformed_eth68_bloom_in_trie_root([Values] bool allZeroBloom)
+    {
+        ReleaseSpec spec = new() { IsEip658Enabled = true };
+        LogEntry log = Build.A.LogEntry.WithAddress(TestItem.AddressA).WithTopics(TestItem.KeccakA).WithData([1, 2, 3]).TestObject;
+        TxReceipt validReceipt = Build.A.Receipt.WithTxType(TxType.EIP1559).WithStatusCode(1).WithGasUsedTotal(21_000).WithLogs(log).TestObject;
+        validReceipt.Bloom = new Bloom(validReceipt.Logs);
+        Hash256 validRoot = ReceiptTrie.CalculateRoot(spec, [validReceipt], Decoder);
+
+        Bloom peerBloom = allZeroBloom
+            ? Bloom.Empty
+            : new Bloom([Build.A.LogEntry.WithAddress(TestItem.AddressB).TestObject]);
+        TxReceipt peerReceipt = Build.A.Receipt.WithTxType(TxType.EIP1559).WithStatusCode(1).WithGasUsedTotal(21_000).WithLogs(log).WithBloom(peerBloom).TestObject;
+        byte[] encoded = Encode([peerReceipt], withBloom: true, eip658: true);
+
+        bool calculated = ReceiptTrie.TryCalculateRoot(spec, encoded, withBloom: true, out Hash256 root);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calculated, Is.True);
+            if (allZeroBloom)
+            {
+                Assert.That(root, Is.EqualTo(validRoot));
+            }
+            else
+            {
+                Assert.That(root, Is.Not.EqualTo(validRoot));
+                Assert.That(root, Is.EqualTo(ReceiptTrie.CalculateRoot(spec, [peerReceipt], Decoder)));
+            }
+        }
+    }
+
+    [Test]
+    public void Calculates_eth69_root_across_mixed_log_batches(
+        [Values(0, 1, 17, 150)] int receiptCount,
+        [Values(0, 1)] int workers)
+    {
+        using ParallelUnbalancedWork.WorkerScope? scope = workers == 0 ? null : ParallelUnbalancedWork.BeginWorkerScope(workers);
+        ReleaseSpec spec = new() { IsEip658Enabled = true };
+        TxReceipt[] receipts = new TxReceipt[receiptCount];
+        ulong gasUsedTotal = 0;
+        for (int i = 0; i < receiptCount; i++)
+        {
+            int logCount = i % 4;
+            LogEntry[] logs = new LogEntry[logCount];
+            for (int l = 0; l < logCount; l++)
+            {
+                int topicCount = (i + l) % 5;
+                Hash256[] topics = new Hash256[topicCount];
+                for (int t = 0; t < topicCount; t++)
+                {
+                    topics[t] = TestItem.Keccaks[(i + l + t) % TestItem.Keccaks.Length];
+                }
+
+                logs[l] = Build.A.LogEntry
+                    .WithAddress(TestItem.Addresses[(i + l) % TestItem.Addresses.Length])
+                    .WithTopics(topics)
+                    .WithData(new byte[(i * 7 + l) % 80])
+                    .TestObject;
+            }
+
+            gasUsedTotal += 30_000;
+            TxType txType = (TxType)(i % ((int)TxType.SetCode + 1));
+            receipts[i] = Build.A.Receipt
+                .WithTxType(txType)
+                .WithStatusCode((byte)(i & 1))
+                .WithGasUsedTotal(gasUsedTotal)
+                .WithLogs(logs)
+                .TestObject;
+            receipts[i].Bloom = new Bloom(logs);
+        }
+
+        byte[] encoded = Encode(receipts, withBloom: false, eip658: true);
+        Hash256 expectedRoot = ReceiptTrie.CalculateRoot(spec, receipts, Decoder);
+
+        bool calculated = ReceiptTrie.TryCalculateRoot(spec, encoded, withBloom: false, out Hash256 actualRoot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calculated, Is.True);
+            Assert.That(actualRoot, Is.EqualTo(expectedRoot));
         }
     }
 

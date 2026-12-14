@@ -88,11 +88,17 @@ inputs:
   network:
     description: VPC network name.
     required: false
-    default: gh-runner
+    default: vpc-core-01
   subnet:
     description: Subnetwork name.
     required: false
-    default: gh-runner
+    default: gh-runner-core
+  external_ip:
+    description: >-
+      Give the VM an ephemeral external address. Set to "false" for a subnet whose outbound
+      traffic leaves through Cloud NAT, so it comes from a fixed address.
+    required: false
+    default: "true"
   network_tag:
     description: Network tag the firewall rules target. Without it the VM gets no ingress.
     required: false
@@ -105,6 +111,12 @@ inputs:
     description: Boot image project.
     required: false
     default: ubuntu-os-cloud
+  run_attempt:
+    description: >-
+      For destroy, the attempt of the job that created the runner, so a teardown re-run on its
+      own still finds the instance. Defaults to the current attempt.
+    required: false
+    default: ""
   expect_instance:
     description: >-
       Whether an instance should exist at destroy time. Pass false when creation failed, so
@@ -194,6 +206,7 @@ runs:
         RUNNER_SERVICE_ACCOUNT: ${{ inputs.runner_service_account }}
         NETWORK: ${{ inputs.network }}
         SUBNET: ${{ inputs.subnet }}
+        EXTERNAL_IP: ${{ inputs.external_ip }}
         NETWORK_TAG: ${{ inputs.network_tag }}
         IMAGE_FAMILY: ${{ inputs.image_family }}
         IMAGE_PROJECT: ${{ inputs.image_project }}
@@ -210,4 +223,5 @@ runs:
         ZONES: ${{ inputs.zones }}
         PROJECT_ID: ${{ inputs.project_id }}
         EXPECT_INSTANCE: ${{ inputs.expect_instance }}
+        RUN_ATTEMPT: ${{ inputs.run_attempt }}
       run: dotnet run --file "${GITHUB_ACTION_PATH}/destroy.cs" -p:PublishAot=false -p:NuGetAudit=false -p:RestoreSources="${GITHUB_ACTION_PATH}"

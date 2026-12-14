@@ -652,7 +652,7 @@ public class PeerBandTests
         await metadata.Requested.Task.WaitAsync(token);
         Assert.That(manager.PeerCount, Is.EqualTo(3), "fixture: the static peer entered the pool before metadata finished");
         await (Task)typeof(PeerManager).GetMethod("TrimToPeerBandAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(manager, [new[] { staticAddress }, token])!;
+            .Invoke(manager, [token])!;
         bool trimmedInsideTheWindow = !staticAdmission.IsCompleted;
         bool admitted = await staticAdmission.WaitAsync(token);
 

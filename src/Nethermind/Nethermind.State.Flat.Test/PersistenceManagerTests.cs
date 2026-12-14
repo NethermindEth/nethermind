@@ -722,10 +722,12 @@ public class PersistenceManagerTests
     }
 
     // With MinReorgDepth >= the configured backstop, the effective backstop is raised to
-    // MinReorgDepth + CompactSize, so a depth just past the configured 90000 does NOT force-persist,
-    // but one past MinReorgDepth + CompactSize does.
+    // MinReorgDepth + CompactSize (90016). A depth just past the configured 90000 does NOT force-persist.
+    // Under long finality the forced persist waits one more CompactSize (90032), so a fold of up to
+    // CompactSize keeps the new base at or below the window floor (head - backstop).
     [TestCase(90001, false, TestName = "DetermineSnapshotAction_BackstopRaised_BelowMinPlusCompactSize_NoForce")]
-    [TestCase(90000 + 16 + 1, true, TestName = "DetermineSnapshotAction_BackstopRaised_AboveMinPlusCompactSize_Forces")]
+    [TestCase(90032, false, TestName = "DetermineSnapshotAction_BackstopRaised_AtBackstopPlusCompactSize_NoForce")]
+    [TestCase(90033, true, TestName = "DetermineSnapshotAction_BackstopRaised_PastBackstopPlusCompactSize_Forces")]
     public void DetermineSnapshotAction_BackstopRaisedAboveMinReorgDepth(int latestBlock, bool expectForcedPersist)
     {
         // MinReorgDepth == configured backstop == 90000, CompactSize 16 → effective backstop 90016.
@@ -760,6 +762,271 @@ public class PersistenceManagerTests
 
         Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
         toPersist?.Dispose();
+    }
+
+    // The window floor only applies under long finality. With EnableLongFinality=false the backstop is a
+    // plain memory bound and nothing promises retention past it, so the forced persist fires one block past
+    // the effective backstop (90016), without the extra CompactSize the long-finality case waits for.
+    [TestCase(90016, false)]
+    [TestCase(90017, true)]
+    public void DetermineSnapshotAction_LongFinalityDisabled_ForcesPastBackstop(int latestBlock, bool expectForcedPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 90000,
+            MaxReorgDepth = 90000,
+            LongFinalityMaxReorgDepth = 90000,
+            EnableLongFinality = false,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        StateId tierTip = CreateStateId(config.CompactSize);
+        using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId((ulong)latestBlock));
+
+        Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
+        toPersist?.Dispose();
+    }
+
+    // A backstop within CompactSize of ulong.MaxValue ("never force-persist") must not wrap the
+    // backstop + CompactSize threshold into a small depth.
+    [Test]
+    public void DetermineSnapshotAction_NearMaxBackstop_NeverForces([Values(ulong.MaxValue, ulong.MaxValue - 15)] ulong backstop)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 128,
+            LongFinalityMaxReorgDepth = backstop,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(config.CompactSize), compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(90000));
+
+        Assert.That(toPersist, Is.Null);
+        toPersist?.Dispose();
+    }
+
+    // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
+    // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
+    // backstop is the window itself. A CompactSize fold right past the window would advance the base ahead
+    // of the window floor (head - window) and prune state still inside the window, so the forced persist
+    // fires only past window + CompactSize (the strict `>` in DetermineSnapshotAction).
+    [TestCase(0UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindow_NoForce")]
+    [TestCase(32UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindowPlusCompactSize_NoForce")]
+    [TestCase(33UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindowPlusCompactSize_Forces")]
+    public void DetermineSnapshotAction_BackstopUsesReorgRetentionWindow(ulong pastWindow, bool expectForcedPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 32,
+            MinReorgDepth = 128,
+            MaxReorgDepth = 256,
+            LongFinalityMaxReorgDepth = FlatDbConfig.ReorgRetentionWindow,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        // Finalized far below the next boundary so only the backstop (not the finalized trigger) can fire;
+        // a registered base at tierTip gives FindSnapshotToPersist a candidate to return.
+        StateId tierTip = CreateStateId(config.CompactSize);
+        using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        // The persisted base sits at Block0, so snapshotsDepth == the latest block number.
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(FlatDbConfig.ReorgRetentionWindow + pastWindow));
+
+        Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
+        toPersist?.Dispose();
+    }
+
+    // Under a finality stall the forced persist must keep every in-window block reconstructable. Fired right
+    // past the window, the fold would move the base up to CompactSize past the window floor and prune the
+    // oldest in-window blocks. Drive the persist one block past the window (no fold yet) and one block past
+    // window + CompactSize (the fold runs), and check the floor block survives both.
+    [TestCase(1UL, 0UL)]
+    [TestCase(33UL, 32UL)]
+    public async Task AddToPersistence_ForcedFoldAcrossWindowFloor_KeepsInWindowForkPointReadable(ulong pastWindow, ulong expectedBase)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 32,
+            MinReorgDepth = 128,
+            MaxReorgDepth = 256,
+            LongFinalityMaxReorgDepth = FlatDbConfig.ReorgRetentionWindow,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        ulong window = FlatDbConfig.ReorgRetentionWindow;
+
+        // Base snapshots for blocks 1..CompactSize + 1, a compacted edge over the first CompactSize (the fold
+        // picked first), then a compacted snapshot to the head.
+        List<Snapshot> leases = [];
+        List<StateId> canonical = [Block0];
+        for (ulong b = 1; b <= config.CompactSize + 1; b++)
+        {
+            StateId s = CreateStateId(b);
+            leases.Add(CreateSnapshot(canonical[^1], s));
+            canonical.Add(s);
+        }
+        leases.Add(CreateSnapshot(Block0, canonical[(int)config.CompactSize], compacted: true));
+        StateId head = CreateStateId(window + pastWindow);
+        leases.Add(CreateSnapshot(canonical[^1], head, compacted: true));
+        _snapshotRepository.SetLastCommittedStateId(head);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0); // finality stalled: the window, not finality, bounds retention
+
+        await pm.AddToPersistence(head);
+
+        ulong windowLow = head.BlockNumber - window; // the oldest block the window must retain
+        StateId persistedBase = pm.GetCurrentPersistedStateId();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistedBase.BlockNumber, Is.EqualTo(expectedBase), "forced persist fired at the wrong depth");
+            // Base stayed at or below the floor...
+            Assert.That(persistedBase.BlockNumber, Is.LessThanOrEqualTo(windowLow),
+                "forced fold advanced the persisted base past the window floor");
+            // ...and every in-window block's state is still present.
+            for (ulong b = windowLow; b < (ulong)canonical.Count; b++)
+                Assert.That(_snapshotRepository.HasState(canonical[(int)b]), Is.True,
+                    $"post-state of in-window block {b} was pruned");
+        }
+
+        // Presence is not reconstructability: assemble the floor block's state through the normal read
+        // path (the snapshot gather + ReadOnlySnapshotBundle that FlatStateReader reads through) and read
+        // a known value, proving the state actually rebuilds rather than that a snapshot object exists.
+        AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(canonical[(int)windowLow], persistedBase, estimatedSize: 3);
+        assembled.Persisted.Dispose(); // no persisted tier here; the bundle owns and disposes the in-memory list
+        using (ReadOnlySnapshotBundle bundle = new(assembled.InMemory, Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null))
+            Assert.That(bundle.GetAccount(TestItem.AddressA), Is.EqualTo(new Account(1, 100)),
+                "floor block state is reconstructable through the normal reader, not merely present");
+
+        foreach (Snapshot s in leases) s.Dispose();
+    }
+
+    // A competing branch's newPayload advances the committed state ahead of the forkchoice-selected head.
+    // The forced persist must fold along the forkchoice head's branch, not the committed one — else
+    // RemoveSiblingAndDescendents prunes the selected head's branch. Assert the fold endpoint lands on the
+    // forkchoice branch; seeding from the committed tip instead (the prior behaviour) lands it on the competing one.
+    // The depth is measured from the forkchoice head too: with only the competing tip past the backstop, nothing persists.
+    [TestCase(6UL, false, true, TestName = "DetermineSnapshotAction_ForcedPersist_FollowsForkchoiceHead_NotCommittedBranch")]
+    [TestCase(3UL, true, false, TestName = "DetermineSnapshotAction_ForcedPersist_DepthFromForkchoiceHead_NotCommittedBranch")]
+    public void DetermineSnapshotAction_ForcedPersist_AnchorsOnForkchoiceHead(ulong forkchoiceTip, bool enableLongFinality, bool expectPersist)
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 2,
+            MinReorgDepth = 1,
+            MaxReorgDepth = 3,
+            LongFinalityMaxReorgDepth = 3,
+            EnableLongFinality = enableLongFinality,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        // Two branches from the persisted base (Block0): the forkchoice-selected one (root 1) and a competing
+        // one (root 2) that newPayload extended further and committed.
+        List<Snapshot> leases = [];
+        List<StateId> forkchoiceBranch = [];
+        StateId prevC = Block0, prevO = Block0, forkchoiceHead = Block0, committedTip = Block0;
+        for (ulong b = 1; b <= forkchoiceTip; b++)
+        {
+            StateId c = CreateStateId(b, 1);
+            leases.Add(CreateSnapshot(prevC, c));
+            forkchoiceBranch.Add(c);
+            prevC = forkchoiceHead = c;
+        }
+        for (ulong b = 1; b <= 7; b++)
+        {
+            StateId o = CreateStateId(b, 2);
+            leases.Add(CreateSnapshot(prevO, o));
+            prevO = committedTip = o;
+        }
+        _snapshotRepository.SetLastCommittedStateId(committedTip);
+        _finalizedStateProvider.SetForkchoiceHead(forkchoiceHead);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0);
+
+        (PersistedSnapshot? persisted, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(committedTip);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persisted, Is.Null);
+            if (expectPersist)
+            {
+                Assert.That(toPersist, Is.Not.Null, "the backstop must force-persist");
+                Assert.That(forkchoiceBranch, Does.Contain(toPersist!.To),
+                    "forced fold followed the forkchoice-selected head, not the committed competing branch");
+            }
+            else
+            {
+                Assert.That(toPersist, Is.Null, "only the competing tip is past the backstop; the forkchoice head is not");
+            }
+        }
+        persisted?.Dispose();
+        toPersist?.Dispose();
+        foreach (Snapshot s in leases) s.Dispose();
     }
 
     [TestCase(0UL, 40UL, false, TestName = "DetermineSnapshotAction_ByteBudgetDisabled_FinalizedBelowFloor_ReturnsNull")]
@@ -852,6 +1119,88 @@ public class PersistenceManagerTests
 
         Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
         AssertPersistKeepsMinReorgDepth(toPersist, 100, !expectConversion);
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
+    [TestCase(5UL, 80, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_FinalityStalled_Converts")]
+    [TestCase(16UL, 80, false, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_BoundaryFinalizedBelowDepthGate_WaitsForPersist")]
+    [TestCase(16UL, 32, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_DepthExceedsCountLimit_Converts")]
+    [TestCase(16UL, 80, true, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_HeldPersist_Converts")]
+    public void DetermineSnapshotAction_OverSnapshotCount_ConversionRespectsFinalizedPersist(
+        ulong finalizedBlock, int maxInMemoryBaseSnapshotCount, bool held, bool expectConversion)
+    {
+        RecordingCaptureHook hook = new();
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount, hook);
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(16), compacted: false);
+        for (ulong block = 17; block <= 96; block++)
+        {
+            using Snapshot backlog = CreateSnapshot(CreateStateId(block - 1), CreateStateId(block));
+        }
+        _snapshotRepository.SetLastCommittedStateId(CreateStateId(96));
+        _finalizedStateProvider.SetFinalizedBlockNumber(finalizedBlock);
+        if (held) hook.Hold();
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(16 + ByteBudgetMinReorgDepth - 1));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(maxInMemoryBaseSnapshotCount));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
+    [TestCase(null, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_WithoutCommittedHead_Converts")]
+    [TestCase(79UL, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_BelowDepthGate_Converts")]
+    [TestCase(80UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AtDepthGate_WaitsForPersist")]
+    [TestCase(81UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AboveDepthGate_WaitsForPersist")]
+    public void DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_RequiresCommittedDepthGate(ulong? committedBlock, bool expectConversion)
+    {
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount: 80);
+
+        StateId previous = Block0;
+        for (ulong block = 1; block <= 79; block++)
+        {
+            StateId next = CreateStateId(block);
+            using Snapshot canonical = CreateSnapshot(previous, next);
+            previous = next;
+        }
+        using Snapshot sibling1 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 1));
+        using Snapshot sibling2 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 2));
+
+        if (committedBlock is 79)
+        {
+            _snapshotRepository.SetLastCommittedStateId(CreateStateId(79));
+        }
+        else if (committedBlock is 80 or 81)
+        {
+            StateId committed = CreateStateId(80);
+            using Snapshot toCommitted = CreateSnapshot(CreateStateId(79), committed);
+            if (committedBlock is 81)
+            {
+                committed = CreateStateId(81);
+                using Snapshot pastCommitted = CreateSnapshot(CreateStateId(80), committed);
+            }
+            _snapshotRepository.SetLastCommittedStateId(committed);
+        }
+        _finalizedStateProvider.SetFinalizedBlockNumber(16);
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(79));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(80));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
         toConvert?.Compacted?.Dispose();
         toConvert?.Base?.Dispose();
     }
@@ -956,13 +1305,13 @@ public class PersistenceManagerTests
             Substitute.For<IProcessExitSource>());
 
         // Finalized at/above the next boundary so the finalized branch IS entered, but leave
-        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90017) exceeds the
-        // effective backstop (MinReorgDepth + CompactSize = 90016), so the backstop must persist.
+        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90033) exceeds the effective
+        // backstop (MinReorgDepth + CompactSize = 90016) plus the long-finality CompactSize, so the backstop must persist.
         StateId tierTip = CreateStateId(config.CompactSize);
         using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
         _finalizedStateProvider.SetFinalizedBlockNumber(90000);
 
-        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90017));
+        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90033));
 
         Assert.That(toPersist, Is.Not.Null, "Backstop must force a persist even when the finalized branch ran but found no seed");
         using (Assert.EnterMultipleScope())
@@ -1983,11 +2332,11 @@ public class PersistenceManagerTests
     [Test]
     public void DetermineSnapshotAction_BackstopExceeded_PersistsAWideBaseFromThePersistedState()
     {
-        // The backstop engages past LongFinalityMaxReorgDepth of depth; a single bulk-imported base can span it.
+        // The backstop engages past LongFinalityMaxReorgDepth + CompactSize of depth; a single bulk-imported base can span it.
         StateId imported = CreateStateId(_config.LongFinalityMaxReorgDepth);
         using Snapshot wide = CreateSnapshot(Block0, imported);
         StateId previous = imported;
-        for (ulong block = imported.BlockNumber + 1; block <= imported.BlockNumber + 3; block++)
+        for (ulong block = imported.BlockNumber + 1; block <= imported.BlockNumber + _config.CompactSize + 1; block++)
         {
             StateId next = CreateStateId(block);
             CreateSnapshot(previous, next).Dispose();
@@ -2627,9 +2976,16 @@ public class PersistenceManagerTests
         private readonly Dictionary<ulong, Hash256> _finalizedStateRoots = [];
         private readonly Dictionary<ulong, int> _lookupCounts = [];
 
+        private BlockHeader? _forkchoiceHead;
+
         public ulong FinalizedBlockNumber => _finalizedBlockNumber;
 
         public ulong RootLookupCeiling { get; set; } = ulong.MaxValue;
+
+        public BlockHeader? ForkchoiceHead => _forkchoiceHead;
+
+        public void SetForkchoiceHead(in StateId head) =>
+            _forkchoiceHead = new BlockHeader(Keccak.EmptyTreeHash, Keccak.EmptyTreeHash, Address.Zero, UInt256.Zero, head.BlockNumber, 30_000_000, 0, []) { StateRoot = new Hash256(head.StateRoot) };
 
         public void SetFinalizedBlockNumber(ulong blockNumber) => _finalizedBlockNumber = blockNumber;
 

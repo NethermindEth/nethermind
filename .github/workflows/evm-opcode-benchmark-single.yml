@@ -3,8 +3,8 @@ name: EVM Opcode Benchmark (single runner)
 # Runs EvmOpcodesBenchmark once, on one runner, at one ref, and prints the table.
 # Two dispatches at two refs on the same runner give an A/B; never compare across runners.
 #
-# Exists because evm-opcode-benchmark-diff.yml is bound to `pull_request` and to the amd64
-# `benchmark` pool, so it cannot answer questions about ARM64 codegen changes.
+# Exists because evm-opcode-benchmark-diff.yml is bound to `pull_request` and to an amd64
+# runner, so it cannot answer questions about ARM64 codegen changes.
 
 on:
   # Dispatch-only workflows on a non-default branch never register, so pushing the file both
@@ -22,7 +22,6 @@ on:
         options:
           - ubuntu-24.04-arm
           - ubuntu-arm64-8-core
-          - benchmark
           - ubuntu-latest
       ref:
         description: Commit, branch or tag to measure. Defaults to the dispatching ref.

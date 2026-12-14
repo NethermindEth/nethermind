@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
@@ -19,6 +20,24 @@ namespace Nethermind.Blockchain.Test;
 
 public class GethLikeBlockMuxTracerTests
 {
+    [Test]
+    public void Mux_children_use_independent_JavaScript_runtimes_in_a_call_batch()
+    {
+        using TracerRuntime.Batch batch = new();
+        List<GethTraceOptions> children = [];
+        using GethLikeBlockMuxTracer mux = new(GethTraceOptions.Default with
+        {
+            JavaScriptBatch = batch,
+            TracerConfig = JsonSerializer.Deserialize<JsonElement>("{\"first\":{},\"second\":{}}")
+        }, options =>
+        {
+            children.Add(options);
+            return new Child(0, new CountingResource());
+        });
+
+        Assert.That(children.ConvertAll(child => child.JavaScriptBatch), Is.EqualTo(new TracerRuntime.Batch?[] { null, null }));
+    }
+
     [Test]
     public void Rejects_child_trace_count_mismatch([Values(0, 2)] int count)
     {

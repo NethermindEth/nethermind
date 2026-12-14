@@ -53,6 +53,20 @@ public partial class BeaconSyncOrchestratorTests
     }
 
     [Test]
+    public async Task Queued_gossip_attestation_is_fed_to_fork_choice_on_the_worker()
+    {
+        Harness harness = CreateHarness();
+        Attestation attestation = new() { Data = new AttestationData() };
+
+        bool queued = harness.Orchestrator.QueueGossipAttestation(attestation);
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(queued, Is.True);
+        Assert.That(harness.Importer.GossipOperations, Is.EqualTo(new object[] { attestation }));
+    }
+
+    [Test]
     public async Task Payload_attestation_pair_is_verified_at_most_the_attempt_limit_of_times_whatever_the_signature()
     {
         (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
@@ -437,6 +451,74 @@ public partial class BeaconSyncOrchestratorTests
         // Another participant each, so an accepted aggregate does not cover the next one's bits.
         aggregate.Message.Aggregate!.AggregationBits![(int)aggregatorIndex] = true;
         return Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+    }
+
+    [Test]
+    public async Task Early_local_attestations_wait_for_their_slot_without_delaying_current_votes([Values] bool tickAlreadyQueued, [Values] bool skippedTick)
+    {
+        (ulong slot, GossipRouter router, Harness harness) = CreatePayloadVoteHarness();
+        harness.Orchestrator.RouteGossipEvents();
+        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot, CancellationToken.None);
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        int ticksBefore = harness.Importer.Ticks.Count;
+        ulong appliedSlot = WallSlot;
+        List<(Attestation Attestation, ulong Slot)> accepted = [];
+        harness.Importer.OnTick = tick => appliedSlot = tick;
+        harness.Importer.GossipOperationVerdict = operation =>
+        {
+            if (operation is not Attestation attestation) return true;
+            if (attestation.Data!.Slot > appliedSlot) return null;
+            accepted.Add((attestation, appliedSlot));
+            return true;
+        };
+        Attestation future = new() { Data = new AttestationData { Slot = WallSlot + 1 } };
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
+            Assert.That(PtcVote(router, slot, validatorIndex: 1), Is.EqualTo(MessageValidity.Ignored));
+        }
+        if (tickAlreadyQueued)
+        {
+            await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+        }
+
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        if (!tickAlreadyQueued)
+        {
+            Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(1), "only the current vote reaches fork choice before the tick");
+            await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+            if (skippedTick) await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 2, CancellationToken.None);
+        }
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(accepted, Is.EqualTo(new[] { (future, WallSlot + 1) }), "fork choice accepts the local attestation at its slot");
+        Assert.That(harness.Importer.TicksAtGossipOperations, Is.EqualTo(new[] { ticksBefore, ticksBefore + 1 }), "the current vote precedes the tick and the early vote follows it");
+    }
+
+    [Test]
+    public async Task Early_local_attestations_remain_bounded_until_their_tick_and_release_the_allowance_afterwards()
+    {
+        Harness harness = CreateHarness();
+        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot, CancellationToken.None);
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        Attestation future = new() { Data = new AttestationData { Slot = WallSlot + 1 } };
+        for (int i = 0; i < BeaconSyncOrchestrator.MaxVotesAheadOfTick; i++)
+            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
+        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False);
+
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False, "processing without a tick cannot free the pending allowance");
+        await harness.Orchestrator.EnqueueSlotTickAsync(WallSlot + 1, CancellationToken.None);
+        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False, "pending votes and votes behind a queued tick share the allowance");
+        await harness.Orchestrator.ProcessQueuedAsync(CancellationToken.None);
+        Assert.That(harness.Importer.GossipOperations, Has.Count.EqualTo(BeaconSyncOrchestrator.MaxVotesAheadOfTick));
+
+        future = new Attestation { Data = new AttestationData { Slot = WallSlot + 2 } };
+        for (int i = 0; i < BeaconSyncOrchestrator.MaxVotesAheadOfTick; i++)
+            Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.True);
+        Assert.That(harness.Orchestrator.QueueGossipAttestation(future), Is.False);
     }
 
     [Test]

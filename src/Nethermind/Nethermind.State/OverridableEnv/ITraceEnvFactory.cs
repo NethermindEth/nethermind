@@ -3,9 +3,9 @@
 
 namespace Nethermind.State.OverridableEnv;
 
-/// <summary>Builds the environments historical traces run in: unlike <see cref="IOverridableEnvFactory"/>, their
-/// reads can be seeded with the state a block's earlier transactions left, so a trace skips replaying them. Every other
-/// read-only environment stays without the overlay and pays nothing for it.</summary>
+/// <summary>Builds historical trace environments that can read the state left by earlier transactions without replaying them.</summary>
+/// <remarks>Trace environments commit state overrides without calculating a new trie root. Read the overridden state
+/// through the open scope's world state. The header root does not include the overrides.</remarks>
 public interface ITraceEnvFactory
 {
     IOverridableEnv CreateForTracing();

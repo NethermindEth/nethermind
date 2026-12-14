@@ -5,6 +5,7 @@ using CkzgLib;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Merge.Plugin.Data;
@@ -24,6 +25,14 @@ internal static class LocalBlobColumns
         {
             if (blob is not { Blob.Length: Ckzg.BytesPerBlob, Proofs.Length: Ckzg.CellsPerExtBlob }) return [];
             foreach (byte[] proof in blob.Proofs) if (proof is not { Length: Ckzg.BytesPerProof }) return [];
+        }
+
+        bool needsExtendedCells = false;
+        for (int c = 0; c < sampledColumns.Count; c++)
+        {
+            ulong columnIndex = sampledColumns[c];
+            if (columnIndex >= (ulong)Eip7594DasConstants.NumberOfColumns) return [];
+            if (columnIndex >= (ulong)BlobCellsHelper.RequiredCellsForRecovery) needsExtendedCells = true;
         }
 
         DasKzg.EnsureInitialized();
@@ -47,29 +56,65 @@ internal static class LocalBlobColumns
             };
         }
 
-        using ArrayPoolSpan<byte> cells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> sampledCells = new(columns.Length * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> proofs = new(columns.Length * Ckzg.BytesPerProof);
-        using ArrayPoolSpan<byte> rowCommitments = new(columns.Length * Ckzg.BytesPerCommitment);
-        Span<ulong> indices = stackalloc ulong[columns.Length];
-        for (int c = 0; c < indices.Length; c++) indices[c] = sampledColumns[c];
-        for (int b = 0; b < blobs.Count; b++)
+        if (!needsExtendedCells)
         {
-            KzgPolynomialCommitments.ComputeCells(blobs[b]!.Blob, cells);
-            for (int c = 0; c < columns.Length; c++)
+            for (int b = 0; b < blobs.Count; b++)
             {
-                int index = (int)indices[c];
-                Span<byte> cell = sampledCells.Slice(c * Ckzg.BytesPerCell, Ckzg.BytesPerCell);
-                cells.Slice(index * Ckzg.BytesPerCell, Ckzg.BytesPerCell).CopyTo(cell);
-                columns[c].Column![b] = SszBlobCell.FromSpan(cell);
-                columns[c].KzgProofs![b] = SszKzgCommitment.FromSpan(blobs[b]!.Proofs[index]);
-                blobs[b]!.Proofs[index].CopyTo(proofs.Slice(c * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
-                commitments[b].AsSpan().CopyTo(rowCommitments.Slice(c * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
+                BlobAndProofV2 blobAndProof = blobs[b]!;
+                if (!KzgPolynomialCommitments.IsCanonicalBlob(blobAndProof.Blob)) return [];
+                for (int c = 0; c < columns.Length; c++)
+                {
+                    int index = (int)columns[c].Index;
+                    columns[c].Column![b] = SszBlobCell.FromSpan(blobAndProof.Blob.AsSpan(index * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
+                    columns[c].KzgProofs![b] = SszKzgCommitment.FromSpan(blobAndProof.Proofs[index]);
+                }
             }
-            // Verify local responses against the block before any column enters the verified pool.
-            if (!KzgPolynomialCommitments.VerifyCellProofBatch(rowCommitments, indices, sampledCells, proofs, indices.Length)) return [];
         }
-        return columns;
+        else if (blobs.Count == 1)
+        {
+            if (!TryPopulateBlobRow(blobs[0]!, 0, columns)) return [];
+        }
+        else
+        {
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, blobs.Count, b =>
+            {
+                if (Volatile.Read(ref failed) != 0) return;
+                if (!TryPopulateBlobRow(blobs[b]!, b, columns))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0) return [];
+        }
+
+        // Verify local responses against the block before any column enters the verified pool.
+        return DataColumnSidecarVerifier.VerifyColumnBatches(columns, commitments, static c => new(c.Index, c.Column!, c.KzgProofs!))
+            ? columns
+            : [];
+    }
+
+    private static bool TryPopulateBlobRow(BlobAndProofV2 blobAndProof, int blobIndex, DataColumnSidecar[] columns)
+    {
+        using ArrayPoolSpan<byte> cells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
+        try
+        {
+            KzgPolynomialCommitments.ComputeCells(blobAndProof.Blob, cells);
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        {
+            return false;
+        }
+
+        for (int c = 0; c < columns.Length; c++)
+        {
+            int index = (int)columns[c].Index;
+            columns[c].Column![blobIndex] = SszBlobCell.FromSpan(cells.Slice(index * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
+            columns[c].KzgProofs![blobIndex] = SszKzgCommitment.FromSpan(blobAndProof.Proofs[index]);
+        }
+
+        return true;
     }
 
     private static Hash256[] CommitmentsProof(BeaconBlockBody body)

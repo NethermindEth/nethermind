@@ -80,7 +80,7 @@ public enum ExecutionPayloadEnvelopeImportResult
 /// can never be skipped by omission.
 /// </param>
 /// <param name="hasher">Supplies the hasher for the block-root check's state root, asked once per envelope; <c>null</c> merkleizes the whole state.</param>
-/// <param name="heldStates">The post-states <see cref="VerifySignature"/> may read, which must cost no store decode; <c>null</c> reads <paramref name="states"/>.</param>
+/// <param name="heldStates">The post-states <see cref="VerifyGossip"/> may read, which must cost no store decode; <c>null</c> reads <paramref name="states"/>.</param>
 public sealed class ExecutionPayloadEnvelopeImporter(
     IGloasBlockStateProvider states,
     INewPayloadNotifier engine,
@@ -158,16 +158,17 @@ public sealed class ExecutionPayloadEnvelopeImporter(
         };
     }
 
-    /// <summary>Checks <paramref name="signedEnvelope"/>'s signature against the post-state of the block it names.</summary>
-    /// <returns><c>null</c> when that state is not held; otherwise whether the signer the state names for it signed it.</returns>
-    public bool? VerifySignature(SignedExecutionPayloadEnvelope signedEnvelope)
+    /// <summary>Checks <paramref name="signedEnvelope"/>'s payload and signature against the post-state of the block it names.</summary>
+    /// <returns><c>null</c> when that state is not held; otherwise whether the payload agrees with the state and the signer the state names for it signed it.</returns>
+    public bool? VerifyGossip(SignedExecutionPayloadEnvelope signedEnvelope)
     {
         if (signedEnvelope.Message?.BeaconBlockRoot is not { } blockRoot || (heldStates ?? states.GetGloasBlockState)(blockRoot) is not { } state)
         {
             return null;
         }
 
-        return HasSelfBuildProposerKey(signedEnvelope.Message, state) && GloasBlockProcessing.VerifyExecutionPayloadEnvelopeSignature(state, signedEnvelope, pubkeys);
+        return GloasBlockProcessing.PayloadMismatchWithState(state, signedEnvelope.Message.Payload!) is null
+            && HasSelfBuildProposerKey(signedEnvelope.Message, state) && GloasBlockProcessing.VerifyExecutionPayloadEnvelopeSignature(state, signedEnvelope, pubkeys);
     }
 
     /// <summary>Extends the validator cache before verifying a self-built envelope. Registered builders do not need it; an out-of-registry proposer is invalid.</summary>

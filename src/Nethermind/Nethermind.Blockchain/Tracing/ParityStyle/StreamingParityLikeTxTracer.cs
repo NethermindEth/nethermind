@@ -94,7 +94,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         : base(block, tx, parityTraceTypes, spec)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        if (flushIntervalEntries <= 0) throw new ArgumentOutOfRangeException(nameof(flushIntervalEntries));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(flushIntervalEntries);
 
         _writer = writer;
         _pipeWriter = pipeWriter;
@@ -261,6 +261,10 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     }
 
     protected override void ReturnExcludedAction(ParityTraceAction action) => ReturnActionTree(action);
+
+    /// <summary>Returns an action tree that left this tracer via <see cref="BuildResult"/> so a later
+    /// replacement (for example attaching a reward) does not leak pooled nodes.</summary>
+    internal void ReturnBuiltActionTree(ParityTraceAction action) => ReturnActionTree(action);
 
     private void ReturnActionTree(ParityTraceAction action)
     {
@@ -519,9 +523,14 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     }
 
     /// <summary>Whether <paramref name="tx"/>'s vmTrace is written as it executes.</summary>
-    /// <remarks>An EIP-8141 frame transaction's is buffered and written once it ends: each frame's operation carries
-    /// the frame's gas limit and its receipt's gasUsed, which only the end of the transaction reports.</remarks>
-    private bool StreamsVmTraceOf(Transaction? tx) => _fillVmTraceSlot && IsTracingInstructions && tx?.Type != TxType.FrameTx;
+    /// <remarks>
+    /// An EIP-8141 frame transaction's is buffered and written once it ends: each frame's operation carries
+    /// the frame's gas limit and its receipt's gasUsed, which only the end of the transaction reports.
+    /// A null transaction is the reward placeholder: it never runs the EVM, so the slot is filled with
+    /// <c>null</c> from <see cref="BuildResult"/> rather than left open for streaming opcodes.
+    /// </remarks>
+    private bool StreamsVmTraceOf(Transaction? tx) =>
+        tx is not null && _fillVmTraceSlot && IsTracingInstructions && tx.Type != TxType.FrameTx;
 
     public override ParityLikeTxTrace BuildResult()
     {

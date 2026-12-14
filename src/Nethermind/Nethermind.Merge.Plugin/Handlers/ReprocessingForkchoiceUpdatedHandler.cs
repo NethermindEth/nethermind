@@ -63,7 +63,7 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
 
         if (_logger.IsInfo) _logger.Info($"Processing head {head.ToString(Block.Format.Short)} again: it was left unprocessed on a processed parent.");
         // Off this thread: with the queue empty the processing channel's synchronous continuations would run the whole
-        // block inside Enqueue, on this thread, while it holds the engine API's lock (see NewPayloadHandler).
+        // block inside Enqueue, on this thread, while it holds the engine API's lock.
         _reprocessing = Task.Run(() => EnqueueAsync(head));
     }
 

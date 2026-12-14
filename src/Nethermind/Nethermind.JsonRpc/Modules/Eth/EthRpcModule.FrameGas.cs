@@ -60,8 +60,11 @@ public partial class EthRpcModule
         errorCode = ErrorCodes.InvalidInput;
         if (!_blockchainBridge.HasStateForBlock(header)) return Result<FrameForRpc[]>.Fail("No state available for block");
         if (BlockchainBridge.GetUnsupportedBlockOverrideError(blockOverride) is { } blockOverrideError)
+        {
+            errorCode = ErrorCodes.InvalidParams;
             return Result<FrameForRpc[]>.Fail(blockOverrideError);
-        IReleaseSpec spec = _specProvider.GetSpec(blockOverride?.ApplyTo(header) ?? header);
+        }
+        IReleaseSpec spec = GetCallSpec(_specProvider, header, blockOverride);
         if (StateOverrideValidation.GetError(stateOverride, spec) is { } stateOverrideError)
             return Result<FrameForRpc[]>.Fail(stateOverrideError);
         Result<Transaction> converted = request.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: false, checksFork: checksFork);

@@ -3,6 +3,8 @@
 
 using CkzgLib;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 
 namespace Nethermind.BeaconChain.DataAvailability;
@@ -21,6 +23,12 @@ namespace Nethermind.BeaconChain.DataAvailability;
 /// </remarks>
 public static class DataColumnReconstruction
 {
+    // Mirrors KzgPolynomialCommitments.PeerParallelOptions (internal to avoid exposing mutable ParallelOptions):
+    // half the logical cores so beacon API blob rebuilds do not starve block processing.
+    private static bool CanParallelizeApiKzg => RuntimeInformation.ProcessorCount >= 4;
+    private static ParallelOptions ApiKzgParallelOptions =>
+        field ??= new() { MaxDegreeOfParallelism = Math.Max(1, RuntimeInformation.ProcessorCount / 2) };
+
     /// <summary>
     /// Attempts to recover the full 128-column matrix from <paramref name="heldColumns"/>.
     /// </summary>
@@ -100,22 +108,35 @@ public static class DataColumnReconstruction
             cellsByColumn[c] = byIndex[c]?.Column;
         }
 
-        using ArrayPoolSpan<byte> heldCellsForRow = new(distinct * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> recoveredProofs = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof);
-
-        for (int b = 0; b < blobCount; b++)
+        DasKzg.EnsureInitialized();
+        if (blobCount == 1)
         {
-            if (!TryRecoverRow(cellsByColumn, heldColumnIndices, b, heldCellsForRow, recoveredCells, recoveredProofs))
+            if (!TryReconstructRow(cellsByColumn, heldColumnIndices, 0, recoveredColumnCells, recoveredColumnProofs))
             {
                 fullMatrix = [];
                 return false;
             }
-
-            for (int c = 0; c < Eip7594DasConstants.NumberOfColumns; c++)
+        }
+        else
+        {
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, blobCount, b =>
             {
-                recoveredColumnCells[c][b] = SszBlobCell.FromSpan(recoveredCells.Slice(c * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
-                recoveredColumnProofs[c][b] = SszKzgCommitment.FromSpan(recoveredProofs.Slice(c * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!TryReconstructRow(cellsByColumn, heldColumnIndices, b, recoveredColumnCells, recoveredColumnProofs))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
+            {
+                fullMatrix = [];
+                return false;
             }
         }
 
@@ -134,6 +155,31 @@ public static class DataColumnReconstruction
         }
 
         fullMatrix = matrix;
+        return true;
+    }
+
+    private static bool TryReconstructRow(
+        SszBlobCell[]?[] cellsByColumn,
+        ReadOnlySpan<ulong> heldColumnIndices,
+        int blobIndex,
+        SszBlobCell[][] recoveredColumnCells,
+        SszKzgCommitment[][] recoveredColumnProofs)
+    {
+        using ArrayPoolSpan<byte> heldCellsForRow = new(heldColumnIndices.Length * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<byte> recoveredProofs = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof);
+
+        if (!TryRecoverRow(cellsByColumn, heldColumnIndices, blobIndex, heldCellsForRow, recoveredCells, recoveredProofs))
+        {
+            return false;
+        }
+
+        for (int c = 0; c < Eip7594DasConstants.NumberOfColumns; c++)
+        {
+            recoveredColumnCells[c][blobIndex] = SszBlobCell.FromSpan(recoveredCells.Slice(c * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
+            recoveredColumnProofs[c][blobIndex] = SszKzgCommitment.FromSpan(recoveredProofs.Slice(c * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
+        }
+
         return true;
     }
 
@@ -190,26 +236,66 @@ public static class DataColumnReconstruction
             return true;
         }
 
-        using ArrayPoolSpan<byte> heldCellsForRow = new(systematicColumns * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> recoveredProofs = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof);
-        for (int i = 0; i < rows.Count; i++)
+        DasKzg.EnsureInitialized();
+        if (rows.Count == 1 || !CanParallelizeApiKzg)
         {
-            if (!TryRecoverRow(cellsByColumn, heldColumnIndices, rows[i], heldCellsForRow, recoveredCells, recoveredProofs))
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (!TryRecoverBlobRow(cellsByColumn, heldColumnIndices, rows[i], out recovered[i]))
+                {
+                    return false;
+                }
+            }
+        }
+        else if (rows.Count > 1)
+        {
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, rows.Count, ApiKzgParallelOptions, i =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!TryRecoverBlobRow(cellsByColumn, heldColumnIndices, rows[i], out recovered[i]))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
             {
                 return false;
             }
-
-            recovered[i] = recoveredCells.Slice(0, Ckzg.BytesPerBlob).ToArray();
         }
 
         blobs = recovered;
         return true;
     }
 
+    private static bool TryRecoverBlobRow(
+        SszBlobCell[]?[] cellsByColumn,
+        ReadOnlySpan<ulong> heldColumnIndices,
+        int row,
+        out byte[] blob)
+    {
+        using ArrayPoolSpan<byte> heldCellsForRow = new(heldColumnIndices.Length * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<byte> recoveredProofs = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof);
+
+        if (!TryRecoverRow(cellsByColumn, heldColumnIndices, row, heldCellsForRow, recoveredCells, recoveredProofs))
+        {
+            blob = [];
+            return false;
+        }
+
+        blob = recoveredCells.Slice(0, Ckzg.BytesPerBlob).ToArray();
+        return true;
+    }
+
     /// <summary>Runs <c>recover_cells_and_kzg_proofs</c> on blob <paramref name="row"/> from the cells of the columns at <paramref name="heldColumnIndices"/>.</summary>
     /// <returns><c>false</c> when the native recovery call fails.</returns>
-    private static bool TryRecoverRow(SszBlobCell[]?[] cellsByColumn, Span<ulong> heldColumnIndices, int row,
+    private static bool TryRecoverRow(SszBlobCell[]?[] cellsByColumn, ReadOnlySpan<ulong> heldColumnIndices, int row,
         Span<byte> heldCellsForRow, Span<byte> recoveredCells, Span<byte> recoveredProofs)
     {
         for (int i = 0; i < heldColumnIndices.Length; i++)
@@ -219,7 +305,6 @@ public static class DataColumnReconstruction
 
         try
         {
-            DasKzg.EnsureInitialized();
             KzgPolynomialCommitments.RecoverCellsAndProofs(recoveredCells, recoveredProofs, heldColumnIndices, heldCellsForRow, heldColumnIndices.Length);
             return true;
         }

@@ -28,7 +28,7 @@ public class NethermindNodeTests
 
         ContainerBuilder builder = await Utils.BuildNethermindContainerAsync(command, waitForInit);
         if (resourceFile is { } file)
-            builder = builder.WithResourceMapping(Encoding.UTF8.GetBytes(file.Contents), file.Path);
+            builder = builder.WithResourceMapping(Encoding.UTF8.GetBytes(file.Contents), FilePath.Of(file.Path));
 
         _nethermindContainer = builder.Build();
 

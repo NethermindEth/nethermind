@@ -210,6 +210,9 @@ public sealed partial class PrecompileCaches
             return false;
         }
 
+        /// <summary>Reads a result that survives block transitions and can be used by concurrent producers.</summary>
+        internal bool TryGetSurviving(in Key key, out Result<byte[]> result) => _survivingCache.TryGet(key, out result);
+
         /// <summary> Stores <paramref name="result"/> under a data-owning copy of <paramref name="key"/> </summary>
         /// <returns> Whether data was saved to the per-block cache. </returns>
         /// <remarks> Reserves before checking, so a concurrent reservation near the limit can refuse an entry the partition had room for. </remarks>

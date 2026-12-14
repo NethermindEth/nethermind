@@ -5,6 +5,8 @@ using System;
 using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
+using Nethermind.Core.Cpu;
+using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
@@ -123,6 +125,70 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
     public BlockBody? DecodeWithEncodedTransactions(int index) =>
         (_decoder ?? BlockBodyDecoder.Instance).DecodeWithEncodedTransactions(GetEncoded(index));
 
+    /// <summary>Decodes each body alone, for a caller that judges each body on its own after a read of <see cref="Bodies"/> failed.</summary>
+    /// <param name="wideVBodies">
+    /// Which bodies hold a canonical legacy transaction whose <c>v</c> is too wide to decode, held with their
+    /// transactions encoded so that their roots are those of the headers; <c>null</c> when no body is such.
+    /// </param>
+    /// <returns>
+    /// The bodies, or <c>null</c> when a body fails for another reason. The caller owns their pooled transactions; those
+    /// of a body with a wide <c>v</c> refer to the encoded memory, which is valid until this owner is disposed.
+    /// </returns>
+    public BlockBody?[]? DecodeEachAlone(out bool[]? wideVBodies)
+    {
+        BlockBody?[] bodies = new BlockBody?[_count];
+        bool[]? wide = null;
+        wideVBodies = null;
+        bool decoded = false;
+        try
+        {
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                try
+                {
+                    bodies[i] = DecodeAlone(i);
+                }
+                // Only a body that the decoder rejects for its bytes is judged by its transactions.
+                catch (RlpReaderException)
+                {
+                    BlockBody? body = bodies[i] = DecodeWithEncodedTransactions(i);
+                    if (body is null || !BlockBodyDecoder.HasCanonicalLegacyTransactionWithVTooWide(body)) return null;
+
+                    (wide ??= new bool[bodies.Length])[i] = true;
+                }
+            }
+
+            decoded = true;
+            wideVBodies = wide;
+            return bodies;
+        }
+        // Any other failure is in the bytes, as for a read of Bodies; it classifies no body.
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (!decoded) ReturnPooledTransactions(bodies);
+        }
+    }
+
+    private BlockBody? DecodeAlone(int index)
+    {
+        RlpReader reader = new(GetEncoded(index).Span);
+        BlockBody? body = (_decoder ?? BlockBodyDecoder.Instance).Decode(ref reader);
+        try
+        {
+            reader.CheckEnd();
+            return body;
+        }
+        catch
+        {
+            BlockBodyDecoder.ReturnTransactions(body);
+            throw;
+        }
+    }
+
     private BlockBody?[] DecodeBodies()
     {
         IMemoryOwner<byte> memory = _memoryOwner ?? throw new ObjectDisposedException(nameof(OwnedBlockBodies));
@@ -131,11 +197,26 @@ public class OwnedBlockBodies : IDisposable, IReadOnlyList<BlockBody?>
         _ownsPooledTransactions = true;
         try
         {
-            for (int i = 0; i < bodies.Length; i++)
+            if (bodies.Length >= 4 && !RuntimeInformation.IsSingleProcessor)
             {
-                RlpReader reader = new(memory.Memory.Span[_encodedBodies![i]]);
-                bodies[i] = _decoder!.Decode(ref reader);
-                reader.CheckEnd();
+                Memory<byte> encodedMemory = memory.Memory;
+                Range[] ranges = _encodedBodies!;
+                BlockBodyDecoder decoder = _decoder!;
+                ParallelUnbalancedWork.For(0, bodies.Length, RuntimeInformation.ParallelOptionsLogicalCores, i =>
+                {
+                    RlpReader reader = new(encodedMemory.Span[ranges[i]]);
+                    bodies[i] = decoder.Decode(ref reader);
+                    reader.CheckEnd();
+                });
+            }
+            else
+            {
+                for (int i = 0; i < bodies.Length; i++)
+                {
+                    RlpReader reader = new(memory.Memory.Span[_encodedBodies![i]]);
+                    bodies[i] = _decoder!.Decode(ref reader);
+                    reader.CheckEnd();
+                }
             }
         }
         catch

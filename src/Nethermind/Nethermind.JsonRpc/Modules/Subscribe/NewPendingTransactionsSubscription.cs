@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -17,12 +16,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 {
     public class NewPendingTransactionsSubscription : Subscription
     {
-        private readonly ITxPool _txPool;
+        private readonly BroadcastHub<NewPendingTransactionsSubscription, TxEventArgs> _hub;
         private readonly PendingTransactionPayloadCache _payloads;
         private readonly bool _includeTransactions;
-        private readonly Func<Transaction, Task> _sendTransaction;
+        private readonly Func<MempoolTransaction, Task> _sendTransaction;
         private readonly Func<Hash256?, Task> _sendHash;
-        private int _disposed;
 
         [ConstructorWithSideEffect]
         public NewPendingTransactionsSubscription(
@@ -43,10 +41,12 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             ITxPool? txPool,
             PendingTransactionPayloadCache payloads,
             ILogManager? logManager,
-            TransactionsOption? options = null)
+            TransactionsOption? options = null,
+            BroadcastHub<NewPendingTransactionsSubscription, TxEventArgs>? hub = null)
             : base(jsonRpcDuplexClient, MaxQueuedEvents)
         {
-            _txPool = txPool ?? throw new ArgumentNullException(nameof(txPool));
+            ArgumentNullException.ThrowIfNull(txPool);
+            _hub = hub ?? CreateHub(txPool);
             _payloads = payloads;
             _logger = logManager?.GetClassLogger<NewPendingTransactionsSubscription>() ?? throw new ArgumentNullException(nameof(logManager));
             _includeTransactions = options?.IncludeTransactions ?? false;
@@ -54,22 +54,26 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             _sendTransaction = SendTransaction;
             _sendHash = SendHash;
 
-            _txPool.NewPending += OnNewPending;
+            _hub.Add(this);
             if (_logger.IsTrace) _logger.Trace($"NewPendingTransactions subscription {Id} will track NewPendingTransactions");
         }
 
-        /// <remarks>
-        /// A hash-only subscriber queues just the hash, so a lagging one does not keep the transaction, its calldata or
-        /// its blob sidecar alive.
-        /// </remarks>
-        private void OnNewPending(object? sender, TxEventArgs e)
-        {
-            if (e.Transaction is not { } transaction) return;
-            if (_includeTransactions) ScheduleAction(_sendTransaction, transaction);
-            else ScheduleAction(_sendHash, transaction.Hash);
-        }
+        /// <remarks>Hash-only subscribers queue just the hash so a slow client cannot retain transaction calldata or blob sidecars.</remarks>
+        internal static BroadcastHub<NewPendingTransactionsSubscription, TxEventArgs> CreateHub(ITxPool? txPool) => new(
+            handler => txPool!.NewPending += handler,
+            handler => txPool!.NewPending -= handler,
+            static (subscribers, e) =>
+            {
+                if (e.Transaction is not { } transaction) return;
+                MempoolTransaction? full = null;
+                foreach (NewPendingTransactionsSubscription sub in subscribers)
+                {
+                    if (sub._includeTransactions) sub.ScheduleAction(sub._sendTransaction, full ??= new(transaction, e.NetworkWrapper));
+                    else sub.ScheduleAction(sub._sendHash, transaction.Hash);
+                }
+            });
 
-        private Task SendTransaction(Transaction transaction) => Send(CreateSubscriptionMessage(_payloads.Get(transaction)));
+        private Task SendTransaction(MempoolTransaction transaction) => Send(CreateSubscriptionMessage(_payloads.Get(transaction)));
 
         private Task SendHash(Hash256? hash) => Send(CreateSubscriptionMessage(hash!));
 
@@ -84,8 +88,8 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         public override void Dispose()
         {
-            _txPool.NewPending -= OnNewPending;
-            if (_includeTransactions && Interlocked.Exchange(ref _disposed, 1) == 0) _payloads.RemoveSubscriber();
+            if (!_hub.Remove(this)) return;
+            if (_includeTransactions) _payloads.RemoveSubscriber();
             base.Dispose();
             if (_logger.IsTrace) _logger.Trace($"NewPendingTransactions subscription {Id} will no longer track NewPendingTransactions");
         }

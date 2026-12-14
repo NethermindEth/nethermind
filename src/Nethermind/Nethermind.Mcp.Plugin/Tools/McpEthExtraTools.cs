@@ -531,9 +531,12 @@ internal sealed class McpEthExtraTools(
         UInt256 transferWei = (UInt256)TransferGas * (eip1559 ? nextBase + standard.Priority : standard.Priority);
 
         BlobFees? blob = null;
-        if (blobBaseFee is { } currentBlob)
+        if (blobBaseFee is { } nextBlobFee)
         {
-            UInt256 nextBlob = history.BaseFeePerBlobGas is { Count: > 0 } blobFees ? blobFees[blobFees.Count - 1] : currentBlob;
+            // eth_blobBaseFee returns the next block's blob base fee; the head's own fee comes from the history, as for the base fee
+            ArrayPoolList<UInt256> blobFees = history.BaseFeePerBlobGas;
+            UInt256 nextBlob = blobFees is { Count: > 0 } ? blobFees[blobFees.Count - 1] : nextBlobFee;
+            UInt256 currentBlob = count > 0 && blobFees.Count >= count ? blobFees[count - 1] : nextBlob;
             double blobSum = 0;
             int blobCount = history.BlobGasUsedRatio?.Count ?? 0;
             for (int i = 0; i < blobCount; i++)

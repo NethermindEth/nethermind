@@ -12,7 +12,6 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Db;
 using Nethermind.Logging;
 using static Nethermind.BeaconChain.Test.P2P.PeerBandTests;
 
@@ -31,7 +30,7 @@ public class PeerDialPolicyTests
         Node remote = CreateNode();
         SetMatchingStatus(local, remote);
         ManualTimestamper clock = new();
-        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()),
+        await using BeaconDiscovery discovery = new(local.Config, BeaconChainSpec.Mainnet, BeaconTestServices.CreateBeaconChainStore(),
             new RangeSyncTests.FixedIPResolver(IPAddress.Loopback), clock, LimboLogs.Instance);
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         await using PeerHostScope hosts = new(remote, local);
@@ -75,7 +74,7 @@ public class PeerDialPolicyTests
     [TestCase(LocalEpoch - 1, 2, 1, 3, 1, 1, ExpectedResult = false, TestName = "An_index_that_ends_before_the_checkpoint_cannot_prove_a_conflict")]
     public bool A_finalized_checkpoint_conflicts_only_when_proven_absent_from_our_chain(ulong remoteEpoch, int remoteRoot, int indexedSlotsBeforeStart, int indexedRoot, int localRoot = 1, int indexedEndSlotsBeforeStart = 0)
     {
-        BeaconChainStore store = new(new MemColumnsDb<BeaconChainDbColumns>());
+        BeaconChainStore store = BeaconTestServices.CreateBeaconChainStore();
         if (indexedSlotsBeforeStart >= 0)
         {
             store.ApplyCanonicalIndexChanges([(remoteEpoch * SlotsPerEpoch - (ulong)indexedSlotsBeforeStart, Root(indexedRoot))], remoteEpoch * SlotsPerEpoch - (ulong)indexedEndSlotsBeforeStart);

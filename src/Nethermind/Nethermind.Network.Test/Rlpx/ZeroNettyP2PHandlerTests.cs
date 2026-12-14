@@ -64,8 +64,8 @@ public class ZeroNettyP2PHandlerTests
             SerializerInfo.Create(new StatusMessageSerializer()), SerializerInfo.Create(new StatusMessageSerializer69()));
         using Eth68ProtocolHandler protocol = CreateEthHandler(session, version, serializer, logManager);
         session.AddProtocolHandler(protocol);
-        bool initialized = false;
-        protocol.ProtocolInitialized += (_, _) => initialized = true;
+        IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+        protocol.Init(registrar);
         List<DisconnectEventArgs> disconnected = [];
         session.Disconnecting += (_, eventArgs) => disconnected.Add(eventArgs);
         ZeroNettyP2PHandler handler = new(session, logManager);
@@ -91,7 +91,6 @@ public class ZeroNettyP2PHandlerTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(initialized, Is.False);
                 Assert.That(protocol.HeadHash, Is.Null);
                 Assert.That(disconnected, Has.Count.EqualTo(disconnect ? 1 : 0));
                 Assert.That(disconnected.Select(static args => args.DisconnectReason), Is.EqualTo(disconnect ? [expectedReason] : Array.Empty<DisconnectReason>()));
@@ -99,6 +98,7 @@ public class ZeroNettyP2PHandlerTests
                 Assert.That(logger.LogList, Has.Some.Contains("Failed to deserialize message StatusMessage"));
                 Assert.That(packet.ReferenceCount, Is.Zero);
             }
+            registrar.DidNotReceiveWithAnyArgs().OnProtocolInitialized(default!, default!, default!);
             if (disconnect) context.DidNotReceive().FireExceptionCaught(Arg.Any<Exception>());
             else context.Received(1).FireExceptionCaught(Arg.Any<RlpReaderException>());
         }
@@ -371,6 +371,7 @@ public class ZeroNettyP2PHandlerTests
         yield return new TestCaseData(new byte[] { 0x01, 0x00, 0x41, 0x01 }).SetName("Incomplete_tag_after_declared_length");
         yield return new TestCaseData(new byte[] { 0x00, 0x00 }).SetName("Suffix_after_zero_length_block");
         yield return new TestCaseData(new byte[] { 0x80, 0x80, 0x80, 0x08 }).SetName("Declared_length_cannot_be_represented_by_payload");
+        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f }).SetName("Declared_length_overflows_int");
         // A frame sized exactly to its packet type prefix leaves no content bytes at all.
         yield return new TestCaseData(Array.Empty<byte>()).SetName("Empty_payload");
         foreach ((string hex, string name) in new (string, string)[]
@@ -440,12 +441,31 @@ public class ZeroNettyP2PHandlerTests
         Assert.That(packet.ReferenceCount, Is.Zero, "the inbound packet must be released after disconnecting");
     }
 
+    [Test]
+    public void Does_not_decompress_a_message_the_session_rejects()
+    {
+        const int uncompressedLength = 1024 * 1024;
+        IByteBufferAllocator allocator = Substitute.For<IByteBufferAllocator>();
+        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
+        context.Allocator.Returns(allocator);
+        ISession session = Substitute.For<ISession>();
+        session.TryRejectMessage(0x10, uncompressedLength).Returns(true);
+        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
+        handler.EnableSnappy();
+        NettyBufferPacket packet = new(Unpooled.WrappedBuffer(Snappy.CompressToArray(new byte[uncompressedLength]))) { PacketType = 0x10 };
+
+        handler.ChannelRead(context, packet);
+
+        session.Received(1).TryRejectMessage(0x10, uncompressedLength);
+        session.DidNotReceive().ReceiveMessage(Arg.Any<ZeroPacket>());
+        allocator.DidNotReceiveWithAnyArgs().Buffer(default);
+        Assert.That(packet.ReferenceCount, Is.Zero);
+    }
+
     private static IEnumerable<TestCaseData> SnappyPayloadsExceedingMaxLength()
     {
         yield return new TestCaseData(Snappy.CompressToArray(Enumerable.Repeat<byte>(0, SnappyParameters.MaxSnappyLength + 1).ToArray()))
             .SetName("Declared_length_exceeds_limit");
-        yield return new TestCaseData(new byte[] { 0xff, 0xff, 0xff, 0xff, 0x0f })
-            .SetName("Declared_length_overflows_int");
     }
 
     [Test]
@@ -633,7 +653,7 @@ public class ZeroNettyP2PHandlerTests
         };
         Hash256 expectedHash = Keccak.Compute(TxDecoder.Instance.Encode(source));
         TransactionsMessageSerializer serializer = new();
-        using TransactionsMessage message = new(new ArrayPoolList<Transaction>(1) { source });
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
         using DisposableByteBuffer encoded = detector.Allocator.Buffer(256).AsDisposable();
         serializer.Serialize(encoded, message);
         byte[] payload = encoded.ReadAllBytesAsArray();
@@ -646,7 +666,7 @@ public class ZeroNettyP2PHandlerTests
             {
                 firstBuffer = packet.Buffer;
                 using TransactionsMessage received = serializer.Deserialize(packet.Buffer);
-                decoded = received.Transactions[0];
+                decoded = received.Transactions[0].Transaction;
             }
             else
             {
@@ -898,7 +918,7 @@ public class ZeroNettyP2PHandlerTests
         int delivered = 0;
         session.When(s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>())).Do(call =>
         {
-            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content.Span;
+            ReadOnlySpan<byte> content = call.Arg<NettyBufferPacket>().Content;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(content.Length, Is.EqualTo(length));
@@ -962,6 +982,9 @@ public class ZeroNettyP2PHandlerTests
     {
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
         ISyncServer sync = Substitute.For<ISyncServer>();
+        BlockHeader head = Build.A.BlockHeader.TestObject;
+        sync.Head.Returns(head);
+        sync.Genesis.Returns(head);
         ITxPool txPool = Substitute.For<ITxPool>();
         IGossipPolicy gossip = Substitute.For<IGossipPolicy>();
         IForkInfo forks = Substitute.For<IForkInfo>();

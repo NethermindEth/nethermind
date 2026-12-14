@@ -47,7 +47,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     }
 
     public string[] AdditionalRpcUrls { get; set; } = [];
-    public ulong? GasCap { get; set; } = 100000000;
+    public ulong? GasCap { get; set; } = 200000000;
     public int ReportIntervalSeconds { get; set; } = 300;
     public bool BufferResponses { get; set; }
     public string CallsFilterFilePath { get; set; } = "Data/jsonrpc.filter";
@@ -102,6 +102,7 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int BatchProcessingConcurrency { get; set; } = 4;
     public bool EnablePerMethodMetrics { get; set; } = true;
     public int FiltersTimeout { get; set; } = 900000;
+    public int MaxFiltersPerClient { get; set; } = 1000;
     public bool PreloadRpcModules { get; set; }
     public bool StrictHexFormat { get; set; } = true;
     public int RpcTxSyncDefaultTimeoutMs { get; set; } = 20_000;
@@ -111,4 +112,6 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int? FeeHistoryMaxConcurrentRequests { get; set; } = null;
     public string[] AdditionalTrustedNetworks { get; set; } = [];
     public string[] TrustedProxyNetworks { get; set; } = [];
+    public bool RequestDecompressionEnabled { get; set; }
+    public bool CompressTrustedResponses { get; set; }
 };

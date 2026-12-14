@@ -14,7 +14,7 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Fixed compaction schedule offset in blocks. When 0 or greater, overrides the per-instance offset in the metadata DB, which is neither read nor updated. Only the value modulo CompactSize matters. -1 to use the stored offset, generating a random one when absent.", DefaultValue = "-1")]
     long CompactionOffset { get; set; }
 
-    [ConfigItem(Description = "Compact size", DefaultValue = "32")]
+    [ConfigItem(Description = "Number of blocks folded into the persisted base per RocksDB compaction step. 1 disables finality-driven folds: state then folds only at the force-persist backstop (LongFinalityMaxReorgDepth, or MaxReorgDepth without long finality) or under MaxInMemorySnapshotBytes, so the retained snapshot span and its disk use grow to that depth even while finality advances.", DefaultValue = "32")]
     ulong CompactSize { get; set; }
 
     [ConfigItem(Description = "Whether a fresh state sync uses the flat-state DB backend, and whether ImportFromPruningTrieState is honored. A node that already has a patricia-trie state DB keeps using it regardless of this setting; set to false to sync a fresh node on the patricia-trie backend instead.", DefaultValue = "true")]
@@ -150,6 +150,9 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Cache flat account and slot reads across heads in the persistence layer, so a new head does not re-read the working set from the database. `false` reads every persistence miss from the database.", DefaultValue = "true")]
     bool EnableCarryForwardCache { get; set; }
 
+    [ConfigItem(Description = "Slots the carry-forward cache's slot table holds, rounded up to a power of two; each takes 128 bytes. A read-heavy RPC node whose calls touch many slots, such as DEX quoting, gains from a larger table.", DefaultValue = "524288")]
+    int CarryForwardSlotCapacity { get; set; }
+
     [ConfigItem(Description = "Verify with trie", DefaultValue = "false")]
     bool VerifyWithTrie { get; set; }
 
@@ -162,7 +165,7 @@ public interface IFlatDbConfig : IConfig
     [ConfigItem(Description = "Enable long finality support with persisted snapshots", DefaultValue = "true")]
     bool EnableLongFinality { get; set; }
 
-    [ConfigItem(Description = "Force-persist backstop used when EnableLongFinality is on, in place of MaxReorgDepth. The persisted-snapshot tier serves deep reorgs, so this is much larger than the non-long-finality backstop.", DefaultValue = "90000")]
+    [ConfigItem(Description = "Force-persist backstop used when EnableLongFinality is on, in place of MaxReorgDepth. The persisted-snapshot tier serves deep reorgs down to this depth, so this is much larger than the non-long-finality backstop. The default is the EIP-8252 REORG_RETENTION_WINDOW of 262144 blocks on every chain (on Ethereum mainnet 8192 epochs x 32 slots = 2^18, ~36.4 days at 12s slots; chains with other slot times or epoch sizes get a different span): the retention horizon EIP-8252 chooses, covering leak-driven non-finality up to ~79% initial offline stake, not a hard cap on stall duration. During a finality stall the node keeps post-state reconstructable back toward where finality was lost, up to this many blocks, without sync; under healthy finality state still folds toward the finalized boundary, so this only bounds how deep the retained span grows while finality is stuck. The forced persist fires only past this depth plus CompactSize, so a fold of at most CompactSize never advances the base past the window floor (head - this depth) and every in-window post-state — including the last finalized block's, which a reorg may fork at — stays reconstructable; a wider bulk-imported base, which never held per-block states, is persisted whole. A positive MaxInMemorySnapshotBytes (byte pressure) can still shorten the window, and CompactSize=1 disables finalized folds. Operators may override it; EnableLongFinality=false drops to the smaller in-memory MaxReorgDepth backstop and opts out of EIP-8252 retention. Only the flat-state store honours this window; nodes still on the legacy patricia-trie pruning store keep the configurable Pruning.PruningBoundary (default 64, floored at a 64-block minimum and raised well above it by many shipped configs, e.g. 256 or 4096) and gain nothing from this setting.", DefaultValue = "262144")]
     ulong LongFinalityMaxReorgDepth { get; set; }
 
     [ConfigItem(Description = "Maximum number of in-memory base snapshots before conversion to the persisted-snapshot tier kicks in. Counted as `SnapshotCount` of the in-memory repository, not a block-distance depth. Sized as a ~128 target plus one CompactSize of headroom, since a bulk (CompactSize-wide) conversion drops the in-memory count by up to CompactSize at a boundary — so the tier still retains ~128 base snapshots after each conversion.", DefaultValue = "160")]

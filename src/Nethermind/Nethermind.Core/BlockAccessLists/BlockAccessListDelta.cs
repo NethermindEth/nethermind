@@ -74,6 +74,8 @@ public sealed class BlockAccessListDelta
         /// <summary>The slots written since the last removal, with their final values.</summary>
         public IReadOnlyDictionary<UInt256, UInt256>? Slots => _slots;
 
+        internal Dictionary<UInt256, UInt256>? RawSlots => _slots;
+
         private Dictionary<UInt256, UInt256>? _slots;
 
         internal void Apply(in BalAccountDelta delta)

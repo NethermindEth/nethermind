@@ -13,14 +13,17 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Db;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.State.Repositories
 {
-    public class ChainLevelInfoRepository([KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb) : IChainLevelInfoRepository, IClearableCache
+    public class ChainLevelInfoRepository([KeyFilter(DbNames.BlockInfos)] IDb blockInfoDb) : IChainLevelInfoRepository, IClearableCache, IStackIndependentBlockhashLookup
     {
+        bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(ChainLevelInfoRepository);
+
         // Above the header cache's capacity, so a number lookup for a recent or cached block rarely falls through to the db.
         private const int CacheSize = 512;
 
@@ -50,7 +53,21 @@ namespace Nethermind.State.Repositories
             {
                 Interlocked.Increment(ref _deletions);
                 _blockInfoCache.Delete(in key);
-                batch.WriteBatch.Delete(number);
+                batch.Delete(number);
+            }
+        }
+
+        /// <summary>Withdraws a level cached for <paramref name="number"/> other than the <paramref name="committed"/> one.</summary>
+        /// <remarks>A load that read the db before the commit may have cached the level it replaced since, while the
+        /// committed level was out of the cache. The counter is bumped first so such a load withdraws its own entry
+        /// when this one misses it.</remarks>
+        private void ReconcileCommittedLevel(ulong number, ChainLevelInfo? committed)
+        {
+            Interlocked.Increment(ref _deletions);
+            LevelNumber key = new(number);
+            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached) && cached is not null && !ReferenceEquals(cached, committed))
+            {
+                _blockInfoCache.TryRemove(in key, cached);
             }
         }
 
@@ -61,6 +78,7 @@ namespace Nethermind.State.Repositories
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 _blockInfoDb.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                ReconcileCommittedLevel(number, level);
             }
 
             if (batch is null || batch.Disposed)
@@ -74,11 +92,11 @@ namespace Nethermind.State.Repositories
             {
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
-                batch.WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                batch.Put(number, level, rlp);
             }
         }
 
-        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch);
+        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, ReconcileCommittedLevel);
 
         public ChainLevelInfo? LoadLevel(ulong number)
         {

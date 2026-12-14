@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
@@ -25,7 +26,9 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Nethermind.JsonRpc.Modules.Proof;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Serialization.Rlp;
@@ -81,12 +84,18 @@ public class ReadOnlyQueryModuleTests
         .PushData(32).PushData(0).Op(Instruction.KECCAK256).Op(Instruction.POP)
         .Return(32, 0).Done;
 
-    private static Task<TestRpcBlockchain> Chain(FrameOfferProbe probe, ReadOnlyQueryKind appliesTo, Action<ContainerBuilder>? configure = null) =>
-        Chain([probe.ModuleFor(appliesTo)], configure);
+    private static Task<TestRpcBlockchain> Chain(FrameOfferProbe probe, ReadOnlyQueryKind appliesTo, Action<ContainerBuilder>? configure = null,
+        IGasPriceOracle? gasPriceOracle = null) =>
+        Chain([probe.ModuleFor(appliesTo)], configure, gasPriceOracle);
 
     /// <summary>A Prague chain, whose blocks end with the execution request system calls, with <see cref="Contracts"/> deployed at genesis.</summary>
-    private static Task<TestRpcBlockchain> Chain(IReadOnlyQueryModule[] modules, Action<ContainerBuilder>? configure = null) =>
-        TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+    private static Task<TestRpcBlockchain> Chain(IReadOnlyQueryModule[] modules, Action<ContainerBuilder>? configure = null,
+        IGasPriceOracle? gasPriceOracle = null)
+    {
+        TestRpcBlockchain.Builder<TestRpcBlockchain> chain = TestRpcBlockchain.ForTest(SealEngineType.NethDev);
+        if (gasPriceOracle is not null) chain.WithGasPriceOracle(gasPriceOracle);
+
+        return chain.Build(builder =>
         {
             builder
                 .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
@@ -102,6 +111,7 @@ public class ReadOnlyQueryModuleTests
                 builder.AddSingleton<IReadOnlyQueryModule>(module);
             configure?.Invoke(builder);
         });
+    }
 
     /// <summary>Makes a <see cref="Chain"/> an Amsterdam one, whose blocks carry block-level access lists.</summary>
     /// <remarks>Each contract counts on from one: setting a fresh slot costs more state gas (EIP-8037) than the calls carry.</remarks>
@@ -160,9 +170,18 @@ public class ReadOnlyQueryModuleTests
             "trace_replayBlockTransactions" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, "latest", types),
             "trace_block" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, "latest"),
             "trace_transaction" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, target),
-            "proof_getTransactionReceipt" => RpcTest.TestSerializedRequest(chain.ProofRpcModule, method, target, true),
+            "proof_getTransactionReceipt" => ProveReceiptByReplay(chain, block, target),
             _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
         };
+    }
+
+    /// <summary>Forces <c>proof_getTransactionReceipt</c> onto its replay fallback so the proof module's trace environment runs.</summary>
+    private static Task<string> ProveReceiptByReplay(TestRpcBlockchain chain, Block block, Hash256 target)
+    {
+        TxReceipt[] storedReceipts = chain.ReceiptStorage.Get(block);
+        storedReceipts[0].GasUsedTotal++;
+        chain.ReceiptStorage.Insert(block, storedReceipts);
+        return RpcTest.TestSerializedRequest(chain.ProofRpcModule, "proof_getTransactionReceipt", target, true);
     }
 
     /// <summary>A transaction from <see cref="TestItem.AddressB"/> at its next nonce calling <paramref name="to"/>.</summary>
@@ -436,6 +455,136 @@ public class ReadOnlyQueryModuleTests
         }
     }
 
+    /// <summary>Runs <paramref name="method"/> over calls to the first and the last of <see cref="Contracts"/>, in blocks, bundles or calls of their own where it takes several.</summary>
+    private static Task<string> CallingTwoContracts(TestRpcBlockchain chain, string method)
+    {
+        object first = CallTo(Contracts[0]), last = CallTo(Contracts[^1]);
+        string[] types = ["trace"];
+        return method switch
+        {
+            // With an empty block between the two that call.
+            "eth_simulateV1" => chain.TestEthRpc(method, new
+            {
+                blockStateCalls = new object[] { new { calls = new[] { first } }, new { calls = Array.Empty<object>() }, new { calls = new[] { last } } },
+            }, "latest"),
+            "debug_traceCallMany" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method,
+                new[] { new { transactions = new[] { first } }, new { transactions = new[] { last } } }, "latest", GethOptions("callTracer")),
+            "trace_callMany" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, new[] { new[] { first, types }, new[] { last, types } }, "latest"),
+            "eth_estimateGas" => chain.TestEthRpc(method, last, "latest"),
+            // Fills fees after awaiting the gas price, then estimates the gas: its frames run after that await.
+            "eth_fillTransaction" => chain.TestEthRpc(method, new { from = TestItem.AddressB.ToString(), to = Contracts[^1].ToString(), type = "0x0" }),
+            _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
+        };
+    }
+
+    /// <summary>
+    /// Every frame of one request reads the request's id, however many blocks, transactions or runs the request takes: a
+    /// simulation with an empty block between the two that call, bundles traced a transaction at a time while the
+    /// response is written, calls traced as one block, the runs of a gas estimate, and those of a transaction fill, which
+    /// estimates after an await that completes at once. The next request reads another.
+    /// </summary>
+    [TestCase(ReadOnlyQueryKind.Simulate, "eth_simulateV1")]
+    [TestCase(ReadOnlyQueryKind.Trace, "debug_traceCallMany")]
+    [TestCase(ReadOnlyQueryKind.Trace, "trace_callMany")]
+    [TestCase(ReadOnlyQueryKind.Call, "eth_estimateGas")]
+    [TestCase(ReadOnlyQueryKind.Call, "eth_fillTransaction")]
+    public async Task Every_frame_of_one_request_reads_its_id(ReadOnlyQueryKind kind, string method)
+    {
+        FrameOfferProbe probe = new();
+        using TestRpcBlockchain chain = await Chain(probe, kind);
+
+        long[][] requests = new long[2][];
+        for (int i = 0; i < requests.Length; i++)
+        {
+            probe.Clear();
+            AssertSucceeded(await CallingTwoContracts(chain, method));
+            Assert.That(probe.Offers, Is.GreaterThan(1), $"precondition: {method} offers several frames");
+            requests[i] = probe.Requests();
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requests[0], Has.Length.EqualTo(1), "the first request's frames read one id");
+            Assert.That(requests[1], Has.Length.EqualTo(1), "the second request's frames read one id");
+            Assert.That(requests.SelectMany(static ids => ids), Has.None.EqualTo(ExternalRequest.None));
+            Assert.That(requests[1], Is.Not.EqualTo(requests[0]), "the next request reads another id");
+        }
+    }
+
+    [Test]
+    public async Task Filled_transaction_frames_keep_request_id_after_pending_fee_oracle()
+    {
+        FrameOfferProbe probe = new();
+        using PendingGasPriceOracle gasPriceOracle = new();
+        using TestRpcBlockchain chain = await Chain(probe, ReadOnlyQueryKind.Call, gasPriceOracle: gasPriceOracle);
+
+        long? firstRequest = null;
+        for (int request = 0; request < 2; request++)
+        {
+            probe.Clear();
+            long originatingRequest = ExternalRequest.NewId();
+            Task<ResultWrapper<FillTransactionResult>> pending;
+            using (ExternalRequest.Enter(originatingRequest))
+            {
+                pending = chain.EthRpcModule.eth_fillTransaction(new LegacyTransactionForRpc
+                {
+                    From = TestItem.AddressB,
+                    To = Contracts[^1],
+                });
+            }
+
+            (TaskCompletionSource<UInt256> gate, long oracleRequest) = await gasPriceOracle.WaitForRequest();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(oracleRequest, Is.EqualTo(originatingRequest), "the pending oracle sees the originating request id");
+                Assert.That(pending.IsCompleted, Is.False, "the fee oracle keeps the RPC request pending");
+            }
+
+            gate.SetResult(1.GWei);
+            using ResultWrapper<FillTransactionResult> response = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Success), response.Result.Error);
+
+                long[] requests = probe.Requests();
+                Assert.That(requests, Is.EqualTo(new[] { originatingRequest }), "all frames of a fill keep the originating request id");
+                Assert.That(originatingRequest, Is.Not.EqualTo(ExternalRequest.None), "the fill keeps its originating request id");
+                Assert.That(ExternalRequest.Current, Is.EqualTo(ExternalRequest.None), "the completed RPC leaves no request scope");
+                if (firstRequest is { } previousRequest)
+                    Assert.That(originatingRequest, Is.Not.EqualTo(previousRequest), "separate RPC requests get distinct ids");
+            }
+
+            firstRequest = originatingRequest;
+        }
+    }
+
+    private sealed class PendingGasPriceOracle : IGasPriceOracle, IDisposable
+    {
+        private readonly ConcurrentQueue<(TaskCompletionSource<UInt256> Gate, long Request)> _requests = new();
+        private readonly SemaphoreSlim _requestSignal = new(0);
+
+        public async ValueTask<UInt256> GetGasPriceEstimate()
+        {
+            TaskCompletionSource<UInt256> request = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _requests.Enqueue((request, ExternalRequest.Current));
+            _requestSignal.Release();
+            return await request.Task.ConfigureAwait(false);
+        }
+
+        public UInt256 GetMaxPriorityGasFeeEstimate() => 1.GWei;
+
+        public async Task<(TaskCompletionSource<UInt256> Gate, long Request)> WaitForRequest()
+        {
+            if (!await _requestSignal.WaitAsync(TimeSpan.FromSeconds(5)))
+                throw new InvalidOperationException("The gas oracle was not called.");
+            if (!_requests.TryDequeue(out (TaskCompletionSource<UInt256> Gate, long Request) request))
+                throw new InvalidOperationException("A gas oracle request was signaled without a pending gate.");
+            return request;
+        }
+
+        public void Dispose() => _requestSignal.Dispose();
+    }
+
     // Blocks with block-level access lists run their transactions and system calls on machines of their own, which must
     // take the environment's runner as its own machine does. A call runs on the environment's machine alone.
     [TestCase(ReadOnlyQueryKind.Call, "eth_call", null)]
@@ -546,10 +695,12 @@ public class ReadOnlyQueryModuleTests
         string debugParallel = await RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", block.Number, new { tracer = "callTracer" });
         HashSet<object> debugWorkers = probe.Machines();
         int[] debugOffers = Contracts.Select(probe.OffersFor).ToArray();
+        long[] debugRequests = probe.Requests();
         probe.Clear();
         string traceParallel = await RpcTest.TestSerializedRequest(trace, "trace_replayBlockTransactions", block.Hash!, new[] { "trace" });
         HashSet<object> traceWorkers = probe.Machines();
         int[] traceOffers = Contracts.Select(probe.OffersFor).ToArray();
+        long[] traceRequests = probe.Requests();
 
         using (Assert.EnterMultipleScope())
         {
@@ -562,6 +713,9 @@ public class ReadOnlyQueryModuleTests
             Assert.That(traceOffers, Has.All.GreaterThan(0), "every transaction of the indexed block is offered");
             Assert.That(debugWorkers.Except(moduleMachines), Is.Not.Empty, "the indexed block is traced on the parallel tracer's workers");
             Assert.That(traceWorkers.Except(moduleMachines), Is.Not.Empty, "the indexed block is traced on the parallel tracer's workers");
+            Assert.That(debugRequests, Has.Length.EqualTo(1).And.None.EqualTo(ExternalRequest.None), "the workers run frames as the request they trace for");
+            Assert.That(traceRequests, Has.Length.EqualTo(1).And.None.EqualTo(ExternalRequest.None), "the workers run frames as the request they trace for");
+            Assert.That(traceRequests, Is.Not.EqualTo(debugRequests), "two requests read two ids");
         }
     }
 

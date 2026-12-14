@@ -54,14 +54,23 @@ public class ConfigSpecEndpointTests
         Assert.That(data["GAS_LIMIT_SCHEDULE"].GetArrayLength(), Is.Zero);
     }
 
-    [Test]
-    public async Task Sepolia_serves_its_gas_limit_schedule()
+    [TestCase("sepolia", null, "353024")]
+    [TestCase("hoodi", null, "143616")]
+    [TestCase("hoodi", 143617ul, "143617")]
+    [TestCase("hoodi", Presets.FarFutureEpoch, null)]
+    public async Task Serves_the_gas_limit_schedule_at_the_gloas_epoch_of_the_network(string network, ulong? gloasEpoch, string? epoch)
     {
-        JsonElement served = await ServedSpecAsync(BeaconChainSpec.Sepolia);
+        BeaconChainSpec spec = network == "hoodi" ? BeaconChainSpec.Hoodi : BeaconChainSpec.Sepolia;
+        JsonElement served = await ServedSpecAsync(gloasEpoch is { } overridden ? spec with { GloasForkEpoch = overridden } : spec);
         JsonElement schedule = served.GetProperty("GAS_LIMIT_SCHEDULE");
-        Assert.That(schedule.GetArrayLength(), Is.EqualTo(1));
+        Assert.That(schedule.GetArrayLength(), Is.EqualTo(epoch is null ? 0 : 1));
+        if (epoch is null)
+        {
+            return;
+        }
+
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(schedule[0].GetProperty("EPOCH").GetString(), Is.EqualTo("353024"));
+        Assert.That(schedule[0].GetProperty("EPOCH").GetString(), Is.EqualTo(epoch));
         Assert.That(schedule[0].GetProperty("GAS_LIMIT").GetString(), Is.EqualTo("200000000"));
     }
 
@@ -155,6 +164,7 @@ public class ConfigSpecEndpointTests
             ("GENESIS_DELAY", "600"), ("TERMINAL_TOTAL_DIFFICULTY", "0"), ("MIN_GENESIS_ACTIVE_VALIDATOR_COUNT", "16384"), ("SECONDS_PER_ETH1_BLOCK", "12"),
             ("ALTAIR_FORK_VERSION", "0x20000910"), ("ALTAIR_FORK_EPOCH", "0"), ("DENEB_FORK_VERSION", "0x50000910"), ("ELECTRA_FORK_VERSION", "0x60000910"),
             ("ELECTRA_FORK_EPOCH", "2048"), ("FULU_FORK_VERSION", "0x70000910"), ("FULU_FORK_EPOCH", "50688"),
+            ("GLOAS_FORK_VERSION", "0x80000910"), ("GLOAS_FORK_EPOCH", "143616"),
             ("DEPOSIT_CHAIN_ID", "560048"), ("DEPOSIT_NETWORK_ID", "560048"),
             ("DEPOSIT_CONTRACT_ADDRESS", "0x00000000219ab540356cBB839Cbe05303d7705Fa"), ("SLOT_DURATION_MS", "12000"),
         ];
@@ -178,6 +188,23 @@ public class ConfigSpecEndpointTests
                 ("MAX_WITHDRAWALS_PER_PAYLOAD", "8"), ("MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP", "6"),
                 ("CHURN_LIMIT_QUOTIENT", "4096"), ("MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS", "16384"),
             }) yield return new TestCaseData(network, key, value).SetName($"{network} serves its own {key}");
+        }
+    }
+
+    [Test]
+    public async Task Forks_activating_at_one_epoch_serve_their_own_versions()
+    {
+        JsonElement served = await ServedSpecAsync(BeaconChainSpec.Mainnet with
+        {
+            Forks = [.. BeaconChainSpec.Mainnet.Forks.Select(static fork => fork with { Epoch = 0 })],
+            ElectraForkEpoch = 0,
+            FuluForkEpoch = 0,
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.GetProperty("ELECTRA_FORK_VERSION").GetString(), Is.EqualTo("0x05000000"));
+            Assert.That(served.GetProperty("FULU_FORK_VERSION").GetString(), Is.EqualTo("0x06000000"));
         }
     }
 
@@ -208,7 +235,7 @@ public class ConfigSpecEndpointTests
         JsonElement served = await ServedSpecAsync(spec);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        string[] omittedKeys = network == "sepolia" ? [] : ["GLOAS_FORK_EPOCH", "GLOAS_FORK_VERSION"];
+        string[] omittedKeys = network is "sepolia" or "hoodi" ? [] : ["GLOAS_FORK_EPOCH", "GLOAS_FORK_VERSION"];
         Assert.That(PinnedScalars().Keys.Except(omittedKeys).Except(served.EnumerateObject().Select(p => p.Name)), Is.Empty);
         Assert.That(served.EnumerateObject().Select(p => p.Name).Intersect(omittedKeys), Is.Empty);
         Assert.That(ConstantMismatches(served), Is.Empty);

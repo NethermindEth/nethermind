@@ -78,10 +78,7 @@ public class EncodingTest
         }
 
         UInt256 actual = default;
-        for (int i = 0; i < 100; i++) CalculateRoot();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++) CalculateRoot();
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = MeasureAllocatedBytes(CalculateRoot);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1235,10 +1232,7 @@ public class EncodingTest
         byte[] encoded = Encode(MakeComplexStruct());
 
         ulong sum = 0;
-        for (int i = 0; i < 100; i++) Read();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++) Read();
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        long allocated = MeasureAllocatedBytes(Read);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1469,5 +1463,28 @@ public class EncodingTest
         feed(ref merkleizer, value);
         merkleizer.CalculateRoot(out UInt256 root);
         return root;
+    }
+
+    /// <summary>
+    /// Measures allocations across several identical warm windows and drops the single most expensive one.
+    /// </summary>
+    /// <remarks>
+    /// A one-off runtime allocation charged to the test thread lands in at most one window, while any
+    /// recurring allocation still appears in the remaining windows.
+    /// </remarks>
+    private static long MeasureAllocatedBytes(Action operation)
+    {
+        for (int i = 0; i < 100; i++) operation();
+
+        Span<long> windows = stackalloc long[5];
+        for (int w = 0; w < windows.Length; w++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++) operation();
+            windows[w] = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        windows.Sort();
+        return windows[^2];
     }
 }
