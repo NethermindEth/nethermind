@@ -96,6 +96,39 @@ public partial class SnapProviderTests
     }
 
     [Test]
+    public void AddStorageRange_EmptySlotDoesNotWriteFlatStorage([Values(0, 1, 6)] int index, [Values] bool reconstructProofNodes)
+    {
+        using TestRawTrieStore store = new(new MemDb());
+        (_, StorageTree storageTree, _) = TestItem.Tree.GetTrees(store);
+        PathWithAccount account = new(TestItem.Tree.AccountAddress0,
+            new Account(UInt256.Zero).WithChangedStorageRoot(storageTree.RootHash).ToStruct());
+        PathWithStorageSlot[] validSlots = TestItem.Tree.SlotsWithPaths;
+        ValueHash256 path = index == 0 ? validSlots[0].Path.DecrementPath() : validSlots[index - 1].Path.IncrementPath();
+        PathWithStorageSlot[] slots = [.. validSlots[..index], new(path, []), .. validSlots[index..]];
+
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        FlatSnapTrieFactory factory = CreateFlatSnapTrieFactory(db, new TestSyncConfig());
+
+        AddRangeResult rejected = AddRange(slots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected, Is.EqualTo(AddRangeResult.InvalidProof));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll(), Is.Empty);
+        }
+
+        AddRangeResult accepted = AddRange(validSlots);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.EqualTo(AddRangeResult.OK));
+            Assert.That(db.GetColumnDb(FlatDbColumns.Storage).GetAll().Count(), Is.EqualTo(validSlots.Length));
+        }
+
+        AddRangeResult AddRange(PathWithStorageSlot[] range) => reconstructProofNodes
+            ? SnapProviderHelper.ReconstructStorageProofNodes(factory, account, range, Keccak.Zero, Keccak.MaxValue, EmptyByteArrayList.Instance)
+            : SnapProviderHelper.AddStorageRange(factory, account, range, Keccak.Zero, Keccak.Zero, Keccak.MaxValue).result;
+    }
+
+    [Test]
     public void AddStorageRange_ResponseReversedOrderedListOfAccounts_ReturnsInvalidOrder()
     {
         using IContainer container = CreateContainer();
