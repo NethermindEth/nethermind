@@ -23,6 +23,9 @@ namespace Nethermind.TxPool
 
         /// <summary>The supplied cells or proofs are invalid for the target transaction.</summary>
         InvalidCells,
+
+        /// <summary>The incoming cells verified, but recovery of the stored transaction failed.</summary>
+        RecoveryFailed,
     }
 
     public interface ITxPool : IPendingTxsBySender

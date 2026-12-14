@@ -126,34 +126,35 @@ public class BlobProofsManagerTests
         }
     }
 
-    [TestCase(64)]
-    [TestCase(127)]
-    [TestCase(128)]
-    public void Recovery_checks_proofs_for_missing_cells(int supplied)
+    [TestCase(2, 64, 0, 64)]
+    [TestCase(2, 64, 0, 100)]
+    [TestCase(2, 64, 1, 127)]
+    [TestCase(2, 127, 1, 127)]
+    [TestCase(1, 127, -1, -1)]
+    [TestCase(2, 128, -1, -1)]
+    public void Recovery_checks_proofs_for_missing_cells(int blobCount, int supplied, int badBlob, int badCell)
     {
-        ShardBlobNetworkWrapper full = BuildValidV1Wrapper(2);
+        ShardBlobNetworkWrapper full = BuildValidV1Wrapper(blobCount);
         int[] indices = new int[supplied];
         for (int i = 0; i < supplied; i++) indices[i] = i;
         BlobCellMask mask = BlobCellMask.FromIndices(indices);
         Assert.That(BlobCellsHelper.TryGetFlattenedCells(full, mask, out byte[][] cells), Is.True);
         ShardBlobNetworkWrapper sparse = full with { Blobs = [], Cells = cells, CellMask = mask, Proofs = [.. full.Proofs] };
-        if (supplied == 64)
+        if (badBlob >= 0)
         {
-            Span<byte> lastProof = sparse.Proofs.AsSpan()[^Ckzg.BytesPerProof..];
-            Span<byte> previousProof = sparse.Proofs.AsSpan()[^(2 * Ckzg.BytesPerProof)..^Ckzg.BytesPerProof];
-            Assert.That(lastProof.SequenceEqual(previousProof), Is.False);
-            previousProof.CopyTo(lastProof);
-        }
-        else if (supplied == 127)
-        {
-            sparse.Proofs[^1] ^= 1;
+            int target = badBlob * Ckzg.CellsPerExtBlob + badCell;
+            int source = badCell == 127 ? target - 1 : target + 1;
+            Span<byte> proof = sparse.Proofs.AsSpan(target * Ckzg.BytesPerProof, Ckzg.BytesPerProof);
+            Span<byte> other = sparse.Proofs.AsSpan(source * Ckzg.BytesPerProof, Ckzg.BytesPerProof);
+            Assert.That(proof.SequenceEqual(other), Is.False);
+            other.CopyTo(proof);
         }
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(BlobCellsHelper.ValidateCells(sparse), Is.True);
             bool ok = BlobCellsHelper.TryRecoverBlobsFromVerifiedCells(sparse, out ShardBlobNetworkWrapper recovered);
-            Assert.That(ok, Is.EqualTo(mask.IsFull));
+            Assert.That(ok, Is.EqualTo(badBlob < 0));
             if (ok) Assert.That(recovered.Blobs, Is.EqualTo(full.Blobs));
         }
     }
