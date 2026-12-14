@@ -116,6 +116,29 @@ public sealed class ReplayAuRaValidatorTests
         AssertFinalizeChange(true, expectSystemAccount: false);
     }
 
+    [Test]
+    public void Replaying_another_history_rechecks_the_transition_height()
+    {
+        _validatorStore.SetValidators(1, _validators);
+        _validatorStore.SetValidators(12, _validators);
+        _finalizationManager.GetFinalizationLevel(10).Returns(12UL, 14UL);
+        ReplayAuRaValidator validator = CreateValidator(new AuRaChainSpecEngineParameters.AuRaValidatorJson
+        {
+            Multi =
+            {
+                [0] = new AuRaChainSpecEngineParameters.AuRaValidatorJson { List = _validators },
+                [10] = new AuRaChainSpecEngineParameters.AuRaValidatorJson { Contract = _contractAddress }
+            }
+        });
+
+        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).TestObject);
+        AssertFinalizeChange(true, expectSystemAccount: true);
+        _worldState.ClearReceivedCalls();
+
+        validator.OnBlockProcessingStart(Build.A.Block.WithNumber(13).WithExtraData([1]).TestObject);
+        AssertFinalizeChange(false, expectSystemAccount: false);
+    }
+
     private ReplayAuRaValidator CreateValidator(AuRaChainSpecEngineParameters.AuRaValidatorJson validators) =>
         new(
             new AuRaChainSpecEngineParameters { ValidatorsJson = validators },

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Config;
@@ -20,8 +19,6 @@ public sealed class ReplayAuRaValidator(
     IWorldState worldState,
     ITransactionProcessor transactionProcessor) : IAuRaValidator
 {
-    private readonly Dictionary<ulong, ulong> _finalizationLevels = [];
-
     public Address[] Validators => [];
 
     public void OnBlockProcessingStart(Block block, ProcessingOptions options = ProcessingOptions.None)
@@ -60,7 +57,7 @@ public sealed class ReplayAuRaValidator(
             {
                 if (transition >= blockNumber) continue;
 
-                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : GetFinalizationLevel(transition);
+                ulong? appliedAt = current is null || next.ValidatorType.CanChangeImmediately() ? transition : finalizationManager.GetFinalizationLevel(transition);
                 if (appliedAt < blockNumber)
                 {
                     current = next;
@@ -72,14 +69,5 @@ public sealed class ReplayAuRaValidator(
         }
 
         return validator?.ValidatorType.CanChangeImmediately() == false;
-    }
-
-    private ulong? GetFinalizationLevel(ulong transition)
-    {
-        if (_finalizationLevels.TryGetValue(transition, out ulong finalizationLevel)) return finalizationLevel;
-
-        ulong? level = finalizationManager.GetFinalizationLevel(transition);
-        if (level is not null) _finalizationLevels[transition] = level.Value;
-        return level;
     }
 }
