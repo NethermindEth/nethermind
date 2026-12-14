@@ -74,6 +74,16 @@ public class NewPooledTransactionHashesMessageSerializerTests
         Assert.That(() => serializer.Deserialize(Convert.FromHexString(hex)), Throws.InstanceOf<RlpReaderException>());
     }
 
+    [TestCase("c580c2c0c0c0")]
+    [TestCase("c580c0c2c0c0")]
+    public void Deserialize_rejects_mismatched_counts_before_decoding_entries(string hex)
+    {
+        NewPooledTransactionHashesMessageSerializer serializer = new();
+
+        Assert.That(() => serializer.Deserialize(Convert.FromHexString(hex)),
+            Throws.InstanceOf<RlpReaderException>().With.Message.Contains("Mismatched field counts"));
+    }
+
     // One method per case: these read message lists back from the process-wide MessageLists pool, and a
     // [NonParallelizable] on a parameterized method does not keep other fixtures' decoders away (nunit/nunit#3371).
     [Test, NonParallelizable]
