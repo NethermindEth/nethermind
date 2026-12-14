@@ -41,6 +41,27 @@ public class JsonRpcRequestBodyTests
         }
     }
 
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task ReadAsync_uses_a_small_buffer_for_a_small_declared_body([Values] bool reserveDeclaredLength, CancellationToken cancellationToken)
+    {
+        byte[] request = new byte[512];
+        Pipe pipe = new();
+        DefaultHttpContext context = new();
+        context.Features.Set<IRequestBodyPipeFeature>(new BodyPipeFeature(pipe.Reader));
+        await pipe.Writer.WriteAsync(request, cancellationToken);
+        await pipe.Writer.CompleteAsync();
+
+        using JsonRpcRequestBody body = new();
+        await body.ReadAsync(context, request.Length, maxRequestBodySize: null, reserveDeclaredLength, cancellationToken);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(body.Memory.Length, Is.EqualTo(request.Length));
+            Assert.That(body.Capacity, Is.LessThan(4096));
+        }
+    }
+
     private sealed class BodyPipeFeature(PipeReader reader) : IRequestBodyPipeFeature
     {
         public PipeReader Reader { get; } = reader;
