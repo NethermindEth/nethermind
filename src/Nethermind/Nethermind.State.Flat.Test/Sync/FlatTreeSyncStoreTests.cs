@@ -794,7 +794,8 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         IFlatDbManager inner = Substitute.For<IFlatDbManager>();
         using FlatTestContainer container = new(loadPersistedTier: false, configure: builder => builder
             .AddSingleton<IPersistence>(_persistence)
-            .AddSingleton<IFlatDbManager>(inner));
+            .AddSingleton<IFlatDbManager>(inner)
+            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>());
         FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
         IFlatDbManager manager = container.Resolve<IFlatDbManager>();
         FlatSyncState syncState = container.Resolve<FlatSyncState>();

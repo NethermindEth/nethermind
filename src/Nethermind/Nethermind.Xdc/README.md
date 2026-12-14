@@ -407,28 +407,21 @@ those blocks. XDC therefore rebuilds them as part of state sync:
 
 ### Snap sync and flat storage
 
-To use snap sync with flat storage on a fresh database:
+On a fresh database (`xdc-testnet` for Apothem):
 
 ```sh
 nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
 ```
 
-Use `xdc-testnet` for Apothem. Snap sync requires a snap-capable peer that serves the required gap-block states
-and the pivot state; an XDC peer connection alone does not provide that capability. Each gap state is downloaded
-and its consensus snapshot stored before the final pivot is synced.
-Intermediate flat states always undergo full trie verification before snapshot creation, even with
-`Sync.VerifyTrieOnStateSyncFinished=false`; large states can make these checks take significant time.
+Requires a snap-capable peer with `Sync.SnapServingEnabled`, HalfPath or flat storage, and retained states
+covering all gap blocks and the pivot throughout sync. Increase `Sync.SnapServingMaxDepth` and retention
+(`Pruning.PruningBoundary` for HalfPath, `FlatDb.MinReorgDepth` for flat); the default 128-block snap window is
+too short. Larger windows cannot recover pruned states. Set matching `Sync.PivotNumber`, `Sync.PivotHash` and
+`Sync.PivotTotalDifficulty` for a recent canonical pivot.
 
-The provider must enable `Sync.SnapServingEnabled` and use HalfPath or flat storage; the shipped Hash layout
-cannot serve snap. Its `Sync.SnapServingMaxDepth` and retained state must cover the oldest requested gap through
-the fixed pivot for the entire sync. Configure retention with `Pruning.PruningBoundary` for HalfPath or
-`FlatDb.MinReorgDepth` for flat storage. The default 128-block snap window is too short for normal XDC epochs.
-Choose a recent canonical pivot and set its matching `Sync.PivotNumber`, `Sync.PivotHash` and
-`Sync.PivotTotalDifficulty`; increasing these windows cannot restore states the provider already pruned or never held.
-
-The bundled XDC profiles keep flat storage disabled to serve legacy `GetNodeData` requests from XDPoSChain
-peers. Flat storage cannot serve those requests. Opting in therefore changes which state-sync clients this node
-can serve, even after it is synced.
+Gap states require full trie verification even with `Sync.VerifyTrieOnStateSyncFinished=false`, which can be
+slow for large states. Flat storage cannot serve legacy `GetNodeData` requests from XDPoSChain peers, so bundled
+XDC profiles keep it disabled.
 
 ---
 

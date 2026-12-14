@@ -14,10 +14,16 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.State;
+using Nethermind.State.Flat;
+using Nethermind.State.Flat.NodeBuffer;
+using Nethermind.State.Flat.Persistence;
+using Nethermind.State.Flat.Sync;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
@@ -35,6 +41,24 @@ namespace Nethermind.Xdc.Test;
 public class XdcStateSyncTest : StateSyncFeedTestsBase
 {
     public enum Backend { PatriciaFast, PatriciaSnap, FlatSnap }
+
+    [Test]
+    public void Intermediate_flat_state_reads_are_registered_only_for_Xdc([Values] bool xdc)
+    {
+        IFlatDbManager inner = Substitute.For<IFlatDbManager>();
+        ContainerBuilder builder = new ContainerBuilder()
+            .AddModule(new FlatWorldStateModule(new FlatDbConfig { Enabled = true }))
+            .AddSingleton<IFlatDbManager>(inner)
+            .AddSingleton<INodeRecordBuffer>(Substitute.For<INodeRecordBuffer>())
+            .AddSingleton<IResourcePool>(Substitute.For<IResourcePool>());
+        if (xdc) builder.AddModule(new XdcModule());
+
+        using IContainer container = builder.Build();
+        StateId stateId = new(1, TestItem.KeccakA);
+        container.Resolve<FlatSyncState>().Publish(stateId, Substitute.For<IPersistence.IPersistenceReader>());
+
+        Assert.That(container.Resolve<IFlatDbManager>().HasStateForBlock(stateId), Is.EqualTo(xdc));
+    }
 
     [Test]
     public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(
@@ -104,7 +128,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                     return syncConfig;
                 })
                 .AddDecorator<IFullStateFinder>((_, inner) => new RecordingFullStateFinder(inner, syncedStates))
-                .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager);
+                .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager)
+                .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>();
 
             builder.AddSingleton<IStateSyncPivot>(context =>
             {

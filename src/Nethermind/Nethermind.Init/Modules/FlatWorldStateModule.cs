@@ -57,7 +57,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<PruningTrieStateAdminRpcModuleStub>()
 
             // The actual flatDb components
-            .AddSingleton<FlatDbManager>((ctx) => new FlatDbManager(
+            .AddSingleton<IFlatDbManager>((ctx) => new FlatDbManager(
                 ctx.Resolve<IResourcePool>(),
                 ctx.Resolve<IProcessExitSource>(),
                 ctx.Resolve<INodeRecordBuffer>(),
@@ -69,9 +69,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<IBlocksConfig>(),
                 ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IMetricsConfig>().EnableDetailedMetric))
-            .Bind<IFlatDbManager, FlatDbManager>()
             .AddSingleton<FlatSyncState>()
-            .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>()
             .AddSingleton<IResourcePool, ResourcePool>()
             .AddSingleton<INodeRecordBuffer, IFlatDbConfig>(c => new NodeRecordBuffer(c.TrieNodeLogEnabled ? 0 : c.CompressedNodeRecordBufferMemoryBudget, NodeRecordBuffer.DefaultGenerationBytes))
             .AddSingleton<ICompactionSchedule, CompactionSchedule>()

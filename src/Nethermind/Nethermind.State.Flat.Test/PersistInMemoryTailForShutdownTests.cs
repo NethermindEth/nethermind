@@ -148,7 +148,7 @@ public class PersistInMemoryTailForShutdownTests
         StateId head = State(3);
         using (FlatTestContainer node = new(config, baseDbPath: dir.Path, catalogDb: catalog))
         {
-            FlatDbManager manager = node.Resolve<FlatDbManager>();
+            FlatDbManager manager = (FlatDbManager)node.Resolve<IFlatDbManager>();
             StateId parent = StateId.PreGenesis;
             for (ulong n = 0; n <= head.BlockNumber; n++)
             {
@@ -326,7 +326,7 @@ public class PersistInMemoryTailForShutdownTests
         for (int start = 0; start < 2; start++) // the second start finds the work done
         {
             using FlatTestContainer restarted = Open(dir.Path, catalog, persistence);
-            await using FlatDbManager manager = restarted.Resolve<FlatDbManager>();
+            await using FlatDbManager manager = (FlatDbManager)restarted.Resolve<IFlatDbManager>();
             // Asserted at once: the first reads after the constructor returns already see the compacted stack.
             using AssembledSnapshotResult stack = restarted.Repository.AssembleSnapshots(head, Persisted, estimatedSize: tailLength);
             using ReadOnlySnapshotBundle bundle = manager.GatherReadOnlySnapshotBundle(head);
@@ -430,7 +430,7 @@ public class PersistInMemoryTailForShutdownTests
         for (int start = 0; start < 2; start++) // the second start rebuilds the filters of what the first compacted
         {
             using FlatTestContainer restarted = Open(dir.Path, catalog, persistence);
-            await using FlatDbManager manager = restarted.Resolve<FlatDbManager>();
+            await using FlatDbManager manager = (FlatDbManager)restarted.Resolve<IFlatDbManager>();
 
             StateId head = TailBlock(tailLength);
             using (Assert.EnterMultipleScope())
@@ -503,7 +503,7 @@ public class PersistInMemoryTailForShutdownTests
             .WithStateRoot(TailBlock(32).StateRoot.ToCommitment()).TestObject);
         using (FlatTestContainer restarted = Open(dir.Path, catalog, persistence, finality))
         {
-            FlatDbManager manager = restarted.Resolve<FlatDbManager>();
+            FlatDbManager manager = (FlatDbManager)restarted.Resolve<IFlatDbManager>();
             AddBlocks(restarted, manager, TailLength + 1, TailLength + 1, WriteBlock);
             await manager.DisposeAsync(); // drains the persistence queue
         }
@@ -514,7 +514,7 @@ public class PersistInMemoryTailForShutdownTests
         Assert.That(batches, Is.EqualTo(new[] { (Persisted, TailBlock(32)) }), "RocksDB write batches");
 
         using FlatTestContainer next = Open(dir.Path, catalog, PersistenceAt(TailBlock(persistedAtNextStart)));
-        await using FlatDbManager nextManager = next.Resolve<FlatDbManager>();
+        await using FlatDbManager nextManager = (FlatDbManager)next.Resolve<IFlatDbManager>();
         using ReadOnlySnapshotBundle bundle = nextManager.GatherReadOnlySnapshotBundle(TailBlock(TailLength + 1));
         using (Assert.EnterMultipleScope())
         {
@@ -533,7 +533,7 @@ public class PersistInMemoryTailForShutdownTests
         IPersistedSnapshotCompactor compactor = Substitute.For<IPersistedSnapshotCompactor>();
         using TempPath dir = TempPath.GetTempDirectory();
         using FlatTestContainer node = Open(dir.Path, new MemDb(), PersistenceAt(Persisted), compactor: compactor);
-        await using FlatDbManager manager = node.Resolve<FlatDbManager>();
+        await using FlatDbManager manager = (FlatDbManager)node.Resolve<IFlatDbManager>();
         compactor.DidNotReceiveWithAnyArgs().CompactReloaded(default, default);
     }
 
@@ -693,7 +693,7 @@ public class PersistInMemoryTailForShutdownTests
                 ? builder => builder.AddSingleton<IProcessExitSource>(new ProcessExitSource(exit.Token)).AddSingleton<ILogManager>(errors)
                     .AddDecorator<ISnapshotCatalog>((_, inner) => Interrupt(inner))
                 : null);
-            await using FlatDbManager manager = restarted.Resolve<FlatDbManager>();
+            await using FlatDbManager manager = (FlatDbManager)restarted.Resolve<IFlatDbManager>();
             CatalogEntry[] rows = [.. new SnapshotCatalog(catalog).Load()];
             StateId[] compactSized = [.. rows.Where(static r => r.Tier == SnapshotTier.PersistedCompactSized).Select(static r => r.To)];
             using ReadOnlySnapshotBundle head = manager.GatherReadOnlySnapshotBundle(TailBlock(TailLength));
@@ -747,7 +747,7 @@ public class PersistInMemoryTailForShutdownTests
     private static async Task RunAndShutDown(string path, MemDb catalog, IPersistence persistence, int tailLength, Action<int, SnapshotContent> write)
     {
         using FlatTestContainer node = Open(path, catalog, persistence);
-        FlatDbManager manager = node.Resolve<FlatDbManager>();
+        FlatDbManager manager = (FlatDbManager)node.Resolve<IFlatDbManager>();
         AddBlocks(node, manager, 1, tailLength, write);
         Assert.That(node.Repository.PersistedSnapshotCount, Is.Zero, "below MaxInMemoryBaseSnapshotCount the tail stays in memory");
         await manager.DisposeAsync();
