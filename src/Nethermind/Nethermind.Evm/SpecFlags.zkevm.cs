@@ -86,6 +86,7 @@ internal static partial class SpecFlags
 
     public static bool Eip6780(IReleaseSpec spec) => ConstEip6780;
 
+    /// <remarks>No guest code reads EIP-7805; the rule exists so <see cref="Validate"/> rejects a spec that enables it.</remarks>
     public static bool Eip7805(IReleaseSpec spec) => ConstEip7805;
 
     public static bool Eip7906(IReleaseSpec spec) => ConstEip7906;

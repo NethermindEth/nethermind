@@ -80,7 +80,7 @@ public partial class BlockProcessor(
         if (_logger.IsTrace) _logger.Trace($"Processing block {suggestedBlock.ToString(Block.Format.Short)} ({options})");
 
         // Per block as well as per transaction, so a block without transactions cannot slip a spec past a folded build.
-        SpecFlags.Validate(spec);
+        CompiledForkRange.Validate(spec);
 
         _balManager.PrepareForProcessing(suggestedBlock, spec, options);
 
