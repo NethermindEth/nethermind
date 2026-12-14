@@ -239,7 +239,7 @@ public class RpcResultSerializationBenchmarks
         IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(block.Header);
         UInt256? feePerBlobGas = null;
         return new(receipts, transactions, logIndexPerReceipt: false, (target, receipt, transaction, logIndexStart) =>
-            target.Populate(transaction.Hash!, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart));
+            target.Populate(transaction.Hash!, receipt, block.Timestamp, transaction.GetGasInfo(spec, block.Header, ref feePerBlobGas), logIndexStart, blockTimestampMs: null));
     }
 
     private static Block BuildBlock(int count)

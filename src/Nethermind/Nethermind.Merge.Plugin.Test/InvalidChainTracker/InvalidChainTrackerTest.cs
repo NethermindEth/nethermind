@@ -246,6 +246,25 @@ public class InvalidChainTrackerTest
         AssertInvalid(hashes[1]);
     }
 
+    [Test]
+    public void invalidBlockWithUnexecutedParent_hasUnknownLastValidHash_untilRecordedWithItsParentExecuted()
+    {
+        List<Hash256> hashes = MakeChain(4);
+        _tracker.OnInvalidBlock(hashes[2], hashes[1], parentExecuted: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_tracker.IsOnKnownInvalidChain(hashes[2], out Hash256? lastValidHash), Is.True);
+            Assert.That(lastValidHash, Is.Null);
+            Assert.That(_tracker.IsOnKnownInvalidChain(hashes[3], out Hash256? descendantLastValidHash), Is.True);
+            Assert.That(descendantLastValidHash, Is.Null);
+            AssertValid(hashes[1]);
+        }
+
+        _tracker.OnInvalidBlock(hashes[2], hashes[1]);
+        AssertInvalid(hashes[3], hashes[1]);
+    }
+
     private void AssertValid(Hash256 hash) =>
         Assert.That(_tracker.IsOnKnownInvalidChain(hash, out _), Is.False);
 

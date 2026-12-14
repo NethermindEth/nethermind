@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Trie;
@@ -19,6 +20,40 @@ public interface ITreeSyncStore
     /// Check if a trie node exists in storage.
     /// </summary>
     bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash);
+
+    /// <summary>
+    /// Check if a trie node exists in storage and whether a different node may be stored at the same path.
+    /// </summary>
+    /// <remarks>
+    /// The default is conservative for stores that only implement the original lookup: a missing node may be a node
+    /// from an earlier root that needs cleanup.
+    /// </remarks>
+    bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+    {
+        bool exists = NodeExists(address, in path, in hash);
+        mayHaveMismatchedNode = !exists;
+        return exists;
+    }
+
+    /// <summary>
+    /// Recheck a possible mismatch and remove it when it is still present under a different hash.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when the expected node is present; otherwise, removes a mismatched node if present and
+    /// returns <see langword="false"/>.
+    /// </returns>
+    /// <remarks>
+    /// The caller is responsible for serializing this operation with node writes. The default keeps compatibility with
+    /// stores that only implement the original operations. Such stores cannot distinguish an absent node from a mismatched
+    /// one and therefore retain their conservative cleanup behavior.
+    /// </remarks>
+    bool NodeExistsOrRemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
+    {
+        if (NodeExists(address, in path, in hash)) return true;
+
+        RemoveMismatchedNode(address, in path, in hash);
+        return false;
+    }
 
     /// <summary>
     /// Remove the trie node stored at the path when it is not the node with the hash, leaving its subtree in place.
@@ -52,6 +87,22 @@ public interface ITreeSyncStore
     /// </summary>
     /// <param name="pivotHeader">The block header containing the synced state root.</param>
     void FinalizeSync(BlockHeader pivotHeader);
+
+    /// <summary>Checks whether sync staged the exact state root for a pivot without publishing it.</summary>
+    /// <param name="pivotHeader">The pivot whose state root is being checked.</param>
+    /// <returns><see langword="true"/> when the exact root is staged and available for verification.</returns>
+    bool HasStagedRoot(BlockHeader pivotHeader) => false;
+
+    /// <summary>Publishes a state root that was verified after sync without finalizing the state boundary.</summary>
+    /// <param name="pivotHeader">The pivot whose verified state root is being published.</param>
+    /// <exception cref="InvalidOperationException">The store does not support this operation.</exception>
+    void PublishVerifiedRoot(BlockHeader pivotHeader) =>
+        throw new InvalidOperationException("This tree sync store does not support publishing a verified root.");
+
+    /// <summary>Verifies the state staged by sync against the pivot before it is finalized.</summary>
+    /// <remarks>The default is a fail-closed unsupported operation for backends without a verifier.</remarks>
+    /// <returns>Whether the staged state is complete and consistent.</returns>
+    bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) => false;
 
     /// <summary>
     /// Create a verification context for checking storage roots during sync.

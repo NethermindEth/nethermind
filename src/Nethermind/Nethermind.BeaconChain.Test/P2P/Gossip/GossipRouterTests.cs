@@ -188,7 +188,7 @@ public partial class GossipRouterTests
         typeof(PubsubRouter).GetMethod("OutboundConnection", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pubsub,
             [Multiaddress.Decode($"/ip4/127.0.0.1/tcp/9000/p2p/{peer}"), protocol, dial.Task,
                 (Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<IOResult>>)Write,
-                (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask)]);
+                (Func<ValueTask>)(static () => ValueTask.CompletedTask), (Func<Task>)(static () => Task.CompletedTask), ConnectionDirection.Unknown]);
         MethodInfo onRpc = typeof(PubsubRouter).GetMethod("OnRpcAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         async Task Receive(Rpc rpc)
         {
@@ -268,8 +268,8 @@ public partial class GossipRouterTests
 
     private static IEnumerable<TestCaseData> DroppedBlockMessageCases()
     {
-        yield return new TestCaseData(Bytes.FromHexString("0x8080c0051068656c6c6f"), GossipDropReason.Oversized)
-            .SetName("declared uncompressed length of 11 MiB");
+        yield return new TestCaseData(Bytes.FromHexString("0x8080c0051068656c6c6f"), GossipDropReason.InvalidSnappy)
+            .SetName("declared uncompressed length of 11 MiB in 10 bytes");
         yield return new TestCaseData(Bytes.FromHexString("0xffffffff"), GossipDropReason.InvalidSnappy)
             .SetName("corrupt snappy data");
         yield return new TestCaseData(Snappy.CompressToArray([1, 2, 3]), GossipDropReason.InvalidSsz)

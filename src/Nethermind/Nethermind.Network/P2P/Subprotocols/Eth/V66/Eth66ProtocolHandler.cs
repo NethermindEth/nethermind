@@ -98,7 +98,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V66
                 case Eth66MessageCode.PooledTransactions:
                     if (CanReceiveTransactions)
                     {
-                        if (!Eth66RequestId.TryPeek(message.Content.Span, out long requestId))
+                        if (!Eth66RequestId.TryPeek(message.Content, out long requestId))
                             throw new SubprotocolException($"Could not read request ID from {nameof(PooledTransactionsMessage)}.");
                         if (Volatile.Read(ref _pooledTransactionRequests)?.Delete(requestId) != true)
                         {

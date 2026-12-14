@@ -33,7 +33,7 @@ namespace Nethermind.Facade
         /// block processing does where the spec does not validate chain ids.</param>
         Address? RecoverTxSender(Transaction tx, bool useSignatureChainId);
         TxReceipt GetReceipt(Hash256 txHash);
-        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) GetTxReceiptInfo(Hash256 txHash);
+        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) GetTxReceiptInfo(Hash256 txHash);
         bool TryGetTransaction(Hash256 txHash, [NotNullWhen(true)] out TransactionLookupResult? result, bool checkTxnPool = true);
 
         /// <summary>Gets the transaction at <paramref name="index"/> of a stored block, decoding no other transaction.</summary>
