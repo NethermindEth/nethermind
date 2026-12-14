@@ -244,7 +244,7 @@ public partial class BlockAccessListManager(
         // A block that does not run in parallel releases what an earlier parallel block that failed still kept.
         if (!ParallelExecutionEnabled && _parallelTxProcessorWithWorldStateManager is { IsValueCreated: true } parallel)
         {
-            parallel.Value.ReleaseKeptParentReaders();
+            parallel.Value.ReleaseAll();
         }
 
         if (Enabled)

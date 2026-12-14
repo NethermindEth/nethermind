@@ -162,6 +162,15 @@ public partial class BlockAccessListManager
             }
         }
 
+        /// <summary>Returns the slots and slices a failed block left behind and releases every parent reader, so a block
+        /// that runs sequentially next holds no snapshot of the earlier block's parent state.</summary>
+        public void ReleaseAll()
+        {
+            int size = _lastBalIndex + 1;
+            ReclaimAndResize(size, size);
+            ReleaseKeptParentReaders();
+        }
+
         // Thread-safety note for _inUse / _perTxBal:
         //   Each balIndex slot has at most one writer at a time. Pre/post (idx 0 and
         //   _lastBalIndex) are written only by the main thread; tx slots (1..len) are

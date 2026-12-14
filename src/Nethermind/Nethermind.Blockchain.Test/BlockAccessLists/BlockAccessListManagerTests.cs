@@ -67,7 +67,7 @@ public class BlockAccessListManagerTests
         /// <see cref="BlockAccessListManager.PrepareForProcessing"/> with prerequisites met so
         /// the hint gets tracked. Subsequent calls re-stub and re-prepare for a new block.
         /// </summary>
-        public Block IssueHint(Task hint, int txCount = 0)
+        public Block IssueHint(Task hint, int txCount = 0, ProcessingOptions options = ProcessingOptions.None)
         {
             WorldState.IsInScope.Returns(true);
             WorldState.HintBal(Arg.Any<ReadOnlyBlockAccessList>()).Returns(hint);
@@ -81,7 +81,7 @@ public class BlockAccessListManagerTests
                 .WithBlockAccessList(Build.A.BlockAccessList.TestObject)
                 .TestObject;
 
-            Manager.PrepareForProcessing(block, spec, ProcessingOptions.None);
+            Manager.PrepareForProcessing(block, spec, options);
             return block;
         }
 
@@ -233,6 +233,39 @@ public class BlockAccessListManagerTests
         h.Manager.Dispose();
 
         Assert.That(FrameCacheLength(rented), Is.Zero, "the rented processor's virtual machine was disposed");
+    }
+
+    /// <summary>
+    /// A parallel block that fails after renting its post-execution slot leaves that slot holding a parent reader. The next
+    /// block, run sequentially, releases it.
+    /// </summary>
+    [Test]
+    public void Sequential_block_releases_the_parent_reader_of_a_slot_a_failed_parallel_block_left_rented()
+    {
+        Harness h = new();
+        IReadOnlyTxProcessingScope scope = Substitute.For<IReadOnlyTxProcessingScope>();
+        IReadOnlyTxProcessorSource source = Substitute.For<IReadOnlyTxProcessorSource>();
+        source.TryBuildAtTarget(Arg.Any<BlockHeader>(), out Arg.Any<IReadOnlyTxProcessingScope?>())
+            .Returns(call =>
+            {
+                call[1] = scope;
+                return true;
+            });
+        h.ParentReaderEnvFactory.Create().Returns(source);
+
+        Block parallelBlock = h.IssueHint(Task.CompletedTask);
+        h.Manager.SetBlockExecutionContext(new BlockExecutionContext(parallelBlock.Header, Substitute.For<IReleaseSpec>()));
+        h.Manager.Setup(parallelBlock);
+        h.Manager.GetTxProcessor(1);
+        Assert.That(h.Manager.ParallelExecutionEnabled, Is.True);
+        scope.DidNotReceive().Dispose();
+
+        Block sequentialBlock = h.IssueHint(Task.CompletedTask, options: ProcessingOptions.ForceSequentialBlockAccessList);
+        h.Manager.SetBlockExecutionContext(new BlockExecutionContext(sequentialBlock.Header, Substitute.For<IReleaseSpec>()));
+        h.Manager.Setup(sequentialBlock);
+
+        Assert.That(h.Manager.ParallelExecutionEnabled, Is.False);
+        scope.Received(1).Dispose();
     }
 
     private static int FrameCacheLength(IVirtualMachine machine) => ((VirtualMachine<EthereumGasPolicy>)machine).FrameCache.Length;
