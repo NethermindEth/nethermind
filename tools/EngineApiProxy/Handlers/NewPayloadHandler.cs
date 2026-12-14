@@ -192,9 +192,6 @@ public class NewPayloadHandler(
                 _logger.Error($"Error in {_config.ValidationMode} validation flow: {(SensitiveLogMasking.Enabled ? ex.GetType().Name : ex.Message)}", SensitiveLogMasking.Enabled ? null : ex);
             }
 
-            // Register this newPayload for future reference
-            _payloadTracker.RegisterNewPayload(blockHash, parentHash);
-
             // Forward the original request to get the actual response
             JsonRpcResponse response = await _requestForwarder.ForwardRequestToExecutionClient(request);
 
@@ -202,6 +199,11 @@ public class NewPayloadHandler(
             if (response.Result is JsonObject result && result["status"] is not null)
             {
                 string status = result["status"]?.ToString() ?? "unknown";
+                if (response.Error is null && status is "VALID" or "ACCEPTED")
+                {
+                    _payloadTracker.RegisterNewPayload(blockHash, parentHash);
+                }
+
                 _logger.Info($"{_config.ValidationMode} validation block {blockHash} status: {status}");
             }
 

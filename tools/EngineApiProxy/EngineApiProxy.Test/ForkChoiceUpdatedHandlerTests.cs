@@ -44,6 +44,31 @@ public class ForkChoiceUpdatedHandlerTests
         }
     }
 
+    [TestCase("VALID", true)]
+    [TestCase("ACCEPTED", true)]
+    [TestCase("SYNCING", false)]
+    [TestCase("INVALID", false)]
+    [TestCase(null, false)]
+    public async Task NewPayload_tracks_only_accepted_responses(string? status, bool accepted)
+    {
+        ProxyConfig config = new() { ValidationMode = ValidationMode.Merged };
+        using HttpClient httpClient = new() { BaseAddress = new Uri("http://127.0.0.1:1") };
+        PayloadTracker payloadTracker = new(LimboLogs.Instance);
+        MessageQueue messageQueue = new(LimboLogs.Instance);
+        RequestOrchestrator orchestrator = new(httpClient, new BlockDataFetcher(httpClient, LimboLogs.Instance),
+            new PayloadAttributesGenerator(config, LimboLogs.Instance), messageQueue, payloadTracker, config, LimboLogs.Instance);
+        NewPayloadHandler handler = new(config, new FixedResponseForwarder(httpClient, config, status, null),
+            messageQueue, payloadTracker, orchestrator, LimboLogs.Instance);
+        string previous = Keccak.Compute("previous").ToString();
+        string candidate = Keccak.Compute("candidate").ToString();
+        payloadTracker.RegisterNewPayload(previous, Keccak.Zero.ToString());
+
+        await handler.HandleRequest(new JsonRpcRequest("engine_newPayloadV3",
+            [new JsonObject { ["blockHash"] = candidate, ["parentHash"] = previous }], 1));
+
+        Assert.That(payloadTracker.LastTrackedBlockHash, Is.EqualTo(accepted ? candidate : previous));
+    }
+
     private static JsonRpcRequest CreateForkchoiceUpdated(Hash256 headBlockHash) =>
         new("engine_forkchoiceUpdatedV3",
         [
@@ -68,7 +93,7 @@ public class ForkChoiceUpdatedHandlerTests
     {
         public override Task<JsonRpcResponse> ForwardRequestToExecutionClient(JsonRpcRequest request, bool logResponse = true) =>
             Task.FromResult(status is not null
-                ? new JsonRpcResponse(request.Id, new JsonObject
+                ? new JsonRpcResponse(request.Id, request.Method == "engine_newPayloadV3" ? new JsonObject { ["status"] = status } : new JsonObject
                 {
                     ["payloadStatus"] = new JsonObject { ["status"] = status },
                     ["payloadId"] = payloadId
