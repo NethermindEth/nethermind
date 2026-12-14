@@ -1267,6 +1267,38 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
     }
 
     [Test]
+    public void A_zero_value_change_before_a_same_position_snapshot_survives_its_restore()
+    {
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            active.GetBalance(TestItem.AddressC);
+            active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressC, UInt256.Zero, Spec, out _);
+            Snapshot second = active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressD, 1, Spec, out _);
+            active.Restore(second);
+        }, out _);
+
+        Assert.That(footprint?.Effects.Length, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void A_transient_write_keeps_its_snapshot_restorable()
+    {
+        StorageCell cell = new(TestItem.AddressC, UInt256.One);
+        TransactionFootprint? footprint = RecordEffects(active =>
+        {
+            active.TakeSnapshot();
+            active.SetTransientState(in cell, UInt256.One);
+            Snapshot second = active.TakeSnapshot();
+            active.AddToBalance(TestItem.AddressD, 1, Spec, out _);
+            active.Restore(second);
+        }, out _);
+
+        Assert.That(footprint, Is.Not.Null);
+    }
+
+    [Test]
     public void Repeated_restores_at_the_same_position_keep_one_frame()
     {
         FieldInfo count = typeof(FootprintRecorder).GetField("_frameCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
