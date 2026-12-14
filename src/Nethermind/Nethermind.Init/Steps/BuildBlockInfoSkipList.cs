@@ -78,12 +78,17 @@ public sealed class BuildBlockInfoSkipList(
 
             // Connects the chunks: an entry whose skip length is above ChunkLength spans more than its chunk, so the
             // chunks left it. Only a chunk's last block has one, and its entry sums the entries the chunks stored.
-            for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
+            using (ProgressReporter progress = new("Skip list connect", logManager, headNumber / ChunkLength))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (number - BlockInfoSkipList.GetSkipNumber(number) > ChunkLength && FindHeader(number) is { } header)
+                for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
                 {
-                    blockInfoSkipList.BuildEntry(header);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (number - BlockInfoSkipList.GetSkipNumber(number) > ChunkLength && FindHeader(number) is { } header)
+                    {
+                        blockInfoSkipList.BuildEntry(header);
+                    }
+
+                    progress.Update(number / ChunkLength);
                 }
             }
 
