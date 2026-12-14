@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| BLAKE2f | `Nethermind.Crypto.Blake2Compression` | [Nethermind/Crypto/Blake2](Nethermind/Crypto/Blake2/README.md) |
 
 ## Pins
 
@@ -54,6 +55,7 @@ Install elan, .NET SDK 11.0.101 and the `leancil` tool built from the pinned rev
 
 ```bash
 dotnet build src/Nethermind/Nethermind.Core/Nethermind.Core.csproj -c release
+dotnet build src/Nethermind/Nethermind.Crypto/Nethermind.Crypto.csproj -c release
 
 cd verification
 lake build
