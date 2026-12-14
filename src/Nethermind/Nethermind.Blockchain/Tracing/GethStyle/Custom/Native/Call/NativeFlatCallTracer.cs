@@ -214,19 +214,20 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         writer.WriteStartObject();
         if (suicide)
         {
-            writer.WriteString("address", frame.From?.ToString());
-            writer.WriteString("balance", Quantity(frame.Value ?? UInt256.Zero));
-            writer.WriteString("refundAddress", frame.To?.ToString());
+            WriteAddress(writer, "address"u8, frame.From);
+            WriteQuantity(writer, "balance"u8, frame.Value ?? UInt256.Zero);
+            WriteAddress(writer, "refundAddress"u8, frame.To);
         }
         else
         {
             writer.WriteString(create ? "creationMethod" : "callType", callType);
-            writer.WriteString("from", frame.From?.ToString());
-            writer.WriteString("gas", Quantity(frame.Gas));
+            WriteAddress(writer, "from"u8, frame.From);
+            writer.WritePropertyName("gas"u8);
+            HexWriter.WriteUlongHexStringValue(writer, frame.Gas);
             WriteBytes(writer, create ? "init" : "input", frame.Input);
-            if (!create && frame.To is { } to) writer.WriteString("to", to.ToString());
+            if (!create && frame.To is { } to) WriteAddress(writer, "to"u8, to);
             // Geth gives nested frames without a value (STATICCALL) a zero value.
-            if ((frame.Value ?? (path.IsEmpty ? null : UInt256.Zero)) is { } value) writer.WriteString("value", Quantity(value));
+            if ((frame.Value ?? (path.IsEmpty ? null : UInt256.Zero)) is { } value) WriteQuantity(writer, "value"u8, value);
         }
         writer.WriteEndObject();
         writer.WriteString("blockHash", _blockHash);
@@ -237,9 +238,10 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         {
             writer.WritePropertyName("result");
             writer.WriteStartObject();
-            if (create && frame.To is { } address) writer.WriteString("address", address.ToString());
+            if (create && frame.To is { } address) WriteAddress(writer, "address"u8, address);
             WriteBytes(writer, create ? "code" : "output", frame.Output);
-            writer.WriteString("gasUsed", Quantity(frame.GasUsed));
+            writer.WritePropertyName("gasUsed"u8);
+            HexWriter.WriteUlongHexStringValue(writer, frame.GasUsed);
             writer.WriteEndObject();
         }
         writer.WriteNumber("subtraces", children);
@@ -253,7 +255,19 @@ internal sealed class NativeFlatCallTracer : GethLikeNativeTxTracer, IFrameTxRec
         writer.WriteEndObject();
     }
 
-    private static string Quantity(UInt256 value) => value.ToHexString(skipLeadingZeros: true);
+    private static void WriteAddress(Utf8JsonWriter writer, ReadOnlySpan<byte> name, Address? address)
+    {
+        writer.WritePropertyName(name);
+        if (address is null) writer.WriteNullValue();
+        else HexWriter.WriteHexStringValue(writer, address.Bytes);
+    }
+
+    private static void WriteQuantity(Utf8JsonWriter writer, ReadOnlySpan<byte> name, UInt256 value)
+    {
+        writer.WritePropertyName(name);
+        HexWriter.WriteUInt256HexRawValue(writer, value);
+    }
+
     private static void WriteBytes(Utf8JsonWriter writer, string name, ReadOnlyMemory<byte> value)
     {
         writer.WritePropertyName(name);

@@ -106,7 +106,8 @@ public class GethLikeNativeTracerFactoryTests
         byte[] payload = new byte[length];
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 127 % 256);
         using NativeFlatCallTracer tracer = new(_tx, _block, Cancun.Instance, new());
-        tracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, payload, callType);
+        UInt256 value = length == 4096 ? UInt256.MaxValue : UInt256.Zero;
+        tracer.ReportAction(100, value, TestItem.AddressA, TestItem.AddressB, payload, callType);
         if (create) tracer.ReportActionEnd(50, TestItem.AddressB, payload);
         else tracer.ReportActionEnd(50, payload);
         tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), payload, []);
@@ -120,6 +121,14 @@ public class GethLikeNativeTracerFactoryTests
             Assert.That(rows[0].GetProperty("action").GetProperty(create ? "creationMethod" : "callType").GetString(), Is.EqualTo(callType.ToString().ToLowerInvariant()));
             Assert.That(rows[0].GetProperty("action").GetProperty(create ? "init" : "input").GetRawText(), Is.EqualTo(expected));
             Assert.That(rows[0].GetProperty("result").GetProperty(create ? "code" : "output").GetRawText(), Is.EqualTo(expected));
+            JsonElement action = rows[0].GetProperty("action");
+            JsonElement outcome = rows[0].GetProperty("result");
+            Assert.That(action.GetProperty("from").GetString(), Is.EqualTo(TestItem.AddressA.ToString()));
+            Assert.That((create ? outcome.GetProperty("address") : action.GetProperty("to")).GetString(), Is.EqualTo(TestItem.AddressB.ToString()));
+            Assert.That(action.GetProperty("gas").GetString(), Is.EqualTo($"0x{_tx.GasLimit:x}"));
+            Assert.That(outcome.GetProperty("gasUsed").GetString(), Is.EqualTo("0x32"));
+            if (callType == ExecutionType.STATICCALL) Assert.That(action.TryGetProperty("value", out _), Is.False);
+            else Assert.That(action.GetProperty("value").GetString(), Is.EqualTo(length == 4096 ? "0x" + new string('f', 64) : "0x0"));
         }
     }
 
