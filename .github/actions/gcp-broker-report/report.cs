@@ -4,6 +4,7 @@
 #:property PublishAot=false
 #:include ../../../scripts/ci/script-process.helpers.cs
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using var cancellation = new CancellationTokenSource();
@@ -11,16 +12,20 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancellation.Cancel(); };
 var uri = Environment.GetEnvironmentVariable("RECORD_URI")!;
 var id = Environment.GetEnvironmentVariable("RECORD_ID")!;
 var deadline = DateTimeOffset.UtcNow.AddSeconds(int.Parse(Environment.GetEnvironmentVariable("TIMEOUT")!, CultureInfo.InvariantCulture));
-JsonNode? record = null;
+JsonObject record;
 var state = "";
 while (true)
 {
     var result = await ScriptProcess.Run("gcloud", ["storage", "cat", uri], cancellation.Token);
     if (result.Code == 0)
     {
-        record = JsonNode.Parse(result.Output)!;
-        if (record["terminated_by"] is not null) break;
-        state = $"status {record["status"]}";
+        var parsed = ParseRecord(result.Output);
+        if (parsed?["terminated_by"] is not null)
+        {
+            record = parsed;
+            break;
+        }
+        state = parsed is null ? "the record is not a JSON object" : $"status {parsed["status"]}";
     }
     // The broker writes the record when it creates the job's VM, so a job that is already over and has none never got one.
     else if (result.Error.Contains("matched no objects", StringComparison.Ordinal))
@@ -36,6 +41,12 @@ while (true)
         return 0;
     }
     await Task.Delay(TimeSpan.FromSeconds(15), cancellation.Token);
+}
+
+static JsonObject? ParseRecord(string json)
+{
+    try { return JsonNode.Parse(json) as JsonObject; }
+    catch (JsonException) { return null; }
 }
 
 string Value(string key) => record[key] switch
