@@ -14,7 +14,6 @@ sealed class BotExit(int code, string? message = null) : Exception(message)
 }
 
 sealed record ApiUser(string? Login, string? Type);
-sealed record ApiPermission(string? Permission);
 sealed record ApiComment(long Id, string PullRequestUrl, ApiUser? User, string? AuthorAssociation, long? InReplyToId, string Path, long? Line, long? OriginalLine, string CreatedAt, string Body, string HtmlUrl);
 sealed record Comment([property: JsonRequired] long Id, [property: JsonRequired] long Pr, [property: JsonRequired] string Author, bool Bot, string? Association, long? ReplyTo, string Path, long? Line, [property: JsonRequired] string Created, string Body, string Url);
 sealed record CommentFile(string Since, List<Comment> Comments);
@@ -389,9 +388,15 @@ static partial class RuleBot
         }
         Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
         Save(Path.Combine(data, "prs.json"), prs);
+        var writers = new HashSet<string>(StringComparer.Ordinal);
+        for (var writerPage = 1; ; writerPage++)
+        {
+            var batch = Parse<List<ApiUser>>(await Api([$"repos/{Repo}/collaborators?affiliation=all&permission=push&per_page={Page}&page={writerPage}"], token));
+            writers.UnionWith(batch.Select(user => user.Login ?? ""));
+            if (batch.Count < Page) break;
+        }
         var trusted = new SortedSet<string>(apps, StringComparer.Ordinal);
-        foreach (var login in comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(login => login != "ghost" && !login.EndsWith("[bot]", StringComparison.Ordinal)).Distinct().Order(StringComparer.Ordinal))
-            if (Parse<ApiPermission>(await Api([$"repos/{Repo}/collaborators/{login}/permission"], token)).Permission is "admin" or "write") trusted.Add(login);
+        trusted.UnionWith(comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(writers.Contains));
         Save(Path.Combine(data, "trusted.json"), trusted);
         Console.WriteLine($"collect: {comments.Count} inline review comments since {since}, {page} REST pages, {numbers.Count} PRs with a matching comment in {queries} GraphQL queries, {Math.Round(started.Elapsed.TotalSeconds, MidpointRounding.ToEven):0}s");
     }

@@ -87,7 +87,7 @@ var tests = new (string Name, Func<Task> Body)[]
         Api = (args, _) =>
         {
             calls.Add(args);
-            if (args[0].EndsWith("/permission", StringComparison.Ordinal)) return Task.FromResult("""{"permission":"write"}""");
+            if (args[0].Contains("/collaborators?", StringComparison.Ordinal)) return Task.FromResult("[]");
             if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":true,"isOutdated":false,"comments":{"nodes":[{"databaseId":0}]}}]}}}}}""");
             return Task.FromResult(pages[int.Parse(args.First(arg => arg.StartsWith("page=", StringComparison.Ordinal))[5..])]);
         };
@@ -107,7 +107,7 @@ var tests = new (string Name, Func<Task> Body)[]
         static string ThreadJson(int id, bool resolved, bool outdated) => $$$$"""{"isResolved":{{{{(resolved ? "true" : "false")}}}},"isOutdated":{{{{(outdated ? "true" : "false")}}}},"comments":{"nodes":[{"databaseId":{{{{id}}}}}]}}""";
         Api = (args, _) =>
         {
-            if (args[0].EndsWith("/permission", StringComparison.Ordinal)) return Task.FromResult("""{"permission":"write"}""");
+            if (args[0].Contains("/collaborators?", StringComparison.Ordinal)) return Task.FromResult("[]");
             if (args[0] != "graphql")
             {
                 List<ApiComment> page = args.Contains("page=1") ? [ApiRow(1, 7), ApiRow(2, 7)] : [];
@@ -127,7 +127,7 @@ var tests = new (string Name, Func<Task> Body)[]
     {
         using var scope = new Seams();
         using var directory = new TempDirectory();
-        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? """{"permission":"write"}""" : args[0] != "graphql"
+        Api = (args, _) => Task.FromResult(args[0].Contains("/collaborators?", StringComparison.Ordinal) ? "[]" : args[0] != "graphql"
             ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
             : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
         True((await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default))).Contains(", 1 REST pages, "));
@@ -185,20 +185,18 @@ var tests = new (string Name, Func<Task> Body)[]
         using var scope = new Seams();
         using var directory = new TempDirectory();
         var asked = new List<string>();
-        var permissions = new Dictionary<string, string> { ["reviewer"] = "write", ["author"] = "admin", ["outsider"] = "read" };
         Api = (args, _) =>
         {
-            if (args[0].EndsWith("/permission", StringComparison.Ordinal))
+            if (args[0].Contains("/collaborators?", StringComparison.Ordinal))
             {
-                var login = args[0].Split('/')[^2];
-                asked.Add(login);
-                return Task.FromResult($$"""{"permission":"{{permissions[login]}}"}""");
+                asked.Add(args[0]);
+                return Task.FromResult("""[{"login":"reviewer"},{"login":"author"},{"login":"absent"}]""");
             }
             if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"dispatch","bot":"dispatch"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
             return Task.FromResult(Dumps(new List<ApiComment> { ApiRow(1, 7), ApiRow(2, 7, author: "outsider"), ApiRow(3, 7, author: "claude[bot]", bot: true), ApiRow(4, 7, author: "author") }));
         };
         await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default));
-        Equal("author,outsider,reviewer", string.Join(',', asked));
+        Equal("repos/NethermindEth/nethermind/collaborators?affiliation=all&permission=push&per_page=100&page=1", string.Join(',', asked));
         Equal("dispatch[bot]", Load<Dictionary<string, PrThreads>>(Path.Combine(directory.Path, "prs.json"))["7"].Author);
         Equal("author,claude[bot],reviewer", string.Join(',', Load<List<string>>(Path.Combine(directory.Path, "trusted.json"))));
     }),
@@ -589,6 +587,7 @@ var tests = new (string Name, Func<Task> Body)[]
         }
 
         File.WriteAllText(In("comments.json"), """{"since":"2026-05-25","comments":[{"id":11,"pr":1,"author":"a","bot":false,"path":"p.cs","line":3,"created":"2026-11-01T00:00:00Z","body":"b","url":"u"}]}""");
+        File.WriteAllText(In("trusted.json"), """["a","z"]""");
         File.WriteAllText(In("prs.json"), """{"1":{"author":"z","threads":{"11":null}}}""");
         Equal(1, await Code("findings", "--data", directory.Path));
 
