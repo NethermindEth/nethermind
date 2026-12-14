@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Eth;
@@ -79,7 +78,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
                 new HashesOnlyBlockReader(new MemDb(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree),
                 Substitute.For<IReceiptStorage>(),
                 NullBlockTimestampMsProvider.Instance);

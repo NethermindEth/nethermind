@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -25,7 +24,6 @@ public class SimulateReadOnlyBlocksProcessingEnv(
     IWorldState worldState,
     ISpecProvider specProvider,
     IBlockTree blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     IOverridableCodeInfoRepository codeInfoRepository,
     SimulateRequestState simulateState,
     IBlockProcessor blockProcessor,
@@ -45,7 +43,7 @@ public class SimulateReadOnlyBlocksProcessingEnv(
         blockTreeOverlay.ResetMainChain();
         IDisposable envDisposer = overridableEnv.BuildAndOverride(baseBlock);
         return new SimulateReadOnlyBlocksProcessingScope(
-            worldState, specProvider, blockTree, blockInfoSkipList, codeInfoRepository, simulateState, blockProcessor, readOnlyDbProvider, blockhashCache, envDisposer, _requestStores
+            worldState, specProvider, blockTree, codeInfoRepository, simulateState, blockProcessor, readOnlyDbProvider, blockhashCache, envDisposer, _requestStores
         );
     }
 }
@@ -54,7 +52,6 @@ public class SimulateReadOnlyBlocksProcessingScope(
     IWorldState worldState,
     ISpecProvider specProvider,
     IBlockTree blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     IOverridableCodeInfoRepository codeInfoRepository,
     SimulateRequestState simulateState,
     IBlockProcessor blockProcessor,
@@ -67,7 +64,6 @@ public class SimulateReadOnlyBlocksProcessingScope(
     public IWorldState WorldState => worldState;
     public ISpecProvider SpecProvider => specProvider;
     public IBlockTree BlockTree => blockTree;
-    public IBlockInfoSkipList BlockInfoSkipList => blockInfoSkipList;
     public IOverridableCodeInfoRepository CodeInfoRepository => codeInfoRepository;
     public SimulateRequestState SimulateRequestState => simulateState;
     public IBlockProcessor BlockProcessor => blockProcessor;

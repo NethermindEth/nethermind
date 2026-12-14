@@ -3,7 +3,6 @@
 
 using System;
 using Autofac;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Consensus;
@@ -38,7 +37,6 @@ public class MergeHeaderValidatorTests
             PoSSwitcher,
             PreMergeHeaderValidator,
             BlockTree,
-            Substitute.For<IBlockInfoSkipList>(),
             MainnetSpecProvider.Instance,
             SealValidator,
             LimboLogs.Instance
@@ -121,7 +119,7 @@ public class MergeHeaderValidatorTests
         poSSwitcher.IsPostMerge(Arg.Any<BlockHeader>()).Returns(true);
         poSSwitcher.GetBlockConsensusInfo(Arg.Any<BlockHeader>()).Returns((false, true));
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        MergeHeaderValidator validator = new(poSSwitcher, Substitute.For<IHeaderValidator>(), blockTree, Substitute.For<IBlockInfoSkipList>(), MainnetSpecProvider.Instance, Always.Valid, LimboLogs.Instance);
+        MergeHeaderValidator validator = new(poSSwitcher, Substitute.For<IHeaderValidator>(), blockTree, MainnetSpecProvider.Instance, Always.Valid, LimboLogs.Instance);
         BlockHeader header = Build.A.BlockHeader.WithDifficulty(0).WithNonce(0).TestObject;
 
         using (Assert.EnterMultipleScope())

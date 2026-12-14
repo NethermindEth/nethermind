@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Core.Test.Builders;
 
@@ -82,9 +83,6 @@ public class BlockTreeTestDouble : IBlockTree
         add { if (Inner is not null) Inner.NewSuggestedBlock += value; }
         remove { if (Inner is not null) Inner.NewSuggestedBlock -= value; }
     }
-
-    public virtual void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing) =>
-        Inner?.UpdateBestSuggested(block, updateHeader, process, nonBlockingProcessing);
     public event EventHandler<BlockEventArgs>? NewHeadBlock
     {
         add { if (Inner is not null) Inner.NewHeadBlock += value; }
@@ -207,6 +205,7 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.Accept(blockTreeVisitor, cancellationToken) ?? Task.CompletedTask;
     public virtual (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) =>
         Inner?.GetInfo(number, blockHash) ?? (null, null);
+    public virtual UInt256? GetTotalDifficulty(BlockHeader header) => Inner?.GetTotalDifficulty(header);
     public virtual ChainLevelInfo? FindLevel(ulong number) => Inner?.FindLevel(number);
     public virtual BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => Inner?.FindCanonicalBlockInfo(blockNumber);
     public virtual Hash256? FindHash(ulong blockNumber) => Inner?.FindHash(blockNumber);

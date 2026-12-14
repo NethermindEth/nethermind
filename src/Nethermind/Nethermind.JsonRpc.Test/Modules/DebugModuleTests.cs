@@ -10,7 +10,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -79,7 +78,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance),
+        new BlockForRpcFactory(_blockFinder, NullBlockTimestampMsProvider.Instance),
         _codeInfoRepository,
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),

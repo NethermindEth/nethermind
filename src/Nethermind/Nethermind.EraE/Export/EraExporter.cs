@@ -3,7 +3,6 @@
 
 using System.IO.Abstractions;
 using System.Buffers;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -26,7 +25,6 @@ namespace Nethermind.EraE.Export;
 public sealed class EraExporter(
     IFileSystem fileSystem,
     IBlockTree blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     IBlockStore blockStore,
     IReceiptStorage receiptStorage,
     ISpecProvider specProvider,
@@ -199,7 +197,7 @@ public sealed class EraExporter(
                             }
                         }
 
-                        await eraWriter.Add(block, blockInfoSkipList.GetTotalDifficulty(block.Header), bodies.GetEncoded(0), receipts, cancel);
+                        await eraWriter.Add(block, blockTree.GetTotalDifficulty(block.Header), bodies.GetEncoded(0), receipts, cancel);
                     }
                     finally
                     {

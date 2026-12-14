@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Producers;
@@ -22,7 +21,6 @@ internal sealed class CliqueBlockProducerFactory(
     ISealer sealer,
     ICliqueConfig cliqueConfig,
     IBlockTree blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     ILogManager logManager)
     : IBlockProducerFactory, IBlockProducerRunnerFactory
 {
@@ -48,7 +46,6 @@ internal sealed class CliqueBlockProducerFactory(
     public IBlockProducerRunner InitBlockProducerRunner(IBlockProducer blockProducer) =>
         new CliqueBlockProducerRunner(
             blockTree,
-            blockInfoSkipList,
             timestamper,
             cryptoRandom,
             snapshotManager,

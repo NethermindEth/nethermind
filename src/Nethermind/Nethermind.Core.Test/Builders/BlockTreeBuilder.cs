@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
@@ -79,6 +80,8 @@ namespace Nethermind.Core.Test.Builders
                         _specProvider,
                         SyncConfig,
                         StateBoundary,
+                        BlockInfoSkipList,
+                        new TotalDifficultySuggestedBlockComparer(BlockInfoSkipList, _specProvider),
                         _logManager,
                         new BlockTreeMutationLock());
                 }
@@ -148,8 +151,8 @@ namespace Nethermind.Core.Test.Builders
         public IDb BlockInfoSkipListDb { get; set; } = new TestMemDb();
         public ITotalDifficultyStrategy? TotalDifficultyStrategy { get; set; }
 
-        public IBlockInfoSkipList BlockInfoSkipList => field ??= new BlockInfoSkipList(BlockInfoSkipListDb, BlockTree,
-            TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig), _specProvider);
+        public IBlockInfoSkipList BlockInfoSkipList => field ??= new BlockInfoSkipList(BlockInfoSkipListDb, HeaderStore,
+            ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig), _specProvider);
 
         public IDb MetadataDb { get; set; } = new TestMemDb();
 

@@ -36,7 +36,7 @@ public class BlockInfoSkipListMigrationTests
         db.Set(headKey, [1]);
         if (builtBefore) db.Set(BlockInfoSkipListMigration.GeneratedKey.Bytes, [1]);
 
-        BlockInfoSkipList blockInfoSkipList = new(db, blockTree, new CumulativeTotalDifficultyStrategy(new SyncConfig()), MainnetSpecProvider.Instance);
+        BlockInfoSkipList blockInfoSkipList = new(db, builder.HeaderStore, builder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(new SyncConfig()), MainnetSpecProvider.Instance);
         await using BlockInfoSkipListMigration migration = new(db, blockTree, builder.HeaderStore, blockInfoSkipList, LimboLogs.Instance);
         await migration.Run(CancellationToken.None);
         await migration.Completion;

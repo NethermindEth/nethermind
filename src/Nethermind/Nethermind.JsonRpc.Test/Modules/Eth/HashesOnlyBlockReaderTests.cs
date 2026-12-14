@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
@@ -51,13 +50,13 @@ public class HashesOnlyBlockReaderTests
     {
         foreach ((string name, Block block) in BlockShapes())
         {
-            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
+            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
         }
 
         AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).WithDifficulty(3).TestObject);
         aura.AuRaStep = 42;
         aura.AuRaSignature = Enumerable.Repeat((byte)7, Signature.Size).ToArray();
-        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance))
+        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(Substitute.For<IBlockFinder>(), NullBlockTimestampMsProvider.Instance))
             .SetArgDisplayNames("aura");
     }
 
@@ -149,7 +148,7 @@ public class HashesOnlyBlockReaderTests
     public void Find_BlockBelowTheHeadWindow_ServesTheBlockTreeResponse(bool byHash)
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader) = BuildChain();
-        BlockForRpcFactory factory = new(Substitute.For<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
         ulong windowStart = blockTree.Head!.Number - HeadWindow;
         Assert.That(windowStart, Is.EqualTo((ulong)(HeadNumber - HeadWindow)), "precondition: blocks below the window exist");
 
@@ -245,7 +244,7 @@ public class HashesOnlyBlockReaderTests
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder);
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(builder.BlockInfoSkipList, NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
 
         for (ulong number = 1; number < blockTree.Head!.Number - HeadWindow; number++)
         {
@@ -298,7 +297,7 @@ public class HashesOnlyBlockReaderTests
         ((IClearableCache)builder.HeaderStore).ClearCache();
         Block decoded = blockTree.FindBlock(new BlockParameter(block.Hash!))!;
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new(builder.BlockInfoSkipList, NullBlockTimestampMsProvider.Instance);
+        BlockForRpcFactory factory = new(blockTree, NullBlockTimestampMsProvider.Instance);
         string expected = BlockForRpcWireFormatTests.Serialize(factory.Create(decoded, false, specProvider));
 
         HashesOnlyBlock miss = reader.Find(blockTree, new BlockParameter(2UL))!;
@@ -397,7 +396,7 @@ public class HashesOnlyBlockReaderTests
 
         using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow(provider);
         HashesOnlyBlockReader reader = chain.Container.Resolve<HashesOnlyBlockReader>();
-        BlockForRpcFactory factory = new(chain.BlockInfoSkipList, provider);
+        BlockForRpcFactory factory = new(chain.BlockTree, provider);
 
         Assert.That(chain.BlockTree.Head!.Number, Is.GreaterThan(1UL), "precondition: blocks below the head exist");
 

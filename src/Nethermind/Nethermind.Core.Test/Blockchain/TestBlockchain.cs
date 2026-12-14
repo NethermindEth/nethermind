@@ -8,7 +8,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -69,7 +68,6 @@ public class TestBlockchain : IDisposable
     public IReadOnlyList<IBlockPreprocessorStep> BlockPreprocessorSteps => _fromContainer.BlockPreprocessorSteps;
 
     public IBlockTree BlockTree => _fromContainer.BlockTree;
-    public IBlockInfoSkipList BlockInfoSkipList => Container.Resolve<IBlockInfoSkipList>();
 
     public IBlockFinder BlockFinder => _fromContainer.BlockFinder;
 

@@ -2,20 +2,20 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain.SkipList;
-using Nethermind.Blockchain;
-using Nethermind.Consensus.ForkChoice;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Core;
 using Nethermind.Int256;
 
 namespace Nethermind.Xdc;
 
 /// <summary>Breaks the total difficulty ties of XDPoS, where every proposal at a height has the same total difficulty, by round.</summary>
-internal sealed class XdcSuggestedBlockComparer(ISuggestedBlockComparer suggestedBlockComparer, IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList) : ISuggestedBlockComparer
+internal sealed class XdcSuggestedBlockComparer(ISuggestedBlockComparer suggestedBlockComparer, IBlockInfoSkipList blockInfoSkipList) : ISuggestedBlockComparer
 {
-    public bool ImprovesBestSuggestedBody(BlockHeader header) =>
-        suggestedBlockComparer.ImprovesBestSuggestedBody(header) || IsSameTdButPreferred(header, blockTree.BestSuggestedBody?.Header);
+    public bool ImprovesBestSuggestedBody(BlockHeader header, BlockHeader? bestSuggestedBody, BlockHeader? head) =>
+        suggestedBlockComparer.ImprovesBestSuggestedBody(header, bestSuggestedBody, head) || IsSameTdButPreferred(header, bestSuggestedBody);
 
-    public bool IsLighterThanBestSuggestedHeader(BlockHeader header) => suggestedBlockComparer.IsLighterThanBestSuggestedHeader(header);
+    public bool IsLighterThanBestSuggestedHeader(BlockHeader header, BlockHeader bestSuggestedHeader) =>
+        suggestedBlockComparer.IsLighterThanBestSuggestedHeader(header, bestSuggestedHeader);
 
     private bool IsSameTdButPreferred(BlockHeader header, BlockHeader? current) =>
         header is XdcBlockHeader newBlock && current is XdcBlockHeader currentBlock &&

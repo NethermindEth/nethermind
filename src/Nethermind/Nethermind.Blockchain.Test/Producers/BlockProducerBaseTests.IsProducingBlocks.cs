@@ -137,7 +137,6 @@ public partial class BlockProducerBaseTests
 
         CliqueBlockProducerRunner runner = new(
             testRpc.BlockTree,
-            testRpc.BlockInfoSkipList,
             testRpc.Timestamper,
             Substitute.For<ICryptoRandom>(),
             Substitute.For<ISnapshotManager>(),

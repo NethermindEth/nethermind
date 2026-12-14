@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Timers;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -42,7 +41,6 @@ namespace Nethermind.EthStats.Integrations
         IMessageSender sender,
         ITxPool txPool,
         IBlockTree blockTree,
-        IBlockInfoSkipList blockInfoSkipList,
         IPeerManager peerManager,
         IGasPriceOracle gasPriceOracle,
         IEthSyncingInfo ethSyncingInfo,
@@ -343,7 +341,7 @@ namespace Nethermind.EthStats.Integrations
                 block.GasUsed,
                 block.GasLimit,
                 block.Difficulty.ToString(),
-                (blockInfoSkipList.GetTotalDifficulty(block.Header) ?? 0).ToString(),
+                (_blockTree.GetTotalDifficulty(block.Header) ?? 0).ToString(),
                 transactions,
                 (block.TxRoot ?? Keccak.Zero).ToString(),
                 (block.StateRoot ?? Keccak.Zero).ToString(),

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Blocks;
@@ -418,7 +417,7 @@ public class EraImporterTest
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            Assert.That(targetCtx.Resolve<IBlockInfoSkipList>().GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
+            Assert.That(targetTree.GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)

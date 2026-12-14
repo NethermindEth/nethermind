@@ -1094,7 +1094,7 @@ public partial class BlockDownloaderTests
             StateMinDistanceFromHead = fastSyncLag,
             PivotNumber = syncPivot.Number,
             PivotHash = syncPivot.Hash!.ToString(),
-            PivotTotalDifficulty = syncPeer.BlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(syncPivot).ToString()!,
+            PivotTotalDifficulty = syncPeer.BlockTree.GetTotalDifficulty(syncPivot).ToString()!,
         };
 
         await using IContainer container = isMerge
@@ -1854,7 +1854,7 @@ public partial class BlockDownloaderTests
 
             HeadNumber = BlockTree.Head!.Number;
             HeadHash = BlockTree.HeadHash!;
-            TotalDifficulty = BlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
+            TotalDifficulty = BlockTree.GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
         }
 
         public void ExtendTree(ulong newLength) =>

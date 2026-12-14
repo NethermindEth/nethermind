@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
@@ -25,7 +24,6 @@ namespace Nethermind.Merge.Plugin.Synchronization;
 
 public sealed class BeaconHeadersSyncFeed(
     IBlockTree? blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     ISyncPeerPool? syncPeerPool,
     ISyncConfig? syncConfig,
     ISyncReport? syncReport,
@@ -33,7 +31,7 @@ public sealed class BeaconHeadersSyncFeed(
     IInvalidChainTracker invalidChainTracker,
     ILogManager logManager,
     IChainLevelInfoRepository? chainLevelInfoRepository,
-    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, blockInfoSkipList, syncPeerPool, syncConfig, syncReport, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
+    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
 {
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
     private readonly IPivot _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
@@ -211,7 +209,6 @@ public sealed class BeaconHeadersSyncFeed(
         try
         {
             _blockTree.BulkInsertHeader(headersToAdd, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
-            _blockInfoSkipList.BuildPartialEntries(headersToAdd);
         }
         finally
         {

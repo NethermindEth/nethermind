@@ -12,9 +12,7 @@ using System.Threading.Tasks;
 using Autofac;
 using ConcurrentCollections;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Tracing;
-using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -29,7 +27,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
-using Nethermind.Specs;
 using Nethermind.State;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -210,7 +207,7 @@ public class BlockchainProcessorTests
             blockTree.SuggestHeader(branch.BodylessParent);
         }
 
-        container.Resolve<ISuggestedBlockComparer>().SuggestBlock(blockTree, branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
+        blockTree.SuggestBlock(branch.Refused, BlockTreeSuggestOptions.ForceDontSetAsMain);
         Assert.That(blockTree.BestSuggestedHeader?.Hash, Is.EqualTo(branch.Refused.Hash));
         return blockTree;
     }
@@ -452,7 +449,6 @@ public class BlockchainProcessorTests
         }
 
         private readonly BlockTree _blockTree;
-        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly AutoResetEvent _resetEvent;
         private readonly AutoResetEvent _queueEmptyResetEvent;
         private readonly IStateReader _stateReader;
@@ -475,8 +471,6 @@ public class BlockchainProcessorTests
             _blockTree = Build.A.BlockTree()
                 .WithoutSettingHead
                 .TestObject;
-            IBlockInfoSkipList blockInfoSkipList = _blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance);
-            _suggestedBlockComparer = new TotalDifficultySuggestedBlockComparer(_blockTree, blockInfoSkipList, MainnetSpecProvider.Instance);
             _branchProcessor = new BranchProcessorMock(_logManager, _stateReader);
             _recoveryStep = new RecoveryStepMock(_logManager);
             _processor = new BlockchainProcessor(_blockTree, _branchProcessor, [_recoveryStep], _stateReader, LimboLogs.Instance,
@@ -628,7 +622,7 @@ public class BlockchainProcessorTests
                     {
                         try
                         {
-                            AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
+                            AddBlockResult result = _blockTree.SuggestBlock(block, options);
                             if (result != AddBlockResult.Added)
                             {
                                 _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -666,7 +660,7 @@ public class BlockchainProcessorTests
             }
             else
             {
-                AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
+                AddBlockResult result = _blockTree.SuggestBlock(block, options);
                 if (result != AddBlockResult.Added)
                 {
                     _logger.Info($"Finished waiting for {block.ToString(Block.Format.Short)} as block was ignored");
@@ -678,7 +672,7 @@ public class BlockchainProcessorTests
         }
 
         public Task SuggestAsync(Block block, BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
-            Task.Run(() => _suggestedBlockComparer.SuggestBlock(_blockTree, block, options));
+            Task.Run(() => _blockTree.SuggestBlock(block, options));
 
         public Task<ProducerThreadState> SuggestAsyncWithProducerState(Block block, BlockTreeSuggestOptions options) =>
             Task.Run(() =>
@@ -686,7 +680,7 @@ public class BlockchainProcessorTests
                 Thread producer = Thread.CurrentThread;
                 ThreadPriority beforePriority = producer.Priority;
                 bool beforeIsMainProcessingThread = BlockchainProcessor.IsMainProcessingThread;
-                _suggestedBlockComparer.SuggestBlock(_blockTree, block, options);
+                _blockTree.SuggestBlock(block, options);
                 return new ProducerThreadState(
                     producer.ManagedThreadId,
                     Thread.CurrentThread.ManagedThreadId,

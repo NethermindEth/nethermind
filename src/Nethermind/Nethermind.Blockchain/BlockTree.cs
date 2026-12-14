@@ -13,8 +13,10 @@ using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -68,6 +70,8 @@ namespace Nethermind.Blockchain
         private readonly ISyncConfig _syncConfig;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
+        private readonly IBlockInfoSkipList _blockInfoSkipList;
+        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly BlockTreeMutationLock _mutationLock;
         // Low 32 bits: deletions in progress; high 32 bits: deletions completed.
         private long _deletions;
@@ -143,6 +147,8 @@ namespace Nethermind.Blockchain
             ISpecProvider? specProvider,
             ISyncConfig? syncConfig,
             IStateBoundary? stateBoundary,
+            IBlockInfoSkipList blockInfoSkipList,
+            ISuggestedBlockComparer suggestedBlockComparer,
             ILogManager? logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
@@ -159,6 +165,8 @@ namespace Nethermind.Blockchain
             _chainLevelInfoRepository = chainLevelInfoRepository ??
                                         throw new ArgumentNullException(nameof(chainLevelInfoRepository));
             _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
+            _blockInfoSkipList = blockInfoSkipList;
+            _suggestedBlockComparer = suggestedBlockComparer;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
@@ -378,6 +386,7 @@ namespace Nethermind.Blockchain
             }
 
             UpdateOrCreateLevel(blockInfos, isOnMainChain);
+            _blockInfoSkipList.BuildPartialEntries(headers);
         }
 
         public AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
@@ -551,35 +560,33 @@ namespace Nethermind.Blockchain
                 BestSuggestedHeader = header;
             }
 
-            // The caller's fork choice decided that a block to process is the best one; a proof-of-stake block is
-            // ordered by the consensus client, so the highest one is the best.
-            if (block is not null && (shouldProcess || (header.IsPoS() && (BestSuggestedBody?.Number ?? 0) <= header.Number)))
+            if (block is not null)
             {
-                UpdateBestSuggested(block, updateHeader: true, process: shouldProcess,
-                    nonBlockingProcessing: options.ContainsFlag(BlockTreeSuggestOptions.NonBlockingProcessing));
-            }
+                bool bestSuggestedImprovementSatisfied = BestSuggestedHeader is null
+                    || _suggestedBlockComparer.ImprovesBestSuggestedBody(header, BestSuggestedBody?.Header, Head?.Header);
+                if (bestSuggestedImprovementSatisfied
+                    && (BestSuggestedHeader is null || !_suggestedBlockComparer.IsLighterThanBestSuggestedHeader(header, BestSuggestedHeader)))
+                {
+                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Head: {Head}, Block {block.ToString(Block.Format.FullHashAndNumber)}");
+                    BestSuggestedHeader = block.Header;
 
-            return AddBlockResult.Added;
-        }
+                    if (block.IsPostMerge)
+                    {
+                        BestSuggestedBody = block;
+                    }
+                }
 
-        public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing)
-        {
-            if (updateHeader)
-            {
-                if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Head: {Head}, Block {block.ToString(Block.Format.FullHashAndNumber)}");
-                BestSuggestedHeader = block.Header;
-
-                if (block.IsPostMerge)
+                if (shouldProcess && (bestSuggestedImprovementSatisfied || header.IsGenesis || fillBeaconBlock))
                 {
                     BestSuggestedBody = block;
+                    NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block)
+                    {
+                        NonBlockingProcessing = options.ContainsFlag(BlockTreeSuggestOptions.NonBlockingProcessing)
+                    });
                 }
             }
 
-            if (process)
-            {
-                BestSuggestedBody = block;
-                NewBestSuggestedBlock?.Invoke(this, new BlockEventArgs(block) { NonBlockingProcessing = nonBlockingProcessing });
-            }
+            return AddBlockResult.Added;
         }
 
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with
@@ -1779,6 +1786,9 @@ namespace Nethermind.Blockchain
         }
 
         public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => LoadInfo(number, blockHash, true);
+
+        /// <inheritdoc/>
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
 
         private (BlockInfo? Info, ChainLevelInfo? Level) LoadInfo(ulong number, Hash256 blockHash, bool forceLoad)
         {

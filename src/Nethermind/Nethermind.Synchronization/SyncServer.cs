@@ -9,14 +9,12 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -47,8 +45,6 @@ namespace Nethermind.Synchronization
     public class SyncServer : ISyncServer
     {
         private readonly IBlockTree _blockTree;
-        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
-        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockStore _blockStore;
         private readonly IHeaderStore _headerStore;
         private readonly IHeaderDecoder _headerDecoder;
@@ -92,8 +88,6 @@ namespace Nethermind.Synchronization
             IWorldStateManager worldStateManager,
             [KeyFilter(DbNames.Code)] IReadOnlyKeyValueStore codeDb,
             IBlockTree blockTree,
-            IBlockInfoSkipList blockInfoSkipList,
-            ISuggestedBlockComparer suggestedBlockComparer,
             IBlockStore blockStore,
             IHeaderStore headerStore,
             IHeaderDecoder headerDecoder,
@@ -125,8 +119,6 @@ namespace Nethermind.Synchronization
             _stateDb = worldStateManager.HashServer;
             _codeDb = codeDb ?? throw new ArgumentNullException(nameof(codeDb));
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-            _suggestedBlockComparer = suggestedBlockComparer;
-            _blockInfoSkipList = blockInfoSkipList;
             _blockStore = blockStore ?? throw new ArgumentNullException(nameof(blockStore));
             _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
             _headerDecoder = headerDecoder ?? throw new ArgumentNullException(nameof(headerDecoder));
@@ -171,7 +163,7 @@ namespace Nethermind.Synchronization
             }
         }
 
-        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockTree.GetTotalDifficulty(header);
 
         // The advertised range covers bodies and receipts, so the honest earliest is the later of the two
         // download frontiers - the block tree's boundary is only the truth once the pruner has published one.
@@ -335,7 +327,7 @@ namespace Nethermind.Synchronization
             }
 
             if (_logger.IsTrace) _logger.Trace($"SyncServer SyncPeer {nodeWhoSentTheBlock:hide} SuggestBlock BestSuggestedBlock {_blockTree.BestSuggestedBody}, Head: {_blockTree.Head}  Block {block.ToString(Block.Format.FullHashAndNumber)}");
-            AddBlockResult result = _suggestedBlockComparer.SuggestBlock(_blockTree, block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
+            AddBlockResult result = _blockTree.SuggestBlock(block, shouldSkipProcessing ? BlockTreeSuggestOptions.ForceDontSetAsMain : BlockTreeSuggestOptions.ShouldProcess);
             if (_logger.IsTrace) _logger.Trace($"SyncServer block {block.ToString(Block.Format.FullHashAndNumber)}, SuggestBlock result: {result}.");
         }
 
@@ -753,8 +745,8 @@ namespace Nethermind.Synchronization
             }
 
             Block block = blockEventArgs.Block;
-            UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null;
-            if (_blockInfoSkipList.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
+            UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
+            if (_blockTree.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
             {
                 BroadcastBlock(block, totalDifficulty, true, _recentlySuggested.Get(block.Hash));
             }

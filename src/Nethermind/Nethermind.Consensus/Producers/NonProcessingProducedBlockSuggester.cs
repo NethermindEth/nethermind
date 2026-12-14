@@ -23,10 +23,8 @@ public class NonProcessingProducedBlockSuggester : IProducedBlockSuggester
 
     private void OnBlockProduced(object? sender, BlockEventArgs e)
     {
-        if (_blockTree.SuggestBlock(e.Block, BlockTreeSuggestOptions.ForceDontSetAsMain) != AddBlockResult.Added) return;
-
-        _blockTree.UpdateBestSuggested(e.Block, updateHeader: true, process: false, nonBlockingProcessing: false);
-        if (!_blockTree.TryUpdateMainChain(e.Block.Header, wereProcessed: true, preloadedBlocks: [e.Block]))
+        if (_blockTree.SuggestBlock(e.Block, BlockTreeSuggestOptions.ForceDontSetAsMain) == AddBlockResult.Added &&
+            !_blockTree.TryUpdateMainChain(e.Block.Header, wereProcessed: true, preloadedBlocks: [e.Block]))
         {
             if (_logger.IsWarn) _logger.Warn($"Canonical chain update refused for produced block {e.Block.Hash}.");
         }

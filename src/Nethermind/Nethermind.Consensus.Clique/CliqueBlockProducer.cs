@@ -10,7 +10,6 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Timers;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing;
@@ -32,7 +31,6 @@ namespace Nethermind.Consensus.Clique;
 public class CliqueBlockProducerRunner : ICliqueBlockProducerRunner, IDisposable
 {
     private readonly IBlockTree _blockTree;
-    private readonly IBlockInfoSkipList _blockInfoSkipList;
     private readonly ITimestamper _timestamper;
     private readonly ILogger _logger;
     private readonly ICryptoRandom _cryptoRandom;
@@ -49,7 +47,6 @@ public class CliqueBlockProducerRunner : ICliqueBlockProducerRunner, IDisposable
 
     public CliqueBlockProducerRunner(
         IBlockTree blockTree,
-        IBlockInfoSkipList blockInfoSkipList,
         ITimestamper timestamper,
         ICryptoRandom cryptoRandom,
         ISnapshotManager snapshotManager,
@@ -59,7 +56,6 @@ public class CliqueBlockProducerRunner : ICliqueBlockProducerRunner, IDisposable
     {
         _logger = logManager?.GetClassLogger<CliqueBlockProducerRunner>() ?? throw new ArgumentNullException(nameof(logManager));
         _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-        _blockInfoSkipList = blockInfoSkipList;
         _timestamper = timestamper ?? throw new ArgumentNullException(nameof(timestamper));
         _cryptoRandom = cryptoRandom ?? throw new ArgumentNullException(nameof(cryptoRandom));
         _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
@@ -125,7 +121,7 @@ public class CliqueBlockProducerRunner : ICliqueBlockProducerRunner, IDisposable
             int wiggle = _wiggle.WiggleFor(scheduledBlock.Header);
             if (scheduledBlock.Timestamp * 1000 + (UInt256)wiggle < _timestamper.UnixTime.Milliseconds)
             {
-                if (_blockInfoSkipList.GetTotalDifficulty(scheduledBlock.Header) > _blockInfoSkipList.GetTotalDifficulty(_blockTree.Head.Header))
+                if (_blockTree.GetTotalDifficulty(scheduledBlock.Header) > _blockTree.GetTotalDifficulty(_blockTree.Head.Header))
                 {
                     if (ReferenceEquals(scheduledBlock, _scheduledBlock))
                     {

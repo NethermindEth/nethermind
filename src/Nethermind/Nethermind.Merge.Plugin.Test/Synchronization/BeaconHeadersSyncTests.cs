@@ -7,7 +7,6 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
@@ -54,7 +53,6 @@ public class BeaconHeadersSyncTests
 
         public IChainLevelInfoRepository ChainLevelInfoRepository => BlockTreeBuilder.ChainLevelInfoRepository;
         public IHeaderStore HeaderStore => BlockTreeBuilder.HeaderStore;
-        public IBlockInfoSkipList BlockInfoSkipList => BlockTreeBuilder.BlockInfoSkipList;
 
         private IBlockTree? _blockTree;
         public IBlockTree BlockTree
@@ -88,7 +86,7 @@ public class BeaconHeadersSyncTests
         public IDb MetadataDb => _metadataDb ??= new MemDb();
 
         private PoSSwitcher? _poSSwitcher;
-        public PoSSwitcher PoSSwitcher => _poSSwitcher ??= new(MergeConfig, SyncConfig, MetadataDb, BlockTree, BlockInfoSkipList,
+        public PoSSwitcher PoSSwitcher => _poSSwitcher ??= new(MergeConfig, SyncConfig, MetadataDb, BlockTree,
                 MainnetSpecProvider.Instance, new ChainSpec(), LimboLogs.Instance);
 
         private IInvalidChainTracker? _invalidChainTracker;
@@ -104,7 +102,6 @@ public class BeaconHeadersSyncTests
         private BeaconHeadersSyncFeed? _feed;
         public BeaconHeadersSyncFeed Feed => _feed ??= new BeaconHeadersSyncFeed(
             BlockTree,
-            BlockInfoSkipList,
             PeerPool,
             SyncConfig,
             Report,
@@ -715,7 +712,7 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = pivot.Number,
             PivotHash = pivot.Hash!.ToString(),
-            PivotTotalDifficulty = remote.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(pivot).ToString()!,
+            PivotTotalDifficulty = remote.GetTotalDifficulty(pivot).ToString()!,
             FastHeadersMemoryBudget = 1
         };
         BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig);
@@ -724,7 +721,7 @@ public class BeaconHeadersSyncTests
         beaconPivot.PivotNumber.Returns(pivot.Number);
         beaconPivot.PivotHash.Returns(pivot.Hash);
         beaconPivot.PivotDestinationNumber.Returns(100UL);
-        using BeaconHeadersSyncFeed feed = new(builder.TestObject, builder.BlockInfoSkipList, Substitute.For<ISyncPeerPool>(),
+        using BeaconHeadersSyncFeed feed = new(builder.TestObject, Substitute.For<ISyncPeerPool>(),
             syncConfig, new NullSyncReport(), beaconPivot, Substitute.For<IInvalidChainTracker>(), LimboLogs.Instance,
             builder.ChainLevelInfoRepository, builder.HeaderStore);
         feed.InitializeFeed();
@@ -773,7 +770,7 @@ public class BeaconHeadersSyncTests
             FastSync = true,
             PivotNumber = syncPivot.Number,
             PivotHash = syncPivot.Hash!.ToString(),
-            PivotTotalDifficulty = ctx.RemoteBlockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(syncPivot).ToString()!
+            PivotTotalDifficulty = ctx.RemoteBlockTree.GetTotalDifficulty(syncPivot).ToString()!
         };
         ctx.BlockTree.SyncPivot = (syncPivot.Number, syncPivot.Hash!);
         Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));

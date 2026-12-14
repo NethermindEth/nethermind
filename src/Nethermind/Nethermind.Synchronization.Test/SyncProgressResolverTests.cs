@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
@@ -22,14 +21,12 @@ namespace Nethermind.Synchronization.Test
     public class SyncProgressResolverTests
     {
         private IBlockTree _blockTree = null!;
-        private IBlockInfoSkipList _blockInfoSkipList = null!;
         private IStateReader _stateReader = null!;
 
         [SetUp]
         public void Setup()
         {
             _blockTree = Substitute.For<IBlockTree>();
-            _blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
             _stateReader = Substitute.For<IStateReader>();
         }
 
@@ -176,7 +173,7 @@ namespace Nethermind.Synchronization.Test
 
 
         private void SetTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) =>
-            _blockInfoSkipList.GetTotalDifficulty(header).Returns(totalDifficulty);
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
 
         private SyncProgressResolver CreateProgressResolver(bool isReceiptFinished, SyncConfig syncConfig)
         {
@@ -185,7 +182,6 @@ namespace Nethermind.Synchronization.Test
 
             return new SyncProgressResolver(
                 _blockTree,
-                _blockInfoSkipList,
                 new FullStateFinder(_blockTree, _stateReader),
                 syncConfig,
                 Substitute.For<ISyncFeed<HeadersSyncBatch?>>(),

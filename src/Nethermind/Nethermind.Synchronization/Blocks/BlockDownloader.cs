@@ -6,12 +6,10 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
-using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -46,9 +44,6 @@ namespace Nethermind.Synchronization.Blocks
 
         private readonly IBlockAdmissionDelay _admissionDelay;
         private readonly IBlockTree _blockTree;
-
-        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
-        private readonly IBlockInfoSkipList _blockInfoSkipList;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
         private readonly IReceiptStorage _receiptStorage;
@@ -93,8 +88,6 @@ namespace Nethermind.Synchronization.Blocks
 
         public BlockDownloader(
             IBlockTree blockTree,
-            IBlockInfoSkipList blockInfoSkipList,
-            ISuggestedBlockComparer suggestedBlockComparer,
             IBlockValidator blockValidator,
             ISyncReport syncReport,
             IReceiptStorage receiptStorage,
@@ -112,8 +105,6 @@ namespace Nethermind.Synchronization.Blocks
         {
             _admissionDelay = admissionDelay;
             _blockTree = blockTree;
-            _suggestedBlockComparer = suggestedBlockComparer;
-            _blockInfoSkipList = blockInfoSkipList;
             _blockValidator = blockValidator;
             _syncReport = syncReport;
             _receiptStorage = receiptStorage;
@@ -1211,7 +1202,7 @@ namespace Nethermind.Synchronization.Blocks
             if (shouldProcess && downloadReceipts && receipts is not null)
                 _receiptStorage.Insert(currentBlock, receipts, ensureCanonical: false);
 
-            AddBlockResult addResult = _suggestedBlockComparer.SuggestBlock(_blockTree, currentBlock, suggestOptions);
+            AddBlockResult addResult = _blockTree.SuggestBlock(currentBlock, suggestOptions);
             bool handled = HandleAddResult(bestPeer, currentBlock.Header, isFirstInBatch, addResult);
 
             if (!shouldProcess && downloadReceipts && addResult is AddBlockResult.Added or AddBlockResult.AlreadyKnown)
@@ -1270,7 +1261,7 @@ namespace Nethermind.Synchronization.Blocks
         {
             void UpdatePeerInfo(PeerInfo peer, BlockHeader header)
             {
-                if (peer?.SyncPeer is not null && header.Hash is not null && _blockInfoSkipList.GetTotalDifficulty(header) is { } totalDifficulty
+                if (peer?.SyncPeer is not null && header.Hash is not null && _blockTree.GetTotalDifficulty(header) is { } totalDifficulty
                     && _betterPeerStrategy.Compare((totalDifficulty, header.Number), peer.SyncPeer) > 0)
                 {
                     peer.SyncPeer.TotalDifficulty = totalDifficulty;

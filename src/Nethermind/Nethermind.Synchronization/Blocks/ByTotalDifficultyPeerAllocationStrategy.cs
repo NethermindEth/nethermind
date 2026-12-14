@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Int256;
 using Nethermind.Stats;
@@ -13,7 +12,7 @@ using Nethermind.Synchronization.Peers.AllocationStrategies;
 
 namespace Nethermind.Synchronization.Blocks
 {
-    public class ByTotalDifficultyPeerAllocationStrategy(ulong? minBlocksAhead, IBlockInfoSkipList blockInfoSkipList) : IPeerAllocationStrategy
+    public class ByTotalDifficultyPeerAllocationStrategy(ulong? minBlocksAhead) : IPeerAllocationStrategy
     {
         private readonly ulong? _minBlocksAhead = minBlocksAhead;
 
@@ -46,7 +45,7 @@ namespace Nethermind.Synchronization.Blocks
             (PeerInfo? Info, long TransferSpeed) fastestPeer = (currentPeer, currentSpeed);
             (PeerInfo? Info, long TransferSpeed) bestDiffPeer = (currentPeer, currentSpeed);
 
-            UInt256 localTotalDiff = (blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockInfoSkipList.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero;
+            UInt256 localTotalDiff = (blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero;
 
             foreach (PeerInfo info in peers)
             {

@@ -4,11 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus.ForkChoice;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -76,17 +74,16 @@ public partial class BlockTreeTests
             .WithSpecProvider(specProvider)
             .OfChainLength(10)
             .TestObject;
-        IBlockInfoSkipList blockInfoSkipList = tree.CreateBlockInfoSkipList(specProvider);
-        _ = new PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+        _ = new PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
         Block? block8 = tree.FindBlock(8, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block8!.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(block8.Header), specProvider), Is.False);
+            Assert.That(block8!.Header.IsTerminalBlock(tree.GetTotalDifficulty(block8.Header), specProvider), Is.False);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
     }
 
@@ -99,8 +96,7 @@ public partial class BlockTreeTests
             .WithSpecProvider(specProvider)
             .OfChainLength(10)
             .TestObject;
-        IBlockInfoSkipList blockInfoSkipList = tree.CreateBlockInfoSkipList(specProvider);
-        _ = new PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+        _ = new PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
         Block? block7 = tree.FindBlock(7, BlockTreeLookupOptions.None);
         Block newTerminalBlock = Build.A.Block
@@ -108,14 +104,14 @@ public partial class BlockTreeTests
             .WithParent(block7!)
             .WithNumber(block7!.Number + 1).WithDifficulty(1999950).TestObject;
         // current Head TD: 10000000, block7 TD: 8000000, TTD 9999900, newTerminalBlock 9999950
-        new TotalDifficultySuggestedBlockComparer(tree, blockInfoSkipList, specProvider).SuggestBlock(tree, newTerminalBlock, BlockTreeSuggestOptions.ShouldProcess);
+        tree.SuggestBlock(newTerminalBlock);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(newTerminalBlock.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
+            Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
     }
 
@@ -130,18 +126,17 @@ public partial class BlockTreeTests
             .WithSpecProvider(specProvider)
             .OfChainLength(10)
             .TestObject;
-        IBlockInfoSkipList blockInfoSkipList = tree.CreateBlockInfoSkipList(specProvider);
         _ = new
-        PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+        PoSSwitcher(new MergeConfig(), new SyncConfig(), new MemDb(), tree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
         Block? block8 = tree.FindBlock(8, BlockTreeLookupOptions.None);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(block8!.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(block8.Header), specProvider), Is.False);
+            Assert.That(block8!.Header.IsTerminalBlock(tree.GetTotalDifficulty(block8.Header), specProvider), Is.False);
             Assert.That(tree.BestKnownNumber, Is.EqualTo(9));
             Assert.That(tree.BestSuggestedBody!.Number, Is.EqualTo(9));
             Assert.That(tree.Head!.Number, Is.EqualTo(9));
-            Assert.That(tree.Head.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
+            Assert.That(tree.Head.Header.IsTerminalBlock(tree.GetTotalDifficulty(tree.Head.Header), specProvider), Is.True);
         }
 
         Block firstPoSBlock = Build.A.Block
@@ -161,8 +156,8 @@ public partial class BlockTreeTests
             .WithHeader(Build.A.BlockHeader.WithParent(block8!.Header).TestObject)
             .WithParent(block8!)
             .WithNumber(block8!.Number + 1).WithDifficulty(2000001).TestObject;
-        Assert.That(newTerminalBlock.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
-        new TotalDifficultySuggestedBlockComparer(tree, blockInfoSkipList, specProvider).SuggestBlock(tree, newTerminalBlock, BlockTreeSuggestOptions.ShouldProcess);
+        Assert.That(newTerminalBlock.Header.IsTerminalBlock(tree.GetTotalDifficulty(newTerminalBlock.Header), specProvider), Is.True);
+        tree.SuggestBlock(newTerminalBlock);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.BestKnownNumber, Is.EqualTo(10));
@@ -500,7 +495,7 @@ public partial class BlockTreeTests
             {
                 Assert.That(NotSyncedTree!.BestSuggestedBody!.Number, Is.EqualTo(expected));
                 if (expectedTotalDifficulty is not null)
-                    Assert.That(NotSyncedTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(NotSyncedTree.BestSuggestedBody.Header), Is.EqualTo(expectedTotalDifficulty));
+                    Assert.That(NotSyncedTree.GetTotalDifficulty(NotSyncedTree.BestSuggestedBody.Header), Is.EqualTo(expectedTotalDifficulty));
                 return this;
             }
 
@@ -575,7 +570,7 @@ public partial class BlockTreeTests
                     BlockInfo? blockInfo = level.MainChainBlock;
                     Assert.That(blockInfo, Is.Not.EqualTo(null), $"Current block number: {i}");
                     BlockHeader header = NotSyncedTree.FindHeader(blockInfo!.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, i)!;
-                    Assert.That(NotSyncedTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(header), Is.Not.Null.And.Not.EqualTo((UInt256?)UInt256.Zero), $"Current block number: {i}");
+                    Assert.That(NotSyncedTree.GetTotalDifficulty(header), Is.Not.Null.And.Not.EqualTo((UInt256?)UInt256.Zero), $"Current block number: {i}");
 
                     ChainLevelInfo? syncedLevel = SyncedTree.FindLevel(i);
                     Assert.That(blockInfo.BlockHash, Is.EqualTo(syncedLevel?.MainChainBlock!.BlockHash!), $"Current block number: {i}");

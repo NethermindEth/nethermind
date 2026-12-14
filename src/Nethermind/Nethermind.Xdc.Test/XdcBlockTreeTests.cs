@@ -4,6 +4,7 @@
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -225,7 +226,8 @@ internal class XdcBlockTreeTests
 
     private sealed class XdcBlockTreeSubclass(IXdcConsensusContext consensus, BlockTreeBuilder builder, IHeaderStore headerStore) : XdcBlockTree(
         consensus, builder.BlockStore, headerStore, builder.BlockInfoDb, builder.MetadataDb, builder.BadBlockStore, builder.BlockAccessListStore,
-        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock());
+        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, builder.BlockInfoSkipList,
+        new TotalDifficultySuggestedBlockComparer(builder.BlockInfoSkipList, MainnetSpecProvider.Instance), LimboLogs.Instance, new BlockTreeMutationLock());
 
     private static (XdcBlockTree, IXdcConsensusContext) BuildBlockTree(XdcHeaderStore? headerStore = null, bool subclassTree = false)
     {
@@ -249,6 +251,8 @@ internal class XdcBlockTreeTests
             MainnetSpecProvider.Instance,
             builder.SyncConfig,
             builder.StateBoundary,
+            builder.BlockInfoSkipList,
+            new TotalDifficultySuggestedBlockComparer(builder.BlockInfoSkipList, MainnetSpecProvider.Instance),
             LimboLogs.Instance,
             new BlockTreeMutationLock());
 

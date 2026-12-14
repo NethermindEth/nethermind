@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
@@ -25,7 +24,6 @@ namespace Nethermind.Taiko.Rpc;
 
 internal class TaikoForkchoiceUpdatedHandler(
     IBlockTree blockTree,
-    IBlockInfoSkipList blockInfoSkipList,
     IPoSSwitcher poSSwitcher,
     IPayloadPreparationService payloadPreparationService,
     IBlockProcessingQueue processingQueue,
@@ -42,7 +40,6 @@ internal class TaikoForkchoiceUpdatedHandler(
     BlockTreeMutationLock mutationLock,
     IStateReader stateReader) : ForkchoiceUpdatedHandler(
     blockTree,
-    blockInfoSkipList,
     poSSwitcher,
     payloadPreparationService,
     processingQueue,

@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
+using Nethermind.Int256;
 
 namespace Nethermind.Blockchain;
 
@@ -132,6 +133,8 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         return overlayInfo.Info is not null || overlayInfo.Level is not null ? overlayInfo : _baseTree.GetInfo(number, blockHash);
     }
 
+    public UInt256? GetTotalDifficulty(BlockHeader header) => _overlayTree.GetTotalDifficulty(header) ?? _baseTree.GetTotalDifficulty(header);
+
     public ChainLevelInfo? FindLevel(ulong number) => _overlayTree.FindLevel(number) ?? _baseTree.FindLevel(number);
 
     public BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => _overlayTree.FindCanonicalBlockInfo(blockNumber) ?? _baseTree.FindCanonicalBlockInfo(blockNumber);
@@ -195,9 +198,6 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
             }
         }
     }
-
-    public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing) =>
-        _overlayTree.UpdateBestSuggested(block, updateHeader, process, nonBlockingProcessing);
 
     public event EventHandler<BlockReplacementEventArgs>? BlockAddedToMain
     {

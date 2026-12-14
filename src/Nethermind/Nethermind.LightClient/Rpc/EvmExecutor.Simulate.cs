@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Int256;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using Autofac;
@@ -9,7 +8,6 @@ using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Contracts;
 using Nethermind.Blockchain.Receipts;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Config;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
@@ -158,20 +156,6 @@ internal sealed partial class EvmExecutor
         }
     }
 
-    /// <summary>A light client keeps no total difficulty; simulation without a block tree never asks for one.</summary>
-    private sealed class NoTotalDifficulty : IBlockInfoSkipList
-    {
-        public static readonly NoTotalDifficulty Instance = new();
-
-        public UInt256? GetTotalDifficulty(ulong number, in ValueHash256 hash) => null;
-
-        public UInt256? GetTotalDifficulty(BlockHeader header) => null;
-
-        public void BuildPartialEntries(IReadOnlyList<BlockHeader> headers) { }
-
-        public bool BuildEntry(BlockHeader header) => false;
-    }
-
     private sealed class SimulationBridge(ILifetimeScope environment, Dictionary<ulong, Hash256> simulatedHashes, ISpecProvider specs)
         : ISimulateBridge
     {
@@ -193,8 +177,7 @@ internal sealed partial class EvmExecutor
                 {
                     SimulateBridgeHelper helper = new(environment.Resolve<IBlocksConfig>(), specs);
                     SimulateBridgeHelper.ExecutionEnvironment execution = new(state, specs,
-                        environment.Resolve<IOverridableCodeInfoRepository>(), request, environment.Resolve<IBlockProcessor>(),
-                        NoTotalDifficulty.Instance);
+                        environment.Resolve<IOverridableCodeInfoRepository>(), request, environment.Resolve<IBlockProcessor>());
                     return helper.TrySimulate(header, payload, tracer, execution, gasCapLimit, token,
                         blockFinalized: block => simulatedHashes[block.Number] = block.Hash!,
                         propagateException: static exception => exception is MissingCallState or OperationCanceledException or RpcException

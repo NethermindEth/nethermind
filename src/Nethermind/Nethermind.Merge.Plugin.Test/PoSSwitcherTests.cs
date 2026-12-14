@@ -5,7 +5,6 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
@@ -34,8 +33,7 @@ namespace Nethermind.Merge.Plugin.Test
         {
             UInt256? expectedTtd = null;
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, TestSpecProvider.Instance, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, TestSpecProvider.Instance, new ChainSpec(), LimboLogs.Instance);
 
             Assert.That(poSSwitcher.TerminalTotalDifficulty, Is.EqualTo(expectedTtd));
         }
@@ -45,14 +43,13 @@ namespace Nethermind.Merge.Plugin.Test
         {
             UInt256 expectedTtd = 10;
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
 
             ChainSpecFileLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
             string path = Path.Combine(TestContext.CurrentContext.WorkDirectory, "Specs/test_spec.json");
             ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(path);
 
             ChainSpecBasedSpecProvider specProvider = new(chainSpec);
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -68,8 +65,7 @@ namespace Nethermind.Merge.Plugin.Test
             ChainSpec chainSpec = loader.LoadEmbeddedOrFromFile(FindHoodiChainSpecPath());
             ChainSpecBasedSpecProvider specProvider = new(chainSpec);
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, chainSpec, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, specProvider, chainSpec, LimboLogs.Instance);
 
             Block genesis = Build.A.Block.Genesis
                 .WithTimestamp(1_742_212_800)
@@ -94,9 +90,8 @@ namespace Nethermind.Merge.Plugin.Test
         {
             TestSpecProvider specProvider = new(London.Instance);
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
             ChainSpec chainSpec = new();
-            PoSSwitcher poSSwitcher = new(new MergeConfig() { TerminalTotalDifficulty = "0" }, new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, chainSpec, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig() { TerminalTotalDifficulty = "0" }, new SyncConfig(), new MemDb(), blockTree, specProvider, chainSpec, LimboLogs.Instance);
 
             Block genesis = Build.A.Block.Genesis
                 .WithDifficulty(BlockHeaderBuilder.DefaultDifficulty)
@@ -118,14 +113,13 @@ namespace Nethermind.Merge.Plugin.Test
         {
             TestSpecProvider preMergeSpec = new(London.Instance) { TerminalTotalDifficulty = (UInt256)5_000_000 };
             IBlockTree preMergeBlockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList preMergeBlockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            BlockHeader preMerge = CreatePreTerminalBlock(3, preMergeBlockInfoSkipList).Header;
+            BlockHeader preMerge = CreatePreTerminalBlock(3, preMergeBlockTree).Header;
             ChainSpec hoodi = new ChainSpecFileLoader(new EthereumJsonSerializer(), LimboLogs.Instance).LoadEmbeddedOrFromFile(FindHoodiChainSpecPath());
-            PoSSwitcher hoodiSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(), new ChainSpecBasedSpecProvider(hoodi), hoodi, LimboLogs.Instance);
+            PoSSwitcher hoodiSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), Substitute.For<IBlockTree>(), new ChainSpecBasedSpecProvider(hoodi), hoodi, LimboLogs.Instance);
             // Hoodi's switcher calls its genesis (difficulty 1) post-merge, but a call at block 0 reads DIFFICULTY, as in geth.
             BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithDifficulty(1).TestObject;
 
-            CreatePosSwitcher(preMergeBlockTree, preMergeBlockInfoSkipList, specProvider: preMergeSpec).RestorePostMergeForCall(preMerge);
+            CreatePosSwitcher(preMergeBlockTree, specProvider: preMergeSpec).RestorePostMergeForCall(preMerge);
             hoodiSwitcher.RestorePostMergeForCall(genesis);
 
             using (Assert.EnterMultipleScope())
@@ -143,8 +137,7 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.TerminalTotalDifficulty = (UInt256)terminalTotalDifficulty;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(6).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
-            _ = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            _ = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
 
             BlockHeader? block3 = blockTree.FindHeader(3, BlockTreeLookupOptions.All);
             BlockHeader? block4 = blockTree.FindHeader(4, BlockTreeLookupOptions.All);
@@ -153,10 +146,10 @@ namespace Nethermind.Merge.Plugin.Test
                                             .WithParent(block3!).TestObject;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(block3!.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(block3!), specProvider), Is.EqualTo(false)); // PoWBlock
-                Assert.That(block4!.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(block4!), specProvider), Is.EqualTo(true)); // terminal block
-                Assert.That(block5!.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(block5!), specProvider), Is.EqualTo(false)); // incorrect PoW not terminal block
-                Assert.That(blockWithPostMergeFlag.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(blockWithPostMergeFlag.Header), specProvider), Is.EqualTo(false)); // block with post merge flag
+                Assert.That(block3!.IsTerminalBlock(blockTree.GetTotalDifficulty(block3!), specProvider), Is.EqualTo(false)); // PoWBlock
+                Assert.That(block4!.IsTerminalBlock(blockTree.GetTotalDifficulty(block4!), specProvider), Is.EqualTo(true)); // terminal block
+                Assert.That(block5!.IsTerminalBlock(blockTree.GetTotalDifficulty(block5!), specProvider), Is.EqualTo(false)); // incorrect PoW not terminal block
+                Assert.That(blockWithPostMergeFlag.Header.IsTerminalBlock(blockTree.GetTotalDifficulty(blockWithPostMergeFlag.Header), specProvider), Is.EqualTo(false)); // block with post merge flag
             }
         }
 
@@ -168,10 +161,9 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = (UInt256)5000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).WithDifficulty((UInt256)genesisDifficulty).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(6).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
-            _ = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            _ = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
 
-            Assert.That(genesisBlock.Header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(genesisBlock.Header), specProvider), Is.EqualTo(expectedResult));
+            Assert.That(genesisBlock.Header.IsTerminalBlock(blockTree.GetTotalDifficulty(genesisBlock.Header), specProvider), Is.EqualTo(expectedResult));
         }
 
         [Test]
@@ -179,10 +171,9 @@ namespace Nethermind.Merge.Plugin.Test
         {
             UInt256 expectedTtd = 340;
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.UpdateMergeTransitionInfo(100, 20);
-            PoSSwitcher poSSwitcher = new(new MergeConfig() { TerminalTotalDifficulty = "340", TerminalBlockNumber = 2000 }, new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig() { TerminalTotalDifficulty = "340", TerminalBlockNumber = 2000 }, new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -196,10 +187,9 @@ namespace Nethermind.Merge.Plugin.Test
         {
             UInt256 expectedTtd = 340;
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.UpdateMergeTransitionInfo(2001, expectedTtd);
-            PoSSwitcher poSSwitcher = new(new MergeConfig() { }, new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig() { }, new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -215,8 +205,7 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = (UInt256)terminalTotalDifficulty;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(6).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
 
             BlockHeader? block3 = blockTree.FindHeader(3, BlockTreeLookupOptions.All);
             BlockHeader? block4 = blockTree.FindHeader(4, BlockTreeLookupOptions.All);
@@ -238,10 +227,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = (UInt256)terminalTotalDifficulty;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(6).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             BlockTree blockTreeWithoutTotalDifficulties = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(1).TestObject;
-            IBlockInfoSkipList blockInfoSkipListWithoutTotalDifficulties = blockTreeWithoutTotalDifficulties.CreateBlockInfoSkipList(specProvider);
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTreeWithoutTotalDifficulties, blockInfoSkipListWithoutTotalDifficulties, new MemDb(), specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTreeWithoutTotalDifficulties, new MemDb(), specProvider);
 
             BlockHeader? block3 = blockTree.FindHeader(3, BlockTreeLookupOptions.All);
             BlockHeader? block4 = blockTree.FindHeader(4, BlockTreeLookupOptions.All);
@@ -269,9 +256,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 5000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
 
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.EqualTo(false));
             Block block = Build.A.Block.WithNumber(4).WithParent(blockTree.Head!).WithDifficulty(1000000L).TestObject;
@@ -286,7 +272,7 @@ namespace Nethermind.Merge.Plugin.Test
 
             // A competing lower-difficulty branch crosses TTD one height later, so its own parent is still pre-TTD.
             BlockHeader forkBase = blockTree.FindHeader(2, BlockTreeLookupOptions.None)!;
-            UInt256 forkBlockDifficulty = (4000000 - blockInfoSkipList.GetTotalDifficulty(forkBase)!.Value) / 2;
+            UInt256 forkBlockDifficulty = (4000000 - blockTree.GetTotalDifficulty(forkBase)!.Value) / 2;
             BlockHeader forkParent = Build.A.BlockHeader.WithParent(forkBase).WithDifficulty(forkBlockDifficulty).TestObject;
             Block laterBranchParent = Build.A.Block.WithParent(forkParent).WithDifficulty(forkBlockDifficulty).TestObject;
             blockTree.Insert(forkParent, BlockTreeInsertHeaderOptions.NotOnMainChain);
@@ -298,7 +284,7 @@ namespace Nethermind.Merge.Plugin.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(laterTerminalBlock.Number, Is.EqualTo(blockTree.Head!.Number + 1));
-                Assert.That(blockInfoSkipList.GetTotalDifficulty(laterTerminalBlock.Header), Is.EqualTo(blockInfoSkipList.GetTotalDifficulty(laterBranchParent.Header) + laterTerminalBlock.Difficulty));
+                Assert.That(blockTree.GetTotalDifficulty(laterTerminalBlock.Header), Is.EqualTo(blockTree.GetTotalDifficulty(laterBranchParent.Header) + laterTerminalBlock.Difficulty));
                 Assert.That(poSSwitcher.GetBlockConsensusInfo(laterTerminalBlock.Header), Is.EqualTo((true, false)));
             }
         }
@@ -310,9 +296,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 5000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
 
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.EqualTo(false));
             Block block = Build.A.Block.WithNumber(4).WithParent(blockTree.Head!).WithDifficulty(1000000L).TestObject;
@@ -329,9 +314,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 5000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             MergeConfig mergeConfig = new() { FinalTotalDifficulty = "5000000" };
-            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -349,9 +333,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 5000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             MergeConfig mergeConfig = new() { FinalTotalDifficulty = "5000000" };
-            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), metadataDb, blockTree, blockInfoSkipList, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), metadataDb, blockTree, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
             int terminalBlockReachedCount = 0;
             poSSwitcher.TerminalBlockReached += (_, _) => terminalBlockReachedCount++;
 
@@ -368,11 +351,10 @@ namespace Nethermind.Merge.Plugin.Test
             }
 
             IBlockTree restartedBlockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList restartedBlockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            BlockHeader restartedBestSuggestedHeader = CreatePreTerminalBlock(0, restartedBlockInfoSkipList).Header;
+            BlockHeader restartedBestSuggestedHeader = CreatePreTerminalBlock(0, restartedBlockTree).Header;
             restartedBlockTree.BestSuggestedHeader.Returns(restartedBestSuggestedHeader);
             TestSpecProvider restartedSpecProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000L };
-            PoSSwitcher restarted = new(mergeConfig, new SyncConfig(), metadataDb, restartedBlockTree, restartedBlockInfoSkipList, restartedSpecProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher restarted = new(mergeConfig, new SyncConfig(), metadataDb, restartedBlockTree, restartedSpecProvider, new ChainSpec(), LimboLogs.Instance);
 
             using (Assert.EnterMultipleScope())
             {
@@ -389,9 +371,8 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = 3000000;
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             MergeConfig mergeConfig = new() { FinalTotalDifficulty = "3000000" };
-            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(mergeConfig, new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.True);
         }
@@ -401,14 +382,13 @@ namespace Nethermind.Merge.Plugin.Test
         {
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            Block head = CreatePostTerminalBlock(5, blockInfoSkipList);
+            Block head = CreatePostTerminalBlock(5, blockTree);
             blockTree.Head.Returns(head);
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
             int terminalBlockReachedCount = 0;
             poSSwitcher.TerminalBlockReached += (_, _) => terminalBlockReachedCount++;
 
-            bool updated = poSSwitcher.TryUpdateTerminalBlock(CreateTerminalBlock(5, blockInfoSkipList).Header);
+            bool updated = poSSwitcher.TryUpdateTerminalBlock(CreateTerminalBlock(5, blockTree).Header);
 
             using (Assert.EnterMultipleScope())
             {
@@ -424,8 +404,7 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, new MemDb(), specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, new MemDb(), specProvider);
             Block terminalBlock = Build.A.Block.WithParent(blockTree.Head!).WithDifficulty(1000000L).TestObject;
 
             // Suggested but not processed, so the candidate can still be invalidated or reorged away.
@@ -452,7 +431,6 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             Block terminalBlock = Build.A.Block.WithParent(blockTree.Head!).WithDifficulty(1000000L).TestObject;
 
             // The head hash is committed before NewHeadBlock is raised, so a crash in that window leaves a
@@ -461,7 +439,7 @@ namespace Nethermind.Merge.Plugin.Test
             blockTree.TryUpdateMainChain(terminalBlock.Header, true, preloadedBlocks: new[] { terminalBlock });
             Assert.That(metadataDb.KeyExists(MetadataDbKeys.TerminalPoWNumber), Is.False);
 
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, metadataDb, specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, metadataDb, specProvider);
 
             using (Assert.EnterMultipleScope())
             {
@@ -478,7 +456,6 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             Block genesisBlock = Build.A.Block.WithNumber(0).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             Block terminalBlock = Build.A.Block.WithParent(blockTree.Head!).WithDifficulty(1000000L).TestObject;
             Block firstPoS = Build.A.Block.WithParent(terminalBlock).WithDifficulty(0L).TestObject;
             Block secondPoS = Build.A.Block.WithParent(firstPoS).WithDifficulty(0L).TestObject;
@@ -495,7 +472,7 @@ namespace Nethermind.Merge.Plugin.Test
                 Assert.That(blockTree.Head!.Number, Is.EqualTo(secondPoS.Number), "the head must be past the terminal block");
             }
 
-            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, blockInfoSkipList, metadataDb, specProvider);
+            PoSSwitcher poSSwitcher = CreatePosSwitcher(blockTree, metadataDb, specProvider);
 
             using (Assert.EnterMultipleScope())
             {
@@ -511,10 +488,9 @@ namespace Nethermind.Merge.Plugin.Test
             using BatchTrackingTerminalMetadataDb metadataDb = new();
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
 
-            bool updated = poSSwitcher.TryUpdateTerminalBlock(CreateTerminalBlock(4, blockInfoSkipList).Header);
+            bool updated = poSSwitcher.TryUpdateTerminalBlock(CreateTerminalBlock(4, blockTree).Header);
 
             using (Assert.EnterMultipleScope())
             {
@@ -535,7 +511,7 @@ namespace Nethermind.Merge.Plugin.Test
             // and what MergeTestBlockchain builds. Classification still follows the chain spec, but nothing
             // may be persisted as a terminal PoW block.
             PoSSwitcher poSSwitcher = new(new MergeConfig { TerminalTotalDifficulty = "0" }, new SyncConfig(), metadataDb,
-                Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(), specProvider, new ChainSpec(), LimboLogs.Instance);
+                Substitute.For<IBlockTree>(), specProvider, new ChainSpec(), LimboLogs.Instance);
             int terminalBlockReachedCount = 0;
             poSSwitcher.TerminalBlockReached += (_, _) => terminalBlockReachedCount++;
             Block genesis = Build.A.Block.Genesis.WithDifficulty(0).TestObject;
@@ -559,7 +535,7 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.UpdateMergeTransitionInfo(0, 0);
             ChainSpec chainSpec = new() { Parameters = new ChainParameters { TerminalTotalDifficulty = 0 } };
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(), specProvider, chainSpec, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, Substitute.For<IBlockTree>(), specProvider, chainSpec, LimboLogs.Instance);
             int terminalBlockReachedCount = 0;
             poSSwitcher.TerminalBlockReached += (_, _) => terminalBlockReachedCount++;
             Block genesis = Build.A.Block.Genesis.WithDifficulty(0).TestObject;
@@ -583,10 +559,9 @@ namespace Nethermind.Merge.Plugin.Test
             using BlockingTerminalMetadataDb metadataDb = new();
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
-            Block firstTerminalBlock = CreateTerminalBlock(4, blockInfoSkipList);
-            Block secondTerminalBlock = CreateTerminalBlock(5, blockInfoSkipList);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
+            Block firstTerminalBlock = CreateTerminalBlock(4, blockTree);
+            Block secondTerminalBlock = CreateTerminalBlock(5, blockTree);
             int terminalBlockReachedCount = 0;
             poSSwitcher.TerminalBlockReached += (_, _) => Interlocked.Increment(ref terminalBlockReachedCount);
 
@@ -632,10 +607,9 @@ namespace Nethermind.Merge.Plugin.Test
             using BlockingTerminalMetadataDb metadataDb = new();
             TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 5000000 };
             IBlockTree blockTree = Substitute.For<IBlockTree>();
-            IBlockInfoSkipList blockInfoSkipList = Substitute.For<IBlockInfoSkipList>();
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, blockInfoSkipList, specProvider, new ChainSpec(), LimboLogs.Instance);
-            Block terminalBlock = CreateTerminalBlock(4, blockInfoSkipList);
-            Block replacementTerminalBlock = CreateTerminalBlock(5, blockInfoSkipList);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), metadataDb, blockTree, specProvider, new ChainSpec(), LimboLogs.Instance);
+            Block terminalBlock = CreateTerminalBlock(4, blockTree);
+            Block replacementTerminalBlock = CreateTerminalBlock(5, blockTree);
 
             Task<bool> terminalUpdate = Task.Run(() => poSSwitcher.TryUpdateTerminalBlock(terminalBlock.Header));
             TaskCompletionSource finalizationStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -686,7 +660,7 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.TerminalTotalDifficulty = (UInt256)ttd;
             Block genesisBlock = Build.A.Block.WithNumber(0).WithDifficulty((UInt256)genesisDifficulty).TestObject;
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(), specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), new SyncConfig(), new MemDb(), Substitute.For<IBlockTree>(), specProvider, new ChainSpec { Genesis = genesisBlock }, LimboLogs.Instance);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.EqualTo(expected));
         }
@@ -698,7 +672,7 @@ namespace Nethermind.Merge.Plugin.Test
             TestSpecProvider specProvider = new(London.Instance);
             specProvider.TerminalTotalDifficulty = (UInt256)ttd;
             SyncConfig syncConfig = new() { PivotTotalDifficulty = $"{(UInt256)pivotTotalDifficulty}" };
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), syncConfig, new MemDb(), Substitute.For<IBlockTree>(), Substitute.For<IBlockInfoSkipList>(), specProvider, new ChainSpec(), LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), syncConfig, new MemDb(), Substitute.For<IBlockTree>(), specProvider, new ChainSpec(), LimboLogs.Instance);
 
             Assert.That(poSSwitcher.HasEverReachedTerminalBlock(), Is.EqualTo(expected));
         }
@@ -725,31 +699,30 @@ namespace Nethermind.Merge.Plugin.Test
             specProvider.TerminalTotalDifficulty = (UInt256)ttd;
             Block genesisBlock = Build.A.Block.WithNumber(0).WithDifficulty((UInt256)genesisDifficulty).TestObject;
             BlockTree blockTree = Build.A.BlockTree(genesisBlock, specProvider).OfChainLength(4).TestObject;
-            IBlockInfoSkipList blockInfoSkipList = blockTree.CreateBlockInfoSkipList(specProvider);
             SyncConfig syncConfig = new();
             if (pivotTotalDifficulty is not null)
                 syncConfig = new SyncConfig() { PivotTotalDifficulty = $"{(UInt256)pivotTotalDifficulty}" };
-            PoSSwitcher poSSwitcher = new(new MergeConfig(), syncConfig, new MemDb(), blockTree, blockInfoSkipList, specProvider, new ChainSpec() { Genesis = genesisBlock }, LimboLogs.Instance);
+            PoSSwitcher poSSwitcher = new(new MergeConfig(), syncConfig, new MemDb(), blockTree, specProvider, new ChainSpec() { Genesis = genesisBlock }, LimboLogs.Instance);
             if (expectedFinalTotalDifficulty is not null)
                 Assert.That(poSSwitcher.FinalTotalDifficulty, Is.EqualTo((UInt256?)(UInt256)expectedFinalTotalDifficulty));
             else
                 Assert.That(poSSwitcher.FinalTotalDifficulty, Is.Null);
         }
 
-        private static Block CreatePreTerminalBlock(ulong number, IBlockInfoSkipList substituteBlockInfoSkipList) =>
-            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithDifficulty(1000000L).TestObject, 4000000L, substituteBlockInfoSkipList);
+        private static Block CreatePreTerminalBlock(ulong number, IBlockTree substituteBlockTree) =>
+            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithDifficulty(1000000L).TestObject, 4000000L, substituteBlockTree);
 
-        private static Block CreateTerminalBlock(ulong number, IBlockInfoSkipList substituteBlockInfoSkipList) =>
-            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithDifficulty(1000000L).TestObject, 5000000L, substituteBlockInfoSkipList);
+        private static Block CreateTerminalBlock(ulong number, IBlockTree substituteBlockTree) =>
+            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithDifficulty(1000000L).TestObject, 5000000L, substituteBlockTree);
 
         // Above TTD with a parent already above TTD, so it is durable TTD evidence without being terminal itself.
         // Its gas limit keeps its hash apart from a terminal block at the same height.
-        private static Block CreatePostTerminalBlock(ulong number, IBlockInfoSkipList substituteBlockInfoSkipList) =>
-            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithGasLimit(20000000).WithDifficulty(1000000L).TestObject, 6000000L, substituteBlockInfoSkipList);
+        private static Block CreatePostTerminalBlock(ulong number, IBlockTree substituteBlockTree) =>
+            CreateBlockWithTotalDifficulty(Build.A.Block.WithNumber(number).WithGasLimit(20000000).WithDifficulty(1000000L).TestObject, 6000000L, substituteBlockTree);
 
-        private static Block CreateBlockWithTotalDifficulty(Block block, UInt256 totalDifficulty, IBlockInfoSkipList substituteBlockInfoSkipList)
+        private static Block CreateBlockWithTotalDifficulty(Block block, UInt256 totalDifficulty, IBlockTree substituteBlockTree)
         {
-            substituteBlockInfoSkipList.GetTotalDifficulty(block.Header).Returns(totalDifficulty);
+            substituteBlockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)totalDifficulty);
             return block;
         }
 
@@ -884,11 +857,11 @@ namespace Nethermind.Merge.Plugin.Test
             }
         }
 
-        private static PoSSwitcher CreatePosSwitcher(IBlockTree blockTree, IBlockInfoSkipList blockInfoSkipList, IDb? db = null, ISpecProvider? specProvider = null)
+        private static PoSSwitcher CreatePosSwitcher(IBlockTree blockTree, IDb? db = null, ISpecProvider? specProvider = null)
         {
             db ??= new MemDb();
             MergeConfig? mergeConfig = new() { };
-            return new PoSSwitcher(mergeConfig, new SyncConfig(), db, blockTree, blockInfoSkipList, specProvider ?? MainnetSpecProvider.Instance, new ChainSpec(), LimboLogs.Instance);
+            return new PoSSwitcher(mergeConfig, new SyncConfig(), db, blockTree, specProvider ?? MainnetSpecProvider.Instance, new ChainSpec(), LimboLogs.Instance);
         }
 
         private static string FindHoodiChainSpecPath()

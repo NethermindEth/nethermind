@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
@@ -20,7 +20,7 @@ public interface IBlockForRpcFactory
 }
 
 /// <summary>Default factory producing the seal-agnostic <see cref="BlockForRpc"/> / <see cref="BlockHeaderForRpc"/>.</summary>
-public class BlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList, IBlockTimestampMsProvider blockTimestampMsProvider) : IBlockForRpcFactory
+public class BlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvider blockTimestampMsProvider) : IBlockForRpcFactory
 {
     public virtual BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         new(block, GetTotalDifficulty(block, specProvider), includeFullTransactionData, specProvider, skipTxs, GetTimestampMs(block.Header));
@@ -33,7 +33,7 @@ public class BlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList, IBlockTime
     /// </remarks>
     protected UInt256? GetTotalDifficulty(Block block, ISpecProvider specProvider) =>
         specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
-            ? blockInfoSkipList.GetTotalDifficulty(block.Header)
+            ? blockFinder.GetTotalDifficulty(block.Header)
             : null;
 
     public virtual BlockHeaderForRpc CreateHeader(BlockHeader header, ISpecProvider? specProvider = null) =>

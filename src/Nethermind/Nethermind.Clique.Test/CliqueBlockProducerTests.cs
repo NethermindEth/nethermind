@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus;
@@ -157,7 +156,6 @@ public class CliqueBlockProducerTests
 
             CliqueBlockProducerRunner producerRunner = new(
                 blockTree,
-                container.Resolve<IBlockInfoSkipList>(),
                 _timestamper,
                 new CryptoRandom(),
                 snapshotManager,

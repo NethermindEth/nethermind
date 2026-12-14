@@ -5,7 +5,6 @@ using System;
 using System.IO;
 using Autofac;
 using Nethermind.Api;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Facade.Filters;
 using Nethermind.Config;
@@ -166,7 +165,6 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
 
     private IAdminRpcModule CreateAdminRpcModule(IComponentContext ctx) => new AdminRpcModule(
             ctx.Resolve<IBlockTree>(),
-            ctx.Resolve<IBlockInfoSkipList>(),
             ctx.Resolve<INetworkConfig>(),
             ctx.Resolve<IPeerPool>(),
             ctx.Resolve<IStaticNodesManager>(),

@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Autofac;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
@@ -58,7 +57,6 @@ namespace Nethermind.Clique.Test
 
             CliqueBlockProducerRunner producerRunner = new(
                 blockTree,
-                Substitute.For<IBlockInfoSkipList>(),
                 Substitute.For<ITimestamper>(),
                 Substitute.For<ICryptoRandom>(),
                 snapshotManager,

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using Nethermind.Blockchain.SkipList;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
@@ -45,7 +45,7 @@ public sealed class AuRaBlockHeaderForRpc : BlockHeaderForRpc
 /// Produces <see cref="AuRaBlockForRpc"/> / <see cref="AuRaBlockHeaderForRpc"/> for AuRa-sealed headers,
 /// falling back to the base (Ethash/PoS) models for the post-merge headers of merged AuRa chains.
 /// </summary>
-public sealed class AuRaBlockForRpcFactory(IBlockInfoSkipList blockInfoSkipList, IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockInfoSkipList, blockTimestampMsProvider)
+public sealed class AuRaBlockForRpcFactory(IBlockFinder blockFinder, IBlockTimestampMsProvider blockTimestampMsProvider) : BlockForRpcFactory(blockFinder, blockTimestampMsProvider)
 {
     public override BlockForRpc Create(Block block, bool includeFullTransactionData, ISpecProvider specProvider, bool skipTxs = false) =>
         block.Header is AuRaBlockHeader

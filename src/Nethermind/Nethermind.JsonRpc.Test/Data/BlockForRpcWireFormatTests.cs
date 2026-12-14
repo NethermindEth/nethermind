@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using Nethermind.Blockchain.SkipList;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Eip2930;
@@ -64,7 +64,7 @@ public class BlockForRpcWireFormatTests
         Block block = new(header, Build.A.Block.WithTransactions(Build.A.Transaction.SignedAndResolved().TestObject).TestObject.Body);
         IBlockTimestampMsProvider provider = Substitute.For<IBlockTimestampMsProvider>();
         provider.GetTimestampMs(header).Returns(timestampMs);
-        AuRaBlockForRpcFactory factory = new(Substitute.For<IBlockInfoSkipList>(), provider);
+        AuRaBlockForRpcFactory factory = new(Substitute.For<IBlockFinder>(), provider);
 
         BlockForRpc blockForRpc = factory.Create(block, includeFullTransactionData: true, MainnetSpecProvider.Instance);
         BlockHeaderForRpc headerForRpc = factory.CreateHeader(header, MainnetSpecProvider.Instance);

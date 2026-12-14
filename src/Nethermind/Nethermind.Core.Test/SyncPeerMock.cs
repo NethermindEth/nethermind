@@ -6,7 +6,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Collections;
@@ -27,7 +26,7 @@ namespace Nethermind.Core.Test
         private readonly ISnapSyncPeer? _snapSyncPeer;
         private readonly TaskCompletionSource _closeTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public SyncPeerMock(IBlockTree remoteTree, IBlockInfoSkipList remoteBlockInfoSkipList, ISyncServer? remoteSyncServer = null, PublicKey? remotePublicKey = null, string remoteClientId = "", ISnapSyncPeer? snapSyncPeer = null)
+        public SyncPeerMock(IBlockTree remoteTree, ISyncServer? remoteSyncServer = null, PublicKey? remotePublicKey = null, string remoteClientId = "", ISnapSyncPeer? snapSyncPeer = null)
         {
             string remoteHost = "127.0.0.1";
             if (int.TryParse(remoteClientId.Replace("PEER", string.Empty), out int remoteIndex))
@@ -39,7 +38,7 @@ namespace Nethermind.Core.Test
             Block remoteTreeHead = _remoteTree.Head!;
             HeadNumber = remoteTreeHead.Number;
             HeadHash = remoteTreeHead.Hash!;
-            TotalDifficulty = remoteBlockInfoSkipList.GetTotalDifficulty(remoteTreeHead.Header) ?? 0;
+            TotalDifficulty = _remoteTree.GetTotalDifficulty(remoteTreeHead.Header) ?? 0;
 
             _remoteSyncServer = remoteSyncServer;
             Node = new Node(remotePublicKey ?? TestItem.PublicKeyA, remoteHost, 1234);

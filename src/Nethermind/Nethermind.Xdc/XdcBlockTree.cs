@@ -5,7 +5,9 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
+using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -30,9 +32,11 @@ internal class XdcBlockTree(
     ISpecProvider? specProvider,
     ISyncConfig? syncConfig,
     IStateBoundary? stateBoundary,
+    IBlockInfoSkipList blockInfoSkipList,
+    ISuggestedBlockComparer suggestedBlockComparer,
     ILogManager? logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, suggestedBlockComparer, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 

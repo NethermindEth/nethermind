@@ -13,7 +13,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
-using Nethermind.Specs;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -714,7 +713,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         ISyncPeer peer = Substitute.For<ISyncPeer>();
         peer.HeadHash.Returns(bestHeader.Hash);
         peer.HeadNumber.Returns(bestHeader.Number);
-        peer.TotalDifficulty.Returns(blockTree.CreateBlockInfoSkipList(MainnetSpecProvider.Instance).GetTotalDifficulty(bestHeader)!.Value);
+        peer.TotalDifficulty.Returns(blockTree.GetTotalDifficulty(bestHeader)!.Value);
         peer.IsInitialized.Returns(true);
         ISyncPeerPool peerPool = Substitute.For<ISyncPeerPool>();
         peerPool.InitializedPeers.Returns(_ => [new PeerInfo(peer)]);

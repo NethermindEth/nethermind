@@ -235,13 +235,6 @@ namespace Nethermind.Blockchain
         event EventHandler<BlockEventArgs> NewBestSuggestedBlock;
         event EventHandler<BlockEventArgs> NewSuggestedBlock;
 
-        /// <summary>Moves the best suggested pointers to <paramref name="block"/>.</summary>
-        /// <param name="block">The block chosen by the fork choice.</param>
-        /// <param name="updateHeader">Whether <paramref name="block"/> becomes <see cref="BestSuggestedHeader"/>, and a post-merge one also <see cref="BestSuggestedBody"/>.</param>
-        /// <param name="process">Whether <paramref name="block"/> becomes <see cref="BestSuggestedBody"/> and is sent for processing with <see cref="NewBestSuggestedBlock"/>.</param>
-        /// <param name="nonBlockingProcessing">Whether processing should not run inline on the suggestion caller.</param>
-        void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing);
-
         /// <summary>
         /// A block is marked as canon
         /// </summary>

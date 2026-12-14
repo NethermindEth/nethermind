@@ -3,7 +3,6 @@
 
 using Autofac;
 using BenchmarkDotNet.Attributes;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -100,7 +99,7 @@ namespace Nethermind.JsonRpc.Benchmark
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(_container.Resolve<IBlockInfoSkipList>(), NullBlockTimestampMsProvider.Instance),
+                new BlockForRpcFactory(blockTree, NullBlockTimestampMsProvider.Instance),
                 NullBlockTimestampMsProvider.Instance);
         }
 

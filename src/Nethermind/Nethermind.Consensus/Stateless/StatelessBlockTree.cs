@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Stateless;
 
@@ -160,6 +161,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IS
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
         => throw new NotSupportedException();
 
+    public UInt256? GetTotalDifficulty(BlockHeader header)
+        => throw new NotSupportedException();
+
     public ChainLevelInfo? FindLevel(ulong number)
         => throw new NotSupportedException();
 
@@ -194,8 +198,6 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IS
         add => throw new NotSupportedException();
         remove => throw new NotSupportedException();
     }
-    public void UpdateBestSuggested(Block block, bool updateHeader, bool process, bool nonBlockingProcessing)
-        => throw new NotSupportedException();
     public event EventHandler<BlockReplacementEventArgs>? BlockAddedToMain
     {
         add => throw new NotSupportedException();

@@ -7,6 +7,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.SkipList;
@@ -56,11 +57,12 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
 
         IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb);
 
+        BlockInfoSkipList tmpBlockInfoSkipList = new(editableDbProvider.GetDb<IDb>(DbNames.BlockInfoSkipList), tmpHeaderStore,
+            tmpChainLevelInfoRepository, rootLifetimeScope.Resolve<ITotalDifficultyStrategy>(), specProvider);
+
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
-            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore);
+            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore, tmpBlockInfoSkipList);
         BlockTreeOverlay overrideBlockTree = new(baseBlockTree, tempBlockTree);
-        BlockInfoSkipList tmpBlockInfoSkipList = new(editableDbProvider.GetDb<IDb>(DbNames.BlockInfoSkipList), overrideBlockTree,
-            rootLifetimeScope.Resolve<ITotalDifficultyStrategy>(), specProvider);
 
         ILifetimeScope envLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) => builder
             .AddModule(overridableEnv) // worldstate related override here
@@ -118,7 +120,8 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryHeaderStore tmpHeaderStore,
         SimulateDictionaryBlockStore tmpBlockStore,
         ChainLevelInfoRepository tmpChainLevelInfoRepository,
-        IBlockAccessListStore tmpBalStore)
+        IBlockAccessListStore tmpBalStore,
+        IBlockInfoSkipList tmpBlockInfoSkipList)
     {
         IHeaderDecoder headerDecoder = (IHeaderDecoder)Rlp.GetDecoderOrThrow<BlockHeader>();
         const int badBlocksStored = 1;
@@ -135,6 +138,8 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             specProvider,
             new SyncConfig(),
             NullStateBoundary.Instance,
+            tmpBlockInfoSkipList,
+            new TotalDifficultySuggestedBlockComparer(tmpBlockInfoSkipList, specProvider),
             new BlockTreeLogHider(logManager),
             new BlockTreeMutationLock())
         {

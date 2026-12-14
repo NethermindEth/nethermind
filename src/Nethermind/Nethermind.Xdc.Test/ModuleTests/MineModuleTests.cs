@@ -3,7 +3,6 @@
 
 using Autofac;
 using Nethermind.Blockchain;
-using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
@@ -303,7 +302,7 @@ internal class MineModuleTests
         {
             XdcBlockHeader announced = Build.A.XdcBlockHeader().WithNumber(number).WithParentHash(parentHash)
                 .WithGeneratedExtraConsensusData().TestObject;
-            blockchain.Container.Resolve<ISuggestedBlockComparer>().SuggestBlock(tree, new Block(announced), BlockTreeSuggestOptions.None);
+            tree.SuggestBlock(new Block(announced), BlockTreeSuggestOptions.None);
             parentHash = announced.Hash!;
         }
 

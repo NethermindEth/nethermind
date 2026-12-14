@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
@@ -19,7 +18,6 @@ namespace Nethermind.Merge.Plugin
         IPoSSwitcher poSSwitcher,
         IHeaderValidator preMergeHeaderValidator,
         IBlockTree blockTree,
-        IBlockInfoSkipList blockInfoSkipList,
         ISpecProvider specProvider,
         ISealValidator sealValidator,
         ILogManager logManager)
@@ -48,7 +46,7 @@ namespace Nethermind.Merge.Plugin
             // parent's known TD decides.
             if (header.Difficulty.IsZero && parent is not null
                 && poSSwitcher.TerminalTotalDifficulty is { IsZero: false } terminalTotalDifficulty
-                && blockInfoSkipList.GetTotalDifficulty(parent) is { } parentTotalDifficulty
+                && _blockTree.GetTotalDifficulty(parent) is { } parentTotalDifficulty
                 && parentTotalDifficulty < terminalTotalDifficulty)
             {
                 error = "A proof-of-stake block cannot follow a non-terminal proof-of-work parent.";
@@ -107,7 +105,7 @@ namespace Nethermind.Merge.Plugin
 
         private bool ValidateTerminalTotalDifficultyChecks(BlockHeader header, bool isTerminal)
         {
-            UInt256? totalDifficulty = blockInfoSkipList.GetTotalDifficulty(header);
+            UInt256? totalDifficulty = _blockTree.GetTotalDifficulty(header);
             if ((totalDifficulty ?? 0) == 0 || poSSwitcher.TerminalTotalDifficulty is null)
             {
                 return true;
@@ -139,7 +137,7 @@ namespace Nethermind.Merge.Plugin
         {
             if (!EqualityComparer<T>.Default.Equals(value, expected))
             {
-                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}, IsTerminal: {header.IsTerminalBlock(blockInfoSkipList.GetTotalDifficulty(header), _specProvider)}");
+                if (_logger.IsWarn) _logger.Warn($"Invalid block header {header.ToString(BlockHeader.Format.Full)} - the {name} is incorrect expected {expected}, got {value}. TransitionFinished: {poSSwitcher.TransitionFinished}, TTD: {_specProvider.TerminalTotalDifficulty}, IsTerminal: {header.IsTerminalBlock(_blockTree.GetTotalDifficulty(header), _specProvider)}");
                 return false;
             }
 
