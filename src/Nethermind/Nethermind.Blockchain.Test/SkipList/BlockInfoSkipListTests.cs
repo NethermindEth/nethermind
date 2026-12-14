@@ -129,6 +129,25 @@ public class BlockInfoSkipListTests
         AssertTotalDifficulties(context.Index, [fork, chain[length]], n => n == fork.Number ? Sum(chain, 0, forkNumber - 1) + fork.Difficulty : Sum(chain, 0, n));
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Builds_the_entries_of_a_block_spanning_16_blocks_when_summing_from_its_parent()
+    {
+        BlockHeader[] chain = BuildChain(Build.A.BlockHeader.WithNumber(0).WithDifficulty(17).TestObject, 40, seed: 1);
+        Context context = new(new CumulativeTotalDifficultyStrategy(new SyncConfig()));
+        context.Store(chain, Insertion.Lazy);
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (BlockHeader header in chain)
+            {
+                Assert.That(context.Index.GetTotalDifficulty(header), Is.EqualTo(Sum(chain, 0, header.Number)), $"block {header.Number}");
+            }
+
+            // Block 16's entry needs those of blocks 1 to 15; block 32 spans 32 blocks, so its entry is left to a lookup.
+            Assert.That(context.Db.Count, Is.EqualTo(16));
+        }
+    }
+
     [TestCase(new[] { 1, 3 }, TestName = "Gap")]
     [TestCase(new[] { 2, 1 }, TestName = "Decreasing")]
     [TestCase(new[] { 1, -2 }, TestName = "Not the child")]
@@ -183,6 +202,8 @@ public class BlockInfoSkipListTests
 
         public ChainLevelInfoRepository Levels { get; } = new(new MemDb());
 
+        public MemDb Db { get; } = new();
+
         public BlockInfoSkipList Index => field ??= CreateIndex();
 
         private BlockInfoSkipList CreateIndex()
@@ -191,7 +212,7 @@ public class BlockInfoSkipListTests
             blockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>())
                 .Returns(call => _headerStore.Get(call.Arg<Hash256>(), shouldCache: false, call.Arg<ulong?>()));
             blockTree.FindLevel(Arg.Any<ulong>()).Returns(call => Levels.LoadLevel(call.Arg<ulong>()));
-            return new BlockInfoSkipList(new MemDb(), blockTree, strategy, MainnetSpecProvider.Instance);
+            return new BlockInfoSkipList(Db, blockTree, strategy, MainnetSpecProvider.Instance);
         }
 
         public void Store(BlockHeader[] headers, Insertion insertion)

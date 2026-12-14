@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.TotalDifficulty;
@@ -45,6 +46,13 @@ public sealed class BlockInfoSkipList(
     /// <summary>The number of blocks an entry spans from which it is built in parallel with the rest of a traversal.</summary>
     private const ulong ParallelSkipLength = 1 << 17;
 
+    /// <summary>The number of blocks an entry spans when it is built for a header whose total difficulty is summed from its parent.</summary>
+    private const ulong EagerSkipLength = 16;
+
+    private static readonly int MaxParallelBuilds = Environment.ProcessorCount;
+
+    private int _parallelBuilds;
+
     private readonly ClockCache<ValueHash256, BlockInfoSkipListEntry> _cache = new(CacheSize);
     private readonly ClockCache<ValueHash256, UInt256> _totalDifficultyCache = new(CacheSize);
 
@@ -56,7 +64,7 @@ public sealed class BlockInfoSkipList(
     {
         if (_totalDifficultyCache.TryGet(hash, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
 
-        UInt256? totalDifficulty = Walk(number, hash);
+        UInt256? totalDifficulty = WalkTotalDifficulty(number, hash);
         if (totalDifficulty is { } known) _totalDifficultyCache.Set(hash, known);
         return totalDifficulty;
     }
@@ -68,10 +76,23 @@ public sealed class BlockInfoSkipList(
         if (header.Hash is not null && _totalDifficultyCache.TryGet(header.Hash.ValueHash256, out UInt256 cachedTotalDifficulty)) return cachedTotalDifficulty;
 
         UInt256? totalDifficulty = strategy.GetTotalDifficulty(header.Number, header.Hash?.ValueHash256 ?? default, header.Difficulty);
+
+        // The parent before the block itself: the header may not be stored yet, as one being produced, suggested or
+        // validated, and the parent's total difficulty is usually cached, as the previous head's or the previous
+        // header's of a downloaded batch.
         if (totalDifficulty is null && !header.IsGenesis && header.ParentHash is not null
             && GetTotalDifficulty(header.Number - 1, header.ParentHash.ValueHash256) is { } parentTotalDifficulty)
         {
             totalDifficulty = parentTotalDifficulty + header.Difficulty;
+
+            // Summing from the parent stores no entry, so a chain followed this way would leave every entry to a later
+            // lookup, which then builds the large ones from all the blocks they span. Building the entry of each block
+            // spanning EagerSkipLength blocks here needs no more than that many blocks.
+            if (header.Hash is not null && header.Number - GetSkipNumber(header.Number) == EagerSkipLength
+                && TryLoad(header.Number, header.Hash.ValueHash256) is null)
+            {
+                BuildEntry(header);
+            }
         }
 
         if (totalDifficulty is null && header.Hash is not null)
@@ -91,7 +112,7 @@ public sealed class BlockInfoSkipList(
     private BlockHeader? FindHeader(in ValueHash256 hash, ulong number) =>
         blockTree.FindHeader(new Hash256(hash), BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, number);
 
-    private UInt256? Walk(ulong number, ValueHash256 hash)
+    private UInt256? WalkTotalDifficulty(ulong number, ValueHash256 hash)
     {
         UInt256 accumulated = UInt256.Zero;
         while (true)
@@ -193,15 +214,25 @@ public sealed class BlockInfoSkipList(
             if (entry is null && FindHeader(hash, number) is { } ancestor)
             {
                 ulong nextNumber = GetSkipNumber(number);
-                if (number - nextNumber < ParallelSkipLength || nextNumber <= downTo)
+                if (number - nextNumber < ParallelSkipLength || nextNumber <= downTo || !TryStartParallelBuild())
                 {
                     entry = BuildEntry(ancestor);
                 }
                 else
                 {
-                    Parallel.Invoke(
-                        () => entry = BuildEntry(ancestor),
-                        () => SumEntriesFromEveryBlockAt(nextNumber, downTo));
+                    // The entry and the hops below its skip ancestor read disjoint ranges of blocks, so they are built
+                    // at once. The hops cannot wait for the entry to give the skip ancestor's hash, so they start from
+                    // every block at that height; those off this chain only store entries its lookups do not use.
+                    try
+                    {
+                        Parallel.Invoke(
+                            () => entry = BuildEntry(ancestor),
+                            () => SumEntriesFromEveryBlockAt(nextNumber, downTo));
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _parallelBuilds);
+                    }
                 }
             }
 
@@ -212,6 +243,16 @@ public sealed class BlockInfoSkipList(
         }
 
         return (skipDifficulty, hash);
+    }
+
+    /// <summary>Counts a parallel build unless <see cref="MaxParallelBuilds"/> are running.</summary>
+    /// <remarks>Each branch of a parallel build can split again, so without a limit a long build spawns tasks without bound.</remarks>
+    private bool TryStartParallelBuild()
+    {
+        if (Interlocked.Increment(ref _parallelBuilds) <= MaxParallelBuilds) return true;
+
+        Interlocked.Decrement(ref _parallelBuilds);
+        return false;
     }
 
     private void SumEntriesFromEveryBlockAt(ulong number, ulong downTo)
