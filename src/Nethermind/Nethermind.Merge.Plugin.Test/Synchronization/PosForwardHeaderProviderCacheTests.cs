@@ -52,7 +52,7 @@ public class PosForwardHeaderProviderCacheTests
         _chainLevelHelper = Substitute.For<IChainLevelHelper>();
         // `ChainLevelHelper.GetStartingPoint` in the walk-back path returns the anchor at
         // `BestKnownNumber`, so `headers[0].Number == BestKnownNumber` (here `0`).
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: 0, count: CachedBatchSize));
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: 0, count: CachedBatchSize));
 
         // GetBlockConsensusInfo returns (false, false) unless a test configures it, so every header is pre-merge.
         _poSSwitcher = Substitute.For<IPoSSwitcher>();
@@ -124,7 +124,7 @@ public class PosForwardHeaderProviderCacheTests
     }
 
     private void AssertChainLevelCalls(int expected) =>
-        _chainLevelHelper.ReceivedWithAnyArgs(expected).GetNextHeaders(default, default, default);
+        _chainLevelHelper.ReceivedWithAnyArgs(expected).GetNextHeaders(default, default);
 
     private async Task ExpectCalls(int expected, Action<IOwnedReadOnlyList<BlockHeader?>> between, ulong firstSkip = 0, ulong firstMax = Requested, ulong secondSkip = 0, ulong secondMax = Requested)
     {
@@ -207,7 +207,7 @@ public class PosForwardHeaderProviderCacheTests
 
     private async Task AssertFreshBatchHint(BlockHeader[] batch, string expectedHint)
     {
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(batch);
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(batch);
         List<string> hints = [];
         ConcurrentBag<ulong> preMergeSeals = [];
         _sealValidator.When(v => v.HintValidationRange(Arg.Any<Guid>(), Arg.Any<ulong>(), Arg.Any<ulong>()))
@@ -258,7 +258,7 @@ public class PosForwardHeaderProviderCacheTests
     public async Task Cache_is_invalidated_on_ascending_reorg_starting_below_cached_range()
     {
         const ulong cacheStart = 100;
-        _chainLevelHelper.GetNextHeaders(default, default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: cacheStart, count: CachedBatchSize));
+        _chainLevelHelper.GetNextHeaders(default, default).ReturnsForAnyArgs(_ => BuildSequentialHeaders(start: cacheStart, count: CachedBatchSize));
         _blockTree.BestKnownNumber.Returns(cacheStart);
 
         using IOwnedReadOnlyList<BlockHeader?>? first = await Get();

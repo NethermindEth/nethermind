@@ -70,6 +70,7 @@ namespace Nethermind.Synchronization
         private bool _gossipStopped = false;
         private readonly Random _broadcastRandomizer = new();
 
+        private readonly IBlockAdmissionDelay _admissionDelay;
         private readonly LruCache<ValueHash256, ISyncPeer> _recentlySuggested = new(128, 128, "recently suggested blocks");
 
         private readonly ulong _pivotNumber;
@@ -106,10 +107,12 @@ namespace Nethermind.Synchronization
             IGossipPolicy gossipPolicy,
             IHistoryPruner historyPruner,
             ISpecProvider specProvider,
+            IBlockAdmissionDelay admissionDelay,
             ILogManager logManager,
             ISyncPointers? syncPointers = null,
             IChainLevelInfoRepository? chainLevelInfoRepository = null)
         {
+            _admissionDelay = admissionDelay;
             _syncPointers = syncPointers;
             _chainLevelInfoRepository = chainLevelInfoRepository;
             ISyncConfig config = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
@@ -248,6 +251,8 @@ namespace Nethermind.Synchronization
             {
                 return;
             }
+
+            if (_admissionDelay.ShouldDefer(block.Header)) return;
 
             if (_recentlySuggested.Set(block.Hash, nodeWhoSentTheBlock))
             {

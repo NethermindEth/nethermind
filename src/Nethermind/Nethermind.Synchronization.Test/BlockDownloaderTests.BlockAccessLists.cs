@@ -14,6 +14,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
+using Nethermind.Consensus;
 using Nethermind.Consensus.ForkChoice;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
@@ -487,9 +488,10 @@ public partial class BlockDownloaderTests
         IBlockProcessingQueue processingQueue,
         ISyncConfig syncConfig,
         BlockAccessListServingWindow balServingWindow,
+        IBlockAdmissionDelay admissionDelay,
         ILogManager logManager)
         : BlockDownloader(blockTree, blockInfoSkipList, suggestedBlockComparer, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
-            forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
+            forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, admissionDelay, logManager)
     {
         protected override bool ShouldDownloadAccessList(BlockHeader header, bool shouldProcess) => true;
     }

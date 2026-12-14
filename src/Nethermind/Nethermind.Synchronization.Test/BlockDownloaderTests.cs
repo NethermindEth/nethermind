@@ -376,6 +376,34 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Full_sync_keeps_early_blocks_buffered_until_due()
+    {
+        IBlockAdmissionDelay admission = Substitute.For<IBlockAdmissionDelay>();
+        admission.ShouldDefer(Arg.Any<BlockHeader>()).Returns(true);
+        await using IContainer node = CreateNode(builder => builder.AddSingleton<IBlockAdmissionDelay>(admission));
+        Context ctx = node.Resolve<Context>();
+        PeerInfo peer = new(new SyncPeerMock(5, false, Response.AllCorrect | Response.WithTransactions));
+        ctx.ConfigureBestPeer(peer);
+        Assert.That(await ctx.HandleOneRequest(peer), Is.EqualTo(SyncResponseHandlingResult.OK));
+
+        using BlocksRequest? early = await ctx.FullSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(early, Is.Null);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.Zero);
+        }
+
+        admission.ShouldDefer(Arg.Any<BlockHeader>()).Returns(false);
+        using BlocksRequest? due = await ctx.FullSyncFeedComponent.Feed.PrepareRequest();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(due, Is.Null);
+            Assert.That(ctx.BlockTree.BestSuggestedHeader!.Number, Is.EqualTo(4));
+            Assert.That(() => ctx.PeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!), Throws.Nothing);
+        }
+    }
+
+    [Test]
     public async Task Full_sync_keeps_processing_when_head_is_genesis_without_persisted_state()
     {
         SettableFullStateFinder stateFinder = new();
