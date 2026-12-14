@@ -311,7 +311,8 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
         _log.gasCost = gasCost;
         _log.error = error ?? (_log.gas < gasCost ? "out of gas" : null);
         _failedBeforeExecution = _log.error is not null;
-        if (!_failedBeforeExecution && _log.op?.Value == Instruction.RETURN && _isCreate)
+        if (!_failedBeforeExecution && _log.op?.Value == Instruction.RETURN && _isCreate
+            && (_depth == 0 || _functions.HasFlag(TracerFunctions.exit)))
         {
             UInt256 length = _operationStack.PeekUInt256(1);
             UInt256 offset = _operationStack.PeekUInt256(0);
@@ -320,7 +321,7 @@ public sealed class GethLikeJavaScriptTxTracer : GethLikeTxTracer, ITraceOperati
             else if (length.IsUint64 && length.u0 <= int.MaxValue && offset.IsUint64 && offset.u0 <= (ulong)int.MaxValue - length.u0)
             {
                 // RETURN may grow or reuse pooled memory before its failed code deposit is reported.
-                _creationOutput = _log.memory.MemoryTrace.Slice((int)offset.u0, (int)length.u0, limit: false).ToArray();
+                _creationOutput = _log.memory.MemoryTrace.CopyPaddedSlice((int)offset.u0, (int)length.u0);
             }
         }
         InvokeStep();

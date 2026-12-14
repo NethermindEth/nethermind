@@ -1720,7 +1720,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
 
     [Test]
     public void Creation_output_survives_code_deposit_failure(
-        [Values("root", "root-no-hooks", "CREATE", "CREATE2")] string kind,
+        [Values("root", "root-no-hooks", "CREATE", "CREATE2", "CREATE-no-hooks", "CREATE2-no-hooks")] string kind,
         [Values("prefix", "size", "deposit", "success", "revert", "return-oog", "execution-oog", "empty")] string outcome,
         [Values(0, 37)] int offset, [Values] bool callFromInit)
     {
@@ -1743,12 +1743,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         }
         ulong gasLimit = outcome == "size" ? 6_000_000UL : 100_000UL;
         bool root = kind.StartsWith("root", StringComparison.Ordinal);
+        bool hasHooks = !kind.EndsWith("-no-hooks", StringComparison.Ordinal);
         (Block block, Transaction transaction) = root
             ? PrepareInitTx(MainnetSpecProvider.CancunActivation, gasLimit, initCode)
-            : PrepareTx(MainnetSpecProvider.CancunActivation, gasLimit, (kind == "CREATE"
+            : PrepareTx(MainnetSpecProvider.CancunActivation, gasLimit, (kind is "CREATE" or "CREATE-no-hooks"
                 ? Prepare.EvmCode.Create(initCode, 0)
                 : Prepare.EvmCode.Create2(initCode, new byte[32], 0)).STOP().Done);
-        string hooks = kind == "root-no-hooks" ? "" : """
+        string hooks = !hasHooks ? "" : """
             enter:function(){},
             exit:function(result){this.exits.push({output:toHex(result.getOutput()),error:result.getError() || null});},
             """;
@@ -1779,9 +1780,9 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         {
             Assert.That(Bytes.FromHexString(value.GetProperty("output").GetString()!), Is.EqualTo(root ? expectedOutput : Array.Empty<byte>()), "ctx.output");
             Assert.That(value.GetProperty("error").GetString(), Is.EqualTo(root ? expectedError : null), "ctx.error");
-            Assert.That(exits.GetArrayLength(), Is.EqualTo(kind == "root-no-hooks" ? 0 : (root ? 0 : 1) + (callFromInit ? 1 : 0)), "exit count");
+            Assert.That(exits.GetArrayLength(), Is.EqualTo(hasHooks ? (root ? 0 : 1) + (callFromInit ? 1 : 0) : 0), "exit count");
         }
-        if (callFromInit && kind != "root-no-hooks")
+        if (callFromInit && hasHooks)
         {
             using (Assert.EnterMultipleScope())
             {
@@ -1789,7 +1790,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
                 Assert.That(exits[0].GetProperty("error").GetString(), Is.Null, "nested call error");
             }
         }
-        if (!root)
+        if (!root && hasHooks)
         {
             JsonElement frame = exits[exits.GetArrayLength() - 1];
             using (Assert.EnterMultipleScope())
