@@ -61,7 +61,7 @@ public class BlockchainBridgeTests
     private IStateReader _stateReader;
     private IContainer _container;
 
-    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees;
+    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
     [SetUp]
     public Task SetUp()
@@ -210,12 +210,12 @@ public class BlockchainBridgeTests
         Block block = chain.Add(tx, status, cachedBlock);
 
         // The first lookup reads the receipt from the database, the last one from the receipts cache the full lookup fills.
-        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? storedReceipt, ulong storedTimestamp, TxGasInfo? storedGasInfo, int storedLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
         Assert.That(storedReceipt, Is.Not.Null);
         chain.BlockTree.DidNotReceive().FindBlock(Arg.Any<Hash256>(), Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>());
 
         chain.LookUpFullBlocks(true);
-        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
+        (TxReceipt? fullReceipt, ulong fullTimestamp, TxGasInfo? fullGasInfo, int fullLogIndexStart, _) = chain.Bridge.GetTxReceiptInfo(tx.Hash!);
 #pragma warning disable NUnit2045 // Keep output variables in the enclosing scope for subsequent checks and actions.
         Assert.That(fullReceipt, Is.Not.Null);
 #pragma warning restore NUnit2045
@@ -411,13 +411,13 @@ public class BlockchainBridgeTests
     }
 
     [Test]
-    public void Call_computes_the_hash_of_other_types()
+    public void Call_computes_the_hash_of_custom_types()
     {
-        // Stands in for a plugin's decoder: core registers none for deposit transactions.
-        TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, new EIP1559TxDecoder());
+        TxType customType = (TxType)0x7D;
+        TxDecoder.Instance.RegisterDecoder(customType, new EIP1559TxDecoder());
         try
         {
-            Transaction tx = Build.A.Transaction.WithType(TxType.DepositTx).TestObject;
+            Transaction tx = Build.A.Transaction.WithType(customType).TestObject;
             tx.Hash = TestItem.KeccakA;
 
             _blockchainBridge.Call(Build.A.BlockHeader.TestObject, tx);
@@ -426,7 +426,7 @@ public class BlockchainBridgeTests
         }
         finally
         {
-            TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, null!);
+            TxDecoder.Instance.RegisterDecoder(customType, null!);
         }
     }
 
@@ -646,13 +646,13 @@ public class BlockchainBridgeTests
         _receiptStorage.FindBlockHash(txHash).Returns(blockHash);
         _receiptStorage.Get(block).Returns([receipt]);
 
-        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart) result = postEip4844
-            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0)
-            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0);
+        (TxReceipt? Receipt, ulong BlockTimestamp, TxGasInfo? GasInfo, int LogIndexStart, ulong? BlockTimestampMs) result = postEip4844
+            ? (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice, 1, 262144), 0, null)
+            : (receipt, MainnetSpecProvider.CancunBlockTimestamp, new(effectiveGasPrice), 0, null);
 
         if (!isCanonical)
         {
-            result = (null, 0, null, 0);
+            result = (null, 0, null, 0, null);
         }
 
         Assert.That(_blockchainBridge.GetTxReceiptInfo(txHash), Is.EqualTo(result));

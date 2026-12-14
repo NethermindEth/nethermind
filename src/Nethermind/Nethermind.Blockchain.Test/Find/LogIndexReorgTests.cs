@@ -21,6 +21,7 @@ using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
+using Nethermind.Facade.Eth;
 using Nethermind.Facade.Filters;
 using Nethermind.Facade.Find;
 using Nethermind.Logging;
@@ -323,8 +324,8 @@ public class LogIndexReorgTests
     private static void AssertIndexedLogsMatchScan(BlockTree tree, InMemoryReceiptStorage receipts, LogIndexStorage storage)
     {
         IReceiptsRecovery recovery = Substitute.For<IReceiptsRecovery>();
-        IndexedLogFinder indexed = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, storage);
-        LogFinder scan = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance);
+        IndexedLogFinder indexed = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, storage, NullBlockTimestampMsProvider.Instance);
+        LogFinder scan = new(tree, receipts, receipts, LimboLogs.Instance, recovery, MainnetSpecProvider.Instance, NullBlockTimestampMsProvider.Instance);
         BlockHeader from = tree.FindHeader(0, BlockTreeLookupOptions.None)!;
         BlockHeader to = tree.Head!.Header;
 

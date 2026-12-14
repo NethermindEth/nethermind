@@ -619,7 +619,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Specified_javascript_request_cancellation_interrupts_user_code(
-        [Values("construction", "setup", "step", "result")] string phase)
+        [Values("construction", "setup", "step", "result", "result-getter", "toJSON", "valueOf", "toString")] string phase)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         using Engine engine = new(Prague.Instance);
@@ -636,7 +636,8 @@ public partial class DebugRpcModuleTests
             + (phase == "construction" ? "marker:(function(){" + body + "})()," : "")
             + "setup:function(){" + (phase == "setup" ? body : "") + "},"
             + "step:function(){" + (phase == "step" ? body : "") + "},"
-            + "result:function(){" + (phase == "result" ? body : "") + "return {};}}";
+            + "result:function(){" + (phase == "result" ? body : "") + "return "
+            + ResultSerializationHook(phase, body) + ";}}";
         OperationCanceledException failure = Assert.Catch<OperationCanceledException>(() =>
         {
             using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock, script, external: external.Token);
@@ -708,7 +709,7 @@ public partial class DebugRpcModuleTests
 
     [Test]
     public async Task Specified_javascript_owned_interrupt_is_typed(
-        [Values("result", "step")] string callback, [Values] bool emptyScope)
+        [Values("result", "step", "result-getter", "toJSON", "valueOf", "toString")] string callback, [Values] bool emptyScope)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         using Engine engine = new(Prague.Instance);
@@ -719,7 +720,8 @@ public partial class DebugRpcModuleTests
         string body = "expireTrace();for(let i=0;i<10000;i++){};";
         using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
             "{fault:function(){},step:function(){" + (callback == "step" ? body : "")
-                + "},result:function(){" + (callback == "result" ? body : "") + "return {};}}",
+                + "},result:function(){" + (callback == "result" ? body : "") + "return "
+                + ResultSerializationHook(callback, body) + ";}}",
             emptyScope ? new GethTraceDeadlineScope() : null);
         void Trace()
         {
@@ -735,6 +737,25 @@ public partial class DebugRpcModuleTests
             Assert.That(clock.Timers, emptyScope ? Is.Empty : Has.Count.EqualTo(1));
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
         }
+    }
+
+    [Test]
+    public async Task Specified_javascript_owned_deadline_precedes_render_hook_failure(
+        [Values("result-getter", "toJSON")] string callback, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        DeadlineExecution clock = new() { Expiry = "before" };
+        Action expire = () => clock.Advance(0);
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(action){globalThis.expireTrace=action;}}"))
+            installer.InvokeMethod("install", expire);
+        using GethLikeJavaScriptTxTracer tracer = CreateDeadlineJavaScriptTracer(engine, chain, clock,
+            "{fault:function(){},result:function(){return "
+                + ResultSerializationHook(callback, "expireTrace();throw 1;") + ";}}", capture: capture);
+
+        Assert.Throws<GethTraceDeadlineException>(() => { using GethLikeTxTrace result = tracer.BuildResult(); });
+        tracer.Dispose();
+        Assert.That(clock.Timers, Has.Count.EqualTo(1).And.All.Property(nameof(ExecutionTimer.Disposed)).True);
     }
 
     [Test]
@@ -868,11 +889,11 @@ public partial class DebugRpcModuleTests
 
     private static GethLikeJavaScriptTxTracer CreateDeadlineJavaScriptTracer(
         Engine engine, TestRpcBlockchain chain, DeadlineExecution clock, string script,
-        GethTraceDeadlineScope? scope = null, int timeoutSeconds = 1, CancellationToken external = default) =>
+        GethTraceDeadlineScope? scope = null, int timeoutSeconds = 1, CancellationToken external = default, bool capture = true) =>
         new(engine, new JavaScriptDb(chain.MainWorldState), new JavaScriptContext(), new GethTraceOptions
         {
             EnforceExecutionDeadline = true,
-            CaptureJavaScriptErrors = true,
+            CaptureJavaScriptErrors = capture,
             DeadlineClock = clock,
             DeadlineScope = scope,
             ExecutionCancellationToken = external,
@@ -1014,7 +1035,7 @@ public partial class DebugRpcModuleTests
             new { tracer, timeout = "0s", tracerConfig = JsonSerializer.Deserialize<JsonElement>($$"""{"{{field}}":[]}""") });
         JToken json = JToken.Parse(response);
         Assert.That(json["error"], Is.Not.Null, response);
-        Assert.That(json["error"]!.ToString(), Does.Contain("Cannot convert").And.Not.Contain("execution timeout"), response);
+        Assert.That(json["error"]!.ToString(), Does.Contain("cannot unmarshal").And.Not.Contain("execution timeout"), response);
     }
 
     [Test]
@@ -1280,7 +1301,7 @@ public partial class DebugRpcModuleTests
         {
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
             Assert.That(json["result"], Is.Null, response);
-            Assert.That((string?)json["error"]?["message"], Does.Contain("Cannot convert").And.Not.Contain("time: invalid duration"), response);
+            Assert.That((string?)json["error"]?["message"], Does.Contain("cannot unmarshal").And.Not.Contain("time: invalid duration"), response);
         }
     }
 
@@ -1343,7 +1364,7 @@ public partial class DebugRpcModuleTests
         {
             Assert.That((int?)buffered["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), buffered.ToString());
             Assert.That((int?)streamed["error"]?["code"], Is.EqualTo((int?)buffered["error"]?["code"]), streamed.ToString());
-            Assert.That((string?)streamed["error"]?["message"], Does.Contain("Cannot convert").And.Not.Contain("time: invalid duration"));
+            Assert.That((string?)streamed["error"]?["message"], Does.Contain("cannot unmarshal").And.Not.Contain("time: invalid duration"));
         }
     }
 
@@ -1496,7 +1517,7 @@ public partial class DebugRpcModuleTests
 #pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(error, Is.Not.Null, response);
 #pragma warning restore NUnit2045
-        Assert.That((string?)error["data"] ?? (string?)error["message"], Does.Contain("Cannot convert"), "native config errors remain top-level even with an expired timeout");
+        Assert.That((string?)error["data"] ?? (string?)error["message"], Does.Contain("cannot unmarshal"), "native config errors remain top-level even with an expired timeout");
     }
 
     [Test]
@@ -1577,10 +1598,10 @@ public partial class DebugRpcModuleTests
             ("unmatched", "bad", false, "muxTracer", "{}", raw, null, null),
             ("nonempty", "5s", false, "muxTracer", "{}", raw, null, null),
             ("nonempty", "5", false, "muxTracer", "{}", raw, null, null),
-            ("nonempty", "bad", false, "muxTracer", "{\"prestateTracer\":{\"diffMode\":[]}}", raw, ErrorCodes.InvalidInput, "Cannot convert"),
+            ("nonempty", "bad", false, "muxTracer", "{\"prestateTracer\":{\"diffMode\":[]}}", raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
             ("nonempty", "bad", null, noop, null, raw, ErrorCodes.InvalidInput, "time: invalid duration"),
-            ("nonempty", "bad", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "Cannot convert"),
-            ("nonempty", "5s", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "Cannot convert"),
+            ("nonempty", "bad", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
+            ("nonempty", "5s", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
             ("nonempty", "5s", null, noop, null, raw, null, null),
             ("nonempty", "bad", null, "callTracer", nullConfig, raw, ErrorCodes.InvalidInput, "time: invalid duration"),
             ("nonempty", "5s", null, "callTracer", nullConfig, raw, null, null),
@@ -3497,6 +3518,110 @@ public partial class DebugRpcModuleTests
             response);
     }
 
+    [Test]
+    public async Task Debug_traceBlockFromFile_matches_debug_traceBlock([Values("head", "genesis", "tracer-error")] string content)
+    {
+        using Context context = await Context.Create();
+        await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        byte[] blockRlp = Rlp.Encode(content == "genesis" ? context.Blockchain.BlockTree.FindBlock(0) : context.Blockchain.BlockTree.Head);
+        string fileName = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(fileName, blockRlp);
+            // A tracer error that reads like a decoding failure must not be taken for one.
+            const string script = "{fault:function(){},setup:function(){throw 'could not decode block metadata';},result:function(){return {};}}";
+            object options = content == "tracer-error"
+                ? new Dictionary<string, object> { ["tracer"] = "muxTracer", ["tracerConfig"] = new Dictionary<string, object> { [script] = new { } } }
+                : new GethTraceOptions { Tracer = "callTracer" };
+
+            string expected = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", blockRlp.ToHexString(true), options);
+            string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockFromFile", fileName, options);
+
+            Assert.That(JsonElement.DeepEquals(JsonDocument.Parse(response).RootElement, JsonDocument.Parse(expected).RootElement),
+                $"{response}{Environment.NewLine}{expected}");
+        }
+        finally
+        {
+            File.Delete(fileName);
+        }
+    }
+
+    [TestCase("missing", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("directory", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("nul", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("oversized", ErrorCodes.InvalidInput, "could not read file: larger than 2 bytes")]
+    [TestCase("relative", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    [TestCase("unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    [TestCase("device-unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    // RLP diagnostics would quote the file's bytes.
+    [TestCase("garbage", ErrorCodes.InvalidInput, "could not decode block")]
+    public async Task Debug_traceBlockFromFile_fails(string kind, int code, string message)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.MaxRequestBodySize = 2;
+        string fileName = kind switch
+        {
+            "directory" => Path.GetTempPath(),
+            "nul" => Path.Combine(Path.GetTempPath(), "a\0b"),
+            "oversized" or "garbage" => Path.GetTempFileName(),
+            "relative" => Path.GetRandomFileName(),
+            "unc" => "//localhost/share/block.rlp",
+            "device-unc" => @"\??\UNC\localhost\share\block.rlp",
+            _ => Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())
+        };
+        try
+        {
+            if (kind == "oversized") await File.WriteAllBytesAsync(fileName, [0xc2, 0x80, 0x80]);
+            if (kind == "garbage") await File.WriteAllBytesAsync(fileName, [0x01, 0x02]);
+
+            string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockFromFile", fileName);
+
+            JsonElement error = JsonDocument.Parse(response).RootElement.GetProperty("error");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(code), response);
+                Assert.That(error.GetProperty("message").GetString(), Does.Match($"^{message}$"), response);
+            }
+        }
+        finally
+        {
+            if (kind is "oversized" or "garbage") File.Delete(fileName);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_checks_request_deadline_before_opening_file()
+    {
+        using Context context = await Context.Create();
+        string missingFile = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            context.DebugRpcModule.debug_traceBlockFromFile(missingFile, new GethTraceOptions(), new CancellationToken(canceled: true)));
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_read_stops_when_request_deadline_expires_mid_read()
+    {
+        using CancellationTokenSource cancellation = new();
+        using CancelOnReadStream stream = new(cancellation);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => DebugRpcModule.ReadExactlyAsync(stream, 2, cancellation.Token));
+        Assert.That(stream.Reads, Is.EqualTo(1));
+    }
+
+    /// <summary>Returns one byte per read and cancels the deadline, ignoring the token it is given.</summary>
+    private sealed class CancelOnReadStream(CancellationTokenSource cancellation) : MemoryStream(new byte[2])
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            cancellation.Cancel();
+            return base.ReadAsync(buffer[..1], CancellationToken.None);
+        }
+    }
+
     [TestCaseSource(nameof(TraceBlockSource))]
     public async Task Debug_traceBlock(Func<TestRpcBlockchain, Transaction[]> factory, GethTraceOptions options, string expected)
     {
@@ -4113,6 +4238,266 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Result_json_preserves_unrecoverable_failures(
+        [Values("host", "fatal", "cancellation", "interrupt")] string kind, [Values("result-getter", "toJSON", "valueOf", "toString")] string phase)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        Action fail = kind switch
+        {
+            "host" => () => throw new InvalidOperationException("result host failure"),
+            "fatal" => () => throw CreateException(true, true, null),
+            "cancellation" => () => throw new OperationCanceledException(),
+            _ => engine.Interrupt
+        };
+        using (ScriptObject installer = (ScriptObject)engine.CreateTracer("{install:function(action){globalThis.failResult=action;}}"))
+            installer.InvokeMethod("install", fail);
+        string value = ResultSerializationHook(phase, "failResult();");
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){return " + value + ";}}", true);
+        Exception failure = Assert.Catch(() => tracer.BuildResult())!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure, Is.Not.TypeOf<JavaScriptTraceFailure>());
+            Assert.That(JavaScriptTraceFailure.IsRecoverable(failure), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task Result_json_active_cycle_is_rejected([Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){var n=0;var o={get self(){return n++===0?o:1;}};return o;}}", capture);
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo(JavaScriptResultDepthError));
+        }
+        else
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<JavaScriptTraceFailure>().With.Message.EqualTo(JavaScriptResultDepthError));
+    }
+
+    [Test]
+    public async Task Result_json_null_throw_is_a_script_failure([Values("result-getter", "toJSON", "valueOf", "toString")] string phase, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string value = ResultSerializationHook(phase, "throw null;");
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){return " + value + ";}}", capture);
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.Not.Null.And.Not.EqualTo(JavaScriptResultDepthError));
+        }
+        else
+        {
+            InvalidDataException failure = Assert.Throws<InvalidDataException>(() => tracer.BuildResult())!;
+            Assert.That(failure.InnerException, Is.InstanceOf<ScriptEngineException>());
+        }
+    }
+
+    [Test]
+    public async Task Result_json_preserves_input_abort_diagnostic([Values("result-getter", "toJSON", "valueOf", "toString")] string phase, [Values] bool stack)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string invalidRead = stack ? "saved.stack.peek(-1)" : "saved.memory.slice(-1,1)";
+        string body = "try{" + invalidRead + ";}catch(e){}return 'input abort was swallowed';";
+        string value = ResultSerializationHook(phase, body);
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},step:function(log){this.saved=log;},result:function(){var saved=this.saved;return " + value + ";}}", true);
+        tracer.SetOperationStack(default);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        Assert.That(result.TraceError, Is.EqualTo(stack
+            ? "tracer accessed out of bound stack: size 0, index -1"
+            : "tracer accessed out of bound memory: offset -1, end 1"));
+    }
+
+    [Test]
+    public async Task Result_json_root_nonfinite_is_rejected([Values("NaN", "Infinity", "-Infinity")] string expression, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){return " + expression + ";}}", capture);
+        string expected = "json: unsupported value: " + (expression == "NaN" ? "NaN" : expression == "Infinity" ? "+Inf" : "-Inf");
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo(expected));
+        }
+        else
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<InvalidDataException>().With.Message.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Result_json_script_failure_preserves_diagnostic([Values("result-getter", "toJSON", "valueOf", "toString")] string phase, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string value = ResultSerializationHook(phase, "throw Error('serialization failure');");
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){return " + value + ";}}", capture);
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo("Error: serialization failure"));
+        }
+        else
+        {
+            InvalidDataException failure = Assert.Throws<InvalidDataException>(() => tracer.BuildResult())!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure.Message, Is.EqualTo("Error: serialization failure"));
+                Assert.That(failure.InnerException, Is.InstanceOf<ScriptEngineException>());
+            }
+        }
+    }
+
+    [Test]
+    public async Task Result_json_depth_boundary([Values(4096, 4097)] int depth, [Values] bool array, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string wrap = array ? "[o]" : "{a:o}";
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){var o=1;for(var i=0;i<" + depth + ";i++)o=" + wrap + ";return o;}}", capture);
+        if (depth > EthereumJsonSerializer.DefaultMaxDepth && !capture)
+        {
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<JavaScriptTraceFailure>().With.Message.EqualTo(JavaScriptResultDepthError));
+            return;
+        }
+        using GethLikeTxTrace result = tracer.BuildResult();
+        if (depth > EthereumJsonSerializer.DefaultMaxDepth)
+            Assert.That(result.TraceError, Is.EqualTo(JavaScriptResultDepthError));
+        else
+        {
+            Assert.That(result.TraceError, Is.Null);
+            string json = JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions);
+            using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = depth });
+            Assert.That(document.RootElement.ValueKind, Is.EqualTo(array ? JsonValueKind.Array : JsonValueKind.Object));
+        }
+    }
+
+    private static string ResultSerializationHook(string phase, string body) => phase switch
+    {
+        "result-getter" => "{get value(){" + body + "return 1;}}",
+        "toJSON" => "{toJSON:function(){" + body + "return 1;}}",
+        "valueOf" => "({value:Object.assign(new Number(1),{valueOf:function(){" + body + "return 1;}})})",
+        "toString" => "({value:Object.assign(new String('x'),{toString:function(){" + body + "return 'x';}})})",
+        _ => "{}"
+    };
+
+    [Test]
+    public async Task Result_json_overdepth_does_not_read_deeper_getters([Values] bool array, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string wrap = array ? "[o]" : "{a:o}";
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){var o={get value(){throw Error('visited beyond limit');}};"
+                + "for(var i=1;i<4097;i++)o=" + wrap + ";return o;}}", capture);
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo(JavaScriptResultDepthError));
+        }
+        else
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<JavaScriptTraceFailure>().With.Message.EqualTo(JavaScriptResultDepthError));
+    }
+
+    private static IEnumerable<TestCaseData> ResultJsonSemanticsCases()
+    {
+        (string Name, string Expression, string Expected)[] cases =
+        [
+            ("toJSON", "Object.defineProperty({x:1},'toJSON',{value:function(key){return 'sentinel:'+key;}})", "\"sentinel:\""),
+            ("date", "new Date('2020-01-02T03:04:05.000Z')", "\"2020-01-02T03:04:05.000Z\""),
+            ("nested_receiver_key", "({nested:{n:7,toJSON:function(key){return this.n+':'+key;}}})", "{\"nested\":\"7:nested\"}"),
+            ("replacement_once", "({toJSON:function(){return {toJSON:function(){throw Error('called twice');},ok:1};}})", "{\"ok\":1}"),
+            ("undefined_property", "({a:{toJSON:function(){return undefined;}},b:1})", "{\"b\":1}"),
+            ("undefined_array", "[{toJSON:function(){return undefined;}}]", "[null]"),
+            ("undefined_root_replacement", "({toJSON:function(){return undefined;}})", "null"),
+            ("nonfinite_properties", "({a:NaN,b:Infinity,c:-Infinity})", "{\"a\":null,\"b\":null,\"c\":null}"),
+            ("nonfinite_array", "[NaN,Infinity,-Infinity]", "[null,null,null]"),
+            ("callable_property", "({a:function(){},b:1})", "{\"b\":1}"),
+            ("callable_array", "[function(){},undefined,,Symbol('x')]", "[null,null,null,null]"),
+            ("symbol_property", "({a:Symbol('x'),b:1})", "{\"b\":1}"),
+            ("value_getter_once", "(function(){var n=0;return {get value(){return ++n;}};})()", "{\"value\":1}"),
+            ("own_properties", "Object.create({inherited:1},{own:{value:2,enumerable:true}})", "{\"own\":2}"),
+            ("typed_array", "new Uint8Array([0,1,255])", "{\"0\":0,\"1\":1,\"2\":255}"),
+            ("big_integer", "bigInt('123456789012345678901234567890')", "\"123456789012345678901234567890\""),
+            ("captured_stringify", "(function(){JSON.stringify=function(){throw Error('replaced');};return {ok:1};})()", "{\"ok\":1}"),
+            ("proxy_prototype_trap", "new Proxy({a:1},{getPrototypeOf:function(){throw Error('prototype trap');}})", "{\"a\":1}"),
+            ("toStringTag_getter", "({get [Symbol.toStringTag](){throw Error('tag getter');},a:1})", "{\"a\":1}"),
+            ("boxed_with_array_prototype", "Object.setPrototypeOf(new Number(7),Array.prototype)", "7"),
+            ("array_replaced_by_box", "Object.assign([],{toJSON:function(){return new Number(7);}})", "7"),
+            ("probe_proxy_keys_once", "(function(){var n=0;return new Proxy({get a(){return n;}},{ownKeys:function(t){n++;return Reflect.ownKeys(t);}});})()", "{\"a\":1}"),
+            ("probe_proxy_toJSON_once", "(function(){var n=0;return new Proxy({a:1},{get:function(t,k){if(k==='toJSON')n++;return k==='a'?n:Reflect.get(t,k);}});})()", "{\"a\":1}"),
+            ("replacement_box_toJSON_once", "({toJSON:function(){return Object.assign(new Number(7),{toJSON:function(){throw Error('called twice');}});}})", "7"),
+            ("boxed_number_coercion_once", "(function(){var n=0,o=new Number(7);o.valueOf=function(){return ++n;};return {n:o};})()", "{\"n\":1}"),
+            ("boxed_string_coercion_once", "(function(){var n=0,o=new String('x');o.toString=function(){return 'item'+(++n);};return {s:o};})()", "{\"s\":\"item1\"}"),
+            ("raw_json_precision", "JSON.rawJSON('123456789012345678901234567890')", "123456789012345678901234567890"),
+            ("raw_json_exponent", "JSON.rawJSON('1e999')", "1e999"),
+            ("boxed_number", "new Number(7)", "7"),
+            ("boxed_boolean", "new Boolean(false)", "false"),
+            ("boxed_string", "new String('hello')", "\"hello\""),
+            ("primitive_number", "42", "42"),
+            ("primitive_string", "'hello'", "\"hello\""),
+            ("primitive_unicode_extension", "'日本'", "\"日本\""),
+            ("primitive_null", "null", "{}"),
+            ("primitive_undefined", "undefined", "{}"),
+            ("primitive_symbol", "Symbol('x')", "{}"),
+            ("root_function", "function(){}", "null")
+        ];
+        foreach ((string name, string expression, string expected) in cases)
+            foreach (bool capture in new[] { false, true })
+                yield return new TestCaseData(expression, expected, capture).SetName($"Result_json_semantics_{name}_{capture}");
+    }
+
+    [TestCaseSource(nameof(ResultJsonSemanticsCases))]
+    public async Task Result_json_semantics(string expression, string expected, bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(ctx,db){return " + expression + ";}}", capture);
+        using GethLikeTxTrace result = tracer.BuildResult();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TraceError, Is.Null);
+            Assert.That(JsonSerializer.Serialize(result, EthereumJsonSerializer.JsonOptions), Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public async Task Result_json_replacement_bigint_does_not_run_toJSON_again(
+        [Values("root", "property", "array")] string placement, [Values] bool capture)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using Engine engine = new(Prague.Instance);
+        string value = placement switch
+        {
+            "property" => "{value:replacement}",
+            "array" => "[replacement]",
+            _ => "replacement"
+        };
+        using GethLikeJavaScriptTxTracer tracer = CreateTracer(engine, chain,
+            "{fault:function(){},result:function(){BigInt.prototype.toJSON=function(){throw Error('BigInt hook ran twice');};"
+                + "var replacement={toJSON:function(){return 1n;}};return " + value + ";}}", capture);
+        const string expected = "TypeError: Do not know how to serialize a BigInt";
+        if (capture)
+        {
+            using GethLikeTxTrace result = tracer.BuildResult();
+            Assert.That(result.TraceError, Is.EqualTo(expected));
+        }
+        else
+            Assert.That(() => tracer.BuildResult(), Throws.TypeOf<InvalidDataException>().With.Message.EqualTo(expected));
+    }
+
+    [Test]
     public async Task Result_getter_is_read_once_in_both_modes([Values] bool capture)
     {
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
@@ -4291,20 +4676,20 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public void Capture_preserves_receiver_getter_count_and_arguments([Values] bool twoArguments)
+    public void Capture_preserves_receiver_getter_count_and_arguments([Values(1, 2, 3)] int argumentCount)
     {
         using Engine engine = new(Prague.Instance);
         engine.PrepareNullThrowCapture();
         object receiver = engine.CreateTracer("""
-            {reads:0,marker:7,get result(){this.reads++;return function(a,b){
-                return [this.marker,this.reads,arguments.length,a,b].join(':');
+            {reads:0,marker:7,get result(){this.reads++;return function(a,b,c){
+                return [this.marker,this.reads,arguments.length,a,b,c].join(':');
             };}}
             """);
         using ScriptObject callback = (ScriptObject)((ScriptObject)receiver).GetProperty("result");
-        object? result = engine.InvokeCapturingNull(receiver, callback, 11, 13, twoArguments, out bool observed);
+        object? result = engine.InvokeCapturingNull(receiver, callback, 11, 13, argumentCount >= 2, out bool observed, 17, argumentCount == 3);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(twoArguments ? "7:1:2:11:13" : "7:1:1:11:"));
+            Assert.That(result, Is.EqualTo(argumentCount switch { 1 => "7:1:1:11::", 2 => "7:1:2:11:13:", _ => "7:1:3:11:13:17" }));
             Assert.That(observed, Is.False);
         }
     }

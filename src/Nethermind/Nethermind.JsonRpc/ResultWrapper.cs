@@ -49,6 +49,8 @@ namespace Nethermind.JsonRpc
         public static ResultWrapper<T> Fail(string error, int errorCode, bool isTemporary = false, bool isRequestError = false) =>
             new() { Result = Result.Fail(error), ErrorCode = errorCode, IsTemporary = isTemporary, IsRequestError = isRequestError };
 
+        internal static ResultWrapper<T> Deferred(T data) => new() { Data = data, RequiresModuleDuringSerialization = true };
+
         public static ResultWrapper<T> Success(T data) =>
             new() { Data = data, Result = Result.Success };
 

@@ -67,6 +67,8 @@ public class CodeInfoRepository : ICodeInfoRepository
         return byIndex;
     }
 
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _localPrecompiles;
+
     public bool IsCodeOverridable => false;
 
     public CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress)

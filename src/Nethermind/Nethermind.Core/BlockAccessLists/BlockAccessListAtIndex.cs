@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Nethermind.Core.Collections;
@@ -35,7 +36,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     /// <summary>Distinct chargeable declared reads recorded by worker coverage for this slice.</summary>
     public ulong CoveredStorageReads { get; set; }
 
-    private readonly Dictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
+    private readonly OptimizedDictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
     private readonly List<Change> _changes = [with(initialChangeCapacity)];
     private ulong _storageJournalEpoch;
 
@@ -43,31 +44,29 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
 
     private readonly Stack<AccountChangesAtIndex> _accountChangesPool = new();
 
-    // Single-slot cache: repeated same-address reads skip the dict probe. Reset in Clear() (pooled);
-    // safe as entries are never individually removed.
+    // Two-slot cache, the last account resolved first: repeated same-address reads skip the dict probe, and so do
+    // changes that move between two accounts, such as a sender's and its call's or a factory's and its new contract's.
+    // Reset in Clear() (pooled); safe as entries are never individually removed.
     private Address? _lastReadAddress;
     private AccountChangesAtIndex? _lastReadChanges;
+    private Address? _previousAddress;
+    private AccountChangesAtIndex? _previousChanges;
 
     public BlockAccessListAtIndex() : this(InitialChangeCapacity, MaxPooledAccountChanges) { }
 
     /// <summary>Undo-journal entries the slice holds without growing; <see cref="Clear"/> keeps it.</summary>
     public int ChangeCapacity => _changes.Capacity;
 
-    public Dictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
+    public OptimizedDictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
     public int AccountCount => _accountChanges.Count;
     public bool HasAccount(Address address) => _accountChanges.ContainsKey(address);
     public AccountChangesAtIndex? GetAccountChanges(Address address)
     {
-        // Read-only fast path reusing the single-slot cache (see RecordReadAndGet). Never creates an
+        // Read-only path through the two-slot cache (see RecordReadAndGet). Never creates an
         // entry; only memoizes a dict hit, so it cannot change recorded BAL contents.
         if (address.Equals(_lastReadAddress)) return _lastReadChanges;
-        if (_accountChanges.TryGetValue(address, out AccountChangesAtIndex? value))
-        {
-            _lastReadAddress = address;
-            _lastReadChanges = value;
-            return value;
-        }
-        return null;
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
+        return _accountChanges.TryGetValue(address, out AccountChangesAtIndex? value) ? PromoteToLast(address, value) : null;
     }
 
     public void Clear()
@@ -87,6 +86,8 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
         _previousCodeChanges.Clear();
         _lastReadAddress = null;
         _lastReadChanges = null;
+        _previousAddress = null;
+        _previousChanges = null;
     }
 
     public void Reset()
@@ -203,16 +204,8 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
 
     public void AddAccountRead(Address address) => RecordReadAndGet(address);
 
-    /// <summary>Records an account read and returns its entry; one-slot cache skips repeat same-address probes.</summary>
-    public AccountChangesAtIndex RecordReadAndGet(Address address)
-    {
-        if (!address.Equals(_lastReadAddress))
-        {
-            _lastReadChanges = GetOrAddAccountChanges(address);
-            _lastReadAddress = address;
-        }
-        return _lastReadChanges!;
-    }
+    /// <summary>Records an account read and returns its entry; the two-slot cache skips repeat probes.</summary>
+    public AccountChangesAtIndex RecordReadAndGet(Address address) => GetOrAddAccountChanges(address);
 
     /// <summary>Records a storage-slot read and returns the account entry in a single account resolution.</summary>
     public AccountChangesAtIndex RecordStorageReadAndGet(Address address, in UInt256 key)
@@ -225,10 +218,21 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
 
     public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after)
     {
+        int slotHint = -1;
+        AddStorageChange(address, in key, in before, in after, ref slotHint);
+    }
+
+    /// <summary>Records a write of <paramref name="after"/> over <paramref name="before"/> to <paramref name="key"/> of <paramref name="address"/>.</summary>
+    /// <param name="slotHint">
+    /// Where the slot's record was found last, which a caller keeps per slot to skip the slot lookup; updated to where
+    /// it is now. Any value is safe: a hint that does not hold this slot only misses.
+    /// </param>
+    public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after, ref int slotHint)
+    {
         if (before == after) return;
 
         AccountChangesAtIndex accountChanges = RecordReadAndGet(address);
-        if (accountChanges.RecordStorageWrite(in key, in before, in after, Index, _storageJournalEpoch, out StorageChange previous, out bool hadChange))
+        if (accountChanges.RecordStorageWrite(in key, in before, in after, Index, _storageJournalEpoch, out StorageChange previous, out bool hadChange, ref slotHint))
         {
             _changes.Add(new Change(slot: key, previousValue: previous.Value)
             {
@@ -302,8 +306,8 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     public void Restore(int snapshot)
     {
         _storageJournalEpoch++;
-        // Intentionally does not reset _lastReadAddress/_lastReadChanges: Restore reverts entry values
-        // in place and never evicts an entry, so the cached reference stays valid. See class invariant.
+        // Intentionally does not reset the last or previous slot: Restore reverts entry values
+        // in place and never evicts an entry, so the cached references stay valid. See class invariant.
         snapshot = int.Max(0, snapshot);
         Span<Change> span = CollectionsMarshal.AsSpan(_changes);
         int end = span.Length;
@@ -381,11 +385,28 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
         return sb.ToString();
     }
 
-    private AccountChangesAtIndex GetOrAddAccountChanges(Address address)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private AccountChangesAtIndex GetOrAddAccountChanges(Address address) =>
+        address.Equals(_lastReadAddress) ? _lastReadChanges! : GetOrAddOtherAccountChanges(address);
+
+    /// <summary>Resolves an account other than the last one, through the previous slot or the map.</summary>
+    private AccountChangesAtIndex GetOrAddOtherAccountChanges(Address address)
     {
-        ref AccountChangesAtIndex? existing = ref CollectionsMarshal.GetValueRefOrAddDefault(_accountChanges, address, out _);
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
+
+        ref AccountChangesAtIndex? existing = ref _accountChanges.GetValueRefOrAddDefault(address, out _);
         // Renting touches only the pool and rented entry, never _accountChanges, so the ref stays valid.
-        return existing ??= RentAccountChanges(address);
+        return PromoteToLast(address, existing ??= RentAccountChanges(address));
+    }
+
+    /// <summary>Caches <paramref name="changes"/> in the last slot and moves the last slot to the previous one.</summary>
+    private AccountChangesAtIndex PromoteToLast(Address address, AccountChangesAtIndex changes)
+    {
+        _previousAddress = _lastReadAddress;
+        _previousChanges = _lastReadChanges;
+        _lastReadAddress = address;
+        _lastReadChanges = changes;
+        return changes;
     }
 
     private AccountChangesAtIndex RentAccountChanges(Address address)

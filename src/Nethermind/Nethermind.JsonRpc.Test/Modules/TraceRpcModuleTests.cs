@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Linq;
@@ -3428,6 +3429,122 @@ public class TraceRpcModuleTests
         {
             Assert.That(JToken.Parse(resultOverrideBefore), Is.EqualTo(JToken.Parse(resultOverrideAfter)).Using(JToken.EqualityComparer));
             Assert.That(JToken.Parse(resultNoOverride), Is.Not.EqualTo(JToken.Parse(resultOverrideAfter)).Using(JToken.EqualityComparer));
+        }
+    }
+
+    /// <summary>One module instance, so the block access list worker built by the first call serves the later ones.</summary>
+    [Test]
+    public async Task Trace_call_applies_precompile_overrides_on_bal_path()
+    {
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider());
+        ITraceRpcModule module = context.TraceRpcModule;
+        (string Overrides, string To, string Expected)[] sequence =
+        [
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+            ("move", BalPrecompileOverrideCases.Destination, BalPrecompileOverrideCases.Input),
+            ("move", BalPrecompileOverrideCases.Origin, "0x"),
+            ("code", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Word42),
+            ("none", BalPrecompileOverrideCases.Origin, BalPrecompileOverrideCases.Input),
+            ("none", BalPrecompileOverrideCases.Destination, "0x"),
+        ];
+
+        List<string?> outputs = [];
+        foreach ((string overrides, string to, _) in sequence)
+        {
+            JToken json = JToken.Parse(await TraceCall(module, to, overrides));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, json.ToString());
+                // An empty output is an expected value, and a failed call can return one too.
+                Assert.That(json["result"]?["trace"]?[0], Is.Not.Null, json.ToString());
+                Assert.That((string?)json["result"]?["trace"]?[0]?["error"], Is.Null, json.ToString());
+            }
+
+            outputs.Add((string?)json["result"]?["output"]);
+        }
+
+        Assert.That(outputs, Is.EqualTo(sequence.Select(static step => step.Expected)));
+    }
+
+    /// <summary>Only the call scope wraps its workers' repositories, which makes them overridable; the workers of the
+    /// transaction replay (the replay scope) and of the block replays on the shared parallel tracers of both namespaces
+    /// keep theirs, and with it their eligibility for the simple-transfer path.</summary>
+    /// <remarks>Each environment builds its workers at its first block access list use, so the transaction replay runs
+    /// first. A budget of two workers lets the block replays of the seeded block reach the shared tracers on any
+    /// machine.</remarks>
+    [Test]
+    public async Task Bal_workers_are_overridable_only_where_calls_run()
+    {
+        ConcurrentQueue<RecordedWorker> recorded = new();
+        using ParallelTraceBudget budget = new(2);
+        using Context context = new();
+        await context.Build(BalPrecompileOverrideCases.CreateSpecProvider(), configurer: builder => builder
+            .AddSingleton(budget)
+            .AddDecorator<ITransactionProcessorFactory>((_, inner) => new RecordingTransactionProcessorFactory(inner, recorded)));
+        TestRpcBlockchain chain = context.Blockchain;
+        ulong nonce = chain.StateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Block block = await chain.AddBlock(Transfer(nonce), Transfer(nonce + 1), Transfer(nonce + 2));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        ITraceRpcModule trace = context.TraceRpcModule;
+        Nethermind.JsonRpc.Modules.DebugModule.IDebugRpcModule debug = chain.DebugRpcModule;
+
+        (string replayTx, RecordedWorker[] replayTxWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayTransaction", block.Transactions[0].Hash!, new[] { "trace" }));
+        (string replay, RecordedWorker[] replayWorkers) = await Record(() => RpcTest.TestSerializedRequest(trace, "trace_replayBlockTransactions", block.Number, new[] { "trace" }));
+        (string debugReplay, RecordedWorker[] debugReplayWorkers) = await Record(() => RpcTest.TestSerializedRequest(debug, "debug_traceBlockByNumber", block.Number, new { tracer = "callTracer" }));
+        (string call, RecordedWorker[] callWorkers) = await Record(() => TraceCall(trace, BalPrecompileOverrideCases.Destination, "none"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(replayTx)["error"], Is.Null, replayTx);
+            Assert.That(replayTxWorkers, Is.Not.Empty, "transaction replay workers");
+            Assert.That(replayTxWorkers.Select(static w => w.Overridable), Has.None.True, "transaction replay workers stay plain");
+            Assert.That(JToken.Parse(replay)["error"], Is.Null, replay);
+            Assert.That(replayWorkers, Is.Not.Empty, "block replay workers");
+            Assert.That(replayWorkers.Select(static w => w.Overridable), Has.None.True, "block replay workers stay plain");
+            Assert.That(JToken.Parse(debugReplay)["error"], Is.Null, debugReplay);
+            Assert.That(debugReplayWorkers, Is.Not.Empty, "debug block replay workers");
+            Assert.That(debugReplayWorkers.Select(static w => w.Overridable), Has.None.True, "debug block replay workers stay plain");
+            Assert.That(JToken.Parse(call)["error"], Is.Null, call);
+            Assert.That(callWorkers, Is.Not.Empty, "call workers");
+            Assert.That(callWorkers.Select(static w => w.Repository), Has.All.InstanceOf<MovedPrecompileCodeInfoRepository>(), "call workers apply precompile overrides");
+            Assert.That(callWorkers.Select(static w => w.Overridable), Has.All.True, "call workers are overridable when built");
+        }
+
+        static Transaction Transfer(ulong n) => Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(n)
+            .WithGasPrice(1_000_000_000).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+
+        async Task<(string Response, RecordedWorker[] Workers)> Record(Func<Task<string>> request)
+        {
+            recorded.Clear();
+            string response = await request();
+            return (response, [.. recorded]);
+        }
+    }
+
+    private static Task<string> TraceCall(ITraceRpcModule module, string to, string overrides)
+    {
+        Dictionary<string, object>? stateOverrides = BalPrecompileOverrideCases.Overrides(overrides);
+        object call = BalPrecompileOverrideCases.Call(to);
+        return stateOverrides is null
+            ? RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest")
+            : RpcTest.TestSerializedRequest(module, "trace_call", call, new[] { "trace" }, "latest", stateOverrides);
+    }
+
+    /// <summary>A worker's code repository, with the capability it reported when the worker's processor was built.</summary>
+    private readonly record struct RecordedWorker(ICodeInfoRepository Repository, bool Overridable);
+
+    /// <summary>Records each worker's code repository and the capability it reports when the worker's processor is built.</summary>
+    /// <remarks>The processor latches <see cref="ICodeInfoRepository.IsCodeOverridable"/> in its constructor, so the
+    /// capability is read before <c>inner</c> builds it.</remarks>
+    private sealed class RecordingTransactionProcessorFactory(ITransactionProcessorFactory inner, ConcurrentQueue<RecordedWorker> recorded)
+        : ITransactionProcessorFactory
+    {
+        public ITransactionProcessor Create(ITransactionProcessor.IBlobBaseFeeCalculator blobBaseFeeCalculator, ISpecProvider specProvider,
+            IWorldState worldState, IVirtualMachine virtualMachine, ICodeInfoRepository codeInfoRepository, ILogManager logManager, bool parallel)
+        {
+            recorded.Enqueue(new RecordedWorker(codeInfoRepository, codeInfoRepository.IsCodeOverridable));
+            return inner.Create(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel);
         }
     }
 

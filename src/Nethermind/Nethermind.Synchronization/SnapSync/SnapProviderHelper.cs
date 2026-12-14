@@ -16,7 +16,7 @@ namespace Nethermind.Synchronization.SnapSync
     {
         private const int ExtensionRlpChildIndex = 1;
 
-        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount> storageRoots, List<ValueHash256> codeHashes, Hash256 actualRootHash) AddAccountRange(
+        public static (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? storageRoots, List<ValueHash256>? codeHashes, Hash256 actualRootHash) AddAccountRange(
             ISnapTrieFactory factory,
             ulong blockNumber,
             in ValueHash256 expectedRootHash,
@@ -33,17 +33,17 @@ namespace Nethermind.Synchronization.SnapSync
             if (result != AddRangeResult.OK)
                 return (result, true, null, null, tree.RootHash);
 
-            List<PathWithAccount> accountsWithStorage = [];
-            List<ValueHash256> codeHashes = [];
+            List<PathWithAccount>? accountsWithStorage = null;
+            List<ValueHash256>? codeHashes = null;
             for (int index = 0; index < accounts.Count; index++)
             {
                 PathWithAccount account = accounts[index];
 
                 if (account.Account.HasStorage && account.Path <= limitHash)
-                    accountsWithStorage.Add(account);
+                    (accountsWithStorage ??= []).Add(account);
 
                 if (account.Account.HasCode)
-                    codeHashes.Add(account.Account.CodeHash);
+                    (codeHashes ??= []).Add(account.Account.CodeHash);
             }
 
             return (AddRangeResult.OK, moreChildrenToRight, accountsWithStorage, codeHashes, tree.RootHash);
@@ -210,7 +210,7 @@ namespace Nethermind.Synchronization.SnapSync
             try
             {
                 (result, moreChildrenToRight) =
-                    FillBoundaryTree(tree, startingHash, lastPath, limitHash, expectedRootHash, keepLeftLeaf, isProofOfAbsence ? null : entries[0].Path, proofs);
+                    FillBoundaryTree(tree, startingHash, lastPath, limitHash, expectedRootHash, keepLeftLeaf, isProofOfAbsence ? (ValueHash256?)null : entries[0].Path, proofs);
             }
             catch (Exception)
             {
@@ -267,6 +267,17 @@ namespace Nethermind.Synchronization.SnapSync
             }
 
             NodeRlpReader root = new(proofs[rootIndex]);
+            if (firstEntryPath is null && root.IsLeaf)
+            {
+                // A root leaf is the trie's only key, and the walk below clears nothing under it: a proof of absence
+                // holds only if that key is outside the range.
+                ValueHash256 leafPath = TreePath.FromNibble(root.Key).Path;
+                if (leafPath >= effectiveStartingHash && leafPath <= endHash)
+                {
+                    return (AddRangeResult.InvalidProof, true);
+                }
+            }
+
             if (dict.Count == 1 && root.IsLeaf)
             {
                 // Special case with some server sending proof where the root is the same as the only path.

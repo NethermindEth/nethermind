@@ -47,7 +47,7 @@ namespace Nethermind.Network
         public static long P2PBytesReceived;
 
         [CounterMetric]
-        [Description("Number of sync-serve requests dropped because the peer had too many requests in flight.")]
+        [Description("Number of sync-serve requests dropped because the peer had too many requests, or requests holding too many bytes, in flight.")]
         public static long SyncServeRequestsDroppedOverPeerLimit;
 
         [GaugeMetric]

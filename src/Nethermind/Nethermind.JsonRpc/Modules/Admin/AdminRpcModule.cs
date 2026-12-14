@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -27,70 +29,39 @@ using Nethermind.JsonRpc.Exceptions;
 
 namespace Nethermind.JsonRpc.Modules.Admin;
 
-public class AdminRpcModule : IAdminRpcModule
+public class AdminRpcModule(
+    IBlockTree blockTree,
+    INetworkConfig networkConfig,
+    IPeerPool peerPool,
+    IStaticNodesManager staticNodesManager,
+    IStateReader stateReader,
+    IEnode enode,
+    string dataDir,
+    ChainParameters parameters,
+    ITrustedNodesManager trustedNodesManager,
+    ISubscriptionManager subscriptionManager,
+    IJsonRpcConfig jsonRpcConfig,
+    IBlockProcessingPauseControl blockProcessingPauseControl,
+    INodeRecordProvider nodeRecordProvider) : IAdminRpcModule
 {
-    private readonly ChainParameters _parameters;
-    private readonly IBlockTree _blockTree;
-    private readonly INetworkConfig _networkConfig;
-    private readonly IPeerPool _peerPool;
-    private readonly IStaticNodesManager _staticNodesManager;
-    private readonly IEnode _enode;
-    private readonly string _dataDir;
-    private readonly IStateReader _stateReader;
+    private readonly IEnode _enode = enode;
     // The node's static metadata, read once at construction; each call copies it into a result of its own.
-    private readonly NodeInfo _staticNodeInfo;
-    private readonly ITrustedNodesManager _trustedNodesManager;
-    private readonly ISubscriptionManager _subscriptionManager;
-    private readonly IJsonRpcConfig _jsonRpcConfig;
-    private readonly IBlockProcessingPauseControl _blockProcessingPauseControl;
-    private readonly INodeRecordProvider? _nodeRecordProvider;
-
-    public AdminRpcModule(
-        IBlockTree blockTree,
-        INetworkConfig networkConfig,
-        IPeerPool peerPool,
-        IStaticNodesManager staticNodesManager,
-        IStateReader stateReader,
-        IEnode enode,
-        string dataDir,
-        ChainParameters parameters,
-        ITrustedNodesManager trustedNodesManager,
-        ISubscriptionManager subscriptionManager,
-        IJsonRpcConfig jsonRpcConfig,
-        IBlockProcessingPauseControl blockProcessingPauseControl,
-        INodeRecordProvider? nodeRecordProvider = null)
-    {
-        _enode = enode ?? throw new ArgumentNullException(nameof(enode));
-        _dataDir = dataDir ?? throw new ArgumentNullException(nameof(dataDir));
-        _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
-        _peerPool = peerPool ?? throw new ArgumentNullException(nameof(peerPool));
-        _networkConfig = networkConfig ?? throw new ArgumentNullException(nameof(networkConfig));
-        _staticNodesManager = staticNodesManager ?? throw new ArgumentNullException(nameof(staticNodesManager));
-        _stateReader = stateReader ?? throw new ArgumentNullException(nameof(stateReader));
-        _parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
-        _trustedNodesManager = trustedNodesManager ?? throw new ArgumentNullException(nameof(trustedNodesManager));
-        _subscriptionManager = subscriptionManager ?? throw new ArgumentNullException(nameof(subscriptionManager));
-        _jsonRpcConfig = jsonRpcConfig ?? throw new ArgumentNullException(nameof(jsonRpcConfig));
-        _blockProcessingPauseControl = blockProcessingPauseControl ?? throw new ArgumentNullException(nameof(blockProcessingPauseControl));
-        _nodeRecordProvider = nodeRecordProvider;
-
-        _staticNodeInfo = BuildStaticNodeInfo();
-    }
+    private readonly NodeInfo _staticNodeInfo = BuildStaticNodeInfo(enode, networkConfig);
 
     public ResultWrapper<bool> admin_pauseBlockProcessing()
     {
-        _blockProcessingPauseControl.Pause();
-        return ResultWrapper<bool>.Success(_blockProcessingPauseControl.IsPaused);
+        blockProcessingPauseControl.Pause();
+        return ResultWrapper<bool>.Success(blockProcessingPauseControl.IsPaused);
     }
 
     public ResultWrapper<bool> admin_resumeBlockProcessing()
     {
-        _blockProcessingPauseControl.Resume();
-        return ResultWrapper<bool>.Success(!_blockProcessingPauseControl.IsPaused);
+        blockProcessingPauseControl.Resume();
+        return ResultWrapper<bool>.Success(!blockProcessingPauseControl.IsPaused);
     }
 
     public ResultWrapper<bool> admin_isBlockProcessingPaused() =>
-        ResultWrapper<bool>.Success(_blockProcessingPauseControl.IsPaused);
+        ResultWrapper<bool>.Success(blockProcessingPauseControl.IsPaused);
 
     public async Task<ResultWrapper<bool>> admin_addPeer(string enode, bool persistent = false)
     {
@@ -98,7 +69,7 @@ public class AdminRpcModule : IAdminRpcModule
         CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
         try
         {
-            await _staticNodesManager.AddAsync(networkNode!, updateFile: persistent, timeout.Token);
+            await staticNodesManager.AddAsync(networkNode!, updateFile: persistent, timeout.Token);
         }
         finally
         {
@@ -114,12 +85,12 @@ public class AdminRpcModule : IAdminRpcModule
 
         try
         {
-            await _staticNodesManager.RemoveAsync(networkNode!, updateFile: persistent, timeout.Token);
+            await staticNodesManager.RemoveAsync(networkNode!, updateFile: persistent, timeout.Token);
         }
         finally
         {
             JsonRpcConfigExtension.ReturnTimeoutCancellationToken(timeout);
-            _peerPool.TryRemove(networkNode!.NodeId, out _);
+            peerPool.TryRemove(networkNode!.NodeId, out _);
         }
         return ResultWrapper<bool>.Success(true);
     }
@@ -132,12 +103,12 @@ public class AdminRpcModule : IAdminRpcModule
 
         try
         {
-            await _trustedNodesManager.AddAsync(enodeObj!, updateFile: persistent, timeout.Token);
+            await trustedNodesManager.AddAsync(enodeObj!, updateFile: persistent, timeout.Token);
         }
         finally
         {
             JsonRpcConfigExtension.ReturnTimeoutCancellationToken(timeout);
-            _peerPool.GetOrAdd(new NetworkNode(enodeObj!));
+            peerPool.GetOrAdd(new NetworkNode(enodeObj!));
         }
         return ResultWrapper<bool>.Success(true);
     }
@@ -148,7 +119,7 @@ public class AdminRpcModule : IAdminRpcModule
         CancellationTokenSource timeout = BuildTimeoutCancellationTokenSource();
         try
         {
-            await _trustedNodesManager.RemoveAsync(enodeObj!, updateFile: persistent, timeout.Token);
+            await trustedNodesManager.RemoveAsync(enodeObj!, updateFile: persistent, timeout.Token);
         }
         finally
         {
@@ -159,7 +130,7 @@ public class AdminRpcModule : IAdminRpcModule
 
     public ResultWrapper<PeerInfo[]> admin_peers(bool includeDetails = false)
     {
-        PeerInfo[] validatedPeers = _peerPool.ActivePeers
+        PeerInfo[] validatedPeers = peerPool.ActivePeers
             .Where(p => IsValidatedPeer(p.Value))
             .Select(p => new PeerInfo(p.Value, includeDetails, _enode.HostIp))
             .ToArray();
@@ -175,19 +146,19 @@ public class AdminRpcModule : IAdminRpcModule
         return ResultWrapper<NodeInfo>.Success(nodeInfo);
     }
 
-    public ResultWrapper<string> admin_dataDir() => ResultWrapper<string>.Success(_dataDir);
+    public ResultWrapper<string> admin_dataDir() => ResultWrapper<string>.Success(dataDir);
 
     public ResultWrapper<bool> admin_setSolc() => ResultWrapper<bool>.Success(true);
 
     public ResultWrapper<bool> admin_isStateRootAvailable(BlockParameter block)
     {
-        BlockHeader? header = _blockTree.FindHeader(block);
+        BlockHeader? header = blockTree.FindHeader(block);
         if (header is null)
         {
             return ResultWrapper<bool>.Fail("Unable to find block. Unable to know state root to verify.");
         }
 
-        return ResultWrapper<bool>.Success(_stateReader.HasStateForBlock(header!));
+        return ResultWrapper<bool>.Success(stateReader.HasStateForBlock(header!));
     }
 
     public ResultWrapper<string> admin_subscribe(string subscriptionName, string? args = null)
@@ -196,7 +167,7 @@ public class AdminRpcModule : IAdminRpcModule
 
         try
         {
-            ResultWrapper<string> successfulResult = ResultWrapper<string>.Success(_subscriptionManager.AddSubscription(Context.DuplexClient, subscriptionName, args));
+            ResultWrapper<string> successfulResult = ResultWrapper<string>.Success(subscriptionManager.AddSubscription(DuplexClient, subscriptionName, args));
             return successfulResult;
         }
         catch (KeyNotFoundException)
@@ -219,15 +190,18 @@ public class AdminRpcModule : IAdminRpcModule
 
     public ResultWrapper<bool> admin_unsubscribe(string subscriptionId)
     {
-        bool unsubscribed = _subscriptionManager.RemoveSubscription(Context.DuplexClient, subscriptionId);
+        bool unsubscribed = subscriptionManager.RemoveSubscription(DuplexClient, subscriptionId);
         return unsubscribed
             ? ResultWrapper<bool>.Success(true)
             : ResultWrapper<bool>.Fail(ErrorMessages.SubscriptionNotFound, ErrorCodes.ResourceNotFound, isTemporary: true);
     }
 
-    public JsonRpcContext Context { get; set; }
+    public JsonRpcContext Context { get; set; } = null!;
 
-    private CancellationTokenSource BuildTimeoutCancellationTokenSource() => _jsonRpcConfig.BuildTimeoutCancellationToken();
+    // admin_subscribe and admin_unsubscribe are unavailable over HTTP, so every context reaching them carries a duplex client.
+    private IJsonRpcDuplexClient DuplexClient => Context.DuplexClient ?? throw new InvalidOperationException("Admin subscriptions require a duplex connection.");
+
+    private CancellationTokenSource BuildTimeoutCancellationTokenSource() => jsonRpcConfig.BuildTimeoutCancellationToken();
 
     private static bool IsValidatedPeer(Peer peer) => peer.InSession?.IsNetworkIdMatched == true ||
                                                       peer.OutSession?.IsNetworkIdMatched == true;
@@ -260,18 +234,18 @@ public class AdminRpcModule : IAdminRpcModule
         }
     }
 
-    private NodeInfo BuildStaticNodeInfo() =>
+    private static NodeInfo BuildStaticNodeInfo(IEnode enode, INetworkConfig networkConfig) =>
         new()
         {
             Name = ProductInfo.ClientId,
-            Enode = _enode.Info,
-            Id = (_enode.PublicKey?.Hash ?? Keccak.Zero).ToString(false),
-            Ip = _enode.HostIp?.ToString(),
-            ListenAddress = $"{Enode.FormatEnodeHost(_enode.HostIp)}:{_enode.Port}",
+            Enode = enode.Info,
+            Id = (enode.PublicKey?.Hash ?? Keccak.Zero).ToString(false),
+            Ip = enode.HostIp.ToString(),
+            ListenAddress = $"{Enode.FormatEnodeHost(enode.HostIp)}:{enode.Port}",
             Ports =
             {
-                Discovery = _networkConfig.DiscoveryPort,
-                Listener = _networkConfig.P2PPort
+                Discovery = networkConfig.DiscoveryPort,
+                Listener = networkConfig.P2PPort
             }
         };
 
@@ -292,27 +266,22 @@ public class AdminRpcModule : IAdminRpcModule
         };
 
         // One read of the head, so its hash and total difficulty belong to the same block.
-        Block? head = _blockTree.Head;
+        Block? head = blockTree.Head;
         EthProtocolInfo eth = nodeInfo.Protocols[Protocol.Eth];
         eth.Difficulty = head?.TotalDifficulty ?? 0;
-        eth.NetworkId = _blockTree.NetworkId;
-        eth.ChainId = _blockTree.ChainId;
+        eth.NetworkId = blockTree.NetworkId;
+        eth.ChainId = blockTree.ChainId;
         eth.HeadHash = head?.Hash;
-        eth.GenesisHash = _blockTree.GenesisHash;
-        eth.Config = _parameters;
+        eth.GenesisHash = blockTree.GenesisHash;
+        eth.Config = parameters;
         return nodeInfo;
     }
 
     private async Task<string?> GetEnr()
     {
-        if (_nodeRecordProvider is null)
-        {
-            return null;
-        }
-
         try
         {
-            return (await _nodeRecordProvider.GetCurrentAsync()).ToString();
+            return (await nodeRecordProvider.GetCurrentAsync()).ToString();
         }
         catch (Exception)
         {

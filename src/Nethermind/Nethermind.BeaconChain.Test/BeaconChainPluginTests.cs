@@ -5,16 +5,19 @@ using System.Net;
 using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
-using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -40,8 +43,10 @@ public class BeaconChainPluginTests
         Assert.That(spec.GenesisValidatorsRoot, Is.EqualTo(BeaconChainSpec.Mainnet.GenesisValidatorsRoot));
         Assert.That(spec.Forks.Select(static fork => fork.Epoch), Is.EqualTo(BeaconChainSpec.Mainnet.Forks.Select(static fork => fork.Epoch)));
         Assert.That(container.Resolve<PubkeyCache>().SignatureVerifier, Is.SameAs(spec.SignatureVerifier));
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig()).Enabled, Is.False);
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig()).Enabled, Is.False);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }, new ValidatorClientConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(() => new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig { Enabled = true }).Enabled,
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("BeaconChain.Enabled"));
     }
 
     [Test]
@@ -178,7 +183,9 @@ public class BeaconChainPluginTests
         List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
         using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, shared);
 
-        container.Resolve<IBeaconNodeValidatorApi>();
+        container.Resolve<IAttesterApi>();
+        container.Resolve<IAggregatorApi>();
+        container.Resolve<ISyncCommitteeApi>();
         Dictionary<Type, object> instances = shared.ToDictionary(static type => type, container.Resolve);
 
         Assert.That(resolved.Select(r => (r.Consumer, r.Dependency, ReferenceEquals(r.Instance, instances[r.Dependency]))), Is.EquivalentTo(new[]
@@ -187,10 +194,10 @@ public class BeaconChainPluginTests
             (typeof(GossipRouter), typeof(SyncCommitteeValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
             (typeof(BeaconSyncOrchestrator), typeof(SyncCommitteeSubnets), true),
-            (typeof(BeaconNodeValidatorApi), typeof(SingleAttestationValidator), true),
-            (typeof(BeaconNodeValidatorApi), typeof(AttestationSubnets), true),
-            (typeof(BeaconNodeValidatorApi), typeof(SyncCommitteeValidator), true),
-            (typeof(BeaconNodeValidatorApi), typeof(SyncCommitteeSubnets), true),
+            (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
+            (typeof(AggregatorApi), typeof(AttestationSubnets), true),
+            (typeof(SyncCommitteeApi), typeof(SyncCommitteeValidator), true),
+            (typeof(SyncCommitteeApi), typeof(SyncCommitteeSubnets), true),
         }));
     }
 

@@ -178,7 +178,7 @@ public ref partial struct EvmStack
     /// </para>
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteWordFromBigEndianBytes(ref EvmWord word, ref byte value, int length)
+    internal static void WriteWordFromBigEndianBytes(ref EvmWord word, ref byte value, int length)
     {
         Debug.Assert(length is > sizeof(ulong) and <= WordSize, "Shorter values reach the stack through one limb.");
         if (Vector256.IsHardwareAccelerated && length == WordSize)

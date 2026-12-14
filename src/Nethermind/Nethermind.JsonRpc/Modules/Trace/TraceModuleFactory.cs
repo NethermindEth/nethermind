@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -58,14 +59,20 @@ public class TraceModuleFactory(
     {
         IOverridableEnv env = overridableEnvFactory.CreateForTracing();
 
-        // Note: The processing block has no concern with override's and scoping. As far as its concern, a standard
-        // world state and code info repository is used.
-        // The trace_* calls and replays run in these two scopes. The modules come last, as in every query environment, so
-        // what a module registers takes precedence.
+        // Unsigned calls use the RPC processing scope. Signed execution and sequential replay use the validation scope.
+        // Only the RPC processing scope accepts state overrides, so only its block access list workers apply the env's
+        // precompile overrides. The modules come last, as in every query environment, so what a module registers takes
+        // precedence.
         ILifetimeScope rpcProcessingScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
             ConfigureCommonBlockProcessing(builder, static p => new UnpricedCallTraceAdapter(p, ExecutionOptions.SkipRollupFees), validationBlockProcessingModules)
+                .AddDecorator<TransactionProcessorAdapterFactory>(static (ctx, adapterFactory) =>
+                {
+                    ICallTransactionProcessorDecorator callDecorator = ctx.Resolve<ICallTransactionProcessorDecorator>();
+                    return p => adapterFactory(callDecorator.DecorateFor(p, RpcCallKind.TraceCall));
+                })
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
                 .AddModule(env)
+                .AddBalWorkerPrecompileOverrides()
                 .AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));
         ILifetimeScope validationProcessingScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
             ConfigureCommonBlockProcessing(builder, static p => new ExecuteTransactionProcessorAdapter(p), validationBlockProcessingModules)

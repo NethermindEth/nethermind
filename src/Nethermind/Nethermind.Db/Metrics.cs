@@ -173,7 +173,7 @@ namespace Nethermind.Db
         [Description("Number of full prunings completed since the node started.")]
         public static long FullPruningCount => _fullPruningCount;
         private static long _fullPruningCount;
-        internal static void IncrementFullPruningCount() => Interlocked.Increment(ref _fullPruningCount);
+        public static void IncrementFullPruningCount() => Interlocked.Increment(ref _fullPruningCount);
 
         [DetailedMetric]
         [Description("Prewarmer get operation times")]

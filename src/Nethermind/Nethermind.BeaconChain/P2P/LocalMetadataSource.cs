@@ -11,9 +11,9 @@ namespace Nethermind.BeaconChain.P2P;
 
 /// <summary>Holds the node's own eth2 <c>MetaData</c>, served over the <c>metadata</c> and <c>ping</c> protocols.</summary>
 /// <remarks>
-/// The attestation subnet bitfield holds the subnets joined for local aggregators (<see cref="SetAttnets"/>) and the sync committee
-/// bitfield those joined for local sync committee members (<see cref="SetSyncnets"/>); both are empty at startup. The custody group count
-/// uses the same configuration as <see cref="Discovery.LocalCustody"/>.
+/// The attestation subnet bitfield holds the node's long-lived subnets (<see cref="SetAttnets"/>) and the sync committee bitfield the
+/// subnets joined for local sync committee members (<see cref="SetSyncnets"/>); both are empty at startup. The custody group count uses
+/// the same configuration as <see cref="Discovery.LocalCustody"/>.
 /// </remarks>
 /// <param name="config">Local custody settings, or the standard custody requirement when omitted.</param>
 /// <param name="store">Optional durable metadata storage.</param>
@@ -38,14 +38,22 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
         set;
     }
 
-    /// <summary>Advertises <paramref name="attnets"/> under the next sequence number.</summary>
+    private Attnets _attnets = Attnets.None;
+
+    /// <summary>Advertises <paramref name="attnets"/> under the next sequence number, unless it is already advertised.</summary>
     /// <remarks>
     /// phase0/p2p-interface.md MetaData: a change to any field increments <c>seq_number</c>. The sequence a restart starts from is
     /// persisted first, one past the new one, because a restarted node advertises no subnet under it.
     /// </remarks>
-    internal void SetAttnets(BitArray attnets)
+    internal void SetAttnets(Attnets attnets)
     {
-        lock (_updateLock) Advertise(attnets, Current.Syncnets);
+        lock (_updateLock)
+        {
+            if (attnets == _attnets) return;
+
+            Advertise(attnets.ToBitArray(), Current.Syncnets);
+            _attnets = attnets;
+        }
     }
 
     /// <summary>Advertises <paramref name="syncnets"/> under the next sequence number.</summary>

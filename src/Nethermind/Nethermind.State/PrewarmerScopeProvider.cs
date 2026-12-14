@@ -371,9 +371,9 @@ public class PrewarmerScopeProvider(
                 preBlockCaches.CodePrefetcher = code;
             }
 
-            if (sink is null || ReferenceEquals(sink, WritesOnlyBalReaderSink.Instance))
+            if (sink is null or ParallelApplyHint || ReferenceEquals(sink, WritesOnlyBalReaderSink.Instance))
             {
-                sink = new CacheSink(preBlockCaches, preBlockCache, storageCache, code, writesOnly);
+                sink = new CacheSink(preBlockCaches, preBlockCache, storageCache, code, writesOnly, (sink as ParallelApplyHint)?.AccountsReady);
             }
 
             return baseScope.HintBal(bal, sink);
@@ -428,10 +428,12 @@ public class PrewarmerScopeProvider(
             SeqlockCache<AddressAsKey, Account> stateCache,
             SeqlockCache<StorageCell, UInt256> storageCache,
             CodePrefetcher? code,
-            bool writesOnly = false
+            bool writesOnly,
+            TaskCompletionSource? accountsReady
         ) : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
         {
             public bool WritesOnly => writesOnly;
+            public TaskCompletionSource? AccountsReady => accountsReady;
 
             public void OnAccountRead(Address address, Account? account)
             {

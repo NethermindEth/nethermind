@@ -56,32 +56,51 @@ public static partial class TxsDecoder
     private static TransactionDecodingResult DecodeSequential(byte[][] txData, IRlpDecoder<Transaction> rlpDecoder, bool skipErrors, bool borrowMemory)
     {
         Transaction[] transactions = new Transaction[txData.Length];
-        int added = 0;
         for (int i = 0; i < transactions.Length; i++)
         {
             try
             {
-                transactions[added] = DecodeTransaction(rlpDecoder, txData[i], borrowMemory);
-                added++;
+                transactions[i] = DecodeTransaction(rlpDecoder, txData[i], borrowMemory);
             }
             catch (RlpReaderException e)
             {
-                if (skipErrors) continue;
-                return new TransactionDecodingResult($"Transaction {i} is not valid: {e.Message}");
+                if (!skipErrors) return new TransactionDecodingResult($"Transaction {i} is not valid: {e.Message}");
             }
             catch (ArgumentException)
             {
-                if (skipErrors) continue;
-                return new TransactionDecodingResult($"Transaction {i} is not valid");
+                if (!skipErrors) return new TransactionDecodingResult($"Transaction {i} is not valid");
             }
         }
 
-        if (added != transactions.Length)
-        {
-            Array.Resize(ref transactions, added);
-        }
+        return Complete(transactions, txData, skipErrors, borrowMemory);
+    }
 
-        return new TransactionDecodingResult(transactions);
+    private static TransactionDecodingResult Complete(Transaction[] decoded, byte[][] wire, bool skipErrors, bool borrowMemory)
+    {
+        byte[][]? encodings = borrowMemory ? wire : null;
+        int firstMissing = skipErrors ? Array.IndexOf(decoded, null) : -1;
+        if (firstMissing >= 0)
+        {
+            int count = firstMissing;
+            for (int i = firstMissing + 1; i < decoded.Length; i++)
+                if (decoded[i] is not null) count++;
+
+            if (borrowMemory)
+            {
+                encodings = new byte[count][];
+                wire.AsSpan(0, firstMissing).CopyTo(encodings);
+            }
+            int next = firstMissing;
+            for (int i = firstMissing + 1; i < decoded.Length; i++)
+            {
+                if (decoded[i] is null) continue;
+                decoded[next] = decoded[i];
+                if (encodings is not null) encodings[next] = wire[i];
+                next++;
+            }
+            Array.Resize(ref decoded, count);
+        }
+        return new TransactionDecodingResult(decoded, encodings);
     }
 }
 
@@ -89,6 +108,10 @@ public static partial class TxsDecoder
 /// decoding failed, and <see cref="Transactions"/> is empty in that case.</summary>
 public readonly struct TransactionDecodingResult
 {
+    internal readonly byte[][]? Encodings;
+
+    internal TransactionDecodingResult(Transaction[] transactions, byte[][]? encodings) : this(transactions) => Encodings = encodings;
+
     public readonly string? Error;
     public readonly Transaction[] Transactions = [];
 

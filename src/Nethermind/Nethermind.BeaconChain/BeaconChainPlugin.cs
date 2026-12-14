@@ -5,6 +5,7 @@ using Autofac;
 using Autofac.Core;
 using Nethermind.Api.Extensions;
 using Nethermind.Api.Steps;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Diagnostics;
@@ -18,7 +19,13 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -34,12 +41,14 @@ namespace Nethermind.BeaconChain;
 /// processing through the engine API handlers, removing the need for an external
 /// consensus client.
 /// </summary>
-public class BeaconChainPlugin(IBeaconChainConfig config) : INethermindPlugin
+public class BeaconChainPlugin(IBeaconChainConfig config, IValidatorClientConfig validatorClientConfig) : INethermindPlugin
 {
     public string Name => "BeaconChain";
     public string Description => "Embedded Ethereum consensus-layer driver";
     public string Author => "Nethermind";
-    public bool Enabled => config.Enabled;
+    public bool Enabled => config.Enabled || (validatorClientConfig.Enabled
+        ? throw new InvalidConfigurationException("ValidatorClient.Enabled requires BeaconChain.Enabled; no attester duties are performed.", ExitCodes.ConflictingConfigurations)
+        : false);
     public IModule Module => new BeaconChainModule();
 }
 
@@ -101,8 +110,15 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
+            .AddSingleton<ValidatorApiHead>()
             .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
+            .AddSingleton<IAttesterApi, AttesterApi>()
+            .AddSingleton<IAggregatorApi, AggregatorApi>()
+            .AddSingleton<IProposerApi, ProposerApi>()
+            .AddSingleton<ISyncCommitteeApi, SyncCommitteeApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<Attester>()
+            .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
             .AddSingleton<SyncCommitteeDutyRunner>()
             .AddStep(typeof(StartValidatorClient))

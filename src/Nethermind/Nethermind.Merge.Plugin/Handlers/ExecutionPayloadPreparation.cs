@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
+using Nethermind.Core.Specs;
 using Nethermind.Int256;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.State.Proofs;
+using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
 
 namespace Nethermind.Merge.Plugin.Handlers;
 
@@ -21,16 +26,47 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
 
     private readonly ExecutionPayload _payload;
     private readonly byte[][] _encodedTransactions;
-    private readonly ParallelUnbalancedWork.BackgroundWork? _txRootWork;
+    private ParallelUnbalancedWork.BackgroundWork? _txRootWork;
     private Hash256? _txRoot;
+    private CancellationTokenSource? _pendingSenderRecovery;
 
     public ParallelUnbalancedWork.WorkerGroup Workers { get; } = new(RuntimeInformation.ProcessorCount);
 
-    public ExecutionPayloadPreparation(ExecutionPayload payload)
+    internal PayloadStatePrefetch? StatePrefetch { get; }
+    internal ParallelUnbalancedWork.WorkerScope Enter() => Workers.Enter();
+
+    public ExecutionPayloadPreparation(ExecutionPayload payload, PayloadTransactions? committed = null, bool deferRoot = false)
     {
         _payload = payload;
+        StatePrefetch = committed?.StatePrefetch;
+        payload.PreparedWithdrawals = committed?.Withdrawals;
         _encodedTransactions = payload.Transactions;
-        if (payload.TransactionsRoot is null && _encodedTransactions.Length >= MinTxsForBackgroundRoot && !RuntimeInformation.IsSingleProcessor)
+        if (committed?.Matches(_encodedTransactions) == true) payload.TransactionsRoot = committed.Root;
+        if (!deferRoot) StartRoot();
+    }
+
+    internal bool StartedTransactionWork { get; private set; }
+
+    internal CancellationToken SenderRecoveryToken => (_pendingSenderRecovery ??= new()).Token;
+
+    internal ValidationResult ValidateParams(IExecutionPayloadParams parameters, IReleaseSpec spec, int version,
+        PayloadTransactionCountGuard? guard, Action startRecovery, out string? error, out Hash256? latestValidHash)
+    {
+        using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
+        ValidationResult result = parameters.ValidateParams(spec, version, guard, out error, out latestValidHash, () =>
+        {
+            StartRoot();
+            startRecovery();
+            StartedTransactionWork = true;
+        });
+        // Cached and deferred lists skip the decode callback.
+        if (result == ValidationResult.Success && !StartedTransactionWork) StartRoot();
+        return result;
+    }
+
+    private void StartRoot()
+    {
+        if (_txRootWork is null && _payload.TransactionsRoot is null && _encodedTransactions.Length >= MinTxsForBackgroundRoot && !RuntimeInformation.IsSingleProcessor)
         {
             using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
             _txRootWork = ParallelUnbalancedWork.BackgroundFor(0, 1, ParallelUnbalancedWork.DefaultOptions,
@@ -61,5 +97,17 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
         return _payload.TryGetBlock(totalDifficulty);
     }
 
-    public void Dispose() => _txRootWork?.Dispose();
+    /// <summary>Transfers sender recovery to the handler so it can continue after preparation is disposed.</summary>
+    internal CancellationTokenSource TakeSenderRecovery()
+    {
+        CancellationTokenSource? recovery = _pendingSenderRecovery;
+        _pendingSenderRecovery = null;
+        return recovery ?? new();
+    }
+
+    public void Dispose()
+    {
+        try { CancellationTokenExtensions.CancelDisposeAndClear(ref _pendingSenderRecovery); }
+        finally { _txRootWork?.Dispose(); }
+    }
 }

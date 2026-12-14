@@ -534,7 +534,7 @@ public partial class EngineModuleTests
         }
     }
 
-    private static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
+    internal static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         PayloadAttributes payloadAttributes = new()
@@ -718,11 +718,12 @@ public partial class EngineModuleTests
         exactMatch
             ? errorKind switch
             {
-                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained incorrect changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
+                BalErrorKind.IncorrectChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 3.",
                 BalErrorKind.MissingChange => "InvalidBlockLevelAccessList: Suggested block-level access list missing account changes for 0xdc98b4d0af603b4fb5ccdd840406a0210e5deff8 at index 2.",
                 BalErrorKind.SurplusChange => "InvalidBlockLevelAccessList: Suggested block-level access list contained surplus changes for 0x65942aaf2c32a1aca4f14e82e94fce91960893a2 at index 2.",
                 _ => "InvalidBlockLevelAccessList: Suggested block-level access list contained invalid storage reads.",
             }
+            // The engine-built fixture changes an existing balance at row 1; the manual fixture above adds a row 3 change.
             : errorKind switch
             {
                 BalErrorKind.IncorrectChange => "incorrect changes",
@@ -2006,5 +2007,42 @@ public partial class EngineModuleTests
         CodeChange[] codeChanges = [.. ac.CodeChanges];
 
         return new ReadOnlyAccountChanges(ac.Address, storageChanges, storageReads, balanceChanges, nonceChanges, codeChanges);
+    }
+}
+
+// This fixture owns the process-wide execution-time metric while its tests are running.
+[NonParallelizable]
+[TestFixture(true)]
+[TestFixture(false)]
+public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
+{
+    protected bool Parallel { get; } = parallel;
+
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new(mergeConfig) { ParallelExecutionOverride = Parallel };
+
+    [Test]
+    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await EngineModuleTests.GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = new byte[balLength];
+
+        long previous = Metrics.NewPayloadExecutionTime;
+        try
+        {
+            Metrics.NewPayloadExecutionTime = -1;
+            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(status.ValidationError, Does.StartWith("Error decoding block access list"));
+                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            Metrics.NewPayloadExecutionTime = previous;
+        }
     }
 }

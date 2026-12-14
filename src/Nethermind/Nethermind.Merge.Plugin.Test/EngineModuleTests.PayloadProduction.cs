@@ -427,14 +427,7 @@ public partial class EngineModuleTests
         TimeSpan delay = TimeSpan.FromMilliseconds(10);
         // The slot cutoff (timePerSlot * 1.3) must sit beyond the 30s test timeout.
         TimeSpan timePerSlot = TimeSpan.FromSeconds(60);
-        long txPoolPendingTransactionsAdded = 0;
-        long moreTransactionsExpected = 1;
         ITxPool txPool = Substitute.For<ITxPool>();
-        // Every read returns a fresh value until frozen, so each improvement-loop poll starts
-        // a new improvement without a timed background writer.
-        txPool.PendingTransactionsAdded.Returns((_) => Interlocked.Read(ref moreTransactionsExpected) == 1
-            ? Interlocked.Increment(ref txPoolPendingTransactionsAdded)
-            : Interlocked.Read(ref txPoolPendingTransactionsAdded));
 
         using MergeTestBlockchain chain = await CreateBlockchain(null, mergeConfig, configurer: (builder) => builder
             .AddSingleton<IBlockImprovementContextFactory>(static chain => new StoringBlockImprovementContextFactory(new MockBlockImprovementContextFactory()))
@@ -453,23 +446,16 @@ public partial class EngineModuleTests
         string payloadId = rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(startingHead, Keccak.Zero, startingHead),
             new PayloadAttributes { Timestamp = timestamp, SuggestedFeeRecipient = feeRecipient, PrevRandao = random }).Result.Data.PayloadId!;
 
-        Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.GreaterThanOrEqualTo(3).After(10000, 10));
+        for (int i = 1; i < 3; i++)
+        {
+            Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.EqualTo(i).After(10000, 10));
+            txPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(txPool, new TxEventArgs(Build.A.Transaction.TestObject));
+        }
+        Assert.That(() => improvementContextFactory.SnapshotCreatedContexts(), Has.Length.EqualTo(3).After(10000, 10));
 
         // The list is append-only, so the first two contexts are superseded and must be disposed.
         IBlockImprovementContext[] contexts = improvementContextFactory.SnapshotCreatedContexts();
         Assert.That(() => contexts[0].Disposed && contexts[1].Disposed, Is.True.After(5000, 10));
-
-        // Freeze the counter so the improvement chain parks in its delay loop. Wait for the
-        // context count to settle, or the retrieval below races a context it cannot dispose.
-        Interlocked.Exchange(ref moreTransactionsExpected, 0);
-        int lastCount = -1;
-        Assert.That(() =>
-        {
-            int count = improvementContextFactory.SnapshotCreatedContexts().Length;
-            bool stable = count == lastCount;
-            lastCount = count;
-            return stable;
-        }, Is.True.After(10000, 500));
 
         await rpc.engine_getPayloadV1(Bytes.FromHexString(payloadId));
 
@@ -559,6 +545,8 @@ public partial class EngineModuleTests
         Transaction[] txs = getPayloadResult.TryGetTransactions().Data!;
 
         Assert.That(txs.Length, Is.EqualTo(11));
+        PayloadStatusV1 accepted = (await rpc.engine_newPayloadV1(getPayloadResult)).Data;
+        Assert.That(accepted.Status, Is.EqualTo(PayloadStatus.Valid), accepted.ValidationError);
     }
 
     [Test]

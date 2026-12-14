@@ -72,7 +72,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
 
         // We actually start beacon header sync from the pivot parent hash because hive test.... And because
         // we can I guess?
-        public Hash256? PivotParentHash => CurrentBeaconPivot?.ParentHash ?? _blockTree.SyncPivot.BlockHash;
+        public Hash256? PivotParentHash => CurrentBeaconPivot?.ParentHash;
 
         // The stopping point (inclusive) for the reverse beacon header sync.
         public ulong PivotDestinationNumber

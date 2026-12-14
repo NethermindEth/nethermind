@@ -50,7 +50,7 @@ internal sealed class ValidatorIndexLookup(IValidatorClientConfig config, IBeaco
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            DutyCalls.LogFailure(logger, "Looking up the validator keys", e);
+            ValidatorDuty.LogFailure(logger, "Looking up the validator keys", e);
         }
     }
 
