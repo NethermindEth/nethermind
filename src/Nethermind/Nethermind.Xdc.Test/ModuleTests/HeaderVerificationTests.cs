@@ -5,6 +5,7 @@ using Autofac;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -216,7 +217,7 @@ internal class HeaderVerificationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.False);
-            Assert.That(error, Is.EqualTo("Timestamp in header is too far in the future."));
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.FutureSealParameters));
         }
     }
 

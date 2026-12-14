@@ -4,6 +4,7 @@
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -131,7 +132,7 @@ public class XdcHeaderValidatorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(expected), error);
-            if (!expected) Assert.That(error, Is.EqualTo("Timestamp in header is too far in the future."));
+            if (!expected) Assert.That(error, Is.EqualTo(BlockErrorMessages.FutureSealParameters));
         }
     }
 

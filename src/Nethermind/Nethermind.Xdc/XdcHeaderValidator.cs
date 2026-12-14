@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
@@ -129,7 +130,7 @@ public class XdcHeaderValidator(
         ulong now = timestamper.UnixTime.Seconds;
         if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
         {
-            error = "Timestamp in header is too far in the future.";
+            error = BlockErrorMessages.FutureSealParameters;
             return false;
         }
 
