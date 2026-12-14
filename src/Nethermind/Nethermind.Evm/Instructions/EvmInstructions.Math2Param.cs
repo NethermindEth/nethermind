@@ -59,6 +59,64 @@ public static partial class EvmInstructions
         return Math2ParamCore<TOpMath, TTracingInst, OnFlag>(ref stack);
     }
 
+    // Dispatch has already charged MUL and checked for two operands.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void MultiplyAndContinue(ref EvmStack stack, ref ulong gas, ref nint pc, ref nint opCodeCount)
+    {
+        ref byte slot = ref stack.Pop1Peek32BytesUnchecked();
+        ref UInt256 factor = ref As<byte, UInt256>(ref slot);
+        ref UInt256 source = ref Add(ref factor, 1);
+        while (true)
+        {
+            byte consumer = Add(ref stack.Code, pc);
+            if (consumer == (byte)Instruction.POP && gas >= GasCostOf.Base)
+            {
+                stack.Head--;
+                gas -= GasCostOf.Base;
+                pc++;
+                opCodeCount++;
+            }
+            else
+            {
+                UInt256.Multiply(in source, in factor, out UInt256 product);
+                if (consumer == (byte)Instruction.ADD && stack.Head >= 2 && gas >= GasCostOf.VeryLow)
+                {
+                    ref UInt256 accumulator = ref As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+                    UInt256.Add(in accumulator, in product, out accumulator);
+                    gas -= GasCostOf.VeryLow;
+                    pc++;
+                    opCodeCount++;
+                }
+                else
+                {
+                    EvmStack.WriteUInt256ToSlot(ref slot, in product);
+                }
+            }
+
+            // MUL freed a slot. A subsequent DUP still needs a second free slot.
+            if (Add(ref stack.Code, pc) != (byte)Instruction.PUSH32 || gas < GasCostOf.VeryLow) return;
+
+            _ = Op32.Push<OffFlag, OffFlag, OffFlag>(ref stack, pc + 1);
+            gas -= GasCostOf.VeryLow;
+            pc += 1 + Op32.Count;
+            opCodeCount++;
+
+            // ExecutionPadding leaves two readable bytes even after a truncated PUSH32.
+            const int dup1Mul = (byte)Instruction.DUP1 | (byte)Instruction.MUL << 8;
+            int offset = ReadUnaligned<ushort>(ref Add(ref stack.Code, pc)) - dup1Mul;
+            const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
+            if (offset is < 1 or > 15 || stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost)
+                return;
+
+            slot = ref stack.PeekBytesByRefUnchecked();
+            factor = ref As<byte, UInt256>(ref slot);
+            source = ref Subtract(ref factor, offset);
+            gas -= cost;
+            pc += 2;
+            opCodeCount += 2;
+        }
+    }
+
     /// <summary>Gas-free body of <see cref="InstructionMath2Param{TGasPolicy, TOpMath, TTracingInst}"/>.</summary>
     /// <remarks>When <typeparamref name="TCheckDepth"/> is inactive, the caller must have verified at least 2 stack items.</remarks>
     [SkipLocalsInit]
