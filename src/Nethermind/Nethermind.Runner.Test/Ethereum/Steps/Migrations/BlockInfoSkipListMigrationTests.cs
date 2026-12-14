@@ -7,34 +7,39 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.TotalDifficulty;
+using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
-using Nethermind.Init.Steps;
+using Nethermind.Init.Steps.Migrations;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using NUnit.Framework;
 
-namespace Nethermind.Runner.Test.Ethereum.Steps;
+namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations;
 
 [Parallelizable(ParallelScope.All)]
-public class BuildBlockInfoSkipListTests
+public class BlockInfoSkipListMigrationTests
 {
     // Two full chunks and part of a third: block 8192 ends the second chunk and skips to genesis, so it is built last.
     private const int Length = 2 * 4096 + 5;
 
-    [TestCase(false, ExpectedResult = Length)]
-    [TestCase(true, ExpectedResult = 1)]
-    public async Task<int> Builds_an_entry_for_every_main_chain_block_only_when_the_database_is_empty(bool hasEntry)
+    // An entry stored meanwhile, as by a lookup, does not stop the build; only the marker of a completed one does.
+    [TestCase(false, ExpectedResult = Length + 1)]
+    [TestCase(true, ExpectedResult = 2)]
+    public async Task<int> Builds_an_entry_for_every_main_chain_block_unless_built_before(bool builtBefore)
     {
         BlockTreeBuilder builder = Core.Test.Builders.Build.A.BlockTree().OfChainLength(Length + 1);
         BlockTree blockTree = builder.TestObject;
         MemDb db = new();
-        if (hasEntry) db.Set(blockTree.Head!.Hash!.Bytes, [1]);
+        byte[] headKey = new byte[40];
+        KeyValueStoreExtensions.GetBlockNumPrefixedKey(blockTree.Head!.Number, blockTree.Head.Hash!.ValueHash256, headKey);
+        db.Set(headKey, [1]);
+        if (builtBefore) db.Set(BlockInfoSkipListMigration.GeneratedKey.Bytes, [1]);
 
         BlockInfoSkipList blockInfoSkipList = new(db, blockTree, new CumulativeTotalDifficultyStrategy(new SyncConfig()), MainnetSpecProvider.Instance);
-        await using BuildBlockInfoSkipList step = new(db, blockTree, builder.HeaderStore, blockInfoSkipList, LimboLogs.Instance);
-        await step.Execute(CancellationToken.None);
-        await step.Completion;
+        await using BlockInfoSkipListMigration migration = new(db, blockTree, builder.HeaderStore, blockInfoSkipList, LimboLogs.Instance);
+        await migration.Run(CancellationToken.None);
+        await migration.Completion;
 
         return db.Count;
     }

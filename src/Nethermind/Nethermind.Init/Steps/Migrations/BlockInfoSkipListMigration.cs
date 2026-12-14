@@ -7,22 +7,23 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Logging;
 
-namespace Nethermind.Init.Steps;
+namespace Nethermind.Init.Steps.Migrations;
 
-/// <summary>Builds the skip list entries of the main chain when the skip list database is empty, as after an upgrade.</summary>
+/// <summary>Builds the skip list entries of the main chain once, as after an upgrade.</summary>
 /// <remarks>
 /// <para>
-/// Runs before the block tree is used, so that the database is checked as the previous run left it. The entries are
-/// then built in the background, and lookups build the ones they need meanwhile.
+/// The entries are built in the background. Meanwhile a lookup on a database written by an earlier version finds the
+/// total difficulty that version stored, and otherwise builds the entries it needs. A marker is stored once every
+/// entry is built, so an interrupted build starts again on the next run.
 /// </para>
 /// <para>
 /// The chain is split into chunks of <see cref="ChunkLength"/> blocks, built in parallel. A chunk builds every entry
@@ -30,28 +31,33 @@ namespace Nethermind.Init.Steps;
 /// further down. Those are built last, in ascending order, from the entries the chunks stored.
 /// </para>
 /// </remarks>
-[RunnerStepDependencies(dependencies: [typeof(InitializeBlockTree)], dependents: [typeof(InitializeBlockchain)])]
-public sealed class BuildBlockInfoSkipList(
+public sealed class BlockInfoSkipListMigration(
     [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
     IBlockTree blockTree,
     IHeaderStore headerStore,
     IBlockInfoSkipList blockInfoSkipList,
-    ILogManager logManager) : IStep, IAsyncDisposable
+    ILogManager logManager) : IDatabaseMigration, IAsyncDisposable
 {
     private const ulong ChunkLength = 4096;
 
-    private readonly ILogger _logger = logManager.GetClassLogger<BuildBlockInfoSkipList>();
+    /// <summary>The key of the marker stored once every entry is built; entry keys are 40 bytes long, so it cannot collide.</summary>
+    internal static readonly Hash256 GeneratedKey = Keccak.Compute("BlockInfoSkipListGenerated");
+
+    private readonly ILogger _logger = logManager.GetClassLogger<BlockInfoSkipListMigration>();
     private readonly CancellationTokenSource _stop = new();
+    private CancellationTokenSource? _linked;
     private Task _build = Task.CompletedTask;
 
     internal Task Completion => _build;
 
-    public Task Execute(CancellationToken cancellationToken)
+    /// <summary>Starts the build in the background, so that node initialization does not wait for it.</summary>
+    public Task Run(CancellationToken cancellationToken)
     {
-        if (blockTree.Head is { } head && !db.GetAllKeys().Any())
+        if (blockTree.Head is { } head && db.Get(GeneratedKey.Bytes) is null)
         {
-            CancellationToken stopToken = _stop.Token;
-            _build = Task.Run(() => Build(head.Number, stopToken), CancellationToken.None);
+            _linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
+            CancellationToken token = _linked.Token;
+            _build = Task.Run(() => Build(head.Number, token), CancellationToken.None);
         }
 
         return Task.CompletedTask;
@@ -102,6 +108,7 @@ public sealed class BuildBlockInfoSkipList(
                 }
             }
 
+            db.Set(GeneratedKey.Bytes, [1]);
             if (_logger.IsInfo) _logger.Info("Generated the block info skip list.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -131,6 +138,7 @@ public sealed class BuildBlockInfoSkipList(
     {
         await _stop.CancelAsync();
         await _build;
+        _linked?.Dispose();
         _stop.Dispose();
     }
 }
