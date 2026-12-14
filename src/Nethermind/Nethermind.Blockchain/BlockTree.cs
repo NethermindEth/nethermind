@@ -1534,7 +1534,11 @@ namespace Nethermind.Blockchain
                     ClearBeaconMarker(head, level, batch);
                 }
 
-                if (!found && upperBound - head > LevelReadChunk && upperBound - head > (ulong)Math.Max(0, _blockInfoDb.EstimatedCount))
+                if (found || upperBound - head <= LevelReadChunk) continue;
+
+                // An unknown count can mean point reads see more keys than local enumeration.
+                long estimate = _blockInfoDb.EstimatedCount;
+                if (estimate > 0 && upperBound - head > (ulong)estimate)
                 {
                     ClearStoredBeaconLevels(head, upperBound, batch);
                     return;
@@ -1548,8 +1552,8 @@ namespace Nethermind.Blockchain
             if (_blockInfoDb is ISortedKeyValueStore sorted)
             {
                 // Minimal big-endian keys sort numerically only within a single key width.
-                ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out _);
-                ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out _);
+                ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out ulong firstBuffer);
+                ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out ulong lastBuffer);
                 if (first.Length == last.Length)
                 {
                     Span<byte> exclusive = stackalloc byte[last.Length + 1];

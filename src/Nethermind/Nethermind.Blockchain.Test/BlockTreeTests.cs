@@ -3188,16 +3188,23 @@ public class BlockTreeTests
         Assert.That(info, Is.Null);
     }
 
+    private sealed class PartialKeyDb : MemDb, IDb
+    {
+        long IDbMeta.EstimatedCount => 0;
+        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered) => [];
+    }
+
+    [TestCase(4097UL, false, false, true)]
     [TestCase(7UL, false, false)]
     [TestCase(4097UL, false, false)]
     [TestCase(4097UL, true, false)]
     [TestCase(4097UL, false, true)]
     [TestCase(65_535UL, false, false)]
     [TestCase(65_536UL, false, false)]
-    public void Beacon_reorg_clears_stored_levels_across_gaps(ulong high, bool unsorted, bool dense)
+    public void Beacon_reorg_clears_stored_levels_across_gaps(ulong high, bool unsorted, bool dense, bool partial = false)
     {
         BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead;
-        using MemDb? unsortedDb = unsorted ? new() : null;
+        using MemDb? unsortedDb = partial ? new PartialKeyDb() : unsorted ? new() : null;
         if (unsortedDb is not null) builder.WithBlockInfoDb(unsortedDb);
         BlockTree tree = builder.TestObject;
         Block[] chain = SuggestProcessedPostMergeChain(tree);
