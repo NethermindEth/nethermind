@@ -27,6 +27,13 @@ namespace Nethermind.JsonRpc.Modules.Eth
     //General executor
     public partial class EthRpcModule
     {
+        private static IReleaseSpec GetCallSpec(ISpecProvider provider, BlockHeader header, BlockOverride? overrides)
+        {
+            // Preserve ApplyTo's overflow check even with an uncapped RPC gas limit.
+            if (overrides?.GasLimit > long.MaxValue) return provider.GetSpec(overrides.ApplyTo(header));
+            return provider.GetSpec(overrides?.Number ?? header.Number, overrides?.Time ?? header.Timestamp);
+        }
+
         // Single call executor
         private abstract class TxExecutor<TResult>(IBlockchainBridge blockchainBridge, IBlockFinder blockFinder, IJsonRpcConfig rpcConfig, ISpecProvider specProvider)
         {
@@ -36,6 +43,13 @@ namespace Nethermind.JsonRpc.Modules.Eth
             protected bool NoBaseFee { get; private set; }
             private BlockOverride? _blockOverride;
             private CancellationToken _cancellationToken;
+            public void ClearRequest()
+            {
+                _blockOverride = null;
+                _cancellationToken = default;
+                NoBaseFee = false;
+            }
+
             protected BlockOverride? BlockOverride => _blockOverride;
             protected UInt256? BlobBaseFeeOverride => _blockOverride?.BlobBaseFee;
 
@@ -43,8 +57,6 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 !NoBaseFee || _blockOverride?.BaseFeePerGas is null
                     ? _blockOverride
                     : _blockOverride.WithBaseFee(UInt256.Zero);
-
-            protected IReleaseSpec GetSpec(BlockHeader header) => specProvider.GetSpec(header);
 
             /// <summary>Whether a fee cap below the priority fee is rejected as input rather than left to execution.</summary>
             protected virtual bool ValidatesFeeCapOrder => true;
@@ -61,13 +73,11 @@ namespace Nethermind.JsonRpc.Modules.Eth
             /// </summary>
             public bool ChecksFork { private get; init; } = true;
 
-            protected virtual Result<Transaction> Prepare(TransactionForRpc call, BlockHeader header)
+            protected virtual Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec)
             {
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                // The call converts against the fork it runs in, which a block override can change.
-                IReleaseSpec spec = GetSpec(_blockOverride?.ApplyTo(header) ?? header);
                 Result<Transaction> result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
                 if (result.IsError) return result;
 
@@ -101,10 +111,11 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 // As in Geth, overrides are validated before the call's fee fields.
                 if (BlockchainBridge.GetUnsupportedBlockOverrideError(_blockOverride) is { } blockOverrideError)
                     return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
-                if (StateOverrideValidation.GetError(stateOverride, GetSpec(_blockOverride?.ApplyTo(header) ?? header)) is { } overrideError)
+                IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
+                if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
                     return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
 
-                Result<Transaction> prepareResult = Prepare(transactionCall, header);
+                Result<Transaction> prepareResult = Prepare(transactionCall, spec);
                 return !prepareResult.Success(out Transaction? data, out string? error)
                     ? ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
                     : Execute(header, data, stateOverride, _cancellationToken);
@@ -217,10 +228,10 @@ namespace Nethermind.JsonRpc.Modules.Eth
             // The fee fields follow the defaults of a transaction about to be sent, as in Geth.
             protected override bool AcceptsZeroBlobFeeCap => false;
 
-            protected override Result<Transaction> Prepare(TransactionForRpc call, BlockHeader header) =>
+            protected override Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec) =>
                 feeDefaults.Error is { } feeDefaultsError ? feeDefaultsError
-                : GetSpec(header) is { IsEip2930Enabled: false } spec ? TxErrorMessages.InvalidTxType(spec.Name)
-                : base.Prepare(call, header);
+                : !spec.IsEip2930Enabled ? TxErrorMessages.InvalidTxType(spec.Name)
+                : base.Prepare(call, spec);
 
             /// <summary>What filling a request's fee defaults found: the rule it broke, and a filled fee cap wider than 256 bits.</summary>
             public readonly record struct FeeDefaults(string? Error, BigInteger? FeeCapBeyond256Bits);
