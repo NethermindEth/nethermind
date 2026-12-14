@@ -1909,7 +1909,8 @@ public partial class SnapProviderTests
         Func<int, StateSyncBatch, int>? answeredCount = null, Func<ITreeSyncStore, ITreeSyncStore>? decorateStore = null, int maxRequestsPerRound = int.MaxValue,
         Action<int, StateSyncBatch>? beforeHandle = null)
     {
-        ITreeSyncStore store = new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance);
+        using FlatSyncState syncState = new();
+        ITreeSyncStore store = new FlatTreeSyncStore(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance, null, null, syncState);
         TreeSync treeSync = new(new MemDb(), decorateStore?.Invoke(store) ?? store, Substitute.For<IBlockTree>(), pivot, syncConfig, LimboLogs.Instance);
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
         int request = 0;

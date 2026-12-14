@@ -7,8 +7,14 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm;
+using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.Test.FastSync;
@@ -23,16 +29,30 @@ namespace Nethermind.Xdc.Test;
 [TestFixture]
 public class XdcStateSyncTest : StateSyncFeedTestsBase
 {
+    public enum Backend { PatriciaFast, PatriciaSnap, FlatSnap }
+
     [Test]
     public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(
+        [Values] Backend backend,
         [Values(0, 2)] int gapBlockCount,
         [Values] bool verifyTrieOnStateSyncFinished)
     {
+        bool useFlatDb = backend == Backend.FlatSnap;
+        bool snapSync = backend != Backend.PatriciaFast;
         RemoteDbContext remote = new(_logManager);
+        byte[] code = [0x60, 0x00, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+        remote.CodeDb[Keccak.Compute(code).Bytes] = code;
+
+        void SetContractState(byte value)
+        {
+            StorageTree storage = SetStorage(remote.TrieStore, value, TestItem.AddressD);
+            remote.StateTree.Set(TestItem.AddressD, Build.An.Account.WithCode(code).WithStorageRoot(storage.RootHash).TestObject);
+        }
 
         XdcBlockHeader[] gapBlocks = new XdcBlockHeader[gapBlockCount];
         for (int i = 0; i < gapBlockCount; i++)
         {
+            SetContractState((byte)(i + 1));
             remote.StateTree.Set(TestItem.Addresses[i], Build.An.Account.WithBalance((uint)(i + 1)).TestObject);
             remote.StateTree.UpdateRootHash();
             remote.StateTree.Commit();
@@ -44,6 +64,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         }
 
         // Final pivot state
+        SetContractState((byte)(gapBlockCount + 1));
         remote.StateTree.Set(TestItem.AddressC, Build.An.Account.WithBalance(99).TestObject);
         remote.StateTree.UpdateRootHash();
         remote.StateTree.Commit();
@@ -62,6 +83,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 .AddDecorator<ISyncConfig>((_, syncConfig) =>
                 {
                     syncConfig.VerifyTrieOnStateSyncFinished = verifyTrieOnStateSyncFinished;
+                    syncConfig.SnapSync = snapSync;
                     return syncConfig;
                 })
                 .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager);
@@ -79,10 +101,9 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
                 syncConfig.PivotNumber.Returns(xdcFinalPivot.Number);
 
-                IStateReader stateReader = context.Resolve<IStateReader>();
-                return new XdcStateSyncPivot(blockTree, syncConfig, stateReader, snapshotManager, _logManager);
+                return new XdcStateSyncPivot(blockTree, syncConfig, snapshotManager, _logManager);
             });
-        });
+        }, useFlatDb: useFlatDb);
 
         SafeContext ctx = container.Resolve<SafeContext>();
         IStateReader stateReader = container.Resolve<IStateReader>();
@@ -93,8 +114,17 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         {
             XdcBlockHeader gapBlock = callInfo.Arg<XdcBlockHeader>();
             storedGapBlockNumbers.Add(gapBlock.Number);
+            using IReadOnlyTxProcessorSource source = container.Resolve<IReadOnlyTxProcessingEnvFactory>().Create();
+            using IReadOnlyTxProcessingScope scope = source.Build(gapBlock);
+            Transaction call = Build.A.Transaction.WithSenderAddress(Address.SystemUser)
+                .WithTo(TestItem.AddressD).WithGasLimit(100_000).WithGasPrice(0).TestObject;
+            CallOutputTracer tracer = new();
+            scope.TransactionProcessor.CallAndRestore(call, gapBlock, tracer);
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
+                Assert.That(new UInt256(tracer.ReturnValue, isBigEndian: true), Is.EqualTo((UInt256)(gapBlock.Number / 25)),
+                    "the gap contract must execute against its fully downloaded storage and code");
                 Assert.That(
                     stateReader.HasStateForBlock(gapBlock),
                     Is.True,
@@ -106,7 +136,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             }
         });
 
-        await ActivateAndWait(ctx);
+        await ActivateAndWait(ctx, includeSnap: snapSync);
 
         Assert.That(
             storedGapBlockNumbers,
@@ -117,7 +147,14 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         {
             foreach (XdcBlockHeader gapBlock in gapBlocks)
             {
-                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.True, $"gap block {gapBlock.Number} state must be synced");
+                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(!useFlatDb), $"gap block {gapBlock.Number} state retention");
+            }
+
+            if (snapSync)
+            {
+                Assert.That(ctx.SyncPeerMocks.Sum(peer => peer.AccountRangeRequests), Is.Positive);
+                Assert.That(ctx.SyncPeerMocks.Sum(peer => peer.StorageRangeRequests), Is.Positive);
+                Assert.That(ctx.SyncPeerMocks.Sum(peer => peer.CodeRequests), Is.Positive);
             }
 
             Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
@@ -137,10 +174,9 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
         syncConfig.PivotNumber.Returns(pivot.Number);
-        IStateReader stateReader = Substitute.For<IStateReader>();
         IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
 
-        XdcStateSyncPivot statePivot = new(blockTree, syncConfig, stateReader, snapshotManager, _logManager);
+        XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
 
         // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
@@ -153,8 +189,15 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
 
-        // The gap block is enqueued exactly once, so completing it advances to the pivot
-        stateReader.HasStateForBlock(gapBlock).Returns(true);
+        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
+        snapshotManager.DidNotReceive().StoreSnapshot(Arg.Any<XdcBlockHeader>());
+
+        statePivot.OnStateSynced(pivot);
+        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
+
+        statePivot.OnStateSynced(gapBlock);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(pivot));
+        statePivot.OnStateSynced(gapBlock);
+        snapshotManager.Received(1).StoreSnapshot(gapBlock);
     }
 }

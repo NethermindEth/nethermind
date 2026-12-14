@@ -416,12 +416,14 @@ public class StateSyncRunner(
             // Capturing here avoids re-reading GetPivotHeader() (mutating) for FinalizeSync.
             if (!treeSync.CanFinalize(roundPivot))
             {
-                if (!syncConfig.VerifyTrieOnStateSyncFinished || !treeSync.IsRootComplete || !treeSync.HasStagedRoot(roundPivot)) continue;
+                if (!treeSync.IsRootComplete) continue;
 
                 treeSync.VerifyPostSyncCleanUp();
-                await VerifyBeforeFinalizing(roundPivot, token);
+                bool stagedRoot = treeSync.HasStagedRoot(roundPivot);
+                await VerifyBeforeFinalizing(roundPivot, token, force: stagedRoot);
                 token.ThrowIfCancellationRequested();
-                treeSync.PublishVerifiedRoot(roundPivot);
+                if (stagedRoot) treeSync.PublishVerifiedRoot(roundPivot);
+                stateSyncPivot.OnStateSynced(roundPivot);
                 fullStateFinder.OnStateSynced(roundPivot.Number);
                 continue;
             }
@@ -460,9 +462,9 @@ public class StateSyncRunner(
     /// verification is therefore never finalized. Once finalized, a flat state cannot be healed further, and healing
     /// rounds resume from the root, which a verified-incomplete state already holds, so they cannot repair it either.
     /// </remarks>
-    private async Task VerifyBeforeFinalizing(BlockHeader pivot, CancellationToken token)
+    private async Task VerifyBeforeFinalizing(BlockHeader pivot, CancellationToken token, bool force = false)
     {
-        if (!syncConfig.VerifyTrieOnStateSyncFinished) return;
+        if (!force && !syncConfig.VerifyTrieOnStateSyncFinished) return;
 
         bool verified;
         try

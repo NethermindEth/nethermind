@@ -17,4 +17,8 @@ public interface IStateSyncPivot
     /// <param name="pivot">The proposed finalization point.</param>
     /// <returns><c>true</c> if ready to finalize; otherwise <c>false</c>.</returns>
     bool CanFinalize(BlockHeader pivot);
+
+    /// <summary>Consumes a completed intermediate state after healing and any required verification.</summary>
+    /// <param name="pivot">The completed state, available for read-only processing.</param>
+    void OnStateSynced(BlockHeader pivot) { }
 }

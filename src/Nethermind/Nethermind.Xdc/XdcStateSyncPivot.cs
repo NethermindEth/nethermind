@@ -8,7 +8,6 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
-using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Core.Extensions;
 
@@ -17,13 +16,11 @@ namespace Nethermind.Xdc;
 public class XdcStateSyncPivot(
     IBlockTree blockTree,
     ISyncConfig syncConfig,
-    IStateReader stateReader,
     IXdcStateSyncSnapshotManager syncSnapshotManager,
     ILogManager logManager) : IStateSyncPivot
 {
     private readonly IBlockTree _blockTree = blockTree;
     private readonly ISyncConfig _syncConfig = syncConfig;
-    private readonly IStateReader _stateReader = stateReader;
     private readonly ILogger _logger = logManager.GetClassLogger<XdcStateSyncPivot>();
     private readonly Queue<XdcBlockHeader> _targets = new();
     private XdcBlockHeader? _pivotHeader;
@@ -36,18 +33,21 @@ public class XdcStateSyncPivot(
     {
         EnsureInitialized();
 
-        while (_targets.Count > 0 && _stateReader.HasStateForBlock(_targets.Peek()))
-        {
-            XdcBlockHeader completed = _targets.Dequeue();
-            _syncSnapshotManager.StoreSnapshot(completed);
-        }
-
         if (_targets.Count > 0)
         {
             return _targets.Peek();
         }
 
         return _pivotHeader;
+    }
+
+    public void OnStateSynced(BlockHeader pivot)
+    {
+        if (_targets.TryPeek(out XdcBlockHeader? target) && target.Hash == pivot.Hash)
+        {
+            _syncSnapshotManager.StoreSnapshot(target);
+            _targets.Dequeue();
+        }
     }
 
     public void UpdateHeaderForcefully() { }

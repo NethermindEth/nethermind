@@ -405,6 +405,22 @@ those blocks. XDC therefore rebuilds them as part of state sync:
   configured pivot as the sync target. Once the pivot state is synced, it also holds full sync back until old bodies
   sync has stored the bodies below the pivot that the first epoch rewards read.
 
+### Snap sync and flat storage
+
+To use snap sync with flat storage on a fresh database:
+
+```sh
+nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
+```
+
+Use `xdc-testnet` for Apothem. Snap sync requires a snap-capable peer that serves the required gap-block states
+and the pivot state; an XDC peer connection alone does not provide that capability. Each gap state is downloaded
+and its consensus snapshot stored before the final pivot is synced.
+
+The bundled XDC profiles keep flat storage disabled to serve legacy `GetNodeData` requests from XDPoSChain
+peers. Flat storage cannot serve those requests. Opting in therefore changes which state-sync clients this node
+can serve, even after it is synced.
+
 ---
 
 ## Execution differences
