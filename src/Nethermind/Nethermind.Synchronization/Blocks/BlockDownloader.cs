@@ -322,10 +322,11 @@ namespace Nethermind.Synchronization.Blocks
             {
                 ReadOnlySpan<byte> encodedBody = ownedBodies.GetEncoded(i).Span;
                 if (IsDecodableBody(encodedBody)) continue;
+                if (ReadBodyCommitments(encodedBody) is not { } commitments) continue;
 
                 foreach (BlockHeader header in headers.AsSpan())
                 {
-                    if (IsEncodedBodyBoundToHeader(encodedBody, header))
+                    if (commitments == (header.TxRoot, header.UnclesHash, header.WithdrawalsRoot))
                     {
                         if (_logger.IsDebug) _logger.Debug($"Block {header.ToString(BlockHeader.Format.Short)} has a body that cannot be decoded");
                         OnInvalidBlock(header);
@@ -335,19 +336,19 @@ namespace Nethermind.Synchronization.Blocks
             }
         }
 
-        private static bool IsEncodedBodyBoundToHeader(ReadOnlySpan<byte> encodedBody, BlockHeader header)
+        private static (Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)? ReadBodyCommitments(ReadOnlySpan<byte> encodedBody)
         {
             try
             {
                 RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
-                if (CalculateIndexedRoot(body.ReadEncodedItem()) != header.TxRoot) return false;
-                if (Keccak.Compute(body.ReadEncodedItem()) != header.UnclesHash) return false;
+                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem());
+                Hash256 unclesHash = Keccak.Compute(body.ReadEncodedItem());
                 Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem()) : null;
-                return !body.HasNext && withdrawalsRoot == header.WithdrawalsRoot;
+                return body.HasNext ? null : (txRoot, unclesHash, withdrawalsRoot);
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 
