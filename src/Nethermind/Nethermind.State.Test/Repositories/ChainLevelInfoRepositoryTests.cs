@@ -375,7 +375,10 @@ public class ChainLevelInfoRepositoryTests
                 {
                     try { observed = repository.LoadLevel(1); }
                     catch (Exception ex) { failure = ex; }
-                }) { IsBackground = true };
+                })
+                {
+                    IsBackground = true
+                };
                 reader.Start();
                 bool joined = reader.Join(TimeSpan.FromSeconds(5));
                 using (Assert.EnterMultipleScope())
@@ -486,7 +489,10 @@ public class ChainLevelInfoRepositoryTests
         {
             try { observed = repository.LoadLevel(1); }
             catch (Exception ex) { failure = ex; }
-        }) { IsBackground = true };
+        })
+        {
+            IsBackground = true
+        };
         db.BeforeRemove = () =>
         {
             db.BeforeRemove = null;
