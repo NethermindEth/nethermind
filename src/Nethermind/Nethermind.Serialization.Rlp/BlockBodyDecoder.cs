@@ -5,6 +5,7 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
 using System.Diagnostics;
@@ -356,10 +357,13 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
     /// <summary>Reads the gas limit of each transaction of an encoded block, without decoding the other fields.</summary>
     /// <remarks>
     /// The gas limit is read where the transaction types up to <see cref="TxType.SetCode"/> keep it; a transaction of
-    /// another type is decoded to read it.
+    /// another type is decoded to read it. A frame transaction has no gas limit field, so its full gas budget,
+    /// <c>max_gas</c> of <see cref="FrameTxValidation.TryCalculateGasBudget"/>, is returned instead; it is
+    /// <see cref="ulong.MaxValue"/> when the budget cannot be computed.
     /// </remarks>
     /// <param name="block">An encoded block: a sequence of the header and then the body items.</param>
-    public static ulong[] ReadTransactionGasLimits(ReadOnlySpan<byte> block)
+    /// <param name="spec">The release spec of the block, which prices the gas budget of a frame transaction.</param>
+    public static ulong[] ReadTransactionGasLimits(ReadOnlySpan<byte> block, IReleaseSpec spec)
     {
         RlpReader items = new RlpReader(block).EnterSequence(out _);
         items.SkipItem();
@@ -395,7 +399,9 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                 Transaction? transaction = null;
                 RlpReader reader = new(item);
                 TxDecoder.Instance.Decode(ref reader, ref transaction, RlpBehaviors.AllowUnsigned);
-                gasLimits[i] = transaction!.GasLimit;
+                gasLimits[i] = transaction!.Type != TxType.FrameTx ? transaction.GasLimit
+                    : FrameTxValidation.TryCalculateGasBudget(transaction, spec, out _, out _, out ulong maxGas) ? maxGas
+                    : ulong.MaxValue;
                 TxDecoder.TxObjectPool.Return(transaction);
             }
         }
