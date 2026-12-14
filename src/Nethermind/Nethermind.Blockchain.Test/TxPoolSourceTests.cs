@@ -1211,8 +1211,8 @@ public class TxPoolSourceTests
     [TestCase(true, 1, true, 0, TestName = "One blob head with inclusion list")]
     [TestCase(true, 2, true, 0, TestName = "Two blob head with inclusion list")]
     [TestCase(false, 1, true, 0, TestName = "Missing head with inclusion list")]
-    [TestCase(true, 1, false, 64, TestName = "Premium above 64 bits in a nonce chain")]
-    [TestCase(true, 1, false, 255, TestName = "Saturated prefix fee")]
+    [TestCase(true, 2, false, 64, TestName = "Premium above 64 bits in a nonce chain")]
+    [TestCase(true, 2, false, 255, TestName = "Saturated prefix fee")]
     public void GetTransactions_respects_blob_nonce_dependencies_during_selection(bool headAvailable, int headBlobs, bool hasInclusionList, int shift)
     {
         UInt256 premium = shift == 0 ? 1000.GWei : UInt256.One << shift;
