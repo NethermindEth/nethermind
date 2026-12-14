@@ -118,18 +118,18 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return;
         }
 
-        Signature[] signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
+        List<Signature> signatures = GetMasternodeSignatures(timeouts, tcEpochInfo.Masternodes);
         double requiredSignatures = tcEpochInfo.Masternodes.Length * spec.CertificateThreshold;
-        if (signatures.Length < requiredSignatures)
+        if (signatures.Count < requiredSignatures)
         {
-            if (_logger.IsDebug) _logger.Debug($"Round {timeout.Round}: {signatures.Length}/{requiredSignatures} timeout votes from masternodes, not building timeout certificate.");
+            if (_logger.IsDebug) _logger.Debug($"Round {timeout.Round}: {signatures.Count}/{requiredSignatures} timeout votes from masternodes, not building timeout certificate.");
             return;
         }
 
         if (!_tcBuildStartedByRound.TryAdd(timeout.Round, 0))
             return;
 
-        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures, timeout.GapNumber);
+        TimeoutCertificate timeoutCertificate = new(timeout.Round, signatures.ToArray(), timeout.GapNumber);
 
         ProcessTimeoutCertificate(timeoutCertificate);
     }
@@ -138,7 +138,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     /// Pooled timeouts are unique per recovered signer, but were only checked against the gap snapshot's candidates;
     /// the certificate must carry masternodes of the epoch the timeout round belongs to.
     /// </remarks>
-    private static Signature[] GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
+    private static List<Signature> GetMasternodeSignatures(IEnumerable<Timeout> timeouts, Address[] masternodes)
     {
         HashSet<Address> masternodeSet = [.. masternodes];
         List<Signature> signatures = [];
@@ -147,7 +147,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             if (timeout.Signature is not null && timeout.Signature.HasLowS() && timeout.Signer is not null && masternodeSet.Remove(timeout.Signer))
                 signatures.Add(timeout.Signature);
         }
-        return signatures.ToArray();
+        return signatures;
     }
 
     public void ProcessTimeoutCertificate(TimeoutCertificate timeoutCertificate)
