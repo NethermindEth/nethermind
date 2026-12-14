@@ -116,6 +116,7 @@ namespace Nethermind.Consensus.AuRa
                     => new AuRaStepCalculator(param.StepDuration, timestamper, logManager))
                 .AddSingleton<AuRaSealValidator>()
                 .Bind<ISealValidator, AuRaSealValidator>()
+                .Bind<IBlockAdmissionDelay, AuRaSealValidator>()
                 .AddSingleton<ISealer, AuRaSealer>()
                 .AddSingleton<AuRaGasLimitOverrideFactory>()
                 .AddScoped<IGenesisPostProcessor, AuraGenesisPostProcessor>()
