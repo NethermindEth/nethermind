@@ -198,7 +198,6 @@ jobs:
           id: prg-${{ github.run_id }}-${{ inputs.mode }}-${{ inputs.consensus }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Explain a preemption
         if: always() && steps.report.outputs.preempted == 'true' && needs.sync-hoodi.result != 'success'

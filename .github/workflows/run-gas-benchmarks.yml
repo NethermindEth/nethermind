@@ -307,4 +307,3 @@ jobs:
           id: gas-benchmark-${{ github.run_id }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
           workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_BROKER_READER_SA }}

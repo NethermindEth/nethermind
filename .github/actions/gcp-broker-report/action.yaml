@@ -19,10 +19,7 @@ inputs:
     description: Bucket holding the broker's records.
     required: true
   workload_identity_provider:
-    description: Full resource name of the WIF provider.
-    required: true
-  service_account:
-    description: Service account that can read the broker's records.
+    description: Full resource name of the WIF provider whose federated identity can read the broker's records.
     required: true
 
 outputs:
@@ -57,7 +54,6 @@ runs:
       uses: google-github-actions/auth@v3
       with:
         workload_identity_provider: ${{ inputs.workload_identity_provider }}
-        service_account: ${{ inputs.service_account }}
 
     - name: Set up gcloud
       uses: google-github-actions/setup-gcloud@v3
