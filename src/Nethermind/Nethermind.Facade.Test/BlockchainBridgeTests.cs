@@ -1039,6 +1039,41 @@ public class BlockchainBridgeTests
     }
 
     [Test]
+    public void Call_clears_the_previous_receipt_and_cancellation_token([Values] bool interrupted)
+    {
+        using CancellationTokenSource source = new();
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        byte[] output = [0x12];
+        _transactionProcessor.Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), CallOptions)
+            .Returns(call =>
+            {
+                ITxTracer tracer = call.Arg<ITxTracer>();
+                tracer.MarkAsFailed(TestItem.AddressB, new GasConsumed(21000, 0), output, "failure");
+                if (interrupted) throw new OperationCanceledException(source.Token);
+                return TransactionResult.Ok;
+            }, call =>
+            {
+                ITxTracer tracer = call.Arg<ITxTracer>();
+                Assert.That(tracer.IsCancelled, Is.False);
+                return TransactionResult.Ok;
+            });
+
+        if (interrupted)
+            Assert.Throws<OperationCanceledException>(() => _blockchainBridge.Call(header, new Transaction(), cancellationToken: source.Token));
+        else
+            Assert.That(_blockchainBridge.Call(header, new Transaction(), cancellationToken: source.Token).OutputData, Is.EqualTo(output));
+        source.Cancel();
+
+        CallOutput next = _blockchainBridge.Call(header, new Transaction());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(next.GasSpent, Is.Zero);
+            Assert.That(next.OutputData, Is.Null.Or.Empty);
+            Assert.That(next.Error, Is.Null);
+        }
+    }
+
+    [Test]
     public void Call_tx_returns_InsufficientSenderBalanceError()
     {
         BlockHeader header = Build.A.BlockHeader

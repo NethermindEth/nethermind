@@ -293,10 +293,27 @@ namespace Nethermind.Facade
         private static CallOutput StateUnavailable(BlockHeader header) =>
             new() { Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
 
+        [ThreadStatic] private static CallOutputTracer? _idleCallTracer;
+
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
             txProcessor = callProcessorDecorator.DecorateFor(txProcessor, RpcCallKind.Call);
-            CallOutputTracer tracer = new();
+            CallOutputTracer tracer = _idleCallTracer ?? new();
+            _idleCallTracer = null;
+            try
+            {
+                return RunTracedCall(nonceSource, txProcessor, header, tx, blobBaseFeeOverride, cancellationToken, tracer);
+            }
+            finally
+            {
+                tracer.Reset();
+                _idleCallTracer = tracer;
+            }
+        }
+
+        private CallOutput RunTracedCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx,
+            UInt256? blobBaseFeeOverride, CancellationToken cancellationToken, CallOutputTracer tracer)
+        {
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
                 ? tipAboveFeeCap
