@@ -253,10 +253,17 @@ internal class PenaltyTests
         IEpochSwitchManager epochSwitchManager = Substitute.For<IEpochSwitchManager>();
         epochSwitchManager.IsEpochSwitchAtBlock(Arg.Any<XdcBlockHeader>())
             .Returns(ci => ((XdcBlockHeader)ci.Args()[0]).Number % EpochLength == 0);
+        epochSwitchManager.FindEpochSwitchHeader(Arg.Any<XdcBlockHeader>())
+            .Returns(ci => blockHeaders[(int)(ci.ArgAt<XdcBlockHeader>(0).Number / EpochLength * EpochLength)]);
+        // As after a fast sync, where only the epoch being closed has its snapshot: epochs older than the newest one
+        // queried have no info, so earlier penalties must be read without it.
+        ulong newestSwitchQueried = 0;
         epochSwitchManager.GetEpochSwitchInfo(Arg.Any<Hash256>()).Returns(ci =>
         {
             XdcBlockHeader header = hashToHeader[(Hash256)ci.Args()[0]];
             ulong switchEpoch = header.Number / EpochLength * EpochLength;
+            if (switchEpoch < newestSwitchQueried) return null;
+            newestSwitchQueried = switchEpoch;
             return new EpochSwitchInfo(
                 masternodesAddress,
                 [],

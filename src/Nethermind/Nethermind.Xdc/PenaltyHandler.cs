@@ -25,41 +25,41 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
     /// <paramref name="epochs"/> - 1 epochs before it, newest first.
     /// </summary>
     /// <remarks>
-    /// Walks back across epoch switches from <paramref name="currentHash"/> rather than searching from the chain
-    /// head, so the result does not depend on how far the head is from the block being validated. An epoch whose
-    /// rounds were all missed has no switch block and yields no penalties, as in XDPoSChain's
-    /// <c>GetPreviousPenaltyByHash</c>. The sequence ends early when the walk reaches an epoch it cannot look past,
-    /// for which XDPoSChain also returns no penalties.
+    /// Walks back across epoch switch headers from <paramref name="currentHash"/> rather than searching from the chain
+    /// head, so the result does not depend on how far the head is from the block being validated. It reads only
+    /// headers, so epochs below a fast sync pivot, which have no snapshot, still count. An epoch whose rounds were all
+    /// missed has no switch block and yields no penalties, as in XDPoSChain's <c>GetPreviousPenaltyByHash</c>. The
+    /// sequence ends early when the walk reaches an epoch it cannot look past, for which XDPoSChain also returns no
+    /// penalties.
     /// </remarks>
     private IEnumerable<Address[]> GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong epochs)
     {
-        EpochSwitchInfo epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(currentHash);
-        if (epochSwitchInfo is null) yield break;
+        if (tree.FindHeader(currentHash) is not XdcBlockHeader header
+            || epochSwitchManager.FindEpochSwitchHeader(header) is not { } epochSwitchHeader)
+            yield break;
 
-        ulong currentEpoch = GetEpochNumber(epochSwitchInfo, spec);
+        ulong currentEpoch = GetEpochNumber(epochSwitchHeader, spec);
         ulong epochNumber = currentEpoch;
         for (ulong i = 0; i < epochs && i <= currentEpoch; i++)
         {
             ulong targetEpoch = currentEpoch - i;
             while (epochNumber > targetEpoch)
             {
-                BlockRoundInfo switchBlock = epochSwitchInfo.EpochSwitchBlockInfo;
-                if (switchBlock.BlockNumber <= spec.SwitchBlock
-                    || tree.FindHeader(switchBlock.Hash, switchBlock.BlockNumber) is not { ParentHash: { } switchParentHash })
+                if (epochSwitchHeader.Number <= spec.SwitchBlock
+                    || tree.FindHeader(epochSwitchHeader.ParentHash!, epochSwitchHeader.Number - 1) is not XdcBlockHeader switchParent
+                    || epochSwitchManager.FindEpochSwitchHeader(switchParent) is not { } previousEpochSwitchHeader)
                     yield break;
 
-                epochSwitchInfo = epochSwitchManager.GetEpochSwitchInfo(switchParentHash);
-                if (epochSwitchInfo is null) yield break;
-
-                epochNumber = GetEpochNumber(epochSwitchInfo, spec);
+                epochSwitchHeader = previousEpochSwitchHeader;
+                epochNumber = GetEpochNumber(epochSwitchHeader, spec);
             }
 
-            yield return epochNumber == targetEpoch ? epochSwitchInfo.Penalties : [];
+            yield return epochNumber == targetEpoch && epochSwitchHeader.PenaltiesAddress is { } penalties ? [.. penalties] : [];
         }
     }
 
-    private static ulong GetEpochNumber(EpochSwitchInfo epochSwitchInfo, IXdcReleaseSpec spec) =>
-        spec.SwitchEpoch + epochSwitchInfo.EpochSwitchBlockInfo.Round / spec.EpochLength;
+    private static ulong GetEpochNumber(XdcBlockHeader epochSwitchHeader, IXdcReleaseSpec spec) =>
+        spec.SwitchEpoch + (epochSwitchHeader.ExtraConsensusData?.BlockRound ?? 0) / spec.EpochLength;
 
     public Address[] HandlePenalties(ulong number, Hash256 parentHash, Address[] candidates)
     {
