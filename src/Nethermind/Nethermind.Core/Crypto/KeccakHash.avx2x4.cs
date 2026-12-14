@@ -12,8 +12,6 @@ namespace Nethermind.Core.Crypto;
 
 public sealed partial class KeccakHash
 {
-    private const int StateLanes = 25;
-
     /// <summary>Hashes four padded 136-byte Keccak rate blocks into four consecutive 32-byte outputs.</summary>
     /// <remarks>The caller must ensure that AVX2 is supported and provide 544 input bytes with Keccak-256 padding already applied, and 128 output bytes.</remarks>
     internal static void ComputePaddedBlocks4Avx2(ref byte input, ref byte output)
@@ -35,9 +33,9 @@ public sealed partial class KeccakHash
 
         // The state lives in a 32-byte aligned buffer rather than in locals: 25 lanes do not fit in 16 registers,
         // and the JIT's spill slots are only 16-byte aligned, so half of them split a cache line in some frames.
-        byte* buffer = stackalloc byte[2 * StateLanes * 32 + 32];
+        byte* buffer = stackalloc byte[2 * STATE_LANES * 32 + 32];
         Vector256<ulong>* state = (Vector256<ulong>*)(((nint)buffer + 31) & ~(nint)31);
-        Vector256<ulong>* next = state + StateLanes;
+        Vector256<ulong>* next = state + STATE_LANES;
         int byteStride = stride * sizeof(ulong);
         if (TMultipleBlocks.IsActive)
         {
