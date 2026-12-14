@@ -36,20 +36,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TCancelable : struct, IFlag
     {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])source.Clone();
-        handlers[0xC0] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.LessThanCondition, OffFlag, TCancelable>);
-        handlers[0xC1] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.GreaterThanCondition, OffFlag, TCancelable>);
-        handlers[0xC2] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedLessThanCondition, OffFlag, TCancelable>);
-        handlers[0xC3] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedGreaterThanCondition, OffFlag, TCancelable>);
-        handlers[0xC4] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.EqualCondition, OffFlag, TCancelable>);
-        handlers[0xC5] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.IsZeroCondition, OffFlag, TCancelable>);
-        handlers[0xC6] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.LessThanCondition, OnFlag, TCancelable>);
-        handlers[0xC7] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.GreaterThanCondition, OnFlag, TCancelable>);
-        handlers[0xC8] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedLessThanCondition, OnFlag, TCancelable>);
-        handlers[0xC9] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedGreaterThanCondition, OnFlag, TCancelable>);
-        handlers[0xCA] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.EqualCondition, OnFlag, TCancelable>);
-        handlers[0xCB] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.IsZeroCondition, OnFlag, TCancelable>);
+        BindBranches<OffFlag, TCancelable>(handlers, 0xC0);
+        BindBranches<OnFlag, TCancelable>(handlers, 0xD0);
         handlers[0xCC] = AsTableEntry(&RawCalliHelper.ExecuteSelectorJump<TCancelable>);
         return handlers;
+    }
+
+    private static void BindBranches<TShort, TCancelable>(
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers, int offset)
+        where TShort : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        handlers[offset] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.LessThanCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 1] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.GreaterThanCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 2] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedLessThanCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 3] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedGreaterThanCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 4] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.EqualCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 5] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.IsZeroCondition, OffFlag, TShort, TCancelable>);
+        handlers[offset + 6] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.LessThanCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 7] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.GreaterThanCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 8] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedLessThanCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 9] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.SignedGreaterThanCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 10] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.EqualCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 11] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.IsZeroCondition, OnFlag, TShort, TCancelable>);
+        handlers[offset + 13] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.DupZeroCondition<EvmInstructions.Op1>, OffFlag, TShort, TCancelable>);
+        handlers[offset + 14] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.DupZeroCondition<EvmInstructions.Op2>, OffFlag, TShort, TCancelable>);
+        handlers[offset + 15] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.DupZeroCondition<EvmInstructions.Op3>, OffFlag, TShort, TCancelable>);
     }
 
     private static partial class RawCalliHelper
@@ -63,8 +75,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             /// <summary>The words the comparison pops.</summary>
             static abstract int Inputs { get; }
 
+            /// <summary>One-based depth of the word tested without popping it, or zero for a consuming condition.</summary>
+            static virtual int DupDepth => 0;
+
             /// <summary>The comparison of the top word, at <paramref name="top"/>, with the word below it where there is one.</summary>
             static abstract bool Evaluate(ref byte top);
+        }
+
+        internal readonly struct DupZeroCondition<TDepth> : IBranchCondition
+            where TDepth : struct, EvmInstructions.IOpCount
+        {
+            public static Instruction Opcode => (Instruction)((int)Instruction.DUP1 + TDepth.Count - 1);
+            public static int Inputs => 0;
+            public static int DupDepth => TDepth.Count;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static bool Evaluate(ref byte top) =>
+                EvmStack.IsSlotZero(ref Unsafe.Subtract(ref top, (TDepth.Count - 1) * EvmStack.WordSize));
         }
 
         internal readonly struct IsZeroCondition : IBranchCondition
@@ -143,7 +170,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecuteConditionBranch<TCondition, TInverted, TCancelable>(
+        internal static EvmExceptionType ExecuteConditionBranch<TCondition, TInverted, TShort, TCancelable>(
             ref EvmStack stack,
             ulong gas,
             ref DispatchState state,
@@ -151,11 +178,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint opCodeCount)
             where TCondition : struct, IBranchCondition
             where TInverted : struct, IFlag
+            where TShort : struct, IFlag
             where TCancelable : struct, IFlag
         {
-            if (stack.Head < TCondition.Inputs || (TCondition.Inputs == 1 && stack.Head >= EvmStack.MaxStackSize - 1))
+            if (TCondition.DupDepth != 0)
+            {
+                // Both the duplicate and the jump target must fit before JUMPI pops them.
+                if (stack.Head < TCondition.DupDepth || stack.Head >= EvmStack.MaxStackSize - 2)
+                    goto Fallback;
+            }
+            else if (stack.Head < TCondition.Inputs || (TCondition.Inputs == 1 && stack.Head >= EvmStack.MaxStackSize - 1))
                 goto Fallback;
-            nint skipped = TInverted.IsActive ? 1 : 0;
+
+            nint skipped = TInverted.IsActive || TCondition.DupDepth != 0 ? 1 : 0;
             ulong cost = (ulong)(2 + skipped) * VeryLowGasCost.GasCost + JumpIGasCost.GasCost;
             bool condition = TCondition.Evaluate(ref stack.PeekBytesByRefUnchecked()) != TInverted.IsActive;
             if (!condition)
@@ -165,7 +200,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 gas -= cost;
                 stack.Head -= TCondition.Inputs;
-                pc += 1 + skipped + 4;
+                pc += 1 + skipped + (TShort.IsActive ? 3 : 4);
                 opCodeCount += 3 + skipped;
 
                 nint next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
@@ -193,7 +228,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // The taken branch skips the JUMPDEST it lands on, as the unfused JUMPI does, charging it here.
             cost += JumpDestGasCost.GasCost;
             uint branch = ReadCode(ref stack.Code, pc + 1 + skipped);
-            int destination = (int)(((branch >> 8) & 0xFF) << 8 | ((branch >> 16) & 0xFF));
+            int destination = TShort.IsActive
+                ? (byte)(branch >> 8)
+                : (int)(((branch >> 8) & 0xFF) << 8 | ((branch >> 16) & 0xFF));
             if (gas < cost || !stack.IsJumpDestination(destination))
                 goto Fallback;
 

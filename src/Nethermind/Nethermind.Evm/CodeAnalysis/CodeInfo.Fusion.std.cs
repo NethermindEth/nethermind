@@ -21,7 +21,7 @@ public sealed partial class CodeInfo
         byte[]? code = Volatile.Read(ref _dispatch);
         if (code is null)
         {
-            if (programCounter != 0 || _codeLength < 5 || Interlocked.Increment(ref _frameEntries) != FusionThreshold)
+            if (programCounter != 0 || _codeLength < 4 || Interlocked.Increment(ref _frameEntries) != FusionThreshold)
                 return null;
 
             code = AnalyzeForDispatch(CodeSpan);
@@ -37,7 +37,7 @@ public sealed partial class CodeInfo
             return [];
 
         byte[]? dispatch = null;
-        for (int pc = 0; pc <= original.Length - 5; pc++)
+        for (int pc = 0; pc <= original.Length - 4; pc++)
         {
             byte op = original[pc];
             if (op is >= (byte)Instruction.PUSH1 and <= (byte)Instruction.PUSH32)
@@ -47,20 +47,35 @@ public sealed partial class CodeInfo
             }
 
             byte slot;
-            if (op is >= (byte)Instruction.LT and <= (byte)Instruction.ISZERO)
-            {
-                bool inverted = original[pc + 1] == (byte)Instruction.ISZERO;
-                int push = pc + (inverted ? 2 : 1);
-                if (push > original.Length - 4 || original[push] != (byte)Instruction.PUSH2 || original[push + 3] != (byte)Instruction.JUMPI)
-                    continue;
-                slot = (byte)((inverted ? 0xC6 : 0xC0) + op - (byte)Instruction.LT);
-            }
-            else if (op == (byte)Instruction.DUP1 && pc <= original.Length - 11 &&
+            if (op == (byte)Instruction.DUP1 && pc <= original.Length - 11 &&
                 original[pc + 1] == (byte)Instruction.PUSH4 && original[pc + 6] == (byte)Instruction.EQ &&
                 original[pc + 7] == (byte)Instruction.PUSH2 && original[pc + 10] == (byte)Instruction.JUMPI)
                 slot = 0xCC;
             else
-                continue;
+            {
+                int push = pc + 1;
+                if (op is >= (byte)Instruction.LT and <= (byte)Instruction.ISZERO)
+                {
+                    bool inverted = original[push] == (byte)Instruction.ISZERO;
+                    if (inverted) push++;
+                    slot = (byte)((inverted ? 6 : 0) + op - (byte)Instruction.LT);
+                }
+                else if (op is >= (byte)Instruction.DUP1 and <= (byte)Instruction.DUP3 && original[push] == (byte)Instruction.ISZERO)
+                {
+                    push++;
+                    slot = (byte)(13 + op - (byte)Instruction.DUP1);
+                }
+                else
+                    continue;
+
+                bool shortTarget = original[push] == (byte)Instruction.PUSH1;
+                if (!shortTarget && original[push] != (byte)Instruction.PUSH2)
+                    continue;
+                int jump = push + (shortTarget ? 2 : 3);
+                if (jump >= original.Length || original[jump] != (byte)Instruction.JUMPI)
+                    continue;
+                slot += (byte)(shortTarget ? 0xD0 : 0xC0);
+            }
 
             if (dispatch is null)
             {
@@ -68,9 +83,9 @@ public sealed partial class CodeInfo
                 dispatch = CreatePaddedCode(original);
                 Span<byte> remaining = dispatch.AsSpan(0, original.Length);
                 int collision;
-                while ((collision = remaining.IndexOfAnyInRange((byte)0xC0, (byte)0xCC)) >= 0)
+                while ((collision = remaining.IndexOfAnyInRange((byte)0xC0, (byte)0xDF)) >= 0)
                 {
-                    remaining[collision] = 0xCD;
+                    remaining[collision] = 0xDC;
                     remaining = remaining[(collision + 1)..];
                 }
             }

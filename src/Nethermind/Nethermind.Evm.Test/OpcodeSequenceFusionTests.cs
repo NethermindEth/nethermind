@@ -13,7 +13,7 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// Differential tests for the untraced handlers that run an opcode sequence as one dispatch: comparison or ISZERO
-/// followed by <c>PUSH2</c> <c>JUMPI</c> (with an optional ISZERO between), or <c>DUP1</c> <c>PUSH4</c> <c>EQ</c>
+/// followed by an optional ISZERO, PUSH1 or PUSH2 and JUMPI, a DUP1–3 zero test, or <c>DUP1</c> <c>PUSH4</c> <c>EQ</c>
 /// <c>PUSH2</c> <c>JUMPI</c>.
 /// </summary>
 /// <remarks>
@@ -118,7 +118,7 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Dispatch_slots_are_invalid_in_original_code([Range(0xC0, 0xCD)] int slot) =>
+    public void Dispatch_slots_are_invalid_in_original_code([Range(0xC0, 0xDF)] int slot) =>
         AssertSameAsPlain([(byte)slot, 0x15, 0x61, 0, 0, 0x57]);
 
     [Test]
@@ -145,6 +145,20 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
         }
     }
 
+    [TestCase("15600057", 0xD5)]
+    [TestCase("1415600057", 0xDA)]
+    [TestCase("801561000057", 0xCD)]
+    [TestCase("8115600057", 0xDE)]
+    [TestCase("821561000057", 0xCF)]
+    public void Branch_is_predecoded_at_its_first_opcode(string hex, int slot)
+    {
+        CodeInfo info = new(Bytes.FromHexString(hex));
+        Assert.That(Warm(info)![0], Is.EqualTo(slot));
+    }
+
+    [TestCase("6315600057")]
+    [TestCase("82156057")]
+    [TestCase("8015610057")]
     [TestCase("505050505057")]
     [TestCase("64156100005700")]
     [TestCase("1561000056")]
@@ -193,24 +207,58 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
         foreach (Instruction condition in conditions)
             foreach (byte[] pair in operands)
                 foreach (bool inverted in new[] { false, true })
-                    yield return new TestCaseData(condition, pair[0], pair[1], inverted)
-                        .SetName($"{condition}({pair[0]},{pair[1]}){(inverted ? " ISZERO" : "")} PUSH2 JUMPI");
+                    foreach (int width in new[] { 1, 2 })
+                        yield return new TestCaseData(condition, pair[0], pair[1], inverted, width)
+                            .SetName($"{condition}({pair[0]},{pair[1]}){(inverted ? " ISZERO" : "")} PUSH{width} JUMPI");
     }
 
-    /// <summary>A comparison, optionally inverted, then <c>PUSH2</c> <c>JUMPI</c>, at every gas limit.</summary>
+    /// <summary>A comparison, optionally inverted, then a conditional jump at every gas limit.</summary>
     /// <remarks>A 0xff operand becomes a word of all ones, so the signed comparisons see a negative value.</remarks>
     [TestCaseSource(nameof(ConditionCases))]
-    public void Condition_branch_matches_plain_execution(Instruction condition, byte a, byte b, bool inverted)
+    public void Condition_branch_matches_plain_execution(Instruction condition, byte a, byte b, bool inverted, int width)
     {
         byte[] operandA = a == 0xff ? Push32(0xff) : Push1(a);
         byte[] operandB = b == 0xff ? Push32(0xff) : Push1(b);
-        //   operands, condition, [ISZERO], PUSH2 taken, JUMPI, PUSH1 0x11, store and return, JUMPDEST, PUSH1 0x22, store and return
         byte[] head = Code(operandB, operandA, Ops(condition), inverted ? Ops(Instruction.ISZERO) : []);
-        int target = head.Length + 3 + 1 + 2 + StoreTopAndReturn.Length;
-        byte[] code = Code(head, Push2(target), Ops(Instruction.JUMPI), Push1(0x11), StoreTopAndReturn,
-            Ops(Instruction.JUMPDEST), Push1(0x22), StoreTopAndReturn);
+        AssertSameAsPlainAtEveryGasLimit(BranchReturningMarker(head, width));
+    }
 
+    [Test]
+    public void Dup_zero_branch_matches_plain_execution([Range(1, 3)] int depth, [Range(1, 2)] int width, [Values] bool zero)
+    {
+        byte[] head = Code(Push1(zero ? (byte)0 : (byte)1), Repeat((byte)Instruction.PUSH0, depth - 1),
+            Ops((Instruction)((int)Instruction.DUP1 + depth - 1), Instruction.ISZERO));
+        byte[] code = BranchReturningMarker(head, width);
         AssertSameAsPlainAtEveryGasLimit(code);
+        Assert.That(Run(code, 100_000, traced: false).ReturnValue, Does.EndWith(zero ? "22" : "11"));
+    }
+
+    [Test]
+    public void Dup_zero_preserves_the_original_stack([Range(1, 3)] int depth, [Values] bool zero)
+    {
+        byte value = zero ? (byte)0 : (byte)0xA5;
+        byte[] head = Code(Push1(value), Repeat((byte)Instruction.PUSH0, depth - 1),
+            Ops((Instruction)((int)Instruction.DUP1 + depth - 1), Instruction.ISZERO));
+        byte[] code = Code(head, Push1((byte)(head.Length + 3)), Ops(Instruction.JUMPI, Instruction.JUMPDEST),
+            Repeat((byte)Instruction.POP, depth - 1), StoreTopAndReturn);
+
+        Outcome outcome = AssertSameAsPlain(code);
+        Assert.That(outcome.ReturnValue, Does.EndWith(zero ? "00" : "a5"));
+    }
+
+    private static byte[] BranchReturningMarker(byte[] head, int width)
+    {
+        int target = head.Length + width + 2 + 2 + StoreTopAndReturn.Length;
+        return Code(head, width == 1 ? Push1(checked((byte)target)) : Push2(target), Ops(Instruction.JUMPI), Push1(0x11),
+            StoreTopAndReturn, Ops(Instruction.JUMPDEST), Push1(0x22), StoreTopAndReturn);
+    }
+
+    [Test]
+    public void Dup_zero_stack_bounds_match_plain_execution([Values(0, 1, 2, 1022, 1023, 1024)] int depth)
+    {
+        byte[] code = Code(Repeat((byte)Instruction.PUSH0, depth), Ops(Instruction.DUP3, Instruction.ISZERO),
+            Push2(depth + 6), Ops(Instruction.JUMPI, Instruction.JUMPDEST, Instruction.STOP));
+        AssertSameAsPlain(code, 1_000_000);
     }
 
     [TestCase(0x12345678u, 0x12345678u)]
@@ -247,11 +295,14 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
     }
 
     /// <summary>
-    /// Endless loops whose back edge is a taken fused branch, each written with <c>PUSH2</c>, which the fused handlers
+    /// Endless loops whose back edge is a taken fused branch, each written with PUSH1 or PUSH2, which the fused handlers
     /// take, and with <c>PUSH3</c>, which they do not. Both forms keep the stack height and cost the same gas per opcode.
     /// </summary>
     private static readonly (string Name, string Fused, string Unfused)[] TakenBranchLoops =
     [
+        ("GT PUSH1 JUMPI", "5b6001600211600057", "5b60016002116200000057"),
+        ("DUP1 ISZERO PUSH1 JUMPI", "5f5b8015600157", "5f5b80156200000157"),
+        ("DUP3 ISZERO PUSH2 JUMPI", "5f600160025b821561000557", "5f600160025b82156200000557"),
         ("GT PUSH2 JUMPI", "5b600160021161000057", "5b60016002116200000057"),
         ("ISZERO ISZERO PUSH2 JUMPI", "5b6001151561000057", "5b600115156200000057"),
         ("DUP1 PUSH4 EQ PUSH2 JUMPI", "63123456785b8063123456781461000557", "63123456785b806312345678146200000557"),
