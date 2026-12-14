@@ -86,12 +86,24 @@ public sealed class AggregatorApi(
         Attestation aggregate = attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
             ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held.");
         Hash256 blockRoot = aggregate.Data!.BeaconBlockRoot!;
-        return headSnapshots.Current?.ForkChoice?.Nodes.FirstOrDefault(node => node.Root == blockRoot)?.ExecutionStatus switch
+        return ExecutionStatusOf(headSnapshots.Current?.ForkChoice?.Nodes, blockRoot) switch
         {
             ExecutionStatus.Valid or ExecutionStatus.Irrelevant => new(aggregate),
             ExecutionStatus.Optimistic => throw ValidatorApiHead.NotReady($"Block {blockRoot} is optimistic: its execution payload is not verified yet."),
             _ => throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"Block {blockRoot} has an invalid execution payload or is no longer held by fork choice."),
         };
+    }
+
+    // Fork choice orders its nodes parents first, so the block of a recent vote is near the end.
+    private static ExecutionStatus? ExecutionStatusOf(IReadOnlyList<ForkChoiceSnapshotNode>? nodes, Hash256 root)
+    {
+        if (nodes is null) return null;
+        for (int i = nodes.Count - 1; i >= 0; i--)
+        {
+            if (nodes[i].Root == root) return nodes[i].ExecutionStatus;
+        }
+
+        return null;
     }
 
     /// <inheritdoc/>

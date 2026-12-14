@@ -47,6 +47,8 @@ public sealed class Aggregator(IBeaconNodeValidatorApi node, IAggregatorApi aggr
             }
         }
 
+        if (duties.Count == 0) return;
+
         List<AttesterDuty> unsigned = duties.FindAll(duty => !_selectionProofs.ContainsKey(duty));
         Task<BlsSignature?>[] signing = new Task<BlsSignature?>[unsigned.Count];
         for (int i = 0; i < signing.Length; i++)

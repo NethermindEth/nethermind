@@ -72,7 +72,9 @@ public sealed class AttestationPool(SlotClock slotClock)
             built = aggregate.Built;
             if (built?.Count == aggregate.Signatures.Count) return ToAttestation(aggregate.Data, built, committeeIndex);
             int builtCount = built?.Count ?? 0;
-            (bits, added) = (new BitArray(aggregate.Bits), aggregate.Signatures.GetRange(builtCount, aggregate.Signatures.Count - builtCount).ToArray());
+            bits = new BitArray(aggregate.Bits);
+            added = new BlsSignature[aggregate.Signatures.Count - builtCount];
+            aggregate.Signatures.CopyTo(builtCount, added, 0, added.Length);
         }
 
         BlsSigner.Signature aggregated = new();
