@@ -1344,6 +1344,35 @@ internal class TransactionProcessorEip7702Tests
         AssertSetCodeGasUnaffectedBy(blkCtx, sender, auth, createGhostTx, NullTxTracer.Instance);
     }
 
+    [Test]
+    public void BuildUp_EmptyAuthorityTouchedByEarlierTx_IsRemovedBeforeSetCode()
+    {
+        PrivateKey sender = TestItem.PrivateKeyA;
+        PrivateKey authority = TestItem.PrivateKeyB;
+        Address codeSource = TestItem.AddressC;
+
+        _stateProvider.CreateAccount(sender.Address, 1.Ether);
+
+        BlockExecutionContext blkCtx = CreatePragueBlockContext();
+        AuthorizationTuple auth = _ethereumEcdsa.Sign(authority, _specProvider.ChainId, codeSource, 0);
+
+        Snapshot snapshot = _stateProvider.TakeSnapshot();
+        long gasWithAbsentAuthority = BuildUpSetCodeAndGetSpentGas(blkCtx, sender, auth);
+
+        _stateProvider.Restore(snapshot);
+        _stateProvider.CreateAccount(authority.Address, UInt256.Zero);
+        Transaction touchTx = Build.A.Transaction
+            .WithTo(authority.Address)
+            .WithValue(0)
+            .WithGasLimit(21_000)
+            .SignedAndResolved(_ethereumEcdsa, sender)
+            .TestObject;
+        _transactionProcessor.BuildUp(touchTx, blkCtx, NullTxTracer.Instance);
+        long gasAfterTouch = BuildUpSetCodeAndGetSpentGas(blkCtx, sender, auth, senderNonce: 1);
+
+        Assert.That(gasAfterTouch, Is.EqualTo(gasWithAbsentAuthority), "EIP-161 removes the touched empty authority, so it earns no refund");
+    }
+
     private BlockExecutionContext CreatePragueBlockContext(Address? beneficiary = null)
     {
         BlockHeader header = Build.A.BlockHeader.WithNumber(long.MaxValue)

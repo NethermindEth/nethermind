@@ -574,6 +574,12 @@ namespace Nethermind.State
             _transientStorageProvider.Reset();
         }
 
+        public void RemoveEmptyAccounts(in Snapshot snapshot)
+        {
+            DebugGuardInScope();
+            _stateProvider.RemoveEmptyAccounts(snapshot.StateSnapshot);
+        }
+
         /// <inheritdoc cref="IWorldStateScopeProvider.IBlockChangeSnapshot"/>
         private sealed class BlockChangeSnapshot(
             ArrayPoolList<KeyValuePair<AddressAsKey, Account?>> accounts,

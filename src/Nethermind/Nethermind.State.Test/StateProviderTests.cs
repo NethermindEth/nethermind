@@ -342,6 +342,45 @@ public class StateProviderTests(bool useFlat)
     }
 
     [Test]
+    public void RemoveEmptyAccounts_RemovesAccountsLeftEmptyAfterTheSnapshot_AndRestoreUndoesIt()
+    {
+        Address drained = _address1;
+        Address untouchedEmpty = TestItem.AddressB;
+        Address touchedNonEmpty = TestItem.AddressC;
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState provider = ctx.WorldState;
+        BlockHeader baseBlock;
+        using (provider.BeginScope(IWorldState.PreGenesis))
+        {
+            provider.CreateAccount(drained, 1);
+            provider.CreateAccount(untouchedEmpty, 0);
+            provider.CreateAccount(touchedNonEmpty, 1);
+            provider.Commit(Frontier.Instance);
+            provider.CommitTree(0);
+            baseBlock = Build.A.BlockHeader.WithStateRoot(provider.StateRoot).TestObject;
+        }
+
+        using IDisposable scope = provider.BeginScope(baseBlock);
+        Snapshot snapshot = provider.TakeSnapshot(newTransactionStart: true);
+        provider.SubtractFromBalance(drained, 1, SpuriousDragon.Instance);
+        provider.AddToBalance(touchedNonEmpty, 0, SpuriousDragon.Instance);
+        provider.GetBalance(untouchedEmpty);
+
+        provider.RemoveEmptyAccounts(in snapshot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(provider.AccountExists(drained), Is.False);
+            Assert.That(provider.AccountExists(untouchedEmpty), Is.True, "only a change after the snapshot removes an account");
+            Assert.That(provider.AccountExists(touchedNonEmpty), Is.True);
+        }
+
+        provider.Restore(snapshot);
+
+        Assert.That(provider.GetBalance(drained), Is.EqualTo(UInt256.One), "block production rolls a transaction back through its snapshot");
+    }
+
+    [Test]
     public void Cold_account_read_tracks_writes_and_rollback([Values] bool exists)
     {
         using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
