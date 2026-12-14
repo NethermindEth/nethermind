@@ -25,6 +25,7 @@ using NSubstitute;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using static Nethermind.Consensus.Processing.AutoReadOnlyTxProcessingEnvFactory;
 
 namespace Nethermind.Xdc.Test.Contracts;
@@ -138,37 +139,75 @@ internal class MasternodeVotingContractTests
         Assert.That(contract.GetCandidateOwner(scope.WorldState, candidate), Is.EqualTo(expected));
     }
 
+    private static readonly Address[] StakedCandidates =
+    [
+        new("0x25c65b4b379ac37cf78357c4915f73677022eaff"),
+        new("0xc7d49d0a2cf198deebd6ce581af465944ec8b2bb"),
+        new("0xcfccdea1006a5cfa7d9484b5b293b46964c265c0"),
+    ];
+
+    private static readonly UInt256[] StakedCandidateCaps = [10, 30, 20];
+
+    private static readonly Address[] StakedCandidatesByStake = [StakedCandidates[1], StakedCandidates[2], StakedCandidates[0]];
+
     /// <remarks>
     /// The array keeps a zeroed slot for every resigned candidate. Past about 21k slots copying it through
     /// <c>getCandidates()</c> exceeds the 50M gas a constant call gets, so this pins that the candidates are read
-    /// from storage, at the slot of each validator contract layout.
+    /// from storage.
     /// </remarks>
     [Test]
-    public void GetCandidatesByStake_ReadsCandidatesPastTheConstantCallGasLimit(
-        [Values(MasternodeVotingContract.MainnetCandidatesSlot, MasternodeVotingContract.SubnetCandidatesSlot)] ulong candidatesSlot)
+    public void GetCandidatesByStake_ReadsCandidatesPastTheConstantCallGasLimit([Values] bool subnetContract)
     {
-        const ulong resignedSlots = 25_000;
-        Address[] candidates =
-        [
-            new("0x25c65b4b379ac37cf78357c4915f73677022eaff"),
-            new("0xc7d49d0a2cf198deebd6ce581af465944ec8b2bb"),
-            new("0xcfccdea1006a5cfa7d9484b5b293b46964c265c0"),
-        ];
-        UInt256[] caps = [10, 30, 20];
-        UInt256 arraySlot = candidatesSlot;
-        UInt256 entriesSlot = new(Keccak.Compute(arraySlot.ToBigEndian()).Bytes, isBigEndian: true);
-        Dictionary<UInt256, UInt256> candidatesArray = new() { [arraySlot] = resignedSlots + (ulong)candidates.Length };
-        for (int i = 0; i < candidates.Length; i++)
+        (MasternodeVotingContract masterVoting, _, BlockHeader genesis) =
+            DeployVotingContract(subnetContract, resignedSlots: 25_000);
+
+        Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EqualTo(StakedCandidatesByStake));
+    }
+
+    /// <remarks>
+    /// Runs each layout's own contract code, so the slots read from storage are the ones its <c>getCandidates()</c>
+    /// and <c>getCandidateCap</c> read.
+    /// </remarks>
+    [Test]
+    public void GetCandidatesByStake_ReadsTheSlotsTheValidatorContractReads([Values] bool subnetContract)
+    {
+        (MasternodeVotingContract masterVoting, _, BlockHeader genesis) =
+            DeployVotingContract(subnetContract, resignedSlots: 1);
+
+        using (Assert.EnterMultipleScope())
         {
-            // Clear what the genesis allocation keeps at the head of this slot's array, so the head reads as resigned.
+            Assert.That(masterVoting.GetCandidates(genesis), Is.EqualTo(new[] { Address.Zero }.Concat(StakedCandidates)));
+            for (int i = 0; i < StakedCandidates.Length; i++)
+            {
+                Assert.That(masterVoting.GetCandidateStake(genesis, StakedCandidates[i]), Is.EqualTo(StakedCandidateCaps[i]));
+            }
+            Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EqualTo(StakedCandidatesByStake));
+        }
+    }
+
+    /// <summary>
+    /// Deploys the validator contract with <see cref="StakedCandidates"/> behind <paramref name="resignedSlots"/>
+    /// resigned (zeroed) entries of its <c>candidates</c> array.
+    /// </summary>
+    private static (MasternodeVotingContract Contract, IReadOnlyTxProcessingEnvFactory EnvFactory, BlockHeader Genesis) DeployVotingContract(
+        bool subnetContract, ulong resignedSlots)
+    {
+        UInt256 arraySlot = subnetContract ? MasternodeVotingContract.SubnetCandidatesSlot : MasternodeVotingContract.MainnetCandidatesSlot;
+        UInt256 entriesSlot = new(Keccak.Compute(arraySlot.ToBigEndian()).Bytes, isBigEndian: true);
+        Dictionary<UInt256, UInt256> candidatesArray = new() { [arraySlot] = resignedSlots + (ulong)StakedCandidates.Length };
+        // Clear what the genesis allocation keeps at the head of the array, so the head reads as resigned.
+        for (int i = 0; i < StakedCandidates.Length; i++)
+        {
             candidatesArray[entriesSlot + (ulong)i] = UInt256.Zero;
-            candidatesArray[entriesSlot + resignedSlots + (ulong)i] = new UInt256(candidates[i].Bytes, isBigEndian: true);
-            candidatesArray[CandidateCapSlot(candidates[i])] = caps[i];
         }
 
-        (MasternodeVotingContract masterVoting, _, BlockHeader genesis) = DeployVotingContract(candidatesSlot, candidatesArray);
+        for (int i = 0; i < StakedCandidates.Length; i++)
+        {
+            candidatesArray[entriesSlot + resignedSlots + (ulong)i] = new UInt256(StakedCandidates[i].Bytes, isBigEndian: true);
+            candidatesArray[CandidateCapSlot(StakedCandidates[i])] = StakedCandidateCaps[i];
+        }
 
-        Assert.That(masterVoting.GetCandidatesByStake(genesis), Is.EqualTo(new[] { candidates[1], candidates[2], candidates[0] }));
+        return DeployVotingContract(subnetContract, candidatesArray);
     }
 
     /// <summary>Locates <c>validatorsState[candidate].cap</c>, the second slot of the candidate's struct.</summary>
@@ -181,7 +220,7 @@ internal class MasternodeVotingContractTests
     }
 
     private static (MasternodeVotingContract Contract, IReadOnlyTxProcessingEnvFactory EnvFactory, BlockHeader Genesis) DeployVotingContract(
-        ulong candidatesSlot = MasternodeVotingContract.MainnetCandidatesSlot,
+        bool subnetContract = false,
         IReadOnlyDictionary<UInt256, UInt256>? storageOverrides = null)
     {
         PrivateKey sender = TestItem.PrivateKeyA;
@@ -195,11 +234,12 @@ internal class MasternodeVotingContractTests
         using (IDisposable _ = stateProvider.BeginScope(IWorldState.PreGenesis))
         {
             stateProvider.CreateAccount(sender.Address, 1.Ether);
-            byte[] code = XdcContractData.XDCValidatorBin();
+            byte[] code = subnetContract ? SubnetValidatorContractData.RuntimeCode() : XdcContractData.XDCValidatorBin();
             stateProvider.CreateAccountIfNotExists(codeSource, 0);
             stateProvider.InsertCode(codeSource, ValueKeccak.Compute(code), code, Shanghai.Instance);
 
-            foreach (KeyValuePair<string, string> kvp in GenesisAllocation)
+            // The allocation follows the mainnet layout.
+            foreach (KeyValuePair<string, string> kvp in subnetContract ? [] : GenesisAllocation)
             {
                 StorageCell cell = new(codeSource, UInt256.Parse(kvp.Key));
                 stateProvider.Set(cell, new Nethermind.Int256.UInt256(Bytes.FromHexString(kvp.Value), isBigEndian: true));
@@ -225,6 +265,7 @@ internal class MasternodeVotingContractTests
         IReadOnlyTxProcessingEnvFactory readOnlyTxProcessingEnvFactory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
         readOnlyTxProcessingEnvFactory.Create().Returns(autoReadOnlyTxProcessingEnv);
 
+        ulong candidatesSlot = subnetContract ? MasternodeVotingContract.SubnetCandidatesSlot : MasternodeVotingContract.MainnetCandidatesSlot;
         return (new MasternodeVotingContract(codeSource, readOnlyTxProcessingEnvFactory, candidatesSlot),
             readOnlyTxProcessingEnvFactory, genesis);
     }
