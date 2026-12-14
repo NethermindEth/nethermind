@@ -47,8 +47,11 @@ public class ZkGasMeter(
 
     /// <summary>In-flight ZK gas accumulated for the currently executing transaction.</summary>
     private ulong _txZkGasUsed;
+
+    /// <summary>Rejected charges for this transaction, or a value above any block limit on overflow.</summary>
     private UInt128 _rejectedGas;
 
+    /// <summary>Whether the transaction, including rejected charges, exceeds the budget left after the anchor.</summary>
     internal bool ExceedsBudgetAfterAnchor(ulong anchorGas) =>
         _rejectedGas + _txZkGasUsed + anchorGas > _blockZkGasLimit;
 
@@ -162,7 +165,7 @@ public class ZkGasMeter(
     /// <para>
     /// When this method returns <c>false</c>, <c>_txZkGasUsed</c> is intentionally <em>not</em>
     /// updated. The opcode has already executed inside the EVM (the tracer charges after
-    /// execution), so its ZK cost was consumed but is not reflected in the tracked total.
+    /// execution), so <c>_rejectedGas</c> tracks the rejected cost for the post-anchor budget check.
     /// <see cref="CommitTransaction"/> enforces this by refusing to commit when
     /// <see cref="IsLimitExceeded"/> is set. Call <see cref="CancelTransaction"/> to discard
     /// the in-flight total and reset the flag.

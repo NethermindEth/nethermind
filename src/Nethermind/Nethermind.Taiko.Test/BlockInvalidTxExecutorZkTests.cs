@@ -37,7 +37,7 @@ namespace Nethermind.Taiko.Test;
 ///   <item>Invalid transactions are silently dropped (world state rolled back).</item>
 ///   <item>Blob transactions are unconditionally skipped.</item>
 ///   <item>ZK gas block-limit: offending tx is rolled back and excluded,
-///       <see cref="ZkGasMeter.IsLimitExceeded"/> is cleared, tx removed from pool.</item>
+///       <see cref="ZkGasMeter.IsLimitExceeded"/> is cleared. Only a tx that cannot fit after the anchor leaves the pool.</item>
 ///   <item>ZK gas enforcement is skipped without <c>ProcessingOptions.ProducingBlock</c>.</item>
 /// </list>
 /// </summary>
@@ -53,7 +53,7 @@ public class BlockInvalidTxExecutorZkTests
 
     /// <summary>Builds a valid (non-blob) transaction stub with a given nonce (for uniqueness).</summary>
     private static Transaction MakeTx(ulong nonce = 0) =>
-        Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithNonce(nonce).TestObject;
+        Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithNonce(nonce).WithHash(TestItem.Keccaks[(int)nonce]).TestObject;
 
     /// <summary>Builds a blob transaction stub.</summary>
     private static Transaction MakeBlobTx() =>
@@ -347,11 +347,11 @@ public class BlockInvalidTxExecutorZkTests
         txProcessor.DidNotReceive().Execute(subsequent, Arg.Any<ITxTracer>());
     }
 
-    [TestCase(10UL, false, 0UL, 1)]
-    [TestCase(10UL, true, 0UL, 1)]
-    [TestCase(11UL, true, 1UL, 1)]
-    [TestCase(11UL, true, 0UL, 0)]
-    public void ZkGasLimit_Removes_only_transactions_exceeding_the_post_anchor_budget(ulong limit, bool includeEarlierTx, ulong extraGas, int removals)
+    [TestCase(10UL, false, 1, 1)]
+    [TestCase(10UL, true, 1, 1)]
+    [TestCase(11UL, true, 2, 1)]
+    [TestCase(11UL, true, 1, 0)]
+    public void ZkGasLimit_Removes_only_transactions_exceeding_the_post_anchor_budget(ulong limit, bool includeEarlierTx, int charges, int removals)
     {
         Transaction anchor = MakeTx(0);
         Transaction earlier = MakeTx(1);
@@ -359,25 +359,27 @@ public class BlockInvalidTxExecutorZkTests
         Block block = includeEarlierTx ? MakeBlock(anchor, earlier, overLimit) : MakeBlock(anchor, overLimit);
 
         ZkGasMeterHolder holder = new();
-        ZkGasMeter meter = new(limit, txIntrinsicZkGas: 10, opcodeMultipliers: new ushort[] { 0, 1 });
-        holder.Meter = meter;
+        ZkGasBlockTracer zkTracer = new(NullBlockTracer.Instance, holder, limit, txIntrinsicZkGas: 1, opcodeMultipliers: new ushort[] { 0, 1 });
+        using BlockReceiptsTracer receiptsTracer = new();
+        receiptsTracer.SetOtherTracer(zkTracer);
+        receiptsTracer.StartNewBlockTrace(block);
 
         ITransactionProcessorAdapter txProcessor = Substitute.For<ITransactionProcessorAdapter>();
-        txProcessor.Execute(Arg.Is<Transaction>(tx => tx != overLimit), Arg.Any<ITxTracer>()).Returns(ci =>
+        txProcessor.Execute(Arg.Any<Transaction>(), Arg.Any<ITxTracer>()).Returns(ci =>
         {
-            meter.ChargeOpcode(0x01, 1);
-            meter.CommitTransaction();
-            return TransactionResult.Ok;
-        });
-        txProcessor.Execute(overLimit, Arg.Any<ITxTracer>()).Returns(ci =>
-        {
-            meter.ChargeTxIntrinsic();
-            meter.ChargeOpcode(0x01, extraGas);
+            // Each transaction costs one intrinsic unit. Both nine-unit charges can be rejected independently.
+            if (ci.Arg<Transaction>() == overLimit)
+            {
+                for (int i = 0; i < charges; i++)
+                {
+                    zkTracer.Meter.ChargeOpcode(0x01, 9);
+                }
+            }
+
             return TransactionResult.Ok;
         });
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        BlockReceiptsTracer receiptsTracer = MakeReceiptsTracer(block);
 
         BlockInvalidTxExecutor executor = new(txProcessor, Substitute.For<IWorldState>(), txPool, LimboLogs.Instance, MakeUnzenSpecProvider(), Always.Valid, Substitute.For<IEthereumEcdsa>(), holder);
         executor.SetBlockExecutionContext(MakeBlockCtx(block));
@@ -386,6 +388,8 @@ public class BlockInvalidTxExecutorZkTests
 
         Assert.That(block.Transactions, Has.Length.EqualTo(includeEarlierTx ? 2 : 1));
         txPool.Received(removals).RemoveTransaction(overLimit.Hash);
+        txPool.DidNotReceive().RemoveTransaction(anchor.Hash);
+        if (includeEarlierTx) txPool.DidNotReceive().RemoveTransaction(earlier.Hash);
     }
 
     // ── ZK enforcement disabled during validation ─────────────────────────────
