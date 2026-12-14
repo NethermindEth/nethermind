@@ -69,6 +69,7 @@ public class Eip7918Tests : VirtualMachineTestsBase
 
         // The blob fee fits in 256 bits, but multiplying it by GasPerBlob overflows.
         yield return (888_597_561, 0, (UInt256)63 << 237, 888_597_561 - targetBlobGasPerBlock);
+        yield return (888_597_561, 0, UInt256.MaxValue, 888_597_561 - targetBlobGasPerBlock);
 
         // The reserve floor exceeds 256 bits even though the blob fee is small.
         yield return (targetBlobGasPerBlock + 1, 0, UInt256.One << 243, targetBlobGasPerBlock + 1);
