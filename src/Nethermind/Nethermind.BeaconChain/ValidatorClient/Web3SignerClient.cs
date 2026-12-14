@@ -70,7 +70,7 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
             aggregateAndProof.SelectionProof.ToString());
         return Sign(publicKey, Request("AGGREGATE_AND_PROOF_V2", DomainType.AggregateAndProof, epoch, SszRoots.HashTreeRoot(aggregateAndProof))
             with
-        { AggregateAndProof = new VersionedDto(ResponseEnvelope.ForkName(spec.ForkAtEpoch(epoch)).ToUpperInvariant(), data) },
+        { AggregateAndProof = new VersionedDto(spec.ForkAtEpoch(epoch).Name.ToUpperInvariant(), data) },
             $"the aggregate of {publicKey} for slot {aggregate.Data.Slot}", slotClock.SlotStartMilliseconds(aggregate.Data.Slot + 1), cancellationToken);
     }
 

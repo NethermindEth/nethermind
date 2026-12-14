@@ -38,7 +38,7 @@ internal sealed class AggregatorEndpoints(IAggregatorApi aggregatorApi, BeaconCh
         BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
         return ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(Attestation.Encode(aggregate)),
-            json: () => ApiResults.Json(new VersionedDto<AttestationDto>(ResponseEnvelope.ForkName(fork), ToDto(aggregate)))).WithConsensusVersion(fork);
+            json: () => ApiResults.Json(new VersionedDto<AttestationDto>(fork.Name, ToDto(aggregate)))).WithConsensusVersion(fork);
     }
 
     /// <summary>beacon-APIs <c>publishAggregateAndProofsV2</c>: from Electra the body is a list of Electra <c>SignedAggregateAndProof</c>.</summary>
