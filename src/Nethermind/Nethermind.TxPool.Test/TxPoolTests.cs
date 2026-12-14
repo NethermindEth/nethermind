@@ -5399,6 +5399,39 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        [Test]
+        public void Production_readiness_prices_multi_entry_bucket_with_target_spec()
+        {
+            Eip8141Prototype headSpec = new() { IsEip7623Enabled = false };
+            TestSpecProvider specProvider = new(headSpec)
+            {
+                NextForkSpec = Eip8141Prototype.Instance,
+                ForkOnBlockNumber = _blockTree.Head!.Number + 1,
+            };
+            _txPool = CreatePool(new TxPoolConfig { GasLimit = 10_000_000 }, specProvider);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            for (ulong nonce = 0; nonce < 2; nonce++)
+            {
+                Transaction tx = BuildKeyedFrameTx(TestItem.AddressA, nonceKey: 1, seq: nonce, value: UInt256.Zero, maxFee: 1.GWei);
+                tx.NonceKeys = null;
+                tx.Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[20_000])];
+                tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+                tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
+                FrameTxValidation.TryCalculateGasBudget(tx, headSpec, out _, out _, out ulong maxGas);
+                tx.MaxFee = (UInt256)maxGas * 1.GWei;
+                tx.Hash = tx.CalculateHash();
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            BlockHeader target = Build.A.BlockHeader.WithNumber(_blockTree.Head.Number + 1).TestObject;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_txPool.GetPendingForProduction(_blockTree.Head.Header, true, 1.GWei).Transactions[TestItem.AddressA], Has.Length.EqualTo(2));
+                Assert.That(_txPool.GetPendingForProduction(target, true, 1.GWei).Transactions, Is.Empty);
+                Assert.That(_txPool.GetPendingForProduction(target, false, 1.GWei).Transactions[TestItem.AddressA], Has.Length.EqualTo(2));
+            }
+        }
+
         /// <summary>
         /// The mirror case: a keyed sequence past the sender's account nonce sorts behind the ordinary entries, so
         /// the scan cannot stop at the first of those. Its domain is current whatever that entry's fee says.
@@ -7900,6 +7933,7 @@ namespace Nethermind.TxPool.Test
         private Transaction BuildBudgetShortKeyedFrameTx(Address sender, UInt256 baseFee)
         {
             Transaction tx = BuildKeyedFrameTx(sender, nonceKey: 1, seq: 0, value: UInt256.Zero, maxFee: baseFee);
+            tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
             FrameTxValidation.TryCalculateGasBudget(tx, KeyedNonceSpecProvider().GenesisSpec, out _, out _, out ulong maxGas);
             tx.MaxFee = (UInt256)maxGas * baseFee - 1;
             tx.Hash = tx.CalculateHash();

@@ -2097,7 +2097,7 @@ namespace Nethermind.TxPool
             return AcceptTxResult.Accepted;
         }
 
-        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx)
+        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx, bool isPersistentBroadcast)
         {
             LightTransaction lightTx = new(fullBlobTx) { PendingInsert = fullBlobTx };
             // The in-memory pool keeps the full body anyway, so its light record shares the recipient and calldata
@@ -2106,6 +2106,14 @@ namespace Nethermind.TxPool
             {
                 lightTx.To = fullBlobTx.To;
                 lightTx.Data = fullBlobTx.Transaction.Data;
+            }
+
+            if (isPersistentBroadcast && fullBlobTx.Transaction.SupportsFrames)
+            {
+                // Share the pool's live priority while keeping the inputs needed to reprice local frame announcements.
+                lightTx.Frames = fullBlobTx.Transaction.Frames;
+                lightTx.FrameSignatures = fullBlobTx.Transaction.FrameSignatures;
+                lightTx.FrameCalldataStats = fullBlobTx.Transaction.FrameCalldataStats;
             }
 
             return lightTx;
@@ -2141,7 +2149,7 @@ namespace Nethermind.TxPool
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
                 MempoolTransaction pooledTx = fullBlobTx is null
                     ? tx
-                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx), NetworkWrapper = null };
+                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx, isPersistentBroadcast), NetworkWrapper = null };
                 bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed, out MempoolTransaction? previousTail);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
@@ -2202,9 +2210,7 @@ namespace Nethermind.TxPool
                     Metrics.PendingTransactionsEvicted++;
                 }
 
-                // A persistent record reprices a frame tx on every head, so it is built from the full transaction:
-                // the pool's light record drops the frames that pricing reads.
-                _broadcaster.Broadcast(isPersistentBroadcast ? fullBlobTx ?? pooledTx : pooledTx, isPersistentBroadcast);
+                _broadcaster.Broadcast(pooledTx, isPersistentBroadcast);
 
                 _hashCache.SetLongTerm(tx.Hash!);
                 NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper)
@@ -3193,10 +3199,13 @@ namespace Nethermind.TxPool
         public PendingTransactionsView GetPendingForProduction(BlockHeader targetBlock, bool filterToReadyTx, UInt256 baseFee)
         {
             long forkStateVersion = Volatile.Read(ref _forkStateVersion);
-            IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
+            IDictionary<AddressAsKey, MempoolTransaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
             IDictionary<AddressAsKey, MempoolTransaction[]> transactions;
             if (filterToReadyTx)
             {
+                IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
+                // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
+                blobTransactions = SelectReadySenders(blobTransactions, baseFee, spec);
                 transactions = _transactions.GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate);
                 // The parent's block can become head before the pool starts its update, so any lock-free read
                 // can return membership that predates the parent.
@@ -3214,10 +3223,6 @@ namespace Nethermind.TxPool
             {
                 transactions = _transactions.GetProductionSnapshot();
             }
-
-            // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
-            IDictionary<AddressAsKey, MempoolTransaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
-            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee, spec);
 
             return new(transactions, blobTransactions, IsRevalidatedFor(targetBlock, forkStateVersion));
         }
