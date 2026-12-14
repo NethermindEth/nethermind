@@ -247,6 +247,26 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Payload_intrinsic_gas_matches_serial_decoding_after_data_replacement([Values(1023, 1024, 8192)] int length)
+    {
+        using Lock.Scope _ = DecoderSwapLock.EnterScope();
+        byte[] data = new byte[length];
+        data.AsSpan(length / 2).Fill(1);
+        byte[] encoded = EncodeTx(TxType.EIP1559, data: data);
+        ExecutionPayload payload = new() { Transactions = Enumerable.Repeat(encoded, 32).ToArray() };
+        Transaction[] txs = payload.TryGetTransactions().Data!;
+        Transaction reference = TxsDecoder.DecodeTxs([encoded], skipErrors: false).Transactions[0];
+        txs[1].Data = new byte[length];
+        Transaction replacement = new() { Type = reference.Type, To = reference.To, Data = txs[1].Data };
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(IntrinsicGasCalculator.Calculate(txs[0], Osaka.Instance), Is.EqualTo(IntrinsicGasCalculator.Calculate(reference, Osaka.Instance)));
+            Assert.That(IntrinsicGasCalculator.Calculate(txs[1], Osaka.Instance), Is.EqualTo(IntrinsicGasCalculator.Calculate(replacement, Osaka.Instance)));
+        }
+    }
+
+    [Test]
     public void Public_decoder_keeps_data_and_lazy_hash_independent_of_input(
         [ValueSource(nameof(TxTypes))] TxType type, [Values(1, 64)] int count)
     {

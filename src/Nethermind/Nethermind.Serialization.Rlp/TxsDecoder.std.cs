@@ -4,6 +4,7 @@
 using System;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 
@@ -31,7 +32,10 @@ public static partial class TxsDecoder
                 {
                     try
                     {
-                        state.decoded[i] = DecodeTransaction(state.rlpDecoder, state.txData[i], state.borrowMemory);
+                        Transaction tx = DecodeTransaction(state.rlpDecoder, state.txData[i], state.borrowMemory);
+                        if (state.borrowMemory && tx.Data.Length >= 1024 && state.rlpDecoder is TxDecoder)
+                            tx.DataZerosPlusOne = tx.Data.Span.CountZeros() + 1;
+                        state.decoded[i] = tx;
                     }
                     catch (Exception e) when (state.skipErrors && e is RlpReaderException or ArgumentException)
                     {

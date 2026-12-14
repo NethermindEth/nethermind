@@ -82,7 +82,18 @@ namespace Nethermind.Core
         public UInt256 Value { get => _value; set => _value = value; }
         [JsonIgnore]
         public ref readonly UInt256 ValueRef { get => ref _value; }
-        public ReadOnlyMemory<byte> Data { get; set; }
+        // Zero means unmeasured. Payload decoding can count zeros while each worker has its calldata in cache.
+        internal int DataZerosPlusOne;
+
+        public ReadOnlyMemory<byte> Data
+        {
+            get;
+            set
+            {
+                field = value;
+                DataZerosPlusOne = 0;
+            }
+        }
         public Address? SenderAddress { get; set; }
         public Signature? Signature { get; set; }
         public bool IsSigned => Signature is not null;
