@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Threading;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
@@ -23,7 +23,7 @@ public class XdcStateSyncPivot(
     private readonly IBlockTree _blockTree = blockTree;
     private readonly ISyncConfig _syncConfig = syncConfig;
     private readonly ILogger _logger = logManager.GetClassLogger<XdcStateSyncPivot>();
-    private readonly Queue<XdcBlockHeader> _targets = new();
+    private readonly ConcurrentQueue<XdcBlockHeader> _targets = new();
     private XdcBlockHeader? _pivotHeader;
     private bool _initialized;
     private BlockHeader? _invalidTarget;
@@ -35,12 +35,7 @@ public class XdcStateSyncPivot(
     {
         EnsureInitialized();
 
-        if (_targets.Count > 0)
-        {
-            return _targets.Peek();
-        }
-
-        return _pivotHeader;
+        return _targets.TryPeek(out XdcBlockHeader? target) ? target : _pivotHeader;
     }
 
     public void OnStateSynced(BlockHeader pivot)
@@ -48,7 +43,7 @@ public class XdcStateSyncPivot(
         if (_targets.TryPeek(out XdcBlockHeader? target) && target.Hash == pivot.Hash)
         {
             _syncSnapshotManager.StoreSnapshot(target);
-            _targets.Dequeue();
+            _targets.TryDequeue(out _);
         }
     }
 
@@ -72,7 +67,7 @@ public class XdcStateSyncPivot(
     public bool CanFinalize(BlockHeader pivot)
     {
         EnsureInitialized();
-        return _targets.Count == 0 && _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
+        return _targets.IsEmpty && _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
     }
 
     /// <remarks>

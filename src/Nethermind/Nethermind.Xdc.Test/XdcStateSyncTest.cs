@@ -269,6 +269,57 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
     }
 
     [Test]
+    public async Task Gap_targets_can_be_observed_while_the_runner_consumes_them()
+    {
+        XdcBlockHeader[] gaps = Enumerable.Range(1, 256).Select(number => new XdcBlockHeaderBuilder().WithNumber((ulong)number).TestObject).ToArray();
+        XdcBlockHeader pivot = new XdcBlockHeaderBuilder().WithNumber(257).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(pivot.Number).Returns(pivot);
+        blockTree.IsMainChain(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Number > 0);
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.PivotNumber.Returns(pivot.Number);
+        IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
+        snapshotManager.GetGapBlocks(pivot).Returns(gaps);
+        XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
+        Assert.That(statePivot.GetPivotHeader(), Is.SameAs(gaps[0]));
+
+        using Barrier barrier = new(2);
+        void Synchronize()
+        {
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Concurrent pivot observation stalled.");
+        }
+
+        await Task.WhenAll(Task.Run(() =>
+        {
+            foreach (XdcBlockHeader gap in gaps)
+            {
+                Synchronize();
+                statePivot.OnStateSynced(gap);
+                Synchronize();
+            }
+        }), Task.Run(() =>
+        {
+            foreach (XdcBlockHeader _ in gaps)
+            {
+                Synchronize();
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(statePivot.GetPivotHeader(), Is.Not.Null);
+                    Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+                }
+                Synchronize();
+            }
+        }));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(statePivot.GetPivotHeader(), Is.SameAs(pivot));
+            Assert.That(statePivot.CanFinalize(pivot), Is.True);
+        }
+        snapshotManager.Received(gaps.Length).StoreSnapshot(Arg.Any<XdcBlockHeader>());
+    }
+
+    [Test]
     public async Task Runner_stops_when_a_fixed_target_is_reorged_during_feed_dispatch([Values] bool orphanGap, [Values] bool snapSync)
     {
         XdcBlockHeader pivot = new XdcBlockHeaderBuilder().WithNumber(100).TestObject;
