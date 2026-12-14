@@ -284,24 +284,35 @@ public class PeerPoolTests
     }
 
     [Test]
-    public void TryRemove_disconnects_sessions_outside_the_peer_session_lock([Values] bool incoming)
+    public void TryRemove_disconnects_sessions_outside_the_peer_session_lock([Values] bool incoming, [Values] bool attachedDuringDisconnect)
     {
         PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
         Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
         ISession session = Substitute.For<ISession>();
+        ISession attachedSession = Substitute.For<ISession>();
         bool? lockHeldOnDisconnect = null;
         session.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
-            .Do(_ => lockHeldOnDisconnect = Monitor.IsEntered(peer.SessionLock));
-        if (incoming) peer.InSession = session;
-        else peer.OutSession = session;
+            .Do(_ =>
+            {
+                lockHeldOnDisconnect = Monitor.IsEntered(peer.SessionLock);
+                if (attachedDuringDisconnect) SetSession(attachedSession);
+            });
+        SetSession(session);
 
         pool.TryRemove(TestItem.PublicKeyA, out _);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lockHeldOnDisconnect, Is.False);
-            Assert.That(peer.InSession, Is.Null);
-            Assert.That(peer.OutSession, Is.Null);
+            Assert.That(incoming ? peer.InSession : peer.OutSession, Is.EqualTo(attachedDuringDisconnect ? attachedSession : null));
+            Assert.That(incoming ? peer.OutSession : peer.InSession, Is.Null);
+            attachedSession.DidNotReceiveWithAnyArgs().MarkDisconnected(default, default, default!);
+        }
+
+        void SetSession(ISession s)
+        {
+            if (incoming) peer.InSession = s;
+            else peer.OutSession = s;
         }
     }
 
