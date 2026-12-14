@@ -255,7 +255,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.MSIZE] = OpcodeHandler<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.GAS] = OpcodeHandler<GasOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPDEST] = OpcodeHandler<JumpDestOpcode, TTracingInst, TCancelable>();
-        if (spec.IsEip7979Enabled)
+        if (SpecFlags.Eip7979(spec))
         {
             lookup[(int)Instruction.CALLSUB] = OpcodeHandler<CallSubOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.CALLDEST] = OpcodeHandler<CallDestOpcode, TTracingInst, TCancelable>();
@@ -275,7 +275,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TBodyTracing>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.PUSH1] = OpcodeHandler<PushOpcode<EvmInstructions.Op1, TBodyTracing>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.PUSH2] = !TTracingInst.IsActive && spec.IsEip7979Enabled
+        lookup[(int)Instruction.PUSH2] = !TTracingInst.IsActive && SpecFlags.Eip7979(spec)
             ? OpcodeHandler<Push2Opcode<TBodyTracing, OnFlag>, TTracingInst, TCancelable>()
             : OpcodeHandler<Push2Opcode<TBodyTracing, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.PUSH3] = OpcodeHandler<PushOpcode<EvmInstructions.Op3, TBodyTracing>, TTracingInst, TCancelable>();
@@ -365,7 +365,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.RETURN] = TerminatingOpcodeHandler<ReturnOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.RevertOpcodeEnabled)
             lookup[(int)Instruction.REVERT] = TerminatingOpcodeHandler<RevertOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        if (spec.IsEip5920Enabled)
+        if (SpecFlags.Eip5920(spec))
             lookup[(int)Instruction.PAY] = GetPayHandler<TTracingInst, TBodyTracing, TCancelable>(spec);
 
         lookup[(int)Instruction.INVALID] = TerminatingOpcodeHandler<InvalidOpcode, TTracingInst, TCancelable>();

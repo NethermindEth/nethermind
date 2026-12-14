@@ -84,6 +84,9 @@ public sealed class TxValidator : ITxValidator
             GasLimitCapTxValidator.Instance,
             IntrinsicGasTxValidator.Instance
         ]));
+        // A build whose fork range lacks EIP-8141 leaves frame transactions unregistered: they fail as an unknown type.
+        if (!SpecFlags.Eip8141Compiled) return;
+
         // EIP-8141: no envelope signature and no envelope gas limit, so signature and intrinsic-gas validators
         // do not apply.
         RegisterValidator(TxType.FrameTx, new CompositeTxValidator([

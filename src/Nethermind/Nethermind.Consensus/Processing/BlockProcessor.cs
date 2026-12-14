@@ -79,6 +79,9 @@ public partial class BlockProcessor(
     {
         if (_logger.IsTrace) _logger.Trace($"Processing block {suggestedBlock.ToString(Block.Format.Short)} ({options})");
 
+        // Per block as well as per transaction, so a block without transactions cannot slip a spec past a folded build.
+        SpecFlags.Validate(spec);
+
         _balManager.PrepareForProcessing(suggestedBlock, spec, options);
 
         _systemContractHandler = _balManager.Enabled ? _balSystemContractHandler.Value : _standardSystemContractHandler.Value;
