@@ -1078,7 +1078,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
         else
         {
-            Address delegateAddress = new(data[addressOffset..]);
             long stateCost = TGasPolicy.GetPerAuthBaseStateCost()
                 + (WorldState.IsDeadAccount(sender) ? TGasPolicy.GetNewAccountStateCost() : 0);
             if (!TGasPolicy.TryConsume(ref frameGas, Eip7851Constants.SetSelfDelegateWriteGas)
@@ -1088,7 +1087,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             else
             {
                 WorldState.CreateAccountIfNotExists(sender, UInt256.Zero);
-                _codeInfoRepository.InsertCode(WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress), sender, spec);
+                _codeInfoRepository.InsertCode(WorldState, Eip7851Constants.CreateEcdsaDisabledDelegation(data[addressOffset..]), sender, spec);
             }
         }
 

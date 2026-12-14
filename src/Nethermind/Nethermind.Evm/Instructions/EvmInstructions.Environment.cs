@@ -754,7 +754,7 @@ public static partial class EvmInstructions
     /// the code if none is pending. The pending indicator reverts with its frame and is written when the top-level
     /// frame ends successfully, so every observer sees the old indicator until then. It replaces one indicator with
     /// another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
-    /// on them: the opcode is rare, and every specialization costs zkVM guest ROM.
+    /// on them, which a rare opcode does not need.
     /// </remarks>
     [SkipLocalsInit]
     internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
