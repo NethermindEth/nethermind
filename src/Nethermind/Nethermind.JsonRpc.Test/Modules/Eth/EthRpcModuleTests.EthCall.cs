@@ -737,6 +737,8 @@ public partial class EthRpcModuleTests
     [TestCase("0xfe", "invalid opcode: INVALID", TestName = "Designated invalid opcode")]
     [TestCase("0x0c", "invalid opcode: opcode 0xc not defined", TestName = "Unassigned opcode")]
     [TestCase("0x01", "stack underflow (0 <=> 2)", TestName = "Stack underflow")]
+    [TestCase("0x600101", "stack underflow (1 <=> 2)", TestName = "Partial stack underflow")]
+    [TestCase("0x5f82", "stack underflow (1 <=> 3)", TestName = "DUP3 underflow")]
     [TestCase("0x600056", "invalid jump destination", TestName = "Invalid jump destination")]
     [TestCase("0x6001500c", "invalid opcode: opcode 0xc not defined", TestName = "Invalid opcode after stack operations")]
     public async Task Eth_call_execution_failure_is_reported_with_the_standard_text(string code, string expected)
