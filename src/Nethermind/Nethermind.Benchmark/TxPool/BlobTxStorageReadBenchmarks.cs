@@ -61,7 +61,8 @@ public class BlobTxStorageReadBenchmarks
                 })
                 .WithMaxFeePerGas(1.GWei)
                 .WithMaxPriorityFeePerGas(1.GWei)
-                .SignedAndResolved(ecdsa, TestItem.PrivateKeys[i]).TestObject, template.NetworkWrapper) { Timestamp = (UInt256)i };
+                .SignedAndResolved(ecdsa, TestItem.PrivateKeys[i]).TestObject, template.NetworkWrapper);
+            tx.Timestamp = (UInt256)i;
             _storage.Add(tx);
             _transactions[i] = tx;
         }
