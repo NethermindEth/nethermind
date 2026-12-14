@@ -472,7 +472,14 @@ public class TxPoolSourceTests
     [TestCase(63, TestName = "Fee above 64 bits")]
     [TestCase(64, TestName = "Premium above 64 bits")]
     [TestCase(255, TestName = "Premium at 256 bits")]
-    public void GetTransactions_selects_the_blob_tx_with_the_highest_fee_when_its_fee_exceeds_64_bits(int premiumShift)
+    public void GetTransactions_selects_the_blob_tx_with_the_highest_fee_when_its_fee_exceeds_64_bits(int premiumShift) =>
+        AssertBlobSelection(UInt256.One << premiumShift, 1.GWei, expectSecond: false);
+
+    [Test]
+    public void GetTransactions_saturates_the_sum_when_both_blob_fees_fit_individually() =>
+        AssertBlobSelection(UInt256.MaxValue / 28_000 + 1, UInt256.MaxValue / 42_000 + 1, expectSecond: true);
+
+    private static void AssertBlobSelection(UInt256 highestPremium, UInt256 secondPremium, bool expectSecond)
     {
         TestSingleReleaseSpecProvider specProvider = new(Cancun.Instance);
         static MempoolTransaction BlobTx(PrivateKey key, int blobCount, UInt256 premium) => Build.A.Transaction
@@ -482,8 +489,8 @@ public class TxPoolSourceTests
             .WithGasLimit(21_000)
             .SignedAndResolved(key)
             .MempoolTestObject;
-        MempoolTransaction highest = BlobTx(TestItem.PrivateKeyA, 2, UInt256.One << premiumShift);
-        MempoolTransaction[] others = [BlobTx(TestItem.PrivateKeyB, 3, 1.GWei), BlobTx(TestItem.PrivateKeyC, 3, 1.GWei)];
+        MempoolTransaction highest = BlobTx(TestItem.PrivateKeyA, 2, highestPremium);
+        MempoolTransaction[] others = [BlobTx(TestItem.PrivateKeyB, 3, secondPremium), BlobTx(TestItem.PrivateKeyC, 3, 1.GWei)];
         Dictionary<ValueHash256, MempoolTransaction> fullTransactions = new()
         {
             [highest.Hash!.ValueHash256] = highest,
@@ -517,6 +524,7 @@ public class TxPoolSourceTests
         {
             Assert.That(selected, Has.Length.EqualTo(2), "2 + 3 of the 8 pending blobs fit the 6 slots");
             Assert.That(selected, Does.Contain(highest.Hash), "the transaction with the highest fee is always worth its slots");
+            if (expectSecond) Assert.That(selected, Does.Contain(others[0].Hash));
         }
     }
 
