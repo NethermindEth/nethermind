@@ -185,6 +185,9 @@ public sealed class BlockInfoSkipList(
         }
     }
 
+    /// <inheritdoc/>
+    bool IBlockInfoSkipList.BuildEntry(BlockHeader header) => BuildEntry(header) is not null;
+
     /// <summary>Builds and stores the entry of <paramref name="header"/> from the entries of the blocks after its skip ancestor.</summary>
     /// <param name="header">The block whose entry to build.</param>
     /// <returns>The entry, or <see langword="null"/> when an entry it needs is missing and cannot be built.</returns>

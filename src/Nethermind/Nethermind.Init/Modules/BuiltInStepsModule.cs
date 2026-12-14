@@ -11,6 +11,7 @@ public class BuiltInStepsModule : Module
 {
     public static readonly StepInfo[] BuiltInSteps =
     [
+        typeof(BuildBlockInfoSkipList),
         typeof(ConfigureMemoryAllocators),
         typeof(DatabaseMigrations),
         typeof(InitializeBlockchain),

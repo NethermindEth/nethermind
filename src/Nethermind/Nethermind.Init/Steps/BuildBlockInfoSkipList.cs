@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Autofac.Features.AttributeFilters;
+using Nethermind.Api.Steps;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.SkipList;
+using Nethermind.Core;
+using Nethermind.Core.Collections;
+using Nethermind.Db;
+using Nethermind.Logging;
+
+namespace Nethermind.Init.Steps;
+
+/// <summary>Builds the skip list entries of the main chain when the skip list database is empty, as after an upgrade.</summary>
+/// <remarks>
+/// <para>
+/// Runs before the block tree is used, so that the database is checked as the previous run left it. The entries are
+/// then built in the background, and lookups build the ones they need meanwhile.
+/// </para>
+/// <para>
+/// The chain is split into chunks of <see cref="ChunkLength"/> blocks, built in parallel. A chunk builds every entry
+/// whose skip ancestor is in it or just below it, which leaves only its last block when that block's skip ancestor is
+/// further down. Those are built last, in ascending order, from the entries the chunks stored.
+/// </para>
+/// </remarks>
+[RunnerStepDependencies(dependencies: [typeof(InitializeBlockTree)], dependents: [typeof(InitializeBlockchain)])]
+public sealed class BuildBlockInfoSkipList(
+    [KeyFilter(DbNames.BlockInfoSkipList)] IDb db,
+    IBlockTree blockTree,
+    IBlockInfoSkipList blockInfoSkipList,
+    ILogManager logManager) : IStep, IAsyncDisposable
+{
+    private const ulong ChunkLength = 4096;
+
+    private readonly ILogger _logger = logManager.GetClassLogger<BuildBlockInfoSkipList>();
+    private readonly CancellationTokenSource _stop = new();
+    private Task _build = Task.CompletedTask;
+
+    internal Task Completion => _build;
+
+    public Task Execute(CancellationToken cancellationToken)
+    {
+        if (blockTree.Head is { } head && !db.GetAllKeys().Any())
+        {
+            CancellationToken stopToken = _stop.Token;
+            _build = Task.Run(() => Build(head.Number, stopToken), CancellationToken.None);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private void Build(ulong headNumber, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Headers sync leaves no headers below the lowest one it inserted.
+            ulong firstNumber = Math.Max(1, blockTree.LowestInsertedHeader?.Number ?? 1);
+            if (headNumber < firstNumber) return;
+
+            if (_logger.IsInfo) _logger.Info($"Building the block info skip list, blocks {firstNumber} to {headNumber}.");
+            using (ProgressReporter progress = new("Skip list", logManager, headNumber - firstNumber + 1))
+            {
+                ulong builtBlocks = 0;
+                ParallelOptions options = new() { CancellationToken = cancellationToken, MaxDegreeOfParallelism = Environment.ProcessorCount };
+                Parallel.For((long)((firstNumber - 1) / ChunkLength), (long)((headNumber - 1) / ChunkLength) + 1, options, chunk =>
+                {
+                    ulong start = Math.Max(firstNumber, (ulong)chunk * ChunkLength + 1);
+                    ulong end = Math.Min(headNumber, ((ulong)chunk + 1) * ChunkLength);
+                    BuildChunk(start, end);
+                    progress.Update(Interlocked.Add(ref builtBlocks, end - start + 1));
+                });
+            }
+
+            for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (BlockInfoSkipList.GetSkipNumber(number) + ChunkLength < number && FindHeader(number) is { } header)
+                {
+                    blockInfoSkipList.BuildEntry(header);
+                }
+            }
+
+            if (_logger.IsInfo) _logger.Info("Built the block info skip list.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error("Building the block info skip list failed; lookups build the remaining entries when they need them.", e);
+        }
+    }
+
+    /// <summary>Builds the entries of the main chain blocks <paramref name="start"/> to <paramref name="end"/>, split into runs of stored headers that form a chain.</summary>
+    private void BuildChunk(ulong start, ulong end)
+    {
+        using ArrayPoolList<BlockHeader> headers = new((int)(end - start + 1));
+        for (ulong number = start; number <= end; number++)
+        {
+            // The main chain can change under a running node, so a header may not be the child of the one before it.
+            BlockHeader? header = FindHeader(number);
+            if (header is null || (headers.Count > 0 && header.ParentHash != headers[headers.Count - 1].Hash))
+            {
+                blockInfoSkipList.BuildPartialEntries(headers);
+                headers.Clear();
+            }
+
+            if (header is not null) headers.Add(header);
+        }
+
+        blockInfoSkipList.BuildPartialEntries(headers);
+    }
+
+    private BlockHeader? FindHeader(ulong number) => blockTree.FindHeader(number, BlockTreeLookupOptions.RequireCanonical);
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        await _build;
+        _stop.Dispose();
+    }
+}

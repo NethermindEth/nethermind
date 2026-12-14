@@ -28,4 +28,8 @@ public interface IBlockInfoSkipList
     /// <remarks>An entry whose skip ancestor is below the parent of the first header is skipped, to be built by a later lookup.</remarks>
     /// <exception cref="System.ArgumentException">A header is not the child of the header before it.</exception>
     void BuildPartialEntries(IReadOnlyList<BlockHeader> headers);
+
+    /// <summary>Builds and stores the entry of <paramref name="header"/>, building the missing entries it sums.</summary>
+    /// <returns>Whether the entry is built: <see langword="false"/> when a header it needs is not stored.</returns>
+    bool BuildEntry(BlockHeader header);
 }
