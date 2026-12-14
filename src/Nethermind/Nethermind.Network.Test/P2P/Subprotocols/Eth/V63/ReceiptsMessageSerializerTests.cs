@@ -184,19 +184,21 @@ public class ReceiptsMessageSerializerTests
     }
 
     [TestCase("f90102817f", true, TestName = "Deserialize_old_form_bloom_with_its_header")]
+    [TestCase("f90103817f", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_length")]
     [TestCase("f90102817e", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_last_header_byte")]
     [TestCase("f90102807f", false, TestName = "Deserialize_rejects_old_form_bloom_with_wrong_inner_prefix")]
     public void Deserialize_checks_the_old_form_bloom_header(string bloomHeader, bool isValid)
     {
         // [[[status, gasUsed, bloom, logs]]] with the bloom in the old sequence form some nodes send.
-        string receipt = "f90108" + "01" + "01" + bloomHeader + new string('0', 2 * Bloom.ByteLength) + "c0";
+        byte[] bloomBytes = Enumerable.Repeat((byte)1, Bloom.ByteLength).ToArray();
+        string receipt = "f90108" + "01" + "01" + bloomHeader + bloomBytes.ToHexString() + "c0";
         byte[] bytes = Bytes.FromHexString("f9010e" + "f9010b" + receipt);
         ReceiptsMessageSerializer serializer = new(MainnetSpecProvider.Instance);
 
         if (isValid)
         {
             using ReceiptsMessage message = serializer.Deserialize(bytes);
-            Assert.That(message.TxReceipts[0][0].Bloom, Is.EqualTo(Bloom.Empty));
+            Assert.That(message.TxReceipts[0][0].Bloom, Is.EqualTo(new Bloom(bloomBytes)));
         }
         else
         {
