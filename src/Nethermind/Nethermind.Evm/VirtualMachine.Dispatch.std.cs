@@ -518,7 +518,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         throw IL.Unreachable();
                     }
 
-                    if (typeof(TOpcode) == typeof(Math2Opcode<EvmInstructions.OpMul, OffFlag>))
+                    if (typeof(TOpcode) == typeof(Math2Opcode<EvmInstructions.OpMul, OffFlag>) &&
+                        (Instruction)Unsafe.Add(ref stack.Code, pc) is Instruction.ADD or Instruction.POP or Instruction.PUSH32)
                     {
                         gas = GetExecutionGas(ref localGas);
                         EvmInstructions.MultiplyAndContinue(ref stack, ref gas, ref pc, ref opCodeCount);
