@@ -642,7 +642,7 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_uninstall_filter_returns_false_for_unknown_id()
+    public async Task Eth_uninstall_filter_returns_false_for_id_above_int_range()
     {
         using Context ctx = await Context.Create();
         string serialized = await ctx.Test.TestEthRpc("eth_uninstallFilter", "0xd003d345df");
