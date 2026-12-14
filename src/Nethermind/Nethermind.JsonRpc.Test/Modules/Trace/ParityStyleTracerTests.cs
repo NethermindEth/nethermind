@@ -85,12 +85,12 @@ public class ParityStyleTracerTests
             .TestObject;
 
         ResultWrapper<ParityTxTraceFromReplay> result = _traceRpcModule.trace_rawTransaction(
-            TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).Bytes, new[] { "trace" });
+            TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping), new[] { "trace" });
         Assert.That(result.Data, Is.Not.Null);
     }
 
     /// <summary>
-    /// The chain pays no block reward (as on Taiko or Optimism, which are always post-merge), so the trace has no reward
+    /// The chain pays no block reward (as on Taiko, which is always post-merge), so the trace has no reward
     /// record.
     /// </summary>
     [Test]

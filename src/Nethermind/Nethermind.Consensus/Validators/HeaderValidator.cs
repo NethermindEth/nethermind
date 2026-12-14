@@ -33,8 +33,15 @@ namespace Nethermind.Consensus.Validators
 
         public static bool ValidateHash(BlockHeader header, out Hash256 actualHash)
         {
-            actualHash = header.CalculateHash();
-            return header.Hash == actualHash;
+            ValueHash256 calculatedHash = header.CalculateValueHash();
+            if (header.Hash is { } hash && hash.ValueHash256 == calculatedHash)
+            {
+                actualHash = hash;
+                return true;
+            }
+
+            actualHash = new Hash256(calculatedHash);
+            return false;
         }
 
         public static bool ValidateHash(BlockHeader header) => ValidateHash(header, out _);
@@ -90,12 +97,12 @@ namespace Nethermind.Consensus.Validators
                    && (!validateHash || ValidateHash(header, ref error))
                    && ValidateExtraData(header, spec = _specProvider.GetSpec(header), isUncle, ref error)
                    && (orphaned || ValidateParent(header, parent, ref error))
+                   && (orphaned || ValidateBlockNumber(header, parent, ref error))
                    && (orphaned || ValidateTotalDifficulty(header, parent, ref error))
                    && (orphaned || ValidateSeal(header, parent, isUncle, ref error))
                    && ValidateGasUsed(header, ref error)
                    && (orphaned || ValidateGasLimitRange(header, parent, spec, ref error))
                    && (orphaned || ValidateTimestamp(header, parent, ref error))
-                   && (orphaned || ValidateBlockNumber(header, parent, ref error))
                    && (orphaned || Validate1559(header, parent, spec, ref error))
                    && ValidateWithdrawalsRoot(header, spec, ref error)
                    && ValidateBlobGasFields(header, spec, ref error)
@@ -182,7 +189,12 @@ namespace Nethermind.Consensus.Validators
         {
             if (spec.IsEip1559Enabled)
             {
-                UInt256? expectedBaseFee = BaseFeeCalculator.Calculate(parent, spec);
+                if (!BaseFeeCalculator.TryCalculate(parent, spec, out UInt256 expectedBaseFee))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.ToString(BlockHeader.Format.Short)}) incorrect base fee. Calculated base fee exceeds 2^256 - 1, Current base fee: {header.BaseFeePerGas} ");
+                    error = BlockErrorMessages.BaseFeePerGasOverflow;
+                    return false;
+                }
 
                 if (expectedBaseFee != header.BaseFeePerGas)
                 {

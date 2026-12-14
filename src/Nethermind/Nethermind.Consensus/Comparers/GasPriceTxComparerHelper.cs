@@ -18,8 +18,8 @@ namespace Nethermind.Consensus.Comparers
             // EIP1559 changed the way we're sorting transactions. The transaction with a higher miner tip should go first
             if (isEip1559Enabled)
             {
-                UInt256 xGasPrice = UInt256.Min(x.MaxFeePerGas, x.MaxPriorityFeePerGas + baseFee);
-                UInt256 yGasPrice = UInt256.Min(y.MaxFeePerGas, y.MaxPriorityFeePerGas + baseFee);
+                UInt256 xGasPrice = x.CalculateEffectiveGasPrice(true, baseFee);
+                UInt256 yGasPrice = y.CalculateEffectiveGasPrice(true, baseFee);
                 if (xGasPrice < yGasPrice) return TxComparisonResult.YFirst;
                 if (xGasPrice > yGasPrice) return TxComparisonResult.XFirst;
 

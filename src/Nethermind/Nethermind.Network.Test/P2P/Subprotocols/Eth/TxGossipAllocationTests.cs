@@ -3,10 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus;
@@ -107,7 +107,7 @@ public class TxGossipAllocationTests
 
         IBlockTree blockTree = Build.A.BlockTree(_specProvider).OfChainLength(1).TestObject;
         ChainHeadSpecProvider headSpec = new(_specProvider, blockTree);
-        IComparer<Transaction> comparer = new TransactionComparerProvider(_specProvider, blockTree).GetDefaultComparer();
+        IComparer<MempoolTransaction> comparer = new TransactionComparerProvider(_specProvider, blockTree).GetDefaultComparer();
         TxPoolConfig txPoolConfig = new() { Size = 4 * TxsPerBatch * 4, GasLimit = 1_000_000 };
 
         _txPool = new TxPool.TxPool(
@@ -194,23 +194,23 @@ public class TxGossipAllocationTests
     private RoundTripAllocations RunRoundTrip(Transaction[] txs)
     {
         // Every peer announces the batch; the first announcer is asked for it, the rest are kept as fallbacks.
-        ZeroPacket[] announcements = new ZeroPacket[Peers];
+        NettyBufferPacket[] announcements = new NettyBufferPacket[Peers];
         for (int i = 0; i < Peers; i++) announcements[i] = Packet(Announcement(txs), Eth68MessageCode.NewPooledTransactionHashes);
         foreach (LoopbackSession session in _sessions) session.ClearRequests();
 
         long announce = MeasureHandling(announcements);
 
-        ZeroPacket[] responses = new ZeroPacket[Peers];
+        NettyBufferPacket[] responses = new NettyBufferPacket[Peers];
         int requestedTxs = 0;
         for (int i = 0; i < Peers; i++)
         {
             LoopbackSession session = _sessions[i];
             if (session.RequestCount == 0) continue;
             Assert.That(session.RequestCount, Is.EqualTo(1), "harness expects one pooled-transactions request per peer");
-            Transaction[] requested = Requested(txs, session.RequestedHashes);
+            MempoolTransaction[] requested = Requested(txs, session.RequestedHashes);
             requestedTxs += requested.Length;
             responses[i] = Packet(
-                new PooledTransactionsMessage(session.LastRequestId, new V65PooledTransactionsMessage(new ArrayPoolList<Transaction>(requested.Length, requested))),
+                new PooledTransactionsMessage(session.LastRequestId, new V65PooledTransactionsMessage(new ArrayPoolList<MempoolTransaction>(requested.Length, requested))),
                 Eth66MessageCode.PooledTransactions);
         }
         Assert.That(requestedTxs, Is.EqualTo(txs.Length), "every announced tx is requested exactly once");
@@ -218,18 +218,18 @@ public class TxGossipAllocationTests
         long deliver = MeasureHandling(responses);
         Assert.That(_txPool.GetPendingTransactionsCount(), Is.GreaterThanOrEqualTo(txs.Length), "batch admitted");
 
-        ZeroPacket[] duplicates = new ZeroPacket[Peers];
+        NettyBufferPacket[] duplicates = new NettyBufferPacket[Peers];
         for (int i = 0; i < Peers; i++)
         {
             if (responses[i] is not null) continue;
-            duplicates[i] = Packet(new TransactionsMessage(new ArrayPoolList<Transaction>(txs.Length, txs)), Eth62MessageCode.Transactions);
+            duplicates[i] = Packet(new TransactionsMessage(new ArrayPoolList<MempoolTransaction>(txs.Length, txs.Select(static tx => (MempoolTransaction)tx))), Eth62MessageCode.Transactions);
         }
         int duplicatePeers = Peers - 1;
         long duplicate = MeasureHandling(duplicates);
 
         ValueHash256[] hashes = new ValueHash256[txs.Length];
         for (int i = 0; i < txs.Length; i++) hashes[i] = txs[i].Hash!;
-        ZeroPacket[] serveRequests = new ZeroPacket[Peers];
+        NettyBufferPacket[] serveRequests = new NettyBufferPacket[Peers];
         serveRequests[Peers - 1] = Packet(
             new GetPooledTransactionsMessage(new ArrayPoolList<ValueHash256>(hashes.Length, hashes)),
             Eth66MessageCode.GetPooledTransactions);
@@ -261,19 +261,19 @@ public class TxGossipAllocationTests
         return (double)allocated / Peers;
     }
 
-    private long MeasureHandling(ZeroPacket?[] packets)
+    private long MeasureHandling(NettyBufferPacket?[] packets)
     {
         long allocated = 0;
         for (int i = 0; i < packets.Length; i++)
         {
-            ZeroPacket? packet = packets[i];
+            NettyBufferPacket? packet = packets[i];
             if (packet is null) continue;
 
             long start = GC.GetAllocatedBytesForCurrentThread();
             _handlers[i].HandleMessage(packet);
             allocated += GC.GetAllocatedBytesForCurrentThread() - start;
 
-            packet.Content.Release();
+            packet.Release();
         }
         return allocated;
     }
@@ -307,9 +307,9 @@ public class TxGossipAllocationTests
 
     private static NewPooledTransactionHashesMessage68 Announcement(Transaction[] txs)
     {
-        ArrayPoolList<byte> types = new(txs.Length);
-        ArrayPoolList<int> sizes = new(txs.Length);
-        ArrayPoolList<ValueHash256> hashes = new(txs.Length);
+        ArrayPoolList<byte> types = [with(txs.Length)];
+        ArrayPoolList<int> sizes = [with(txs.Length)];
+        ArrayPoolList<ValueHash256> hashes = [with(txs.Length)];
         foreach (Transaction tx in txs)
         {
             types.Add((byte)tx.Type);
@@ -319,34 +319,34 @@ public class TxGossipAllocationTests
         return new NewPooledTransactionHashesMessage68(types, sizes, hashes);
     }
 
-    private static Transaction[] Requested(Transaction[] txs, ReadOnlySpan<ValueHash256> hashes)
+    private static MempoolTransaction[] Requested(Transaction[] txs, ReadOnlySpan<ValueHash256> hashes)
     {
-        Transaction[] requested = new Transaction[hashes.Length];
+        MempoolTransaction[] requested = new MempoolTransaction[hashes.Length];
         for (int i = 0; i < hashes.Length; i++)
         {
             foreach (Transaction tx in txs)
             {
                 if (tx.Hash!.ValueHash256 == hashes[i]) requested[i] = tx;
             }
-            Assert.That(requested[i], Is.Not.Null, "requested hash was never announced");
+            Assert.That(requested[i].Transaction, Is.Not.Null, "requested hash was never announced");
         }
         return requested;
     }
 
-    private ZeroPacket Packet<T>(T message, int code) where T : MessageBase
+    private NettyBufferPacket Packet<T>(T message, int code) where T : P2PMessage
     {
         IByteBuffer buffer = _serializer.ZeroSerialize(message);
         buffer.ReadByte();
         (message as IDisposable)?.Dispose();
-        return new ZeroPacket(buffer) { PacketType = (byte)code };
+        return new NettyBufferPacket(buffer) { PacketType = (byte)code };
     }
 
     private void ReceiveStatus(Eth68ProtocolHandler handler, Block genesis)
     {
         StatusMessage status = new() { GenesisHash = genesis.Hash, BestHash = genesis.Hash };
-        ZeroPacket packet = Packet(status, Eth62MessageCode.Status);
+        NettyBufferPacket packet = Packet(status, Eth62MessageCode.Status);
         handler.HandleMessage(packet);
-        packet.Content.Release();
+        packet.Release();
     }
 
     private readonly record struct RoundTripAllocations(double AnnouncePerHashPerPeer, double DeliverPerTx, double DuplicatePerTxPerPeer, double ServePerTx)
@@ -463,6 +463,8 @@ public class TxGossipAllocationTests
         public SessionState State => SessionState.Initialized;
         public SessionState BestStateReached => SessionState.Initialized;
         public bool IsClosing => false;
+        public bool IsChannelClosed => false;
+        public bool IsOutboundBufferFull => false;
         public PublicKey RemoteNodeId => node.Id;
         public PublicKey ObsoleteRemoteNodeId => null!;
         public string RemoteHost { get; set; } = string.Empty;
@@ -477,22 +479,19 @@ public class TxGossipAllocationTests
         public IPingSender PingSender { get; set; } = null!;
 
         public void ReceiveMessage(ZeroPacket zeroPacket) { }
+        public bool TryRejectMessage(int packetType, int size) => false;
         public void EnableSnappy() { }
-        public void AddSupportedCapability(Capability capability) { }
-        public bool HasAvailableCapability(Capability capability) => true;
-        public bool HasAgreedCapability(Capability capability) => true;
         public void AddProtocolHandler(IProtocolHandler handler) { }
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler)
         {
             handler = null!;
             return false;
         }
-        public void Init(byte p2PVersion, IChannelHandlerContext context, IPacketSender packetSender) { }
+        public void Init(byte p2PVersion, IPacketSender packetSender) { }
         public void InitiateDisconnect(DisconnectReason disconnectReason, string details) =>
             throw new AssertionException($"peer {node.Id} disconnected: {disconnectReason} {details}");
         public void MarkDisconnected(DisconnectReason disconnectReason, DisconnectType disconnectType, string details) { }
         public void Handshake(PublicKey handshakeRemoteNodeId) { }
-        public void StartTrackingSession() { }
         public void Dispose() { }
 
         public event EventHandler<DisconnectEventArgs> Disconnecting { add { } remove { } }

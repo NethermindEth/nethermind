@@ -17,6 +17,7 @@ using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
 using NUnit.Framework;
@@ -147,12 +148,13 @@ public class PatriciaTreeBulkSetterTests
     }
 
     [Test]
-    public void Parallel_bulk_set_on_a_worker_that_ran_a_failed_job_computes_the_right_root([Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme scheme)
+    public void Parallel_bulk_set_on_a_worker_that_ran_a_failed_job_computes_the_right_root([Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme scheme,
+        [Values] bool rootMissingNibble7)
     {
         if (Core.Cpu.RuntimeInformation.IsSingleProcessor) Assert.Ignore("Requires parallel trie work.");
 
         using MemDb db = new();
-        (Hash256 root, List<(Hash256 key, byte[] value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme));
+        (Hash256 root, List<(Hash256 key, byte[] value)> updates) = OnNewThread(() => CreatePrefixedTree(db, scheme, rootMissingNibble7 ? 7 : -1));
         Hash256 expected = OnNewThread(() => SetOneByOne(CreateTree(db, scheme, root), updates));
 
         using Rendezvous failingJobs = new();
@@ -206,17 +208,19 @@ public class PatriciaTreeBulkSetterTests
     }
 
     /// <summary>
-    /// A committed tree with 16 keys under each two-nibble prefix, and an update of one key under each prefix whose
-    /// second nibble is below 9: 144 entries over all 16 first nibbles, so a bulk set of them runs in parallel, and one
-    /// entry per depth-2 node, so each job writes it with a single walk from that node.
+    /// A committed tree with 16 keys under each two-nibble prefix whose first nibble is not <paramref name="missingFirstNibble"/>,
+    /// and an update of one key under each prefix whose second nibble is below 9: at least 128 entries over at least two first
+    /// nibbles, so a bulk set of them runs in parallel, and one entry per depth-2 node, so each job writes it with a single walk
+    /// from that node.
     /// </summary>
-    private static (Hash256 root, List<(Hash256 key, byte[] value)> updates) CreatePrefixedTree(MemDb db, INodeStorage.KeyScheme scheme)
+    private static (Hash256 root, List<(Hash256 key, byte[] value)> updates) CreatePrefixedTree(MemDb db, INodeStorage.KeyScheme scheme, int missingFirstNibble = -1)
     {
         Random rng = new(1);
         PatriciaTree tree = CreateTree(db, scheme, Keccak.EmptyTreeHash);
         List<(Hash256 key, byte[] value)> updates = [];
         for (int prefix = 0; prefix < 256; prefix++)
         {
+            if (prefix >> 4 == missingFirstNibble) continue;
             for (int i = 0; i < 16; i++)
             {
                 byte[] key = new byte[32];
@@ -558,7 +562,7 @@ public class PatriciaTreeBulkSetterTests
             {
                 TreeDumper td = new(expectAccounts: false);
                 pTree.Commit();
-                pTree.Accept(td, pTree.RootHash);
+                pTree.Accept(new NodeRecordVisitorAdapter<OldStyleTrieVisitContext>(td), pTree.RootHash);
                 if (pTree.RootHash != root)
                 {
                     TestContext.Error.WriteLine($"Baseline {originalDump}");
@@ -647,7 +651,7 @@ public class PatriciaTreeBulkSetterTests
             {
                 TreeDumper td = new(expectAccounts: false);
                 pTree.Commit();
-                pTree.Accept(td, pTree.RootHash);
+                pTree.Accept(new NodeRecordVisitorAdapter<OldStyleTrieVisitContext>(td), pTree.RootHash);
                 if (pTree.RootHash != root)
                 {
                     TestContext.Error.WriteLine($"Baseline {originalDump}");
@@ -703,7 +707,7 @@ public class PatriciaTreeBulkSetterTests
             {
                 TreeDumper td = new(expectAccounts: false);
                 pTree.Commit();
-                pTree.Accept(td, pTree.RootHash);
+                pTree.Accept(new NodeRecordVisitorAdapter<OldStyleTrieVisitContext>(td), pTree.RootHash);
                 if (pTree.RootHash != root)
                 {
                     TestContext.Error.WriteLine($"Baseline {originalDump}");
@@ -749,7 +753,7 @@ public class PatriciaTreeBulkSetterTests
             {
                 pTree.Commit();
                 TreeDumper td = new(expectAccounts: false);
-                pTree.Accept(td, pTree.RootHash);
+                pTree.Accept(new NodeRecordVisitorAdapter<OldStyleTrieVisitContext>(td), pTree.RootHash);
                 originalDump = td.ToString();
             }
             root = pTree.RootHash;

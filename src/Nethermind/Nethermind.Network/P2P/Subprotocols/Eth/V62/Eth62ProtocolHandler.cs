@@ -20,6 +20,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -28,7 +29,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 {
-    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IZeroProtocolHandler, IKnownTransactionFilter
+    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IKnownTransactionFilter
     {
         protected bool _statusReceived;
         private readonly TxFloodController _floodController;
@@ -41,7 +42,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handleSlow;
         private readonly Func<TransactionsRequest, CancellationToken, ValueTask> _handlePooledTransactionsSlow;
 
-        protected readonly record struct TransactionsRequest(IOwnedReadOnlyList<Transaction> Transactions, int StartIndex);
+        protected readonly record struct TransactionsRequest(IOwnedReadOnlyList<MempoolTransaction> Transactions, int StartIndex);
 
         public Eth62ProtocolHandler(ISession session,
             IMessageSerializationService serializer,
@@ -61,8 +62,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             _txGossipPolicy = transactionsGossipPolicy ?? TxPool.ShouldGossip.Instance;
             _handleSlow = HandleSlow;
             _handlePooledTransactionsSlow = HandlePooledTransactionsSlow;
-
-            EnsureGossipPolicy();
         }
 
         public void DisableTxFiltering() => _floodController.IsEnabled = false;
@@ -113,7 +112,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {
-            int size = message.Content.ReadableBytes;
+            int size = message.Content.Length;
 
             bool CanAcceptBlockGossip()
             {
@@ -139,7 +138,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 case Eth62MessageCode.Status:
                     {
-                        using StatusMessage statusMsg = Deserialize<StatusMessage>(message.Content);
+                        using StatusMessage statusMsg = DeserializeStatus<StatusMessage>(message);
                         ReportIn(statusMsg, size);
                         Handle(statusMsg);
                         return true;
@@ -147,7 +146,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 case Eth62MessageCode.NewBlockHashes:
                     if (CanAcceptBlockGossip())
                     {
-                        using NewBlockHashesMessage newBlockHashesMessage = Deserialize<NewBlockHashesMessage>(message.Content);
+                        using NewBlockHashesMessage newBlockHashesMessage = Deserialize<NewBlockHashesMessage>(message);
                         ReportIn(newBlockHashesMessage, size);
                         Handle(newBlockHashesMessage);
                     }
@@ -179,7 +178,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     HandleInBackground<GetBlockHeadersMessage, BlockHeadersMessage>(message, Handle);
                     return true;
                 case Eth62MessageCode.BlockHeaders:
-                    BlockHeadersMessage headersMsg = Deserialize<BlockHeadersMessage>(message.Content);
+                    BlockHeadersMessage headersMsg = Deserialize<BlockHeadersMessage>(message);
                     ReportIn(headersMsg, size);
                     Handle(headersMsg, size);
                     return true;
@@ -187,7 +186,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     HandleInBackground<GetBlockBodiesMessage, BlockBodiesMessage>(message, Handle);
                     return true;
                 case Eth62MessageCode.BlockBodies:
-                    BlockBodiesMessage bodiesMsg = Deserialize<BlockBodiesMessage>(message.Content);
+                    BlockBodiesMessage bodiesMsg = Deserialize<BlockBodiesMessage>(message);
                     ReportIn(bodiesMsg, size);
                     HandleBodies(bodiesMsg, size);
                     return true;
@@ -210,18 +209,27 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             }
         }
 
-        private bool CanGossip => EnsureGossipPolicy();
-
-        private bool EnsureGossipPolicy()
+        /// <summary>Deserializes the peer's Status message.</summary>
+        /// <remarks>
+        /// A first Status that fails to decode can't be validated, so the peer is reported as failing validation, as a
+        /// peer on another network is. Otherwise it is dialed again whenever its disconnect delay runs out. A later Status
+        /// isn't reported, as the peer's first one decoded.
+        /// </remarks>
+        /// <exception cref="RlpReaderException">The Status fails to decode.</exception>
+        private protected T DeserializeStatus<T>(ZeroPacket message) where T : P2PMessage
         {
-            if (!_gossipPolicy.CanGossipBlocks)
+            try
             {
-                SyncServer.StopNotifyingPeersAboutNewBlocks();
-                return false;
+                return Deserialize<T>(message);
             }
-
-            return true;
+            catch (RlpReaderException) when (!_statusReceived)
+            {
+                StatsManager.ReportFailedValidation(Session.Node, CompatibilityValidationType.InvalidStatus);
+                throw;
+            }
         }
+
+        private bool CanGossip => _gossipPolicy.CanGossipBlocks;
 
         private void Handle(StatusMessage status)
         {
@@ -247,8 +255,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             };
 
             Session.IsNetworkIdMatched = SyncServer.NetworkId == status.NetworkId;
-            HeadHash = status.BestHash;
             TotalDifficulty = status.TotalDifficulty;
+            HeadHash = status.BestHash;
             NotifyProtocolInitialized(eventArgs);
         }
 
@@ -256,21 +264,21 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             where T : P2PMessage
         {
             message = null;
-            RlpReader ctx = new(packet.Content.AsSpan());
+            RlpReader ctx = new(packet.Content);
             if (typeof(T) == typeof(V66.Messages.PooledTransactionsMessage))
             {
-                ctx.ReadSequenceLength();
+                ctx = ctx.EnterSequence(out _);
                 ctx.DecodeLong();
             }
-            int transactionCount = TransactionsMessageSerializer.ReadTransactionCount(ref ctx, out _);
-            InboundTransactionBudget.Reservation? reservation = _transactionBudget.TryReserve(packet.Content.ReadableBytes, transactionCount);
+            int transactionCount = TransactionsMessageSerializer.ReadTransactionCount(ref ctx);
+            InboundTransactionBudget.Reservation? reservation = _transactionBudget.TryReserve(packet.Content.Length, transactionCount);
             if (reservation is null)
             {
                 // Locally discarded responses cannot be judged for usefulness. As with scheduler rejection,
                 // resetting both sampling windows avoids false penalties but also discards unrelated evidence.
                 if (pooledResponse)
                     IgnorePooledTransactionResponse();
-                ReportIn("Transaction message ignored, inbound byte budget exhausted", packet.Content.ReadableBytes);
+                ReportIn("Transaction message ignored, inbound byte budget exhausted", packet.Content.Length);
                 return false;
             }
 
@@ -279,7 +287,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 // Pooled responses keep every item: the flood controller and announcement checks judge the response as sent.
                 using (TransactionsMessageSerializer.SkipKnown(typeof(T) == typeof(TransactionsMessage) ? this : null))
                 {
-                    message = Deserialize<T>(packet.Content);
+                    message = Deserialize<T>(packet);
                 }
                 TransactionsMessage transactions = getTransactions(message);
                 reservation.Attach(transactions.Transactions);
@@ -337,9 +345,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             TryScheduleTransactions(msg, _handleSlow);
         }
 
-        private static bool ContainsBlobTransaction(ReadOnlySpan<Transaction> transactions)
+        private static bool ContainsBlobTransaction(ReadOnlySpan<MempoolTransaction> transactions)
         {
-            foreach (Transaction tx in transactions)
+            foreach (MempoolTransaction tx in transactions)
             {
                 if (tx.CarriesBlobs) return true;
             }
@@ -357,7 +365,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         private bool TryScheduleTransactions(TransactionsMessage msg, Func<TransactionsRequest, CancellationToken, ValueTask> handler)
         {
-            IOwnedReadOnlyList<Transaction> iList = msg.Transactions;
+            IOwnedReadOnlyList<MempoolTransaction> iList = msg.Transactions;
             if (!BackgroundTaskScheduler.TryScheduleBackgroundTask(new TransactionsRequest(iList, 0), handler))
             {
                 ReturnUnsubmittedTransactions(iList.AsSpan());
@@ -376,8 +384,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 
         protected virtual ValueTask HandleSlow(TransactionsRequest request, CancellationToken cancellationToken)
         {
-            IOwnedReadOnlyList<Transaction> transactions = request.Transactions;
-            ReadOnlySpan<Transaction> transactionsSpan = transactions.AsSpan();
+            IOwnedReadOnlyList<MempoolTransaction> transactions = request.Transactions;
+            ReadOnlySpan<MempoolTransaction> transactionsSpan = transactions.AsSpan();
 
             int currentIdx = request.StartIndex;
             bool isTrace = Logger.IsTrace;
@@ -426,18 +434,19 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             return ValueTask.CompletedTask;
         }
 
-        protected static void ReturnUnsubmittedTransactions(ReadOnlySpan<Transaction> transactions)
+        protected static void ReturnUnsubmittedTransactions(ReadOnlySpan<MempoolTransaction> transactions)
         {
-            foreach (Transaction tx in transactions)
+            foreach (MempoolTransaction tx in transactions)
             {
+                tx.NetworkWrapper?.ReturnPooledBuffers();
                 tx.ClearPreHash();
-                TxDecoder.TxObjectPool.Return(tx);
+                TxDecoder.TxObjectPool.Return(tx.Transaction);
             }
         }
 
         /// <summary>Submits an inbound transaction, transferring ownership to the pool or recycling it.</summary>
         /// <remarks>The caller must not access the transaction after submission.</remarks>
-        protected void PrepareAndSubmitTransaction(Transaction tx, bool isTrace)
+        protected void PrepareAndSubmitTransaction(MempoolTransaction tx, bool isTrace)
         {
             tx.Timestamp = _timestamper.UnixTime.Seconds;
             if (tx.Hash is not null)
@@ -448,7 +457,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             // A blob tx hash does not cover the sidecar: if a copy with a bad sidecar was rejected first, judge this
             // copy on its own, as the sparse path does. Done before the only submission, since a rejected owned tx
             // has its sidecar buffers returned to the pool.
-            if (tx.SupportsBlobs && tx.Hash is { } hash)
+            if (tx.CarriesBlobs && tx.Hash is { } hash)
             {
                 _txPool.ForgetInvalidBlobProofs(hash);
             }
@@ -459,8 +468,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 ? recyclablePool.SubmitOwnedTx(tx, this, out canRecycle)
                 : _txPool.SubmitTx(tx, TxHandlingOptions.None);
             _floodController.Report(accepted);
-            if (isTrace) Log(tx, accepted);
-            if (!accepted && canRecycle) ReturnUnsubmittedTransactions(new ReadOnlySpan<Transaction>(in tx));
+            if (isTrace) Log(tx.Transaction, accepted);
+            if (!accepted && canRecycle) ReturnUnsubmittedTransactions(new ReadOnlySpan<MempoolTransaction>(in tx));
 
             void Log(Transaction tx, in AcceptTxResult accepted) => Logger.Trace($"{Node?.ToString("c"):hide} sent {tx.Hash} tx and it was {accepted} (chain ID = {tx.Signature?.ChainId})");
         }
@@ -561,6 +570,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(msg);
         }
 
-        protected override void OnDisposed() => ClearProtocolEvents();
+        protected override void OnDisposed() { }
     }
 }

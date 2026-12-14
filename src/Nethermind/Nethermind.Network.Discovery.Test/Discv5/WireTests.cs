@@ -492,6 +492,68 @@ public class WireTests
         Assert.That(nodes, Has.One.Matches<Node>(node => node?.Id.Equals(liveKey.PublicKey) == true));
     }
 
+    [Test]
+    [CancelAfter(10000)]
+    public async Task EndpointCheck_ShouldEvictOnlyFromValidatedNodeBucket(CancellationToken token)
+    {
+        IPEndPoint endpointA = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint endpointB = IPEndPoint.Parse("127.0.0.1:10001");
+        Hash256 currentNodeHash = TestItem.PrivateKeyA.PublicKey.Hash;
+        // With K = 2 and Beta = 1, the farthest distance splits into two leaf buckets on the second bit.
+        // GetAllAtDistance lists the bucket of the second bit 0 first, so the sibling bucket sits at the end.
+        PrivateKey[] ownBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: false, count: 5);
+        PrivateKey[] siblingBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: true, count: 2);
+        PrivateKey competingKey = ownBucketKeys[2];
+        PrivateKey liveKey = ownBucketKeys[4];
+        Node currentNode = new(TestItem.PrivateKeyA.PublicKey, endpointA, true);
+        BucketTreeKademlia table = new(DiscoveryKademliaConfigFactory.Create(
+            currentNode,
+            [],
+            new DiscoveryConfig { BucketSize = 2, BitsPerHop = 1 }));
+        Node[] honestNodes =
+        [
+            CreateSignedNode(ownBucketKeys[0], IPEndPoint.Parse("127.0.0.1:11000")),
+            CreateSignedNode(ownBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11001")),
+            CreateSignedNode(siblingBucketKeys[0], IPEndPoint.Parse("127.0.0.1:11002")),
+            CreateSignedNode(siblingBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11003")),
+            // The own bucket is full, so these nodes fill its replacement cache and the live node finds no room there.
+            CreateSignedNode(competingKey, IPEndPoint.Parse("127.0.0.1:11004")),
+            CreateSignedNode(ownBucketKeys[3], IPEndPoint.Parse("127.0.0.1:11005"))
+        ];
+        foreach (Node honestNode in honestNodes)
+        {
+            table.AddOrRefresh(honestNode);
+        }
+
+        await using TestPeer peerA = CreatePeer(TestItem.PrivateKeyA, endpointA, kademlia: table, bucketSize: 2);
+        await using TestPeer peerB = CreatePeer(liveKey, endpointB);
+        Node nodeA = new(TestItem.PrivateKeyA.PublicKey, endpointA)
+        {
+            Enr = peerA.NodeRecordProvider.Current
+        };
+
+        using CancellationTokenSource cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task runA = peerA.Adapter.RunAsync(cancellationSource.Token);
+        Task runB = peerB.Adapter.RunAsync(cancellationSource.Token);
+
+        Task pingTask = peerB.Adapter.Ping(nodeA, cancellationSource.Token);
+        await PumpUntilComplete(pingTask, peerB, peerA, cancellationSource.Token);
+        await pingTask;
+        await PumpUntil(() => table.IsInBucket(liveKey.PublicKey), peerA, peerB, cancellationSource.Token);
+
+        await cancellationSource.CancelAsync();
+        await Task.WhenAll(runA, runB);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(table.IsInBucket(siblingBucketKeys[0].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(siblingBucketKeys[1].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(ownBucketKeys[0].PublicKey), Is.False);
+            Assert.That(table.IsInBucket(ownBucketKeys[1].PublicKey), Is.False);
+            Assert.That(table.IsInBucket(competingKey.PublicKey), Is.False);
+        }
+    }
+
     private static TestPeer CreatePeer(
         PrivateKey privateKey,
         IPEndPoint endpoint,
@@ -503,7 +565,9 @@ public class WireTests
         int pingTimeout = 1000)
     {
         IKademlia<PublicKey, Node> table = kademlia ?? Substitute.For<IKademlia<PublicKey, Node>>();
-        IRoutingTable<Node, ValueHash256> routingTable = Substitute.For<IRoutingTable<Node, ValueHash256>>();
+        IRoutingTable<Node, ValueHash256> routingTable = table is BucketTreeKademlia treeTable
+            ? treeTable.Tree
+            : Substitute.For<IRoutingTable<Node, ValueHash256>>();
         if (table is BoundedDistanceKademlia boundedTable)
         {
             routingTable.TryGet(Arg.Any<ValueHash256>(), out _).Returns(callInfo =>
@@ -663,6 +727,25 @@ public class WireTests
         throw new InvalidOperationException("Could not find three test keys at the same discv5 distance.");
     }
 
+    private static PrivateKey[] FindFarthestKeys(Hash256 currentNodeHash, bool secondBit, int count)
+    {
+        ValueHash256KademliaDistance distance = ValueHash256KademliaDistance.Instance;
+        bool farthestFirstBit = !distance.GetBit(currentNodeHash.ValueHash256, 0);
+        List<PrivateKey> keys = [];
+        for (int i = 0; i < TestItem.PrivateKeys.Length && keys.Count < count; i++)
+        {
+            ValueHash256 hash = TestItem.PrivateKeys[i].PublicKey.Hash.ValueHash256;
+            if (distance.GetBit(hash, 0) == farthestFirstBit && distance.GetBit(hash, 1) == secondBit)
+            {
+                keys.Add(TestItem.PrivateKeys[i]);
+            }
+        }
+
+        return keys.Count == count
+            ? keys.ToArray()
+            : throw new InvalidOperationException($"Could not find {count} test keys in the requested farthest bucket.");
+    }
+
     private static Node CreateSignedNode(PrivateKey privateKey, IPEndPoint endpoint)
         => new(privateKey.PublicKey, endpoint)
         {
@@ -679,6 +762,12 @@ public class WireTests
 
     private sealed class BoundedDistanceKademlia(Hash256 currentNodeHash, int capacityPerDistance) : IKademlia<PublicKey, Node>
     {
+        // Refreshes must keep the stored node's ENR and validation state, as the production routing table does.
+        private static readonly Func<Node, Node, Node> MergeOnRefresh = DiscoveryKademliaConfigFactory.Create(
+            new Node(TestItem.PrivateKeyA.PublicKey, IPEndPoint.Parse("127.0.0.1:10000")),
+            [],
+            new DiscoveryConfig()).MergeOnRefresh!;
+
         private readonly object _lock = new();
         private readonly Dictionary<int, List<Node>> _nodesByDistance = [];
         private readonly Dictionary<int, List<Node>> _replacementsByDistance = [];
@@ -697,7 +786,7 @@ public class WireTests
                 {
                     if (nodes[i].Id.Equals(node.Id))
                     {
-                        nodes[i] = node;
+                        nodes[i] = MergeOnRefresh(node, nodes[i]);
                         return;
                     }
                 }
@@ -805,7 +894,8 @@ public class WireTests
 
         public IAsyncEnumerable<Node> LookupNodes(PublicKey key, CancellationToken token, int? maxResults = null) => throw new NotSupportedException();
 
-        public Node[] GetKNeighbour(PublicKey target, Node? excluding = null, bool excludeSelf = false) => throw new NotSupportedException();
+        public Node[] GetKNeighbour(PublicKey target, Node? excluding = null, bool excludeSelf = false)
+            => GetAllAtDistance(ValueHash256KademliaDistance.Instance.CalculateLogDistance(currentNodeHash.ValueHash256, target.Hash.ValueHash256));
 
         public Node[] GetAllAtDistance(int distance)
         {
@@ -933,6 +1023,73 @@ public class WireTests
         {
             Interlocked.Increment(ref _requestCount);
             return new ValueTask<NodeRecord>(Current);
+        }
+    }
+
+    /// <summary>Routes <see cref="IKademlia{TKey,TNode}"/> table operations to a production <see cref="KBucketTree{TNode,TKadKey}"/>.</summary>
+    private sealed class BucketTreeKademlia(KademliaConfig<Node> config) : IKademlia<PublicKey, Node>
+    {
+        public KBucketTree<Node, ValueHash256> Tree { get; } = new(
+            config,
+            new FromKeyNodeHashProvider<PublicKey, Node, ValueHash256>(new PublicKeyKeyOperator()),
+            ValueHash256KademliaDistance.Instance);
+
+        public event EventHandler<Node>? OnNodeAdded
+        {
+            add => Tree.OnNodeAdded += value;
+            remove => Tree.OnNodeAdded -= value;
+        }
+
+        public event EventHandler<Node>? OnNodeRemoved
+        {
+            add => Tree.OnNodeRemoved += value;
+            remove => Tree.OnNodeRemoved -= value;
+        }
+
+        public void AddOrRefresh(Node node) => Tree.TryAddOrRefresh(node.Id.Hash.ValueHash256, node, out _);
+
+        public void Remove(Node node) => Tree.Remove(node.Id.Hash.ValueHash256);
+
+        public bool Contains(PublicKey publicKey) => Tree.TryGet(publicKey.Hash.ValueHash256, out _);
+
+        /// <summary>Checks the active bucket entries only; <see cref="Contains"/> also finds replacement cache entries.</summary>
+        public bool IsInBucket(PublicKey publicKey)
+        {
+            foreach (Node node in IterateNodes())
+            {
+                if (node.Id.Equals(publicKey))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public Task Run(CancellationToken token) => throw new NotSupportedException();
+
+        public Task Bootstrap(CancellationToken token) => throw new NotSupportedException();
+
+        public Task<Node[]> LookupNodesClosest(PublicKey key, CancellationToken token, int? k = null) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<Node> LookupNodes(PublicKey key, CancellationToken token, int? maxResults = null) => throw new NotSupportedException();
+
+        public Node[] GetKNeighbour(PublicKey target, Node? excluding = null, bool excludeSelf = false)
+            => excluding is null
+                ? Tree.GetKNearestNeighbour(target.Hash.ValueHash256, excludeSelf)
+                : Tree.GetKNearestNeighbourExcluding(target.Hash.ValueHash256, excluding.Id.Hash.ValueHash256, excludeSelf);
+
+        public Node[] GetAllAtDistance(int distance) => Tree.GetAllAtDistance(distance);
+
+        public IEnumerable<Node> IterateNodes()
+        {
+            foreach (RoutingTableBucket<Node, ValueHash256> bucket in Tree.IterateBuckets())
+            {
+                foreach (Node node in bucket.Nodes)
+                {
+                    yield return node;
+                }
+            }
         }
     }
 }

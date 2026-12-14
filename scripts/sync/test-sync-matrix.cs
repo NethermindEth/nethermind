@@ -10,8 +10,10 @@ using System.Text.RegularExpressions;
 
 var root = Cases.Root();
 var matrix = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scripts/config/testnet-matrix.json")))!.AsArray();
-foreach (var (filter, expected) in new[] { ("hoodi", "hoodi"), ("taiko-hoodi", "taiko-hoodi"), ("taiko", "taiko-alethia,taiko-hoodi"), ("-sepolia", "op-sepolia,world-sepolia"), ("nope", ""), ("", string.Join(',', matrix.Select(entry => entry!["network"]!.ToString()))) })
+foreach (var (filter, expected) in new[] { ("hoodi", "hoodi"), ("taiko-hoodi", "taiko-hoodi"), ("taiko", "taiko-alethia,taiko-hoodi"), ("nope", ""), ("", string.Join(',', matrix.Select(entry => entry!["network"]!.ToString()))) })
     Cases.Test($"network selection {filter}", () => Cases.Equal(expected, string.Join(',', Sync.Select(matrix, filter).Select(entry => entry!["network"]!.ToString()))));
+var l2Sepolia = JsonNode.Parse("""[{"network":"sepolia"},{"network":"op-sepolia"},{"network":"world-sepolia"}]""")!.AsArray();
+Cases.Test("network selection -sepolia", () => Cases.Equal("op-sepolia,world-sepolia", string.Join(',', Sync.Select(l2Sepolia, "-sepolia").Select(entry => entry!["network"]!.ToString()))));
 Cases.Test("exact selection keeps expanded modes", () => Cases.Equal(2, Sync.Select(JsonNode.Parse("""[{"network":"hoodi","mode":"Flat"},{"network":"hoodi","mode":"HalfPath"},{"network":"taiko-hoodi"}]""")!.AsArray(), "hoodi").Count));
 foreach (var network in new[] { "op-sepolia", "world-sepolia", "op-mainnet", "world-mainnet", "hoodi", "sepolia", "mainnet", "gnosis", "chiado" })
     Cases.Test($"L1 mapping {network}", () => Cases.Equal(network.StartsWith("op-", StringComparison.Ordinal) ? network[3..] : network.StartsWith("world-", StringComparison.Ordinal) ? network[6..] : network, Sync.L1(network)));
@@ -29,7 +31,7 @@ Cases.Test("matrix required fields and types", () =>
 foreach (var (type, count, pass) in new[] { ("c2-standard-8", 2, true), ("c3d-standard-8-lssd", 1, true), ("c3d-standard-30-lssd", 2, true), ("c3d-highmem-8-lssd", 1, true), ("c3d-highmem-360-lssd", 32, true), ("c3d-standard-8", 0, true), ("c3-standard-8-lssd", 2, true), ("n2-standard-8", 4, true), ("c3d-standard-8-lssd", 2, false), ("c3d-standard-16-lssd", 2, false), ("c3d-highmem-8-lssd", 2, false), ("c3d-highcpu-8-lssd", 1, false), ("c3d-standard-8", 1, false) })
     Cases.Test($"shape {type} {count}", () =>
     {
-        var errors = Sync.ShapeErrors(new JsonArray(new JsonObject { ["network"] = "n", ["machine_type"] = type, ["local_ssd_count"] = count })).ToArray();
+        var errors = Sync.ShapeErrors([new JsonObject { ["network"] = "n", ["machine_type"] = type, ["local_ssd_count"] = count }]).ToArray();
         Cases.Equal(pass, errors.Length == 0);
         if (!pass) Cases.True(errors[0].StartsWith($"n: {type}", StringComparison.Ordinal), "error identifies entry");
     });

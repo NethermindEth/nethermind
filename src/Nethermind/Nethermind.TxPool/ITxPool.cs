@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
 using Nethermind.Network.Contract.Messages;
@@ -28,7 +29,7 @@ namespace Nethermind.TxPool
     {
         int GetPendingTransactionsCount();
         int GetPendingBlobTransactionsCount();
-        Transaction[] GetPendingTransactions();
+        MempoolTransaction[] GetPendingTransactions();
 
         public event EventHandler<Block>? TxPoolHeadChanged;
 
@@ -36,7 +37,7 @@ namespace Nethermind.TxPool
         /// Non-blob txs grouped by sender address, sorted by nonce and later tx pool sorting
         /// </summary>
         /// <returns></returns>
-        IDictionary<AddressAsKey, Transaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default);
+        IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingTransactionsBySender(bool filterToReadyTx = false, UInt256 baseFee = default);
 
         /// <summary>
         /// Non-blob txs grouped by sender address, limited to senders holding a non-frame transaction the next
@@ -48,40 +49,45 @@ namespace Nethermind.TxPool
         /// nothing such a caller can use.
         /// <para>The default body only approximates that: it falls back to the full readiness filter, so an
         /// implementation that does not override it pays those reads and may return frame-only senders.</para></remarks>
-        IDictionary<AddressAsKey, Transaction[]> GetPendingTransactionsBySenderWithReadyNonFrameTx(UInt256 baseFee) =>
+        IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingTransactionsBySenderWithReadyNonFrameTx(UInt256 baseFee) =>
             GetPendingTransactionsBySender(filterToReadyTx: true, baseFee);
 
         /// <summary>
         /// Blob txs light equivalences grouped by sender address, sorted by nonce and later tx pool sorting
         /// </summary>
         /// <returns></returns>
-        IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender();
+        IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender();
 
         /// <summary>
         /// Blob txs light equivalences grouped by sender, optionally limited to executable sender heads.
         /// </summary>
-        IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender(
+        IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender(
             bool filterToReadyTx,
             UInt256 baseFee = default) => GetPendingLightBlobTransactionsBySender();
 
-        Transaction[] IPendingTxsBySender.GetPendingLightBlobTransactionsBySender(Address address) =>
-            GetPendingLightBlobTransactionsBySender().TryGetValue(address, out Transaction[]? txs) ? txs : [];
+        MempoolTransaction[] IPendingTxsBySender.GetPendingLightBlobTransactionsBySender(Address address) =>
+            GetPendingLightBlobTransactionsBySender().TryGetValue(address, out MempoolTransaction[]? txs) ? txs : [];
         void AddPeer(ITxPoolPeer peer);
         void RemovePeer(PublicKey nodeId);
+
+        /// <summary>Removes the gossip registration owned by this peer connection.</summary>
+        void RemovePeer(ITxPoolPeer peer);
+
         AnnounceResult NotifyAboutTx(in ValueHash256 txhash, IMessageHandler<PooledTransactionRequestMessage> retryHandler);
-        AcceptTxResult SubmitTx(Transaction tx, TxHandlingOptions handlingOptions);
+        AcceptTxResult SubmitTx(MempoolTransaction tx, TxHandlingOptions handlingOptions);
         /// <summary>
         /// Validates a sparse blob transaction before sampler cell retrieval without inserting it
         /// or performing KZG cell-proof verification.
         /// </summary>
-        AcceptTxResult ValidateTxForBlobSampling(Transaction tx);
+        AcceptTxResult ValidateTxForBlobSampling(MempoolTransaction tx);
         /// <summary>
         /// Allows a rejected sparse blob transaction to be retried with a different sidecar proof tuple.
         /// </summary>
         void ForgetRejectedBlobTransaction(Hash256 hash);
         /// <summary>
-        /// Forgets <paramref name="hash"/> only if a copy of it was rejected in the current block with
-        /// <see cref="AcceptTxResult.InvalidBlobProofs"/>, so a copy carrying another sidecar can be judged.
+        /// Forgets <paramref name="hash"/> only if a copy of it was rejected in the current block for its sidecar
+        /// (<see cref="AcceptTxResult.InvalidBlobProofs"/>, or <see cref="AcceptTxResult.Invalid"/> for a sidecar
+        /// defect), so a copy carrying another sidecar can be judged.
         /// </summary>
         /// <returns><c>true</c> if the hash was forgotten.</returns>
         bool ForgetInvalidBlobProofs(Hash256 hash);
@@ -115,21 +121,21 @@ namespace Nethermind.TxPool
         /// <param name="tx">The transaction to drop. The instance is what the events carry, so it must be the
         /// pooled one rather than a re-decoded copy sharing its hash.</param>
         /// <returns><see langword="true"/> if this call removed the transaction from the pool.</returns>
-        bool EvictTransaction(Transaction tx);
-        Transaction? GetBestTx();
-        IEnumerable<Transaction> GetBestTxOfEachSender();
+        bool EvictTransaction(MempoolTransaction tx);
+        MempoolTransaction? GetBestTx();
+        IEnumerable<MempoolTransaction> GetBestTxOfEachSender();
         bool IsKnown(Hash256 hash);
         /// <summary>Checks whether a transaction hash is already known.</summary>
         bool IsKnown(in ValueHash256 hash);
-        bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction);
+        bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction);
 
         /// <summary>
         /// Gets a pending transaction for metadata-only consumers. Blob and cell payloads are
         /// elided from returned blob transactions while commitments and proofs are preserved.
         /// </summary>
-        bool TryGetPendingTransactionWithoutBlobs(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction)
+        bool TryGetPendingTransactionWithoutBlobs(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction)
         {
-            if (TryGetPendingTransaction(hash, out transaction) && transaction is not null)
+            if (TryGetPendingTransaction(hash, out transaction))
             {
                 transaction = BlobTransactionPayload.Elide(transaction);
                 return true;
@@ -138,7 +144,27 @@ namespace Nethermind.TxPool
             transaction = default;
             return false;
         }
-        bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out Transaction? blobTransaction);
+
+        /// <summary>
+        /// Gets the cell availability mask of a pending blob transaction, as <see cref="TryGetPendingBlobCellMask"/> does,
+        /// and in the same lookup the network encoding of a type-3 transaction that holds every blob, read from
+        /// persistent storage without decoding it.
+        /// </summary>
+        /// <param name="hash">The transaction hash.</param>
+        /// <param name="availableMask">The cell availability mask.</param>
+        /// <param name="networkForm">
+        /// The encoding that <see cref="TryGetPendingTransaction"/> would give when encoded in the mempool form without
+        /// the typed envelope, or <see langword="null"/> when the transaction is not a full type-3 transaction or is held
+        /// in memory, so <see cref="TryGetPendingTransaction"/> is the cheaper read. The caller disposes it.
+        /// </param>
+        /// <returns><see langword="true"/> when the blob pool holds the transaction.</returns>
+        bool TryGetPendingBlobCellMaskAndNetworkForm(in ValueHash256 hash, out BlobCellMask availableMask, out IOwnedReadOnlyList<byte>? networkForm)
+        {
+            networkForm = null;
+            return TryGetPendingBlobCellMask(hash, out availableMask);
+        }
+
+        bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTransaction);
 
         /// <summary>
         /// Takes the pending transactions to build <paramref name="targetBlock"/> from, together with whether
@@ -159,11 +185,8 @@ namespace Nethermind.TxPool
         bool TryGetBlobAndProofV0(byte[] blobVersionedHash,
             [NotNullWhen(true)] out byte[]? blob,
             [NotNullWhen(true)] out byte[]? proof);
-        bool TryGetBlobAndProofV1(byte[] blobVersionedHash,
-            [NotNullWhen(true)] out byte[]? blob,
-            [NotNullWhen(true)] out byte[][]? cellProofs);
         int TryGetBlobsAndProofsV1(byte[][] requestedBlobVersionedHashes,
-            Span<byte[]?> blobs, Span<ReadOnlyMemory<byte[]>> proofs);
+            Span<byte[]?> blobs, Span<ReadOnlyMemory<byte>> proofs);
         /// <summary>
         /// Gets the cell availability mask of a pending blob transaction without materializing blobs or cells.
         /// </summary>
@@ -230,22 +253,19 @@ namespace Nethermind.TxPool
         }
 
         /// <summary>
-        /// Verifies and merges newly received cells into a pending sparse blob transaction.
-        /// </summary>
-        bool TryMergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells);
-
-        /// <summary>
         /// Verifies and merges newly received cells and reports why the merge was rejected.
         /// </summary>
         /// <returns>The outcome of the merge attempt.</returns>
         BlobCellMergeResult MergeBlobCells(Hash256 hash, BlobCellMask cellMask, byte[][] cells);
         ulong GetLatestPendingNonce(Address address);
-        event EventHandler<TxEventArgs> NewDiscovered;
         event EventHandler<TxEventArgs> NewPending;
+        /// <summary>Raised when a pending sparse transaction acquires its full blob sidecar.</summary>
+        event EventHandler<TxEventArgs> BlobDataReady { add { } remove { } }
         event EventHandler<TxEventArgs> RemovedPending;
         event EventHandler<TxEventArgs> EvictedPending;
-        public bool AcceptTxWhenNotSynced { get; set; }
         bool SupportsBlobs { get; }
+
+        /// <summary>Total pending transaction admissions over the lifetime of this pool instance.</summary>
         long PendingTransactionsAdded { get; }
 
         /// <summary>

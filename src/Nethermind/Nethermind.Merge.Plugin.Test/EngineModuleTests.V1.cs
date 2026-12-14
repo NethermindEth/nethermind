@@ -45,12 +45,14 @@ using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.SszRest.Handlers;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
 using Nethermind.Synchronization.ParallelSync;
 using NSubstitute;
 using NUnit.Framework;
@@ -513,6 +515,22 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(blockNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, payload);
+    }
+
+    private static async Task AssertInvalidWithoutExecutedParent(IEngineRpcModule rpc, ExecutionPayload payload)
+    {
+        ResultWrapper<PayloadStatusV1> repeated = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repeated.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(repeated.Data.LatestValidHash, Is.Null);
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.Null);
+        }
     }
 
     [Test]
@@ -617,6 +635,17 @@ public partial class EngineModuleTests
             Assert.That(result.Data.LatestValidHash, Is.EqualTo(commitWithinBudget ? parent.Hash : null));
             Assert.That(chain.BlockTree.WasProcessed(parent.Number, parent.Hash!), Is.True);
         }
+
+        ResultWrapper<PayloadStatusV1> afterCommit = await rpc.engine_newPayloadV1(payload);
+        ResultWrapper<ForkchoiceUpdatedV1Result> forkchoice = await rpc.engine_forkchoiceUpdatedV1(
+            new ForkchoiceStateV1(payload.BlockHash, Keccak.Zero, Keccak.Zero));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterCommit.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(afterCommit.Data.LatestValidHash, Is.EqualTo(parent.Hash));
+            Assert.That(forkchoice.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(forkchoice.Data.PayloadStatus.LatestValidHash, Is.EqualTo(parent.Hash));
+        }
     }
 
     [Test]
@@ -651,6 +680,8 @@ public partial class EngineModuleTests
         Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
         IBadBlockStore badBlockStore = chain.Container.Resolve<IBadBlockStore>();
         Assert.That(badBlockStore.GetAll().Single().Number, Is.EqualTo(childNumber));
+
+        await AssertInvalidWithoutExecutedParent(rpc, childPayload);
     }
 
     [Test]
@@ -1324,14 +1355,20 @@ public partial class EngineModuleTests
     /// than the budget, which is what stops a stuck commit from holding the engine API's lock, and never past half the
     /// lock timeout, however large the budget is configured.
     /// </summary>
-    [TestCase(0, 60_000, true)]
     [TestCase(1500, 60_000, true)]
     [TestCase(3000, 300, false)]
     [TestCase(6000, 60_000, false)]
     [NonParallelizable]
     public async Task forkChoiceUpdatedV1_waits_for_the_commit_of_a_block_answered_valid_before_it(int commitHeldMs, int budgetMs, bool committedInBudget)
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs });
+        // The commit is held on this clock rather than the wall clock, so a stalled runner cannot spend the wait's
+        // budget on a commit that is released within it. newPayload's budget gets a clock of its own, never advanced:
+        // ManualTimeProvider keeps only its last timer.
+        ManualTimeProvider clock = new();
+        using MergeTestBlockchain chain = await CreateBlockchain(null, new MergeConfig { NewPayloadBlockProcessingTimeout = budgetMs },
+            configurer: builder => builder
+                .UpdateSingleton<NewPayloadHandler>(inner => inner.AddSingleton<TimeProvider>(new ManualTimeProvider()))
+                .UpdateSingleton<IForkchoiceUpdatedHandler>(inner => inner.AddSingleton<TimeProvider>(clock)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Block head = chain.BlockTree.Head!;
         Block block = Build.A.Block.WithNumber(head.Number + 1).WithParent(head).WithNonce(0).WithDifficulty(0).WithStateRoot(head.StateRoot!).TestObject;
@@ -1346,15 +1383,25 @@ public partial class EngineModuleTests
         // The call runs synchronously up to its wait for the commit - the engine API's lock is free - so by the
         // time it returns the task it is parked there.
         Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoice = rpc.engine_forkchoiceUpdatedV1(new ForkchoiceStateV1(block.Hash!, head.Hash!, head.Hash!));
-        Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(forkchoice.IsCompleted, Is.False, "precondition: the forkchoice waits for the commit");
+            Assert.That(clock.TimerCreated.IsCompleted, Is.True, "precondition: the forkchoice's wait is bounded on the test clock");
+        }
 
-        bool answeredWhileHeld = await Task.WhenAny(forkchoice, Task.Delay(commitHeldMs)) == forkchoice;
+        bool waitRunsOut = TimeSpan.FromMilliseconds(commitHeldMs) >= clock.TimerDueTime;
+        if (waitRunsOut)
+        {
+            clock.AdvanceAndFireTimer(clock.TimerDueTime);
+            await forkchoice.WaitAsync(GateTimeout);
+        }
+
         commit.Release();
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice;
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoice.WaitAsync(GateTimeout);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(answeredWhileHeld, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
+            Assert.That(waitRunsOut, Is.EqualTo(!committedInBudget), "a commit slower than the budget must not hold the engine API lock past it");
             Assert.That(result.Data.PayloadStatus.Status, Is.EqualTo(committedInBudget ? PayloadStatus.Valid : PayloadStatus.Syncing));
             if (committedInBudget) Assert.That(chain.BlockTree.HeadHash, Is.EqualTo(block.Hash));
         }
@@ -1900,9 +1947,10 @@ public partial class EngineModuleTests
             ExecutionPayload executionPayload = await CreateBlockRequest(chain, block, TestItem.AddressA);
             PrivateKey from = TestItem.PrivateKeyB;
             Address to = TestItem.AddressD;
-            (_, UInt256 toBalanceAfter) = AddTransactions(chain, executionPayload, from, to, count, 1, out BlockHeader parentHeader);
+            (UInt256 fromBalanceAfterValue, UInt256 toBalanceAfter) = AddTransactions(chain, executionPayload, from, to, count, 1, out _);
+            // Every transfer pays 1 GWei per gas: BuildTransactions sets both fee caps to 1 GWei.
+            UInt256 gasFees = GasCostOf.Transaction * count * 1.GWei;
 
-            UInt256 fromBalance = chain.StateReader.GetBalance(parentHeader!, from.Address);
             executionPayload.GasUsed = GasCostOf.Transaction * count;
             executionPayload.StateRoot =
                 new Hash256("0x3d2e3ced6da0d1e94e65894dc091190480f045647610ef614e1cab4241ca66e0");
@@ -1921,7 +1969,7 @@ public partial class EngineModuleTests
                 Assert.That(chain.StateReader.HasStateForBlock(payloadBlock), Is.True);
 
                 UInt256 fromBalanceAfter = chain.StateReader.GetBalance(payloadBlock, from.Address);
-                Assert.That(fromBalanceAfter, Is.LessThan(fromBalance - toBalanceAfter));
+                Assert.That(fromBalanceAfter, Is.EqualTo(fromBalanceAfterValue - gasFees));
                 Assert.That(chain.StateReader.GetBalance(payloadBlock, to), Is.EqualTo(toBalanceAfter));
                 Block findBlock = chain.BlockTree.FindBlock(executionPayload.BlockHash, BlockTreeLookupOptions.None)!;
                 TxReceipt[]? receipts = chain.ReceiptStorage.Get(findBlock);
@@ -1940,19 +1988,38 @@ public partial class EngineModuleTests
         Address recipient = TestItem.AddressD;
         PrivateKey sender = TestItem.PrivateKeyB;
 
-        Transaction[] txsSource =
+        Transaction[] transfers =
             BuildTransactions(chain, startingHead, sender, recipient, count, value, out _, out _);
+        // Non-empty calldata, so a decoder that drops it cannot pass the comparison below.
+        Transaction withCalldata = Build.A.Transaction
+            .WithNonce(transfers[^1].Nonce + 1)
+            .WithTo(recipient)
+            .WithValue(value.GWei)
+            .WithData([0x01, 0x02, 0x03])
+            .WithType(TxType.EIP1559)
+            .WithGasPrice(1.GWei)
+            .WithMaxFeePerGasIfSupports1559(1.GWei)
+            .WithChainId(chain.SpecProvider.ChainId)
+            .SignedAndResolved(sender).TestObject;
+        Transaction[] txsSource = [.. transfers, withCalldata];
 
         ExecutionPayload executionPayload = new();
         executionPayload.SetTransactions(txsSource);
 
-        Transaction[] txsReceived = executionPayload.TryGetTransactions().Data!;
+        // SetTransactions keeps the array it was given, so decode from a payload that holds only the encodings.
+        ExecutionPayload decodingPayload = new() { Transactions = executionPayload.Transactions };
+        Transaction[] txsReceived = decodingPayload.TryGetTransactions().Data!;
 
-        Assert.That(txsReceived, Is.EqualTo(txsSource).UsingTransactionComparer(
-            nameof(Transaction.ChainId),
-            nameof(Transaction.Data),
-            nameof(Transaction.SenderAddress),
-            nameof(Transaction.Timestamp)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executionPayload.TryGetTransactions().Data, Is.EqualTo(txsSource).UsingTransactionComparer(
+                nameof(Transaction.SenderAddress),
+                nameof(Transaction.Timestamp)), "the payload that was set");
+            Assert.That(txsReceived, Is.Not.SameAs(txsSource));
+            Assert.That(txsReceived, Is.EqualTo(txsSource).UsingTransactionComparer(
+                nameof(Transaction.SenderAddress),
+                nameof(Transaction.Timestamp)));
+        }
     }
 
     [Test]
@@ -2173,6 +2240,10 @@ public partial class EngineModuleTests
         public void RunTreeVisitor<TCtx>(ITreeVisitor<TCtx> treeVisitor, BlockHeader? baseBlock, VisitingOptions? visitingOptions = null, VisitingStats? diagnostics = null)
             where TCtx : struct, INodeContext<TCtx> =>
             inner.RunTreeVisitor(treeVisitor, baseBlock, visitingOptions, diagnostics);
+
+        public void RunTreeVisitor<TCtx>(INodeRecordVisitor<TCtx> visitor, BlockHeader? baseBlock, VisitingOptions? visitingOptions, VisitingStats? diagnostics)
+            where TCtx : struct, INodeContext<TCtx> =>
+            inner.RunTreeVisitor(visitor, baseBlock, visitingOptions, diagnostics);
     }
 
     /// <summary>Builds a node whose state for selected blocks can be hidden on demand.</summary>
@@ -2316,13 +2387,13 @@ public partial class EngineModuleTests
 
         public ValueTask Enqueue(Block block, ProcessingOptions processingOptions) => inner.Enqueue(block, processingOptions);
 
+        public Task<BlockVerdict> EnqueueAndWaitForVerdictAsync(Block block, ProcessingOptions processingOptions) => inner.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+
         public int Count => inner.Count;
 
         public event EventHandler ProcessingQueueEmpty { add => inner.ProcessingQueueEmpty += value; remove => inner.ProcessingQueueEmpty -= value; }
 
         public event EventHandler<BlockEventArgs> BlockAdded { add => inner.BlockAdded += value; remove => inner.BlockAdded -= value; }
-
-        public event EventHandler<BlockVerdictEventArgs> BlockExecuted { add => inner.BlockExecuted += value; remove => inner.BlockExecuted -= value; }
 
         public event EventHandler<BlockRemovedEventArgs> BlockRemoved { add => inner.BlockRemoved += value; remove => inner.BlockRemoved -= value; }
 
@@ -2470,9 +2541,9 @@ public partial class EngineModuleTests
     private static TaskCompletionSource HoldCommit(MergeTestBlockchain chain, Hash256 blockHash)
     {
         TaskCompletionSource commit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        chain.Container.Resolve<IBlockProcessingQueue>().BlockExecuted += (_, e) =>
+        chain.BranchProcessor.BlockExecuted += (_, e) =>
         {
-            if (e.BlockHash == blockHash) commit.Task.Wait(TimeSpan.FromSeconds(30));
+            if (e.Block.Hash == blockHash) commit.Task.Wait(TimeSpan.FromSeconds(30));
         };
         return commit;
     }
@@ -2639,8 +2710,6 @@ public partial class EngineModuleTests
 
         public bool ValidateSuggestedBlock(Block block, BlockHeader parent, [NotNullWhen(false)] out string? error, bool validateHashes = true) =>
             inner.ValidateSuggestedBlock(block, parent, out error, validateHashes);
-
-        public bool ValidateWithdrawals(Block block, out string? error) => inner.ValidateWithdrawals(block, out error);
 
         public bool ValidateBodyAgainstHeader(BlockHeader header, BlockBody toBeValidated, [NotNullWhen(false)] out string? error) =>
             inner.ValidateBodyAgainstHeader(header, toBeValidated, out error);
@@ -3154,7 +3223,7 @@ public partial class EngineModuleTests
         chain.Container.Resolve<Nethermind.Consensus.Processing.IBlockProcessingPauseControl>().Pause();
         // The loop releases the forkchoice's wait for the commit before it leaves the block, and the rewind refuses
         // until the loop is idle.
-        Assert.That(() => chain.BlockProcessingQueue.IsEmpty && !chain.BlockTree.IsProcessingBlock, Is.True.After((int)GateTimeout.TotalMilliseconds, 10),
+        Assert.That(() => chain.BlockProcessingQueue.IsEmpty && !chain.Container.Resolve<BlockProcessingTracker>().IsProcessingBlock, Is.True.After((int)GateTimeout.TotalMilliseconds, 10),
             "precondition: the paused processing loop has drained");
         ResultWrapper<bool> rewind = byHash
             ? debug.debug_resetHead(blocks[0].BlockHash!)

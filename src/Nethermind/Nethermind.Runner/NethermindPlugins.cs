@@ -12,6 +12,7 @@ public static class NethermindPlugins
     [
         typeof(Nethermind.PortfolioViewer.Plugin.PortfolioViewerPlugin),
         typeof(Nethermind.BalRecorder.BalRecorderPlugin),
+        typeof(Nethermind.BeaconChain.BeaconChainPlugin),
         typeof(Nethermind.BlockProfiler.BlockProfilerPlugin),
         typeof(Nethermind.CensorshipDetector.Plugin.CensorshipDetectorPlugin),
         typeof(Nethermind.Consensus.AuRa.AuRaPlugin),
@@ -27,9 +28,7 @@ public static class NethermindPlugins
         typeof(Nethermind.Merge.AuRa.AuRaMergePlugin),
         typeof(Nethermind.Merge.Plugin.MergePlugin),
         typeof(Nethermind.Monitoring.MonitoringPlugin),
-        typeof(Nethermind.Optimism.OptimismPlugin),
         typeof(Nethermind.SendPolicy.Plugin.SendPolicyPlugin),
-        typeof(Nethermind.Shutter.ShutterPlugin),
         typeof(Nethermind.Taiko.TaikoPlugin),
         typeof(Nethermind.UPnP.Plugin.UPnPPlugin),
         typeof(Nethermind.Xdc.XdcPlugin),

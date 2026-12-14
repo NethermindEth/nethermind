@@ -142,7 +142,7 @@ public sealed partial class PrecompileCaches
     {
         FrozenDictionary<AddressAsKey, CodeInfo> precompiles = precompileProvider.GetPrecompiles();
 
-        List<CacheablePrecompile> cacheable = new(precompiles.Count);
+        List<CacheablePrecompile> cacheable = [with(precompiles.Count)];
         foreach (KeyValuePair<AddressAsKey, CodeInfo> precompile in precompiles)
         {
             if (precompile.Value.Precompile?.SupportsCaching == true)
@@ -209,6 +209,9 @@ public sealed partial class PrecompileCaches
             CountMiss();
             return false;
         }
+
+        /// <summary>Reads a result that survives block transitions and can be used by concurrent producers.</summary>
+        internal bool TryGetSurviving(in Key key, out Result<byte[]> result) => _survivingCache.TryGet(key, out result);
 
         /// <summary> Stores <paramref name="result"/> under a data-owning copy of <paramref name="key"/> </summary>
         /// <returns> Whether data was saved to the per-block cache. </returns>

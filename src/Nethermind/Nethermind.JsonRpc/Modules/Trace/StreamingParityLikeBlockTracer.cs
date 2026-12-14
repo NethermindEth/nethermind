@@ -44,7 +44,15 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     private readonly ISpecProvider? _specProvider;
     private TraceStreamOutput _output;
 
+    /// <summary>
+    /// True when constructed with a transaction hash filter. Buffered parity attaches rewards onto
+    /// that filtered transaction's trace; streaming must hold the same shell until
+    /// <see cref="ReportReward"/> (or block end).
+    /// </summary>
+    private readonly bool _isFilteredTransaction;
+
     private ParityLikeTxTrace? _pendingRewardTrace;
+    private ParityTraceAction? _rewardAction;
     private Block? _block;
     private StreamingParityLikeTxTracer? _reusableTxTracer;
     private ParityTraceTypes _reusableTxTracerTypes;
@@ -89,6 +97,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
         _defaultTypes = types;
         _mode = mode;
         _includeTxHash = includeTxHash;
+        _isFilteredTransaction = true;
         _writer = writer;
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
@@ -131,6 +140,10 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         _cancellationToken.ThrowIfCancellationRequested();
 
+        // BlockProcessor commits reward state after ReportReward; flush the previous shell now so
+        // its stateDiff includes that commit before this tracer is reset for the next transaction.
+        FlushPendingRewardTrace();
+
         ParityTraceTypes resolvedTypes = ResolveTypes(tx);
         bool fillVmTraceSlot = _mode == ParityTraceStreamMode.Replay;
 
@@ -162,7 +175,10 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         _cancellationToken.ThrowIfCancellationRequested();
 
-        if (IsTracingRewards && trace.TransactionHash is null && trace.Action is null)
+        // Hold reward shells (and the filtered tx when rewards are on) until ReportReward / flush.
+        // IsTracingRewards is set in the base ctor and does not change afterward.
+        if (IsTracingRewards &&
+            ((trace.TransactionHash is null && trace.Action is null) || _isFilteredTransaction))
         {
             _pendingRewardTrace = trace;
             return;
@@ -176,21 +192,24 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         if (_pendingRewardTrace is null) return;
 
-        _pendingRewardTrace.Action = new ParityTraceAction
+        // Filtered trace+rewards held the transaction action tree on this shell. Return it before
+        // attaching the reward so pooled subtraces are not leaked.
+        if (_pendingRewardTrace.Action is { } action && !ReferenceEquals(action, _rewardAction))
         {
-            RewardType = rewardType,
-            Value = rewardValue,
-            Author = author,
+            _reusableTxTracer!.ReturnBuiltActionTree(action);
+        }
+
+        _rewardAction ??= new ParityTraceAction
+        {
             CallType = "reward",
             TraceAddress = CappedArray<int>.Empty,
             Type = "reward",
             Result = null
         };
-
-        EmitTrace(_pendingRewardTrace);
-        _pendingRewardTrace.Action = null;
-        _pendingRewardTrace = null;
-        FlushPipe();
+        _rewardAction.RewardType = rewardType;
+        _rewardAction.Value = rewardValue;
+        _rewardAction.Author = author;
+        _pendingRewardTrace.Action = _rewardAction;
     }
 
     /// <summary>A filter counts what it has written, so its traces are serialized in block order; any other trace is
@@ -244,9 +263,23 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
 
     public override void EndBlockTrace()
     {
+        FlushPendingRewardTrace();
+
         _reusableTxTracer?.ReleaseResources();
         _reusableTxTracer = null;
         base.EndBlockTrace();
+    }
+
+    private void FlushPendingRewardTrace()
+    {
+        if (_pendingRewardTrace is null) return;
+
+        EmitTrace(_pendingRewardTrace);
+        // The block tracer owns the reward action. Only transaction actions return to the tx tracer's pool.
+        if (ReferenceEquals(_pendingRewardTrace.Action, _rewardAction))
+            _pendingRewardTrace.Action = null;
+        _pendingRewardTrace = null;
+        FlushPipe();
     }
 
     public void Dispose()

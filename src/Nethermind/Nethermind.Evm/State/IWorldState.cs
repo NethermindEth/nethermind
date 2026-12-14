@@ -131,6 +131,24 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// <inheritdoc cref="IWorldStateScopeProvider.IScope.SupportsPrefetch"/>
     bool SupportsPrefetch => false;
 
+    void IReadOnlyStateProvider.PrefetchAccounts(Span<Address> accounts)
+    {
+        if (SupportsPrefetch) Prefetch(accounts, [], default);
+    }
+
+    /// <summary>
+    /// <c>false</c> when the current scope is trie-less: it rehashes neither storage nor the state trie, so
+    /// <see cref="IReadOnlyStateProvider.StateRoot"/> stays at the base block's root.
+    /// </summary>
+    /// <remarks>
+    /// Backed by <see cref="IWorldStateScopeProvider.IScope.StorageRootsAreAuthoritative"/>: only a trie-less
+    /// scope leaves storage roots stale.
+    /// </remarks>
+    bool IsTrieBacked => true;
+
+    /// <summary>Whether this account may have slot writes or clears that its account storage root does not reflect.</summary>
+    bool MayHavePendingStorage(Address address) => true;
+
     /// <summary>Applies prefix account changes to block-start caches. False leaves state unchanged and requires ordinary replay.</summary>
     bool TryApplyAccountOverlay(IStateReadOverlay overlay) => false;
 

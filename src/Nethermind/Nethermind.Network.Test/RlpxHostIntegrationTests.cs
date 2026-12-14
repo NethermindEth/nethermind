@@ -20,6 +20,8 @@ using Nethermind.Network.Config;
 using Nethermind.Network.Enr;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Analyzers;
+using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Rlpx.Handshake;
 using Nethermind.Stats.Model;
@@ -65,20 +67,18 @@ public class RlpxHostIntegrationTests
         try
         {
             IPAddress receivedIp = IPAddress.Parse("203.0.113.1");
-            ISession receivedSession = Substitute.For<ISession>();
-            receivedSession.Node.Returns(new Node(TestItem.PublicKeyA, receivedIp.ToString(), 30303));
+            Session receivedSession = CreateInitializedSession(receivedIp);
 
             host.TrackSessionActivity(receivedSession);
-            receivedSession.MsgReceived += Raise.EventWith(receivedSession, new PeerEventArgs(receivedSession.Node, "eth", 1, 32));
+            receivedSession.ReceiveMessage(new Packet("p2p", P2PMessageCode.Ping, []));
 
             Assert.That(host.ShouldContact(receivedIp), Is.False, "received traffic should keep the active session filtered");
 
             IPAddress deliveredIp = IPAddress.Parse("198.51.100.1");
-            ISession deliveredSession = Substitute.For<ISession>();
-            deliveredSession.Node.Returns(new Node(TestItem.PublicKeyA, deliveredIp.ToString(), 30303));
+            Session deliveredSession = CreateInitializedSession(deliveredIp);
 
             host.TrackSessionActivity(deliveredSession);
-            deliveredSession.MsgDelivered += Raise.EventWith(deliveredSession, new PeerEventArgs(deliveredSession.Node, "eth", 2, 64));
+            deliveredSession.DeliverMessage(PingMessage.Instance);
 
             Assert.That(host.ShouldContact(deliveredIp), Is.False, "sent traffic should keep the active session filtered");
         }
@@ -86,6 +86,51 @@ public class RlpxHostIntegrationTests
         {
             await host.Shutdown();
         }
+    }
+
+    [Test]
+    public async Task Shutdown_preserves_cleanup_of_a_disconnect_already_in_progress()
+    {
+        await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false);
+        RlpxHost host = container.Resolve<RlpxHost>();
+        Session session = CreateInitializedSession(IPAddress.Loopback);
+        host.TrackSessionActivity(session);
+        int notifications = 0;
+        host.SessionDisconnected += (_, _, _) => Interlocked.Increment(ref notifications);
+
+        TaskCompletionSource disconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim finish = new();
+        session.Disconnecting += (_, _) =>
+        {
+            disconnecting.SetResult();
+            finish.Wait();
+        };
+        Task disconnect = Task.Run(() => session.MarkDisconnected(DisconnectReason.ConnectionClosed, DisconnectType.Remote, "remote closed"));
+        try
+        {
+            await disconnecting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await host.Shutdown();
+        }
+        finally
+        {
+            finish.Set();
+            await disconnect;
+        }
+
+        Assert.That(notifications, Is.EqualTo(1));
+    }
+
+    private static Session CreateInitializedSession(IPAddress remoteIp)
+    {
+        Session session = new(30303, new Node(TestItem.PublicKeyA, remoteIp.ToString(), 30303), Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
+        session.Handshake(TestItem.PublicKeyA);
+        session.Init(5, Substitute.For<IPacketSender>());
+        IProtocolHandler p2p = Substitute.For<IProtocolHandler>();
+        p2p.Name.Returns("p2p");
+        p2p.ProtocolCode.Returns("p2p");
+        p2p.MessageIdSpaceSize.Returns(16);
+        session.AddProtocolHandler(p2p);
+        return session;
     }
 
     [Test]
@@ -183,7 +228,7 @@ public class RlpxHostIntegrationTests
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Parse(configuredIp));
         await using IContainer container = CreateListenerContainer(configuredIp, IPAddress.Parse(configuredIp), port);
         RlpxHost host = container.Resolve<RlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
@@ -205,9 +250,184 @@ public class RlpxHostIntegrationTests
     }
 
     [Test]
-    public async Task DefaultListener_UsesSupportedFamiliesAndNormalizesIpv4Session()
+    public void GetAvailablePort_PicksPortFreeOnRequestedAddress([Values("0.0.0.0", "::")] string probeAddress)
+    {
+        IPAddress address = IPAddress.Parse(probeAddress);
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
+        {
+            Assert.Ignore("IPv6 is not supported on this host.");
+        }
+
+        List<Socket> wildcardListeners = [];
+        try
+        {
+            for (int i = 0; i < 64; i++)
+            {
+                wildcardListeners.Add(CreateTcpListenerSocket(IPAddress.Any, 0, exclusiveAddressUse: false));
+            }
+
+            for (int i = 0; i < 500; i++)
+            {
+                int port = GetAvailablePort(address);
+                using Socket listener = new(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+                if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    listener.DualMode = true;
+                }
+
+                listener.Bind(new IPEndPoint(address, port));
+                listener.Listen();
+            }
+        }
+        finally
+        {
+            foreach (Socket wildcardListener in wildcardListeners)
+            {
+                wildcardListener.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_ReturnsOnlyAfterEventLoopsTerminate()
     {
         int port = GetAvailablePort();
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Loopback, port, shutdownCloseTimeoutMs: 6_000);
+        RlpxHost host = container.Resolve<RlpxHost>();
+        TaskCompletionSource sessionCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.SessionCreated += (_, _) => sessionCreated.TrySetResult();
+        await host.Init();
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, port));
+        await sessionCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(host.ActiveChannelCount, Is.EqualTo(1));
+
+        using CancellationTokenSource closeTimeout = new(TimeSpan.FromSeconds(1));
+        Task closed = ReceiveUntilClosedAsync(client, closeTimeout.Token);
+        Task shutdown = host.Shutdown();
+        await closed;
+        bool shutdownDoneAtClose = shutdown.IsCompleted;
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(shutdownDoneAtClose, Is.False);
+            Assert.That(host.EventLoopsTerminated, Is.True);
+            Assert.That(host.ActiveChannelCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_ClosesOutboundChannelsBeforeEventLoopsTerminate()
+    {
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int listenerPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Loopback, GetAvailablePort(), shutdownCloseTimeoutMs: 6_000);
+        RlpxHost host = container.Resolve<RlpxHost>();
+        TaskCompletionSource sessionCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.SessionCreated += (_, _) => sessionCreated.TrySetResult();
+        await host.Init();
+        Assert.That(await host.ConnectAsync(new Node(TestItem.PublicKeyA, "127.0.0.1", listenerPort)), Is.True);
+        using Socket accepted = await listener.AcceptSocketAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await sessionCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(host.ActiveChannelCount, Is.EqualTo(1));
+
+        using CancellationTokenSource eofTimeout = new(TimeSpan.FromSeconds(1));
+        Task closed = ReceiveUntilClosedAsync(accepted, eofTimeout.Token);
+        Task shutdown = host.Shutdown();
+        await closed;
+        bool shutdownDoneAtEof = shutdown.IsCompleted;
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(shutdownDoneAtEof, Is.False);
+            Assert.That(host.EventLoopsTerminated, Is.True);
+            Assert.That(host.ActiveChannelCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_ClosesInboundChannelRegisteredAfterChannelsAreClosed()
+    {
+        int port = GetAvailablePort();
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Loopback, port, shutdownCloseTimeoutMs: 6_000);
+        RlpxHost host = container.Resolve<RlpxHost>();
+        int sessionCount = 0;
+        host.SessionCreated += (_, _) => Interlocked.Increment(ref sessionCount);
+        await host.Init();
+        TaskCompletionSource accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.BootstrapChannel!.Pipeline.AddFirst(new AcceptSignalHandler(accepted));
+        using ManualResetEventSlim gate = new();
+        Task shutdown = Task.CompletedTask;
+        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            HoldWorkerLoops(host, gate);
+            await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, port));
+            await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            shutdown = host.Shutdown();
+            await host.ActiveChannelsClosing.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        int got = await client.ReceiveAsync(new byte[1], SocketFlags.None).WaitAsync(TimeSpan.FromSeconds(2));
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(got, Is.Zero);
+            Assert.That(sessionCount, Is.Zero);
+            Assert.That(host.ActiveChannelCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Shutdown_ClosesOutboundChannelRegisteredAfterChannelsAreClosed()
+    {
+        using TcpListener listener = new(IPAddress.Loopback, 0);
+        listener.Start();
+        int listenerPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Loopback, GetAvailablePort(), shutdownCloseTimeoutMs: 6_000);
+        RlpxHost host = container.Resolve<RlpxHost>();
+        int sessionCount = 0;
+        host.SessionCreated += (_, _) => Interlocked.Increment(ref sessionCount);
+        await host.Init();
+        using ManualResetEventSlim gate = new();
+        Task<bool> dial = Task.FromResult(false);
+        Task shutdown = Task.CompletedTask;
+        try
+        {
+            HoldWorkerLoops(host, gate);
+            dial = host.ConnectAsync(new Node(TestItem.PublicKeyA, "127.0.0.1", listenerPort));
+            shutdown = host.Shutdown();
+            await host.ActiveChannelsClosing.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        bool connected = await dial.WaitAsync(TimeSpan.FromSeconds(5));
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(30));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(connected, Is.False);
+            Assert.That(listener.Pending(), Is.False);
+            Assert.That(sessionCount, Is.Zero);
+            Assert.That(host.ActiveChannelCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task DefaultListener_UsesSupportedFamiliesAndNormalizesIpv4Session()
+    {
+        int port = GetAvailablePort(IPAddress.Any);
         IPrivilegedIpProvider privilegedIpProvider = Substitute.For<IPrivilegedIpProvider>();
         await using IContainer container = CreateListenerContainer(
             null,
@@ -245,8 +465,8 @@ public class RlpxHostIntegrationTests
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, 0) : null;
-        int port = ipv6Blocker is not null ? ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port : GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.IPv6Any);
+        using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, port) : null;
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance);
         Ipv4ServerChannelFactory? channelFactory = portInUse ? null : new();
         InterfaceLogger underlyingLogger = Substitute.For<InterfaceLogger>();
@@ -378,7 +598,7 @@ public class RlpxHostIntegrationTests
     [Test]
     public async Task ListenerStateSubscriberFailure_DoesNotAffectBindOrShutdown()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.Any, LimboLogs.Instance);
         listenerState.Changed += (_, _) => throw new InvalidOperationException("subscriber failure");
         await using IContainer container = CreateListenerContainer("0.0.0.0", IPAddress.Any, port, listenerState);
@@ -405,7 +625,7 @@ public class RlpxHostIntegrationTests
     [Test]
     public async Task ListenerState_ClearsWhenChannelClosesUnexpectedly()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.Any, LimboLogs.Instance);
         Ipv4ServerChannelFactory channelFactory = new();
         await using IContainer container = CreateListenerContainer("0.0.0.0", IPAddress.Any, port, listenerState, channelFactory);
@@ -458,7 +678,7 @@ public class RlpxHostIntegrationTests
     }
 
     [Test]
-    public async Task ConnectAsync_FallsBackToVerifiedIpv6EndpointWithoutPublishingFailedAttempt()
+    public async Task ConnectAsync_FallsBackToVerifiedIpv6EndpointWithoutPublishingFailedAttempt([Values] RlpxTransport transport)
     {
         if (!Socket.OSSupportsIPv6)
         {
@@ -470,8 +690,8 @@ public class RlpxHostIntegrationTests
         int listeningPort = ((IPEndPoint)ipv6Listener.LocalEndpoint).Port;
         using Socket refused = ReserveRefusedPort(IPAddress.Loopback);
         int refusedPort = ((IPEndPoint)refused.LocalEndPoint!).Port;
-        await using IContainer container = CreateListenerContainer("127.0.0.1", IPAddress.Loopback, GetAvailablePort());
-        RlpxHost host = container.Resolve<RlpxHost>();
+        await using IContainer container = CreateListenerContainer("127.0.0.1", IPAddress.Loopback, GetAvailablePort(), transport: transport);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
         TaskCompletionSource<ISession> sessionCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int sessionCount = 0;
         host.SessionCreated += (_, args) =>
@@ -483,7 +703,7 @@ public class RlpxHostIntegrationTests
         IPEndPoint originalAddress = node.Address;
         int originalDiscoveryPort = node.DiscoveryPort;
 #pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(node, allowNonRoutable: true, out Node? alternate), Is.True);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(node, allowNonRoutable: true, out Node? alternate), Is.True);
 #pragma warning restore NUnit2045
         Assert.That(alternate!.Address, Is.EqualTo(new IPEndPoint(IPAddress.IPv6Loopback, listeningPort)));
 
@@ -571,6 +791,37 @@ public class RlpxHostIntegrationTests
 #pragma warning restore NUnit2045
             Assert.That(host.ShouldContact(IPAddress.IPv6Loopback), Is.True,
                 "a failed speculative fallback must not suppress inbound peers from the same filter bucket");
+        }
+        finally
+        {
+            await host.Shutdown();
+        }
+    }
+
+    [Test]
+    public async Task ConnectAsync_ReleasesChannelWhenConnectFailsAsynchronously()
+    {
+        AsyncRefusingClientChannelFactory channelFactory = new();
+        await using IContainer container = CreateListenerContainer(
+            null,
+            IPAddress.Loopback,
+            GetAvailablePort(),
+            channelFactory: channelFactory);
+        RlpxHost host = container.Resolve<RlpxHost>();
+
+        try
+        {
+            await host.Init();
+
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+            Assert.That(await host.ConnectAsync(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303)), Is.False);
+#pragma warning restore NUnit2045
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(channelFactory.CreatedClientChannels, Is.EqualTo(1));
+                Assert.That(() => channelFactory.ClientChannel!.Open, Is.False.After(5000, 10));
+                Assert.That(() => host.ActiveChannelCount, Is.Zero.After(5000, 10));
+            }
         }
         finally
         {
@@ -759,7 +1010,7 @@ public class RlpxHostIntegrationTests
         string address,
         bool allowNonRoutable,
         bool expected) =>
-        Assert.That(RlpxHost.IsDialAddressAcceptable(IPAddress.Parse(address), allowNonRoutable), Is.EqualTo(expected));
+        Assert.That(RlpxDialPolicy.IsDialAddressAcceptable(IPAddress.Parse(address), allowNonRoutable), Is.EqualTo(expected));
 
     [Test]
     public void Alternate_dial_requires_current_verified_record()
@@ -771,7 +1022,7 @@ public class RlpxHostIntegrationTests
         unverified.IsStatic = true;
         unverified.IsTrusted = true;
         unverified.IsBootnode = true;
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(unverified, allowNonRoutable: false, out _), Is.False,
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(unverified, allowNonRoutable: false, out _), Is.False,
             "peer role flags must not authenticate an ENR");
 
         Node stale = CreateDualStackNode(
@@ -780,7 +1031,7 @@ public class RlpxHostIntegrationTests
             verified: true,
             sequence: 1);
         stale.ObserveEnrSequence(2);
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(stale, allowNonRoutable: false, out _), Is.False);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(stale, allowNonRoutable: false, out _), Is.False);
     }
 
     [TestCase("10.0.0.1", "::1", false)]
@@ -803,7 +1054,7 @@ public class RlpxHostIntegrationTests
 #pragma warning restore NUnit2045
         Assert.That(node!.SetVerifiedEnr(record), Is.True);
 
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(node, allowNonRoutable: true, out _), Is.EqualTo(expected));
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(node, allowNonRoutable: true, out _), Is.EqualTo(expected));
     }
 
     [Test]
@@ -813,20 +1064,20 @@ public class RlpxHostIntegrationTests
             IPAddress.Parse("8.8.8.8"), 30303,
             IPAddress.Parse("fc00::1"), 30304,
             verified: true);
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(publicToPrivate, allowNonRoutable: false, out _), Is.False);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(publicToPrivate, allowNonRoutable: false, out _), Is.False);
 
         Node privateToPrivate = CreateDualStackNode(
             IPAddress.Parse("10.0.0.1"), 30303,
             IPAddress.Parse("fc00::1"), 30304,
             verified: true);
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(privateToPrivate, allowNonRoutable: true, out _), Is.True);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(privateToPrivate, allowNonRoutable: true, out _), Is.True);
 
         NodeRecord mappedRecord = CreateDualStackRecord(
             IPAddress.Parse("8.8.8.8"), 30303,
             IPAddress.Parse("::ffff:8.8.4.4"), 30304,
             sequence: 0);
         Node mapped = CreateNode(mappedRecord, verified: true);
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(mapped, allowNonRoutable: false, out _), Is.False);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(mapped, allowNonRoutable: false, out _), Is.False);
 
         NodeRecord withdrawal = CreateDualStackRecord(
             IPAddress.Parse("8.8.8.8"), 30303,
@@ -835,7 +1086,7 @@ public class RlpxHostIntegrationTests
 #pragma warning disable NUnit2045 // The call establishes an output or mutable state needed by later assertions; keep the success prerequisite fail-fast.
         Assert.That(publicToPrivate.SetVerifiedEnr(withdrawal), Is.True);
 #pragma warning restore NUnit2045
-        Assert.That(RlpxHost.TryCreateAlternateDialNode(publicToPrivate, allowNonRoutable: false, out _), Is.False);
+        Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(publicToPrivate, allowNonRoutable: false, out _), Is.False);
     }
 
     private static Node CreateDualStackNode(int ipv4Port, int ipv6Port)
@@ -884,8 +1135,8 @@ public class RlpxHostIntegrationTests
         return node!;
     }
 
-    private static IContainer CreateFilterContainer(bool filterEnabled, bool subnetBucketing, string? externalIp = null,
-        IPrivilegedIpProvider? privilegedIpProvider = null)
+    internal static IContainer CreateFilterContainer(bool filterEnabled, bool subnetBucketing, string? externalIp = null,
+        IPrivilegedIpProvider? privilegedIpProvider = null, RlpxTransport transport = RlpxTransport.DotNetty, int connectTimeoutMs = 2000)
     {
         NetworkConfig networkConfig = new()
         {
@@ -894,7 +1145,9 @@ public class RlpxHostIntegrationTests
             FilterPeersByRecentIp = filterEnabled,
             FilterPeersBySameSubnet = subnetBucketing,
             ExternalIp = externalIp,
-            MaxActivePeers = 50
+            MaxActivePeers = 50,
+            RlpxTransport = transport,
+            ConnectTimeoutMs = connectTimeoutMs
         };
 
         IIPResolver ipResolver = Substitute.For<IIPResolver>();
@@ -904,14 +1157,16 @@ public class RlpxHostIntegrationTests
         return CreateContainer(networkConfig, ipResolver, privilegedIpProvider: privilegedIpProvider);
     }
 
-    private static IContainer CreateListenerContainer(
+    internal static IContainer CreateListenerContainer(
         string? localIpConfig,
         IPAddress resolvedLocalIp,
         int port,
         NetworkListenerState? listenerState = null,
         IChannelFactory? channelFactory = null,
         IPrivilegedIpProvider? privilegedIpProvider = null,
-        ILogManager? logManager = null)
+        ILogManager? logManager = null,
+        long shutdownCloseTimeoutMs = 100,
+        RlpxTransport transport = RlpxTransport.DotNetty)
     {
         NetworkConfig networkConfig = new()
         {
@@ -919,7 +1174,8 @@ public class RlpxHostIntegrationTests
             P2PPort = port,
             LocalIp = localIpConfig,
             MaxActivePeers = 50,
-            RlpxHostShutdownCloseTimeoutMs = 100
+            RlpxHostShutdownCloseTimeoutMs = shutdownCloseTimeoutMs,
+            RlpxTransport = transport
         };
         IIPResolver ipResolver = Substitute.For<IIPResolver>();
         ipResolver.Resolve(Arg.Any<CancellationToken>()).Returns(
@@ -958,7 +1214,30 @@ public class RlpxHostIntegrationTests
         return builder.Build();
     }
 
-    private static async Task<bool> CanConnect(AddressFamily addressFamily, int port)
+    private static void HoldWorkerLoops(RlpxHost host, ManualResetEventSlim gate)
+    {
+        foreach (IEventLoop loop in host.WorkerGroup!.Items)
+        {
+            loop.Execute(() => gate.Wait());
+        }
+    }
+
+    private static async Task ReceiveUntilClosedAsync(Socket socket, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[256];
+        try
+        {
+            while (await socket.ReceiveAsync(buffer.AsMemory(), SocketFlags.None, cancellationToken) > 0)
+            {
+            }
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // A reset also means the remote channel closed before the event loops terminated.
+        }
+    }
+
+    internal static async Task<bool> CanConnect(AddressFamily addressFamily, int port)
     {
         if (addressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
         {
@@ -991,7 +1270,7 @@ public class RlpxHostIntegrationTests
         }
     }
 
-    private static Socket CreateTcpListenerSocket(IPAddress address, int port, bool exclusiveAddressUse = true)
+    internal static Socket CreateTcpListenerSocket(IPAddress address, int port, bool exclusiveAddressUse = true)
     {
         Socket socket = new(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
@@ -1010,6 +1289,15 @@ public class RlpxHostIntegrationTests
         {
             socket.Dispose();
             throw;
+        }
+    }
+
+    private sealed class AcceptSignalHandler(TaskCompletionSource accepted) : ChannelHandlerAdapter
+    {
+        public override void ChannelRead(IChannelHandlerContext context, object message)
+        {
+            accepted.TrySetResult();
+            context.FireChannelRead(message);
         }
     }
 
@@ -1102,6 +1390,28 @@ public class RlpxHostIntegrationTests
             throw new SocketException((int)SocketError.ConnectionRefused);
     }
 
+    private sealed class AsyncRefusingClientChannelFactory : ClientChannelFactory
+    {
+        public IChannel? ClientChannel { get; private set; }
+
+        public override IChannel CreateClient()
+        {
+            CreatedClientChannels++;
+            return ClientChannel = new AsyncRefusingTcpSocketChannel();
+        }
+    }
+
+    private sealed class AsyncRefusingTcpSocketChannel : TcpSocketChannel
+    {
+        protected override bool DoConnect(EndPoint remoteAddress, EndPoint localAddress)
+        {
+            SocketChannelAsyncOperation operation = new(this, false) { SocketError = SocketError.ConnectionRefused };
+            AbstractSocketUnsafe socketUnsafe = (AbstractSocketUnsafe)Unsafe;
+            EventLoop.Execute(() => socketUnsafe.FinishConnect(operation));
+            return false;
+        }
+    }
+
     private sealed class StubHandshakeService : IHandshakeService
     {
         public Packet Auth(PublicKey remoteNodeId, EncryptionHandshake handshake, bool preEip8Format = false)
@@ -1122,16 +1432,27 @@ public class RlpxHostIntegrationTests
     /// listener port, can be the same one and turn the dial that should be refused into a connection. Exclusive, so no
     /// address-reusing bind can share it either.
     /// </remarks>
-    private static Socket ReserveRefusedPort(IPAddress address)
+    internal static Socket ReserveRefusedPort(IPAddress address)
     {
         Socket socket = new(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
         socket.Bind(new IPEndPoint(address, 0));
         return socket;
     }
 
-    private static int GetAvailablePort()
+    /// <summary>Returns a port that is free on <paramref name="address"/>, <see cref="IPAddress.Loopback"/> by default.</summary>
+    /// <remarks>
+    /// .NET binds TCP sockets with <c>SO_REUSEADDR</c>, under which BSD-derived stacks such as macOS pick an ephemeral
+    /// port free only on the exact address bound. A port picked on the loopback can thus still be held on the wildcard
+    /// address, so a test binding the wildcard must pick its port there.
+    /// </remarks>
+    internal static int GetAvailablePort(IPAddress? address = null)
     {
-        using System.Net.Sockets.TcpListener listener = new(IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new(address ?? IPAddress.Loopback, 0);
+        if (IPAddress.IPv6Any.Equals(address))
+        {
+            listener.Server.DualMode = true;
+        }
+
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();

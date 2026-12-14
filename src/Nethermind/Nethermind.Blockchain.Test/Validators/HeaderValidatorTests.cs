@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Autofac;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Validators;
@@ -15,6 +16,7 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -122,6 +124,28 @@ public class HeaderValidatorTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void ValidateHash_reports_calculated_hash([Values(true, false, null)] bool? hashMatches)
+    {
+        BlockHeader header = _block.Header;
+        Hash256 calculatedHash = header.CalculateHash();
+        header.Hash = hashMatches switch
+        {
+            true => calculatedHash,
+            false => TestItem.KeccakA,
+            null => null
+        };
+
+        bool result = HeaderValidator.ValidateHash(header, out Hash256 actualHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(hashMatches is true));
+            Assert.That(actualHash, Is.EqualTo(calculatedHash));
+            Assert.That(HeaderValidator.ValidateHash(header), Is.EqualTo(hashMatches is true));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void When_slot_number_not_greater_than_parent_is_still_valid()
     {
         // Arrange: Same setup as above
@@ -130,7 +154,7 @@ public class HeaderValidatorTests
             new OneLoggerLogManager(new(_testLogger)));
 
         ReadOnlyBlockAccessList emptyBal = new();
-        byte[] emptyEncodedBal = Rlp.Encode(emptyBal).Bytes;
+        byte[] emptyEncodedBal = Rlp.Encode(emptyBal);
         _parentBlock = Build.A.Block
             .WithNumber(5)
             .WithSlotNumber(10)
@@ -493,6 +517,31 @@ public class HeaderValidatorTests
     }
 
     [Test]
+    public void Block_number_is_validated_before_the_seal()
+    {
+        ISealValidator sealValidator = Substitute.For<ISealValidator>();
+        sealValidator.ValidateParams(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns(true);
+        using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton(_blockTree)
+            .AddSingleton(sealValidator)
+            .AddSingleton(_specProvider)
+            .Build();
+        IHeaderValidator validator = container.Resolve<IHeaderValidator>();
+        _block.Header.Number = _parentBlock.Number + 2;
+        _block.Header.Hash = _block.CalculateHash();
+
+        bool result = validator.Validate(_block.Header, _parentBlock.Header, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.False);
+            Assert.That(error, Is.EqualTo(BlockErrorMessages.InvalidBlockNumber));
+            sealValidator.DidNotReceiveWithAnyArgs().ValidateParams(default!, default!, default);
+        }
+    }
+
+    [Test]
     public void Validate_does_not_mutate_parent_header_on_mismatch()
     {
         _block.Header.Hash = _block.CalculateHash();
@@ -619,5 +668,42 @@ public class HeaderValidatorTests
         // Assert: Valid block should pass
         Assert.That(result, Is.True,
             "Block with correct baseFee should be accepted with NoProof seal engine");
+    }
+
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    public void BaseFee_at_max_value_is_valid_only_when_the_calculated_fee_fits(int parentBelowMaxValue, bool expectedResult)
+    {
+        OverridableReleaseSpec spec = new(London.Instance)
+        {
+            Eip1559TransitionBlock = 0,
+            BaseFeeMaxChangeDenominator = UInt256.MaxValue
+        };
+        _validator = new HeaderValidator(_blockTree, Always.Valid, new TestSpecProvider(spec), new OneLoggerLogManager(new(_testLogger)));
+
+        _parentBlock = Build.A.Block
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue - (UInt256)parentBelowMaxValue)
+            .WithGasUsed(150_000_001)
+            .WithGasLimit(300_000_000)
+            .WithNumber(5)
+            .TestObject;
+        _block = Build.A.Block
+            .WithParent(_parentBlock)
+            .WithDifficulty(0)
+            .WithBaseFeePerGas(UInt256.MaxValue)
+            .WithGasUsed(0)
+            .WithGasLimit(300_000_000)
+            .WithNumber(_parentBlock.Number + 1)
+            .TestObject;
+        _block.Header.Hash = _block.CalculateHash();
+
+        bool result = _validator.Validate(_block.Header, _parentBlock.Header, false, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedResult));
+            Assert.That(error, Is.EqualTo(expectedResult ? null : BlockErrorMessages.BaseFeePerGasOverflow));
+        }
     }
 }

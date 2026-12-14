@@ -63,6 +63,34 @@ public sealed class SnapshotCatalog([KeyFilter(DbNames.PersistedSnapshotCatalog)
         return true;
     }
 
+    public int Clear()
+    {
+        // Deletes in bounded batches, as the flat wipe does: a single batch over every row of a large catalog holds them
+        // all in memory. A clear cut short leaves rows the next clear removes.
+        const int batchSize = 10_000;
+
+        int removed = 0;
+        IWriteBatch batch = _db.StartWriteBatch();
+        try
+        {
+            foreach (byte[] key in _db.GetAllKeys())
+            {
+                batch.Remove(key);
+                if (++removed % batchSize == 0)
+                {
+                    batch.Dispose();
+                    batch = _db.StartWriteBatch();
+                }
+            }
+        }
+        finally
+        {
+            batch.Dispose();
+        }
+
+        return removed;
+    }
+
     /// <summary>
     /// Streams catalog entries lazily (unordered). The catalog carries no version of its own; the on-disk
     /// format is identified by each snapshot's last byte and validated by the loader.

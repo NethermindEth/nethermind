@@ -13,6 +13,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
@@ -20,6 +21,7 @@ using Nethermind.Db;
 using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Test.Data;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Blockchain.Headers;
@@ -27,8 +29,10 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Int256;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Specs.Forks;
 using Nethermind.State.Repositories;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -46,13 +50,13 @@ public class HashesOnlyBlockReaderTests
     {
         foreach ((string name, Block block) in BlockShapes())
         {
-            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory()).SetArgDisplayNames(name);
+            yield return new TestCaseData(block, new HeaderDecoder(), new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance)).SetArgDisplayNames(name);
         }
 
         AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).WithDifficulty(3).WithTotalDifficulty(15L).TestObject);
         aura.AuRaStep = 42;
         aura.AuRaSignature = Enumerable.Repeat((byte)7, Signature.Size).ToArray();
-        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory())
+        yield return new TestCaseData(new Block(aura, Build.A.Block.WithTransactions(LegacyTransactions(3)).TestObject.Body), new AuRaHeaderDecoder(), new AuRaBlockForRpcFactory(NullBlockTimestampMsProvider.Instance))
             .SetArgDisplayNames("aura");
     }
 
@@ -75,10 +79,10 @@ public class HashesOnlyBlockReaderTests
     }
 
     [Test]
-    public void Read_StoredBlock_HashesEveryTransactionAsTheDecoder()
+    public void Read_StoredBlock_HashesEveryTransactionAsTheDecoder([Values] bool native)
     {
         Block block = BlockShapes().First(static shape => shape.Name == "prague").Block;
-        MemDb blockDb = new();
+        using TestMemDb blockDb = native ? new PinnedTestDb() : new TestMemDb();
         new BlockStore(blockDb).Insert(block);
         HashesOnlyBlockReader reader = StandaloneReader(blockDb, new HeaderDecoder());
 
@@ -86,6 +90,14 @@ public class HashesOnlyBlockReaderTests
 
         Assert.That(hashesOnly.TransactionHashes, Is.EqualTo(block.Transactions.Select(static tx => tx.CalculateHash().ValueHash256).ToArray()),
             "every transaction type hashes to its canonical hash");
+        if (blockDb is PinnedTestDb pinned)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pinned.NativeReads, Is.EqualTo(1), "the block is read as a native slice");
+                Assert.That(pinned.LiveHandles, Is.Zero, "the slice is released once the block is decoded");
+            }
+        }
     }
 
     [Test]
@@ -136,7 +148,7 @@ public class HashesOnlyBlockReaderTests
     public void Find_BlockBelowTheHeadWindow_ServesTheBlockTreeResponse(bool byHash)
     {
         (IBlockTree blockTree, HashesOnlyBlockReader reader) = BuildChain();
-        BlockForRpcFactory factory = new();
+        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
         ulong windowStart = blockTree.Head!.Number - HeadWindow;
         Assert.That(windowStart, Is.EqualTo((ulong)(HeadNumber - HeadWindow)), "precondition: blocks below the window exist");
 
@@ -211,6 +223,7 @@ public class HashesOnlyBlockReaderTests
         Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.Not.Null, "precondition: block 2 is cached");
 
         blockTree.NewOldestBlock(3);
+        Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.Not.Null, "a body the store keeps is served below the lowest served block");
         blockDb.Delete(block.Number, block.Hash!);
 
         Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.Null, "a pruned body must not be served from the cache");
@@ -231,7 +244,7 @@ public class HashesOnlyBlockReaderTests
         IBlockTree blockTree = builder.TestObject;
         HashesOnlyBlockReader reader = CreateReader(builder);
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new();
+        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
 
         for (ulong number = 1; number < blockTree.Head!.Number - HeadWindow; number++)
         {
@@ -285,7 +298,7 @@ public class HashesOnlyBlockReaderTests
         Block decoded = blockTree.FindBlock(new BlockParameter(block.Hash!))!;
         Assert.That(decoded.TotalDifficulty, Is.Null, "precondition: the block tree leaves an unknown total difficulty unset");
         TestSpecProvider specProvider = new(London.Instance);
-        BlockForRpcFactory factory = new();
+        BlockForRpcFactory factory = new(NullBlockTimestampMsProvider.Instance);
         string expected = BlockForRpcWireFormatTests.Serialize(factory.Create(decoded, false, specProvider));
 
         HashesOnlyBlock miss = reader.Find(blockTree, new BlockParameter(2UL))!;
@@ -393,11 +406,18 @@ public class HashesOnlyBlockReaderTests
     }
 
     [Test]
-    public async Task eth_getBlockByNumber_BlockBelowTheHeadWindow_ReturnsTheBlockTreeResponse()
+    public async Task eth_getBlockByNumber_BlockBelowTheHeadWindow_ReturnsTheBlockTreeResponse([Values] bool withTimestampMsProvider)
     {
-        using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow();
+        IBlockTimestampMsProvider provider = NullBlockTimestampMsProvider.Instance;
+        if (withTimestampMsProvider)
+        {
+            provider = Substitute.For<IBlockTimestampMsProvider>();
+            provider.GetTimestampMs(Arg.Any<BlockHeader>()).Returns(static call => call.Arg<BlockHeader>().Number * 1_000 + 600);
+        }
+
+        using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow(provider);
         HashesOnlyBlockReader reader = chain.Container.Resolve<HashesOnlyBlockReader>();
-        BlockForRpcFactory factory = new();
+        BlockForRpcFactory factory = new(provider);
 
         Assert.That(chain.BlockTree.Head!.Number, Is.GreaterThan(1UL), "precondition: blocks below the head exist");
 
@@ -459,10 +479,56 @@ public class HashesOnlyBlockReaderTests
         }
     }
 
-    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow()
+    [Test]
+    public async Task HashesOnlyMethods_BlockBelowTheLowestServedBlock_ServeTheStoreUntilTheBodyIsPruned([Values] bool byHash)
     {
-        TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(static builder =>
-            builder.AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
+        using TestRpcBlockchain chain = await BuildRpcChainWithoutHeadWindow();
+        HashesOnlyBlockReader reader = chain.Container.Resolve<HashesOnlyBlockReader>();
+        Block block = chain.BlockFinder.FindBlock(chain.BlockTree.Head!.Number - 1)!;
+        BlockParameter parameter = byHash ? new BlockParameter(block.Hash!) : new BlockParameter(block.Number);
+        object selector = byHash ? block.Hash! : $"0x{block.Number:x}";
+        (string Method, object[] Arguments)[] reads = byHash
+            ? [("eth_getBlockByHash", [false]), ("eth_getBlockTransactionCountByHash", []), ("eth_getUncleCountByBlockHash", [])]
+            : [("eth_getBlockByNumber", [false]), ("eth_getBlockTransactionCountByNumber", []), ("eth_getUncleCountByBlockNumber", [])];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions, Is.Not.Empty, "precondition: the block has transactions");
+            Assert.That(reader.Find(chain.BlockFinder, parameter), Is.Not.Null, "precondition: the block is cached");
+        }
+
+        chain.BlockTree.UpdateLowestServedBlock(block.Number + 1);
+
+        string[] kept = new string[reads.Length];
+        for (int i = 0; i < reads.Length; i++)
+        {
+            kept[i] = await chain.TestEthRpc(reads[i].Method, [selector, .. reads[i].Arguments]);
+        }
+
+        bool readThroughTheReader = reader.Find(chain.BlockFinder, parameter) is not null;
+        chain.DbProvider.BlocksDb.Delete(block.Number, block.Hash!);
+        ((IClearableCache)chain.Container.Resolve<IBlockStore>()).ClearCache();
+        string[] pruned = new string[reads.Length];
+        for (int i = 0; i < reads.Length; i++)
+        {
+            pruned[i] = await chain.TestEthRpc(reads[i].Method, [selector, .. reads[i].Arguments]);
+        }
+
+        string prunedHistory = $$"""{"jsonrpc":"2.0","error":{"code":4444,"message":"Pruned history unavailable for block {{(byHash ? block.Hash : block.Number)}}"},"id":67}""";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readThroughTheReader, Is.True, "a body the store keeps is read through the reader below the lowest served block");
+            Assert.That((string?)JObject.Parse(kept[0]).SelectToken("result.hash"), Is.EqualTo(block.Hash!.ToString()), "the block");
+            Assert.That(kept[1], Is.EqualTo($$"""{"jsonrpc":"2.0","result":"0x{{block.Transactions.Length:x}}","id":67}"""), "the transaction count");
+            Assert.That(kept[2], Is.EqualTo("""{"jsonrpc":"2.0","result":"0x0","id":67}"""), "the uncle count");
+            Assert.That(pruned, Is.All.EqualTo(prunedHistory), "a pruned body below the lowest served block");
+        }
+    }
+
+    private static async Task<TestRpcBlockchain> BuildRpcChainWithoutHeadWindow(IBlockTimestampMsProvider? blockTimestampMsProvider = null)
+    {
+        TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder => builder
+            .AddSingleton(blockTimestampMsProvider ?? NullBlockTimestampMsProvider.Instance)
+            .AddSingleton<HashesOnlyBlockReader, IDbProvider, IHeaderDecoder, IChainLevelInfoRepository, IHeaderStore, IBlockTree, ISpecProvider>(
                 static (dbProvider, headerDecoder, chainLevels, headerStore, blockTree, specProvider) => new HashesOnlyBlockReader(
                     dbProvider.BlocksDb, headerDecoder, chainLevels, headerStore, blockTree, specProvider, headWindow: 0, CacheBudget)));
         await chain.AddBlock(
@@ -520,18 +586,15 @@ public class HashesOnlyBlockReaderTests
     // A later fork's body field: one more item after the withdrawals.
     private static byte[] WithTrailingBodyField(byte[] storedBlock)
     {
-        RlpReader reader = new(storedBlock);
-        int end = reader.ReadSequenceLength() + reader.Position;
-        List<Rlp> items = [];
-        while (reader.Position < end)
+        RlpReader reader = new RlpReader(storedBlock).EnterSequence(out _);
+        List<byte[]> items = [];
+        while (reader.HasNext)
         {
-            int length = reader.PeekNextRlpLength();
-            items.Add(new Rlp(reader.Peek(length).ToArray()));
-            reader.SkipBytes(length);
+            items.Add(reader.ReadEncodedItem().ToArray());
         }
 
-        items.Add(Rlp.OfEmptyList);
-        return Rlp.Encode([.. items]).Bytes;
+        items.Add(RlpTestHelper.OfEmptyList);
+        return RlpTestHelper.EncodeSequence([.. items]);
     }
 
     private static string Serialize(IBlockForRpcFactory factory, HashesOnlyBlock hashesOnly) =>

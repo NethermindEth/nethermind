@@ -116,6 +116,7 @@ namespace Nethermind.Consensus.AuRa
                     => new AuRaStepCalculator(param.StepDuration, timestamper, logManager))
                 .AddSingleton<AuRaSealValidator>()
                 .Bind<ISealValidator, AuRaSealValidator>()
+                .Bind<IBlockAdmissionDelay, AuRaSealValidator>()
                 .AddSingleton<ISealer, AuRaSealer>()
                 .AddSingleton<AuRaGasLimitOverrideFactory>()
                 .AddScoped<IGenesisPostProcessor, AuraGenesisPostProcessor>()
@@ -128,6 +129,13 @@ namespace Nethermind.Consensus.AuRa
             if (specParam.BlockGasLimitContractTransitions?.Any() == true)
             {
                 builder.AddSingleton<IHeaderValidator, AuRaHeaderValidator>();
+            }
+
+            IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = specParam.RewriteBytecode;
+            (ulong, Address, byte[])[] rewriteBytecodeTimestamp = [.. specParam.RewriteBytecodeTimestampParsed];
+            if (rewriteBytecode?.Count > 0 || rewriteBytecodeTimestamp.Length > 0)
+            {
+                builder.AddSingleton(new ContractRewriter(rewriteBytecode, rewriteBytecodeTimestamp));
             }
 
             if (Rlp.GetDecoder<ValidatorInfo>() is null) Rlp.RegisterDecoder(typeof(ValidatorInfo), new ValidatorInfoDecoder());
@@ -168,7 +176,7 @@ namespace Nethermind.Consensus.AuRa
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>());
         }
 
-        private static IComparer<Transaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
+        private static IComparer<MempoolTransaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)
         {
             if (txPriorityContract is not null || localDataSource is not null)
             {
@@ -197,12 +205,12 @@ namespace Nethermind.Consensus.AuRa
                 disposeStack.Push(whitelistContractDataStore);
                 disposeStack.Push(prioritiesContractDataStore);
                 IComparer<Transaction> txByPriorityComparer = new CompareTxByPriorityOnHead(whitelistContractDataStore, prioritiesContractDataStore, blockTree);
-                IComparer<Transaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer);
+                IComparer<MempoolTransaction> sameSenderNonceComparer = new CompareTxSameSenderNonce(new GasPriceTxComparer(blockTree, ctx.Resolve<ISpecProvider>()), txByPriorityComparer.ForMempool());
 
                 return sameSenderNonceComparer
-                    .ThenBy(CompareTxByTimestamp.Instance)
+                    .ThenBy(CompareTxByTimestamp.Instance.ForMempool())
                     .ThenBy(CompareTxByPoolIndex.Instance)
-                    .ThenBy(CompareTxByGasLimit.Instance);
+                    .ThenBy(CompareTxByGasLimit.Instance.ForMempool());
             }
 
             return ctx.Resolve<ITransactionComparerProvider>().GetDefaultComparer();
@@ -226,12 +234,10 @@ namespace Nethermind.Consensus.AuRa
         /// <summary>
         /// Some validation component that is active in RPC and validation but not in block producer.
         /// </summary>
-        /// <param name="parameters"></param>
         /// <param name="specProvider"></param>
         /// <param name="txAuRaFilterBuilders"></param>
         /// <param name="gasLimitOverrideFactory"></param>
         private class AuraValidationModule(
-            AuRaChainSpecEngineParameters parameters,
             TxAuRaFilterBuilders txAuRaFilterBuilders,
             AuRaGasLimitOverrideFactory gasLimitOverrideFactory
         ) : Module, IBlockValidationModule
@@ -240,14 +246,9 @@ namespace Nethermind.Consensus.AuRa
             {
                 ITxFilter txFilter = txAuRaFilterBuilders.CreateAuRaTxFilter(new ServiceTxFilter());
 
-                IDictionary<ulong, IDictionary<Address, byte[]>> rewriteBytecode = parameters.RewriteBytecode;
-                (ulong, Address, byte[])[] rewriteBytecodeTimestamp = [.. parameters.RewriteBytecodeTimestampParsed];
-                ContractRewriter? contractRewriter = rewriteBytecode?.Count > 0 || rewriteBytecodeTimestamp?.Length > 0 ? new(rewriteBytecode, rewriteBytecodeTimestamp) : null;
-
                 AuRaContractGasLimitOverride? gasLimitOverride = gasLimitOverrideFactory.GetGasLimitCalculator();
 
                 builder.AddSingleton(txFilter);
-                if (contractRewriter is not null) builder.AddSingleton(contractRewriter);
                 if (gasLimitOverride is not null) builder.AddSingleton(gasLimitOverride);
             }
         }

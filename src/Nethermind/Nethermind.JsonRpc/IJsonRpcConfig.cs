@@ -105,7 +105,7 @@ public interface IJsonRpcConfig : IConfig
         DefaultValue = "[]", IsSensitiveWhenMasked = true)]
     string[] AdditionalRpcUrls { get; set; }
 
-    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "100000000")]
+    [ConfigItem(Description = "The maximum gas limit for `eth_call` and `eth_estimateGas`.", DefaultValue = "200000000")]
     ulong? GasCap { get; set; }
 
     [ConfigItem(
@@ -127,9 +127,19 @@ public interface IJsonRpcConfig : IConfig
     long? MaxRequestBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max number of logs per response for the `eth_getLogs` JSON-RPC method. `0` to lift the limit.",
+        Description = "The max number of logs per response for the `eth_getLogs` JSON-RPC method, and of block numbers per response for `logIndex_blockNumbers`. `0` to lift the limit.",
         DefaultValue = "20000")]
     public int MaxLogsPerResponse { get; set; }
+
+    [ConfigItem(
+        Description = "The max number of `eth_subscribe` and `admin_subscribe` subscriptions of one WebSocket or IPC connection. A call above this limit returns a `LimitExceeded` error. `0` to lift the limit.",
+        DefaultValue = "1000")]
+    public int MaxSubscriptionsPerConnection { get; set; }
+
+    [ConfigItem(
+        Description = "The max number of `eth_subscribe` and `admin_subscribe` subscriptions of all connections together. A call above this limit returns a `LimitExceeded` error. IPC and authenticated connections are not refused by this limit. `0` to lift the limit.",
+        DefaultValue = "10000")]
+    public int MaxSubscriptions { get; set; }
 
     [ConfigItem(
         Description = "The max number of blocks the `overlay_getLogs` JSON-RPC method re-executes in one call. `0` to lift the limit.",
@@ -152,16 +162,16 @@ public interface IJsonRpcConfig : IConfig
     public long? MaxLogsResponseBodySize { get; set; }
 
     [ConfigItem(
-        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. `0` or negative to lift the limit.",
+        Description = "The max opcode log size, in bytes, per transaction of a `debug_trace*` or `debug_simulateV1` trace held in memory rather than streamed. Larger or unlimited `limit` trace options are lowered to it. For `debug_traceCall`, `debug_traceTransaction` and `debug_traceBlock*`, `limit` counts opcode steps, and this byte cap applies independently of it. `0` or negative to lift the limit.",
         DefaultValue = "268435456")]
     public long MaxBufferedTraceLogSize { get; set; }
 
     [ConfigItem(
-        Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap return `LimitExceeded`. Defaults to the number of logical processors capped at 16.")]
+        Description = "The number of concurrent instances of the Debug RPC module (`debug_trace*`, `debug_getRawBlock`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Defaults to the number of logical processors capped at 16.")]
     public int? DebugModuleConcurrentInstances { get; set; }
 
     [ConfigItem(
-        Description = "The number of concurrent instances of the Trace RPC module (`trace_block`, `trace_transaction`, `trace_replay*`, etc.). Calls beyond this cap return `LimitExceeded`. Each instance holds block-processing environments for the life of the process, so raise it only where the memory is available. Defaults to 2.")]
+        Description = "The number of concurrent instances of the Trace RPC module (`trace_block`, `trace_transaction`, `trace_replay*`, etc.). Calls beyond this cap wait up to `Timeout`, then fail with `ModuleTimeout`. Each instance holds block-processing environments for the life of the process. Instances are created on demand up to this cap, or all at startup with `PreloadRpcModules`, even if the Trace module is not enabled. Defaults to the number of logical processors.")]
     public int? TraceModuleConcurrentInstances { get; set; }
 
     [ConfigItem(
@@ -187,6 +197,9 @@ public interface IJsonRpcConfig : IConfig
             to the number of logical processors.
             """)]
     int? EthModuleConcurrentInstances { get; set; }
+
+    [ConfigItem(Description = "The maximum number of `eth_call`, `eth_estimateGas` and `eth_createAccessList` requests that execute at a time, with or without overrides. A request above this number waits for a free slot for up to `JsonRpc.Timeout` and then fails with a `ModuleTimeout` JSON-RPC error. Waiting requests do not hold a thread and count toward `JsonRpc.RequestQueueLimit`; a request that would exceed it fails at once with a `LimitExceeded` JSON-RPC error. `0` or negative disables the limit. Defaults to four times the number of logical processors.")]
+    int? EthCallMaxConcurrentRequests { get; set; }
 
     [ConfigItem(Description = "The path to the JWT secret file required for the Engine API authentication.", DefaultValue = "null", IsSensitiveWhenMasked = true)]
     public string JwtSecretFile { get; set; }
@@ -224,8 +237,23 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The max batch size limit for batched JSON-RPC calls.", DefaultValue = "33554432")]
     long? MaxBatchResponseBodySize { get; set; }
 
+    [ConfigItem(Description = "The max total size, in bytes, of HTTP JSON-RPC responses to unauthenticated URLs that are written but not yet sent. One response alone can use all of it. While a remote address has other unsent responses, it can hold at most 1/16 of it. IPv6 addresses are grouped by their /64 prefix, and a connection without a known address counts alone. A response that would go above either limit is not sent and its connection is closed; responses already in progress are not affected. Streamed results are not counted when `BufferResponses` is off, and bytes that a streamed result flushes are released when the streamed result ends. A batch that reaches `MaxBatchResponseBodySize` first, when that value is not above the share of one address, ends with the batch limit errors instead. For a connection from a loopback address or from `TrustedProxyNetworks`, the address is taken from the `X-Forwarded-For` header when it has one. `0` or negative to disable this limit.", DefaultValue = "536870912")]
+    long MaxUnsentResponsesSize { get; set; }
+
+    [ConfigItem(Description = "The max number of HTTP JSON-RPC responses to unauthenticated URLs that one remote address, or one IPv6 /64 prefix, can have with more than 1 MiB written but not yet sent. Smaller responses, and responses still being written below that size, are not counted. A further response above 1 MiB is not sent and its connection is closed. For a connection from a loopback address or from `TrustedProxyNetworks`, the address is taken from the `X-Forwarded-For` header when it has one. `0` or negative to disable. Ignored when `MaxUnsentResponsesSize` is disabled.", DefaultValue = "8")]
+    int MaxUnsentResponsesPerAddress { get; set; }
+
+    [ConfigItem(Description = "The min rate, in bytes per second, at which a caller of an unauthenticated HTTP JSON-RPC URL must read a response, after a grace period of 10 seconds. The server closes the connection of a caller that reads more slowly. `0` disables the rate, also the server default one.", DefaultValue = "65536")]
+    int MinResponseDataRate { get; set; }
+
     [ConfigItem(Description = "The max block count limit for the `eth_simulate` JSON-RPC method.", DefaultValue = "256")]
     long? MaxSimulateBlocksCap { get; set; }
+
+    [ConfigItem(Description = "The max total call count, across all blocks, for `eth_simulateV1`, `debug_simulateV1`, `trace_simulateV1` and, with bundle overrides, `debug_traceCallMany`.", DefaultValue = "10000")]
+    long? MaxSimulateCallsCap { get; set; }
+
+    [ConfigItem(Description = "The max call count per block (per bundle for `debug_traceCallMany`) for the methods that `MaxSimulateCallsCap` covers.", DefaultValue = "5000")]
+    long? MaxSimulateCallsPerBlockCap { get; set; }
 
     [ConfigItem(Description = "The error margin used in the `eth_estimateGas` JSON-RPC method, in basis points.", DefaultValue = "150")]
     int EstimateErrorMargin { get; set; }
@@ -248,6 +276,9 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The number of requests one public WebSocket connection processes at a time. Requests pipelined on one connection are processed and answered in any order; each response carries its request id, and a batch is still processed and answered in order as one message. Connections that are authenticated or enable the Engine module always process their requests one by one. Set to 1 if a client relies on the order, for example when it pipelines dependent transactions such as blob transactions with consecutive nonces.", DefaultValue = "16")]
     int WebSocketsProcessingConcurrency { get; set; }
 
+    [ConfigItem(Description = "The max size, in bytes, of a written but not yet sent response on one WebSocket connection to an unauthenticated URL. A connection is closed when its response is larger, or when the send does not complete within `JsonRpc.Timeout` plus one second for each 64 KiB of the response, at most five minutes more. `0` or negative to disable both.", DefaultValue = "67108864")]
+    long MaxUnsentWebSocketResponseSize { get; set; }
+
     [ConfigItem(Description = "The number of requests one IPC connection processes at a time. Requests pipelined on one connection are processed and answered in any order; each response carries its request id, and a batch is still processed and answered in order as one message. When `JsonRpc.EnabledModules` includes the Engine module, IPC always processes its requests one by one. Set to 1 if a client relies on the order, for example when it pipelines dependent transactions such as blob transactions with consecutive nonces.", DefaultValue = "16")]
     int IpcProcessingConcurrency { get; set; }
 
@@ -259,6 +290,17 @@ public interface IJsonRpcConfig : IConfig
 
     [ConfigItem(Description = "The eth_filters timeout, in milliseconds.", DefaultValue = "900000")]
     int FiltersTimeout { get; set; }
+
+    [ConfigItem(
+        Description = """
+            The max number of filters a single client can have installed at once with `eth_newFilter`,
+            `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is the remote IP address (an IPv6 /64)
+            of HTTP and WebSocket calls. For a connection from a loopback address or from `TrustedProxyNetworks`,
+            the address is taken from the `X-Forwarded-For` header when it has one. IPC is not limited.
+            Calls beyond the limit return error `-32005`. `0` to lift the limit.
+            """,
+        DefaultValue = "1000")]
+    int MaxFiltersPerClient { get; set; }
 
     [ConfigItem(Description = "Preload rpc modules. Useful in rpc provider to reduce latency on first request.", DefaultValue = "false")]
     bool PreloadRpcModules { get; set; }
@@ -280,6 +322,12 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "Maximum number of concurrent eth_sendRawTransactionSync calls, independent of EthModuleConcurrentInstances. Excess calls are rejected before submitting the transaction. Each pending call also counts against MaxConcurrentSharedRequests for up to RpcTxSyncMaxTimeoutMs, so keep this well below MaxConcurrentSharedRequests. 0 disables this limit; MaxConcurrentSharedRequests then remains the only bound (none if it is 0 too).", DefaultValue = "128")]
     int RpcTxSyncMaxConcurrentRequests { get; set; }
 
+    [ConfigItem(Description = "The maximum number of blocks one `eth_feeHistory` call returns, from 1 to 1024; `0`, negative values and values above 1024 mean 1024. A larger `blockCount` is lowered to it, so the response then covers fewer blocks than requested.", DefaultValue = "1024")]
+    int FeeHistoryMaxBlockCount { get; set; }
+
+    [ConfigItem(Description = "The maximum number of `eth_feeHistory` calls at once that need blocks missing from the fee cache of recent blocks. Calls served from that cache take no slot; one successful read of a cached block's reward data is shared by the calls that ask for it. Calls beyond the cap return `LimitExceeded` at once instead of waiting; a newest block whose header is not found gets the usual not-found error instead. Right after a restart, recent blocks count until each has been read once. `0` or negative to lift the limit. Defaults to a quarter of the number of logical processors, at least 1.")]
+    int? FeeHistoryMaxConcurrentRequests { get; set; }
+
     [ConfigItem(
         Description = """
             Additional CIDR networks treated as trusted local sources for the JSON-RPC fast lane.
@@ -288,4 +336,30 @@ public interface IJsonRpcConfig : IConfig
             """,
         DefaultValue = "[]")]
     string[] AdditionalTrustedNetworks { get; set; }
+
+    [ConfigItem(
+        Description = """
+            IPv4 CIDR networks of reverse proxies whose `X-Forwarded-For` header the HTTP JSON-RPC unsent response limits per address and `MaxFiltersPerClient` use. Loopback addresses are always trusted.
+            The header is used only from trusted proxies. The limits per address apply to the right-most address in it that is not itself a trusted proxy, so the proxy must append the address of its caller to the header. This applies to loopback proxies too. A proxy that passes its caller's header through without appending to it, or a TCP tunnel, gives no reliable client address.
+            Without the header, or if it has no such address, the proxy address is used.
+            Invalid entries are logged and ignored.
+            """,
+        DefaultValue = "[]")]
+    string[] TrustedProxyNetworks { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to accept HTTP JSON-RPC request bodies compressed with `gzip`, `deflate`, or `br`, as declared by the `Content-Encoding` header.
+            A per-port size limit or `MaxRequestBodySize` is required and applies to the decompressed body. If neither limit is set, requests with a non-identity `Content-Encoding` get HTTP 415. When disabled, `Content-Encoding` is ignored and request bodies are parsed as received.
+            """,
+        DefaultValue = "false")]
+    bool RequestDecompressionEnabled { get; set; }
+
+    [ConfigItem(
+        Description = """
+            Whether to compress HTTP JSON-RPC responses to clients on loopback, RFC1918, and `AdditionalTrustedNetworks` addresses that accept a compressed response.
+            Enable when a reverse proxy or sidecar on such an address forwards requests from remote clients. Responses on authenticated URLs, such as the Engine API, are never compressed.
+            """,
+        DefaultValue = "false")]
+    bool CompressTrustedResponses { get; set; }
 }

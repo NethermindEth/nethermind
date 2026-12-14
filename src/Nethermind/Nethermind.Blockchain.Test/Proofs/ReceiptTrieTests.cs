@@ -6,9 +6,11 @@ using System;
 using System.Linq;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -94,7 +96,7 @@ public class ReceiptTrieTests
     {
         protected override TxReceipt DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors) => throw new NotSupportedException();
         public override int GetLength(TxReceipt item, RlpBehaviors rlpBehaviors) => 0;
-        public override void Encode<TWriter>(ref TWriter writer, TxReceipt item, RlpBehaviors rlpBehaviors) { }
+        public override void Encode(ref RlpWriter writer, TxReceipt item, RlpBehaviors rlpBehaviors) { }
     }
 
     [Test]
@@ -106,7 +108,7 @@ public class ReceiptTrieTests
         Array.Fill(receipts, receipt);
         receipt.Logs = null;
 
-        Assert.That(() => ReceiptTrie.CalculateRoot(Osaka.Instance, receipts, _decoder), Throws.TypeOf<RlpException>());
+        Assert.That(() => ReceiptTrie.CalculateRoot(Osaka.Instance, receipts, _decoder), Throws.TypeOf<RlpReaderException>());
 
         receipt.Logs = logs;
         AssertRootMatches(Osaka.Instance, receipts, _decoder);
@@ -114,15 +116,32 @@ public class ReceiptTrieTests
 
     private static void AssertRootMatches(IReleaseSpec spec, TxReceipt[] receipts, IRlpDecoder<TxReceipt> decoder)
     {
+        bool compareProofs = receipts.Length is > 0 and <= 273;
         using TrackingCappedArrayPool pool = new();
-        Hash256 expected = new ReceiptTrie(spec, receipts, decoder, pool, canBeParallel: false).RootHash;
+        ReceiptTrie expectedTrie = new(spec, receipts, decoder, pool, canBuildProof: compareProofs, canBeParallel: false);
+        Hash256 expected = expectedTrie.RootHash;
         Hash256 actual = ReceiptTrie.CalculateRoot(spec, receipts, decoder);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(actual, Is.EqualTo(expected));
-            if (receipts.Length > 0)
+            if (receipts.Length == 0)
             {
-                byte[][] proof = ReceiptTrie.CalculateReceiptProofs(spec, receipts, receipts.Length / 2, decoder);
+                Assert.That(ReceiptTrie.CalculateReceiptProofs(spec, receipts, 0, decoder, out Hash256 emptyRoot), Is.Empty);
+                Assert.That(emptyRoot, Is.EqualTo(Keccak.EmptyTreeHash));
+            }
+            else if (compareProofs)
+            {
+                foreach (int index in (ReadOnlySpan<int>)[0, receipts.Length / 2, receipts.Length - 1])
+                {
+                    byte[][] proof = ReceiptTrie.CalculateReceiptProofs(spec, receipts, index, decoder, out Hash256 proofRoot);
+                    Assert.That(proofRoot, Is.EqualTo(expected), $"proof root at {index}");
+                    Assert.That(proof, Is.EqualTo(expectedTrie.BuildProof(index)), $"proof nodes at {index}");
+                }
+            }
+            else
+            {
+                byte[][] proof = ReceiptTrie.CalculateReceiptProofs(spec, receipts, receipts.Length / 2, decoder, out Hash256 proofRoot);
+                Assert.That(proofRoot, Is.EqualTo(actual));
                 Assert.That(Keccak.Compute(proof[0]), Is.EqualTo(actual), "proof root must match the streamed root");
             }
         }
@@ -199,7 +218,7 @@ public class ReceiptTrieTests
             Hash256 proofHash = Keccak.Compute(proof[i - 1]);
             if (i > 1)
             {
-                if (!new Rlp(proof[i - 2]).ToString(false).Contains(proofHash.ToString(false)))
+                if (!proof[i - 2].ToHexString().Contains(proofHash.ToString(false)))
                 {
                     throw new InvalidDataException();
                 }

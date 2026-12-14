@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -49,11 +50,14 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         base.Populate(transaction, extraData);
         MaxFeePerBlobGas = transaction.MaxFeePerBlobGas ?? 0;
         BlobVersionedHashes = transaction.BlobVersionedHashes ?? [];
+    }
 
-        ShardBlobNetworkWrapper? wrapper = transaction.NetworkWrapper as ShardBlobNetworkWrapper;
+    /// <summary>Fills the sidecar fields from the blob sidecar the transaction travels with in the mempool.</summary>
+    public void PopulateSidecar(ShardBlobNetworkWrapper? wrapper)
+    {
         Blobs = wrapper?.Blobs;
         Commitments = wrapper?.Commitments;
-        Proofs = wrapper?.Proofs;
+        Proofs = wrapper?.SplitProofs();
     }
 
     public override Result<Transaction> ToTransaction(bool validateUserInput = false, ulong? gasCap = null, IReleaseSpec? spec = null)
@@ -100,6 +104,35 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         return tx;
     }
 
+    internal override string? GetTraceCallUnsupportedField(IReleaseSpec spec) =>
+        base.GetTraceCallUnsupportedField(spec)
+        ?? (!spec.IsEip4844Enabled && (MaxFeePerBlobGas is not null || BlobVersionedHashes is not null) ? "blob" : null);
+
+    // Geth's message precheck reports an empty hash list after the fee and fork checks that conversion would skip.
+    internal override string? GetTraceCallForkError(IReleaseSpec spec, UInt256 baseFee) =>
+        BlobVersionedHashes is { Length: 0 }
+            ? GetTraceCallPrecheckError(GetTraceCallUnsupportedField(spec), spec, baseFee)
+                ?? RpcTransactionErrors.DebugTrace(TxErrorMessages.BlobTxMissingBlobVersionedHashes)
+            : base.GetTraceCallForkError(spec, baseFee);
+
+    internal override string? GetTraceCallRecipientError() =>
+        To is null && BlobVersionedHashes is not null ? TxErrorMessages.TxMissingTo : null;
+
+    internal override Result<Transaction> ConvertTraceCallTransaction(IReleaseSpec spec, ulong? gasCap)
+    {
+        if (MaxFeePerBlobGas is { IsZero: false })
+            return base.ConvertTraceCallTransaction(spec, gasCap);
+
+        // Geth permits a zero blob fee cap for simulated calls, and defaults an omitted one to zero; retain all other RPC validation.
+        Result<Transaction> result = WithZeroBlobFeeCapOmitted(this).ToCallTransaction(spec, gasCap);
+        if (result) result.Data.MaxFeePerBlobGas = UInt256.Zero;
+        return result;
+    }
+
+    internal override bool ShouldCheckFeesBeforeConversion() => Blobs is null;
+
+    internal override bool ShouldFillDefaultsOnSend() => false;
+
     public override Result FillDefaults(in TxFillContext context)
     {
         Result baseResult = base.FillDefaults(context);
@@ -139,7 +172,7 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         }
 
         Commitments = wrapper.Commitments;
-        Proofs = wrapper.Proofs;
+        Proofs = wrapper.SplitProofs();
         return Result.Success;
     }
 
@@ -179,12 +212,13 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
     }
 
     /// <summary>
-    /// Validates the blob sidecar fields and attaches a <see cref="ShardBlobNetworkWrapper"/>
-    /// to the given <see cref="Transaction"/>. Returns an error string on failure, or
+    /// Validates the blob sidecar fields against the given <see cref="Transaction"/> and builds its
+    /// <see cref="ShardBlobNetworkWrapper"/>. Returns an error string on failure, or
     /// <c>null</c> on success.
     /// </summary>
-    public string? TryAttachSidecar(Transaction tx, ProofVersion version)
+    public string? TryAttachSidecar(Transaction tx, ProofVersion version, out ShardBlobNetworkWrapper? sidecar)
     {
+        sidecar = null;
         string? fieldError = this switch
         {
             { Blobs: null or { Length: 0 } } => "blob transaction requires non-empty blobs",
@@ -194,14 +228,15 @@ public class BlobTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction<
         };
         if (fieldError is not null) return fieldError;
 
-        ShardBlobNetworkWrapper wrapper = new(Blobs!, Commitments!, Proofs!, version);
+        bool proofLengthsValid = ShardBlobNetworkWrapper.TryJoinProofs(Proofs!, out byte[]? proofs);
+        ShardBlobNetworkWrapper wrapper = new(Blobs!, Commitments!, proofs ?? [], version);
         IBlobProofsManager manager = IBlobProofsManager.For(version);
-        if (!manager.ValidateLengths(wrapper))
+        if (!proofLengthsValid || !manager.ValidateLengths(wrapper))
             return "blob sidecar lengths invalid (blobs/commitments/proofs counts or individual byte sizes)";
         if (tx.BlobVersionedHashes is not null && !manager.ValidateHashes(wrapper, tx.BlobVersionedHashes))
             return "blob commitments do not match the supplied blobVersionedHashes";
 
-        tx.NetworkWrapper = wrapper;
+        sidecar = wrapper;
         return null;
     }
 }

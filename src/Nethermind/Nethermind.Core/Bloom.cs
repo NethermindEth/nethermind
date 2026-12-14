@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -73,6 +74,8 @@ public partial class Bloom : IEquatable<Bloom>
             ThrowInvalidUpdate();
         }
 
+        if (TrySetNatively(sequence, masterBloom)) return;
+
         KeccakCache.ComputeTo(sequence, out ValueHash256 keccak);
         ReadOnlySpan<byte> hash = keccak.Bytes;
         (int b1, byte m1) = ByteMask(hash[0], hash[1]);
@@ -119,8 +122,31 @@ public partial class Bloom : IEquatable<Bloom>
 
     public override int GetHashCode() => ReadOnlyBytes.FastHash();
 
+    [SkipLocalsInit]
     public void Add(LogEntry[] logEntries)
     {
+        if (logEntries.Length == 0) return;
+        if (ReferenceEquals(this, Empty)) ThrowInvalidUpdate();
+
+        if (KeccakHash.MaxBatchWidth != 0)
+        {
+            Span<byte> bloomBytes = _bloomData.AsSpan();
+            Batcher.Init(out Batcher batcher);
+            for (int entryIndex = 0; entryIndex < logEntries.Length; entryIndex++)
+            {
+                LogEntry logEntry = logEntries[entryIndex];
+                batcher.AddAddress(logEntry.Address.Bytes, bloomBytes);
+                Hash256[] topics = logEntry.Topics;
+                for (int topicIndex = 0; topicIndex < topics.Length; topicIndex++)
+                {
+                    batcher.AddTopic(topics[topicIndex].Bytes, bloomBytes);
+                }
+            }
+
+            batcher.Flush(bloomBytes);
+            return;
+        }
+
         for (int entryIndex = 0; entryIndex < logEntries.Length; entryIndex++)
         {
             LogEntry logEntry = logEntries[entryIndex];
@@ -135,8 +161,32 @@ public partial class Bloom : IEquatable<Bloom>
         }
     }
 
+    [SkipLocalsInit]
     public void Add(LogEntry[] logEntries, Bloom blockBloom)
     {
+        if (logEntries.Length == 0) return;
+        if (ReferenceEquals(this, Empty) || ReferenceEquals(blockBloom, Empty)) ThrowInvalidUpdate();
+
+        if (KeccakHash.MaxBatchWidth != 0)
+        {
+            Span<byte> bloomBytes = _bloomData.AsSpan();
+            Span<byte> masterBytes = blockBloom is null ? default : blockBloom._bloomData.AsSpan();
+            Batcher.Init(out Batcher batcher);
+            for (int entryIndex = 0; entryIndex < logEntries.Length; entryIndex++)
+            {
+                LogEntry logEntry = logEntries[entryIndex];
+                batcher.AddAddress(logEntry.Address.Bytes, bloomBytes, masterBytes);
+                Hash256[] topics = logEntry.Topics;
+                for (int topicIndex = 0; topicIndex < topics.Length; topicIndex++)
+                {
+                    batcher.AddTopic(topics[topicIndex].Bytes, bloomBytes, masterBytes);
+                }
+            }
+
+            batcher.Flush(bloomBytes, masterBytes);
+            return;
+        }
+
         for (int entryIndex = 0; entryIndex < logEntries.Length; entryIndex++)
         {
             LogEntry logEntry = logEntries[entryIndex];
@@ -194,6 +244,9 @@ public partial class Bloom : IEquatable<Bloom>
         (int w, ulong m) = WordMask(index);
         ULongs[w] |= m;
     }
+
+    /// <summary>Sets the bits of <paramref name="sequence"/> where the platform has its own bloom.</summary>
+    private partial bool TrySetNatively(ReadOnlySpan<byte> sequence, Bloom? masterBloom);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetByteMasks(int b1, byte m1, int b2, byte m2, int b3, byte m3)
@@ -272,6 +325,302 @@ public partial class Bloom : IEquatable<Bloom>
         public ReadOnlySpan<byte> AsReadOnlySpan() => MemoryMarshal.CreateReadOnlySpan(ref _element0, ByteLength);
         public Span<byte> AsSpan() => MemoryMarshal.CreateSpan(ref _element0, ByteLength);
         public Span<ulong> AsULongs() => MemoryMarshal.CreateSpan(ref Unsafe.As<byte, ulong>(ref _element0), ByteLength / sizeof(ulong));
+    }
+
+    /// <summary>Batches 20-byte addresses and 32-byte topics through SIMD short-input Keccak-256 without touching <see cref="KeccakCache"/>.</summary>
+    [SkipLocalsInit]
+    internal ref struct Batcher
+    {
+        private const int MaxBatchLanes = KeccakHash.ShortBatchLaneStride;
+
+        [InlineArray(KeccakHash.ShortBatchRateLanes * MaxBatchLanes)]
+        private struct TransposedLanes
+        {
+            private ulong _element0;
+        }
+
+        [InlineArray(MaxBatchLanes)]
+        private struct PrefixOutputs
+        {
+            private ulong _element0;
+        }
+
+        [InlineArray(MaxBatchLanes)]
+        private struct TargetOffsets
+        {
+            private int _element0;
+        }
+
+        private TransposedLanes _lanes;
+        private PrefixOutputs _prefixes;
+        private TargetOffsets _offsets;
+        private int _pending;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void Init(out Batcher batcher)
+        {
+            Unsafe.SkipInit(out batcher);
+            batcher._pending = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddAddress(scoped ReadOnlySpan<byte> address, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            if (KeccakHash.MaxBatchWidth == 0 || address.Length != Address.Size)
+            {
+                AddScalar(address, bloom, masterBloom);
+                return;
+            }
+
+            int pending = _pending;
+            StageAddress(address, (uint)pending);
+            if (++pending == KeccakHash.MaxBatchWidth)
+            {
+                FlushFull(bloom, masterBloom);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddTopic(scoped ReadOnlySpan<byte> topic, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            if (KeccakHash.MaxBatchWidth == 0 || topic.Length != Hash256.Size)
+            {
+                AddScalar(topic, bloom, masterBloom);
+                return;
+            }
+
+            int pending = _pending;
+            StageTopic(topic, (uint)pending);
+            if (++pending == KeccakHash.MaxBatchWidth)
+            {
+                FlushFull(bloom, masterBloom);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddAddressAtOffset(scoped ReadOnlySpan<byte> address, int bloomOffset, scoped Span<byte> targetBuffer)
+        {
+            if (KeccakHash.MaxBatchWidth == 0 || address.Length != Address.Size)
+            {
+                AddScalar(address, targetBuffer.Slice(bloomOffset, ByteLength), default);
+                return;
+            }
+
+            int pending = _pending;
+            StageAddress(address, (uint)pending);
+            Unsafe.Add(ref _offsets[0], (uint)pending) = bloomOffset;
+            if (++pending == KeccakHash.MaxBatchWidth)
+            {
+                FlushFullAtOffsets(targetBuffer);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddTopicAtOffset(scoped ReadOnlySpan<byte> topic, int bloomOffset, scoped Span<byte> targetBuffer)
+        {
+            if (KeccakHash.MaxBatchWidth == 0 || topic.Length != Hash256.Size)
+            {
+                AddScalar(topic, targetBuffer.Slice(bloomOffset, ByteLength), default);
+                return;
+            }
+
+            int pending = _pending;
+            StageTopic(topic, (uint)pending);
+            Unsafe.Add(ref _offsets[0], (uint)pending) = bloomOffset;
+            if (++pending == KeccakHash.MaxBatchWidth)
+            {
+                FlushFullAtOffsets(targetBuffer);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        internal void AddWithForcedWidth(scoped ReadOnlySpan<byte> item, int forcedWidth, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            if (forcedWidth == 0 || (item.Length != Address.Size && item.Length != Hash256.Size))
+            {
+                AddScalar(item, bloom, masterBloom);
+                return;
+            }
+
+            int pending = _pending;
+            if (item.Length == Address.Size) StageAddress(item, (uint)pending);
+            else StageTopic(item, (uint)pending);
+
+            if (++pending == forcedWidth)
+            {
+                _pending = 0;
+                KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], forcedWidth, ref _prefixes[0]);
+                ApplyBatch(forcedWidth, bloom, masterBloom);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        internal void FlushWithForcedWidth(int forcedWidth, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            int count = _pending;
+            if (count == 0) return;
+            _pending = 0;
+
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], forcedWidth, ref _prefixes[0]);
+            ApplyBatch(count, bloom, masterBloom);
+        }
+
+        public void Flush(scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            int count = _pending;
+            if (count == 0) return;
+            _pending = 0;
+
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], KeccakHash.GetBatchWidth(count), ref _prefixes[0]);
+            ApplyBatch(count, bloom, masterBloom);
+        }
+
+        public void FlushAtOffsets(scoped Span<byte> targetBuffer)
+        {
+            int count = _pending;
+            if (count == 0) return;
+            _pending = 0;
+
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], KeccakHash.GetBatchWidth(count), ref _prefixes[0]);
+            for (int i = 0; i < count; i++)
+            {
+                ApplyDigestToSingleBloom(_prefixes[i], ref MemoryMarshal.GetReference(targetBuffer.Slice(_offsets[i], ByteLength)));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void StageAddress(scoped ReadOnlySpan<byte> address, nuint index)
+        {
+            Debug.Assert(address.Length == Address.Size && index < MaxBatchLanes);
+            ref ulong slot = ref Unsafe.Add(ref _lanes[0], index);
+            ref byte source = ref MemoryMarshal.GetReference(address);
+            slot = Unsafe.ReadUnaligned<ulong>(ref source);
+            Unsafe.Add(ref slot, MaxBatchLanes) = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, sizeof(ulong)));
+            Unsafe.Add(ref slot, 2 * MaxBatchLanes) = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref source, 2 * sizeof(ulong))) | (1UL << 32);
+            Unsafe.Add(ref slot, 3 * MaxBatchLanes) = 0;
+            Unsafe.Add(ref slot, 4 * MaxBatchLanes) = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void StageTopic(scoped ReadOnlySpan<byte> topic, nuint index)
+        {
+            Debug.Assert(topic.Length == Hash256.Size && index < MaxBatchLanes);
+            ref ulong slot = ref Unsafe.Add(ref _lanes[0], index);
+            ref byte source = ref MemoryMarshal.GetReference(topic);
+            slot = Unsafe.ReadUnaligned<ulong>(ref source);
+            Unsafe.Add(ref slot, MaxBatchLanes) = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, sizeof(ulong)));
+            Unsafe.Add(ref slot, 2 * MaxBatchLanes) = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 2 * sizeof(ulong)));
+            Unsafe.Add(ref slot, 3 * MaxBatchLanes) = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, 3 * sizeof(ulong)));
+            Unsafe.Add(ref slot, 4 * MaxBatchLanes) = 1UL;
+        }
+
+        private void FlushFull(scoped Span<byte> bloom, scoped Span<byte> masterBloom)
+        {
+            int width = KeccakHash.MaxBatchWidth;
+            _pending = 0;
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], width, ref _prefixes[0]);
+            ApplyBatch(width, bloom, masterBloom);
+        }
+
+        private void FlushFullAtOffsets(scoped Span<byte> targetBuffer)
+        {
+            int width = KeccakHash.MaxBatchWidth;
+            _pending = 0;
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], width, ref _prefixes[0]);
+            for (int i = 0; i < width; i++)
+            {
+                ApplyDigestToSingleBloom(_prefixes[i], ref MemoryMarshal.GetReference(targetBuffer.Slice(_offsets[i], ByteLength)));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ApplyBatch(int count, scoped Span<byte> bloom, scoped Span<byte> masterBloom)
+        {
+            ref byte bloomBase = ref MemoryMarshal.GetReference(bloom[..ByteLength]);
+            if (masterBloom.IsEmpty)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    ApplyDigestToSingleBloom(_prefixes[i], ref bloomBase);
+                }
+            }
+            else
+            {
+                ref byte masterBase = ref MemoryMarshal.GetReference(masterBloom[..ByteLength]);
+                for (int i = 0; i < count; i++)
+                {
+                    ApplyDigestToBloomPair(_prefixes[i], ref bloomBase, ref masterBase);
+                }
+            }
+        }
+
+        private static void AddScalar(ReadOnlySpan<byte> sequence, Span<byte> bloom, Span<byte> masterBloom)
+        {
+            KeccakCache.ComputeTo(sequence, out ValueHash256 keccak);
+            ulong word = Unsafe.ReadUnaligned<ulong>(ref MemoryMarshal.GetReference(keccak.Bytes));
+            ref byte bloomBase = ref MemoryMarshal.GetReference(bloom[..ByteLength]);
+            if (masterBloom.IsEmpty)
+            {
+                ApplyDigestToSingleBloom(word, ref bloomBase);
+            }
+            else
+            {
+                ApplyDigestToBloomPair(word, ref bloomBase, ref MemoryMarshal.GetReference(masterBloom[..ByteLength]));
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ApplyDigestToSingleBloom(ulong digestWord, ref byte bloomBase)
+        {
+            ulong invertedBigEndian = ~BinaryPrimitives.ReverseEndianness(digestWord);
+            nuint b1 = (byte)(invertedBigEndian >> 51);
+            nuint b2 = (byte)(invertedBigEndian >> 35);
+            nuint b3 = (byte)(invertedBigEndian >> 19);
+            byte m1 = (byte)(1 << ((int)(digestWord >> 8) & 7));
+            byte m2 = (byte)(1 << ((int)(digestWord >> 24) & 7));
+            byte m3 = (byte)(1 << ((int)(digestWord >> 40) & 7));
+
+            Unsafe.Add(ref bloomBase, b1) |= m1;
+            Unsafe.Add(ref bloomBase, b2) |= m2;
+            Unsafe.Add(ref bloomBase, b3) |= m3;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ApplyDigestToBloomPair(ulong digestWord, ref byte bloomBase, ref byte masterBase)
+        {
+            ulong invertedBigEndian = ~BinaryPrimitives.ReverseEndianness(digestWord);
+            nuint b1 = (byte)(invertedBigEndian >> 51);
+            nuint b2 = (byte)(invertedBigEndian >> 35);
+            nuint b3 = (byte)(invertedBigEndian >> 19);
+            byte m1 = (byte)(1 << ((int)(digestWord >> 8) & 7));
+            byte m2 = (byte)(1 << ((int)(digestWord >> 24) & 7));
+            byte m3 = (byte)(1 << ((int)(digestWord >> 40) & 7));
+
+            Unsafe.Add(ref bloomBase, b1) |= m1;
+            Unsafe.Add(ref bloomBase, b2) |= m2;
+            Unsafe.Add(ref bloomBase, b3) |= m3;
+            Unsafe.Add(ref masterBase, b1) |= m1;
+            Unsafe.Add(ref masterBase, b2) |= m2;
+            Unsafe.Add(ref masterBase, b3) |= m3;
+        }
     }
 
     [DoesNotReturn, StackTraceHidden]

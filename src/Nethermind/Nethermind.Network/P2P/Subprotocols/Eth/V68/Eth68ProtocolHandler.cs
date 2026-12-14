@@ -85,7 +85,7 @@ public class Eth68ProtocolHandler(ISession session,
 
     protected override bool HandleMessageCore(ZeroPacket message)
     {
-        int size = message.Content.ReadableBytes;
+        int size = message.Content.Length;
         switch (message.PacketType)
         {
             case Eth68MessageCode.NewPooledTransactionHashes:
@@ -94,7 +94,7 @@ public class Eth68ProtocolHandler(ISession session,
                     if (IsTransactionGossipAllowed())
                     {
                         NewPooledTransactionHashesMessage68 newPooledTxHashesMsg =
-                            Deserialize<NewPooledTransactionHashesMessage68>(message.Content);
+                            Deserialize<NewPooledTransactionHashesMessage68>(message);
                         ReportIn(newPooledTxHashesMsg, size);
                         Handle(newPooledTxHashesMsg);
                     }
@@ -200,7 +200,7 @@ public class Eth68ProtocolHandler(ISession session,
                 SendHashesToRequest();
             }
 
-            hashesToRequest ??= new ArrayPoolList<ValueHash256>(requestCapacity);
+            hashesToRequest ??= [with(requestCapacity)];
             hashesToRequest.Add(hash);
             toRequestCount++;
 
@@ -255,9 +255,9 @@ public class Eth68ProtocolHandler(ISession session,
                 ValueHash256 txHash = txHashes[i];
                 if (TryGetTxShape(in txHash, out (int Size, TxType Type) txShape))
                 {
-                    hashesWithShape ??= new ArrayPoolList<ValueHash256>(txHashes.Length);
-                    sizes ??= new ArrayPoolList<int>(txHashes.Length);
-                    types ??= new ArrayPoolList<byte>(txHashes.Length);
+                    hashesWithShape ??= [with(txHashes.Length)];
+                    sizes ??= [with(txHashes.Length)];
+                    types ??= [with(txHashes.Length)];
 
                     hashesWithShape.Add(txHash);
                     sizes.Add(txShape.Size);
@@ -265,7 +265,7 @@ public class Eth68ProtocolHandler(ISession session,
                 }
                 else
                 {
-                    hashesWithoutShape ??= new ArrayPoolList<ValueHash256>(txHashes.Length);
+                    hashesWithoutShape ??= [with(txHashes.Length)];
                     hashesWithoutShape.Add(txHash);
                 }
             }
@@ -378,7 +378,7 @@ public class Eth68ProtocolHandler(ISession session,
     }
 
     protected override bool ShouldNotifyTransactionCore(Transaction tx) =>
-        !IsSparseBlobTransaction(tx) && base.ShouldNotifyTransactionCore(tx);
+        !IsSparseLightBlobTransaction(tx) && base.ShouldNotifyTransactionCore(tx);
 
     protected override void SendNewTransactionCore(Transaction tx)
     {
@@ -426,31 +426,31 @@ public class Eth68ProtocolHandler(ISession session,
     private static void Add(NewPooledTransactionHashesMessageSerializer.PooledMessage message, Transaction tx)
     {
         message.TypeList.Add((byte)tx.Type);
-        message.SizeList.Add(tx.GetLength());
+        message.SizeList.Add(tx.GetNetworkLength());
         message.HashList.Add(tx.Hash!.ValueHash256);
     }
 
     // The serializer is looked up by the static message type, which must not be the pooled subclass.
     private void SendAnnouncement(NewPooledTransactionHashesMessage68 message) => Send(message);
 
-    protected override bool CanServePooledTransaction(Transaction tx) => !IsSparseBlobTransaction(tx);
+    protected override bool CanServePooledTransaction(MempoolTransaction tx) => !IsSparseBlobTransaction(tx);
 
     /// <inheritdoc/>
-    protected override bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? tx)
+    /// <remarks>
+    /// Serves a full type-3 transaction that only persistent storage holds. One blob-pool lookup gives both the cell
+    /// mask and the encoding, so a sparse transaction is not loaded, and a hash takes the blob-pool lock once before
+    /// <see cref="Eth65ProtocolHandler.TryGetPooledTransactionToServe"/>.
+    /// </remarks>
+    private protected override bool TryGetEncodedPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out IOwnedReadOnlyList<byte>? encodedTx, out bool unservable)
     {
-        if (_txPool.TryGetPendingBlobCellMask(hash, out BlobCellMask availableMask) && !availableMask.IsFull)
-        {
-            tx = default;
-            return false;
-        }
-
-        return base.TryGetPooledTransactionToServe(hash, out tx);
+        unservable = _txPool.TryGetPendingBlobCellMaskAndNetworkForm(hash, out BlobCellMask availableMask, out encodedTx) && !availableMask.IsFull;
+        return encodedTx is not null;
     }
 
     protected override ValueTask HandleSlow(TransactionsRequest request, CancellationToken cancellationToken)
     {
-        IOwnedReadOnlyList<Transaction> transactions = request.Transactions;
-        ReadOnlySpan<Transaction> transactionsSpan = transactions.AsSpan();
+        IOwnedReadOnlyList<MempoolTransaction> transactions = request.Transactions;
+        ReadOnlySpan<MempoolTransaction> transactionsSpan = transactions.AsSpan();
         int startIdx = request.StartIndex;
         for (int i = startIdx; i < transactionsSpan.Length; i++)
         {
@@ -474,7 +474,7 @@ public class Eth68ProtocolHandler(ISession session,
         !TryGetTxShape(in hash, out (int Size, TxType Type) txShape)
         || txShape.Size == size && txShape.Type == type;
 
-    private bool ValidateSizeAndType(Transaction? tx)
+    private bool ValidateSizeAndType(MempoolTransaction tx)
         => tx is not null
         && !IsSparseBlobTransaction(tx)
         && (!TryTakeTxShape(tx.Hash!, out (int Size, TxType Type) txShape) || (MatchesAnnouncedTransactionSize(tx, txShape.Size) && tx.Type == txShape.Type));
@@ -482,13 +482,13 @@ public class Eth68ProtocolHandler(ISession session,
     /// <summary>
     /// Checks a fetched pooled transaction against the size its announcement declared.
     /// </summary>
-    protected static bool MatchesAnnouncedSize(Transaction tx, int announcedSize)
+    protected static bool MatchesAnnouncedSize(MempoolTransaction tx, int announcedSize)
     {
         int actualSize = tx.GetLength();
         return actualSize == announcedSize
             || tx.SupportsBlobs
             && tx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
-            && GetGethBlobTransactionSizeEstimate(tx, wrapper) == announcedSize;
+            && GetGethBlobTransactionSizeEstimate(tx.Transaction, wrapper) == announcedSize;
     }
 
     // geth estimates the network wrapper as the canonical transaction plus a separately wrapped sidecar.
@@ -498,14 +498,17 @@ public class Eth68ProtocolHandler(ISession session,
         int sidecarContentLength = checked(
             Rlp.LengthOf(wrapper.Blobs)
             + Rlp.LengthOf(wrapper.Commitments)
-            + Rlp.LengthOf(wrapper.Proofs));
-        return checked(tx.GetLength(shouldCountBlobs: false) + Rlp.LengthOfSequence(sidecarContentLength));
+            + Rlp.LengthOfSequence(wrapper.ProofCount * Rlp.LengthOfByteString(ShardBlobNetworkWrapper.BytesPerProof, firstByte: 0)));
+        return checked(tx.GetLength() + Rlp.LengthOfSequence(sidecarContentLength));
     }
 
-    protected virtual bool MatchesAnnouncedTransactionSize(Transaction tx, int announcedSize) =>
+    protected virtual bool MatchesAnnouncedTransactionSize(MempoolTransaction tx, int announcedSize) =>
         MatchesAnnouncedSize(tx, announcedSize);
 
-    private static bool IsSparseBlobTransaction(Transaction tx) =>
-        tx is LightTransaction { ProofVersion: ProofVersion.V1 } lightTx && !lightTx.BlobCellMask.IsFull
+    private static bool IsSparseBlobTransaction(MempoolTransaction tx) =>
+        IsSparseLightBlobTransaction(tx.Transaction)
         || tx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V1 } wrapper && !wrapper.HasFullBlobs();
+
+    private static bool IsSparseLightBlobTransaction(Transaction tx) =>
+        tx is LightTransaction { ProofVersion: ProofVersion.V1 } lightTx && !lightTx.BlobCellMask.IsFull;
 }

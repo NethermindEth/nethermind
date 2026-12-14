@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -51,7 +50,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
 
         protected override bool HandleMessageCore(ZeroPacket message)
         {
-            int size = message.Content.ReadableBytes;
+            int size = message.Content.Length;
 
             switch (message.PacketType)
             {
@@ -60,7 +59,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                     return true;
                 case Eth63MessageCode.Receipts:
                     ThrowIfReceiptsExceedRequest(message.Content, null, _receiptsRequests.GetPendingRequest());
-                    ReceiptsMessage receiptsMessage = Deserialize<ReceiptsMessage>(message.Content);
+                    ReceiptsMessage receiptsMessage = Deserialize<ReceiptsMessage>(message);
                     ReportIn(receiptsMessage, size);
                     Handle(receiptsMessage, size);
                     return true;
@@ -68,7 +67,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
                     HandleInBackground<GetNodeDataMessage, NodeDataMessage>(message, Handle);
                     return true;
                 case Eth63MessageCode.NodeData:
-                    NodeDataMessage nodeDataMessage = Deserialize<NodeDataMessage>(message.Content);
+                    NodeDataMessage nodeDataMessage = Deserialize<NodeDataMessage>(message);
                     ReportIn(nodeDataMessage, size);
                     Handle(nodeDataMessage, size);
                     return true;
@@ -79,7 +78,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
 
         public override string Name => "eth63";
 
-        protected virtual void Handle(ReceiptsMessage msg, long size) => _receiptsRequests.Handle((msg.TxReceipts, size), size);
+        private void Handle(ReceiptsMessage msg, long size) => _receiptsRequests.Handle((msg.TxReceipts, size), size);
 
         private async Task<NodeDataMessage> Handle(GetNodeDataMessage msg, CancellationToken cancellationToken)
         {
@@ -98,7 +97,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
             return Task.FromResult(new NodeDataMessage(nodeData));
         }
 
-        protected virtual void Handle(NodeDataMessage msg, int size) => _nodeDataRequests.Handle(msg.Data, size);
+        private void Handle(NodeDataMessage msg, int size) => _nodeDataRequests.Handle(msg.Data, size);
+
+        public override bool CanGetNodeData => true;
 
         public override Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> keys, CancellationToken token)
         {
@@ -138,7 +139,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V63
         /// <param name="content">The encoded response.</param>
         /// <param name="fieldsBeforeReceipts">See <see cref="ReceiptsResponseBudget.ThrowIfExceeded"/>.</param>
         /// <param name="request">The request the response answers.</param>
-        protected static void ThrowIfReceiptsExceedRequest(IByteBuffer content, int? fieldsBeforeReceipts, GetReceiptsMessage request) =>
+        protected static void ThrowIfReceiptsExceedRequest(ReadOnlySpan<byte> content, int? fieldsBeforeReceipts, GetReceiptsMessage request) =>
             ReceiptsResponseBudget.ThrowIfExceeded(content, fieldsBeforeReceipts, request.RequestedBlocks, request.MaxReceiptsPerBlock.Span);
 
         protected virtual Task<IByteArrayList> SendRequest(GetNodeDataMessage message, CancellationToken token)

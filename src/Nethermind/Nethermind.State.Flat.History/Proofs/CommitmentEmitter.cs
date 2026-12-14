@@ -77,7 +77,7 @@ public sealed class CommitmentEmitter : IDisposable
         _recordComposedChildViews = recordComposedChildViews;
         _deepStorageSnapshots = deepStorageSnapshots;
         _release = release;
-        _exactBranches = new HashSet<NodePathKey>(Math.Min(exactBranchEntries, InitialExactBranchEntries));
+        _exactBranches = [with(Math.Min(exactBranchEntries, InitialExactBranchEntries))];
         _maxExactBranches = exactBranchEntries;
         _extensionTargets = new ClockCache<NodePathKey, bool>(extensionTargetEntries);
         _respectFloors = respectFloors;
@@ -410,7 +410,7 @@ public sealed class CommitmentEmitter : IDisposable
 
     private void NoteStorageDepth(in ValueHash256 accountPath, int depth)
     {
-        if (depth < _policy.StorageRowsSignalDepth) return;
+        if (depth < _policy.FirstTrackedStorageDepth) return;
 
         int capped = Math.Min(depth, _policy.LargeTrieSignalDepth);
         _blockStorageMaxDepth[accountPath] = Math.Max(_blockStorageMaxDepth.GetValueOrDefault(accountPath), capped);

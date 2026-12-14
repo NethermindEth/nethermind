@@ -25,9 +25,21 @@ public static class StateOverridesExtensions
     {
         // As in geth, each simulated block starts from the spec's precompiles, even one without overrides.
         overridableCodeInfoRepository.ResetPrecompileOverrides(spec);
-        if (overrides is not null)
+        if (overrides is { Count: > 0 })
         {
-            foreach ((Address address, AccountOverride? value) in overrides)
+            if (overrides.Count == 1)
+            {
+                foreach ((Address address, AccountOverride value) in overrides) Apply(address, value);
+                return;
+            }
+
+            // As in geth, accounts are overridden in ascending address order, so of two precompiles moved to one
+            // address the higher one is at the destination.
+            Address[] addresses = [.. overrides.Keys];
+            Array.Sort(addresses);
+            foreach (Address address in addresses) Apply(address, overrides[address]);
+
+            void Apply(Address address, AccountOverride? value)
             {
                 AccountOverride accountOverride = value ?? new AccountOverride();
                 if (accountOverride.Nonce is not null && accountOverride.Nonce.Value > MaxNonce)
@@ -104,7 +116,7 @@ public static class StateOverridesExtensions
     /// <param name="isPrecompile">Whether the caller's code repository resolves the source as a precompile.</param>
     /// <param name="overrides">The account overrides to apply.</param>
     public static string? GetPrecompileMoveError(Address source, Address destination, bool isPrecompile, Dictionary<Address, AccountOverride> overrides) =>
-        !isPrecompile ? $"Account {source} is not a precompile"
+        !isPrecompile ? $"account {source.ToString(withEip55Checksum: true)} is not a precompile"
         : overrides.ContainsKey(destination) ? $"account {destination} is already overridden"
         : null;
 
@@ -138,9 +150,9 @@ public static class StateOverridesExtensions
                 address,
                 codeInfo);
         }
-        else if (accountOverride.MovePrecompileToAddress is null && overridableCodeInfoRepository.GetPrecompile(address, currentSpec) is not null)
+        else if (accountOverride.MovePrecompileToAddress is null && overridableCodeInfoRepository.DisablePrecompileOnAccountOverride && overridableCodeInfoRepository.GetPrecompile(address, currentSpec) is not null)
         {
-            // As in geth, any override of a precompile's address turns it into an ordinary account.
+            // The repository's override policy decides whether account code replaces native dispatch.
             overridableCodeInfoRepository.SetCodeOverride(currentSpec, address, new CodeInfo(stateProvider.GetCode(address)));
         }
     }

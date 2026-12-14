@@ -7,6 +7,9 @@ using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Logging;
 using Nethermind.Facade;
+using Nethermind.Consensus.Processing;
+using Nethermind.Core.Timers;
+using Nethermind.Facade.Filters;
 using Nethermind.TxPool;
 using Nethermind.Wallet;
 using NSubstitute;
@@ -43,6 +46,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         public Task Initialize()
         {
             ITxPool txPool = NullTxPool.Instance;
+            FilterStore filterStore = new(Substitute.For<ITimerFactory>());
 
             BlockTree blockTree = Build.A.BlockTree()
                 .TestObject;
@@ -56,6 +60,9 @@ namespace Nethermind.JsonRpc.Test.Modules
                 LimboLogs.Instance,
                 Substitute.For<IStateReader>(),
                 Substitute.For<IBlockchainBridgeFactory>(),
+                filterStore,
+                new FilterManager(filterStore, Substitute.For<IMainProcessingContext>(), txPool, Substitute.For<IReceiptMonitor>(),
+                    LimboLogs.Instance, Substitute.For<ISpecProvider>(), blockTree, new ReceiptConfig(), NullBlockTimestampMsProvider.Instance),
                 Substitute.For<ISpecProvider>(),
                 Substitute.For<IReceiptStorage>(),
                 Substitute.For<IGasPriceOracle>(),
@@ -71,9 +78,10 @@ namespace Nethermind.JsonRpc.Test.Modules
                     Substitute.For<ISyncPointers>(),
                     Substitute.For<IHistoryConfig>(),
                     Substitute.For<IHistoryPruner>()),
-                new BlockForRpcFactory(),
+                new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
                 new HashesOnlyBlockReader(new MemDb(), new HeaderDecoder(), new ChainLevelInfoRepository(new MemDb()), Substitute.For<IHeaderStore>(), blockTree, Substitute.For<ISpecProvider>()),
-                Substitute.For<IReceiptStorage>());
+                Substitute.For<IReceiptStorage>(),
+                NullBlockTimestampMsProvider.Instance);
             return Task.CompletedTask;
         }
 

@@ -292,7 +292,7 @@ public class BlockValidatorTests
                 .WithBlobGasUsed(0)
                 .WithWithdrawals([])
                 .WithBlockAccessList(new ReadOnlyBlockAccessList())
-                .WithEncodedBlockAccessList(Rlp.Encode(new ReadOnlyBlockAccessList()).Bytes).TestObject,
+                .WithEncodedBlockAccessList(Rlp.Encode(new ReadOnlyBlockAccessList())).TestObject,
             parent,
             new CustomSpecProvider(((ForkActivation)0, Amsterdam.Instance)),
             "InvalidBlockLevelAccessListHash")
@@ -355,21 +355,23 @@ public class BlockValidatorTests
         AssertValidation(expectedValid, isValid, error, "BlockAccessListGasLimitExceeded");
     }
 
-    [TestCase(0u, true)]
-    [TestCase(1u, true)]
-    [TestCase(2u, true)]
-    [TestCase(3u, true)]
-    [TestCase(4u, false)]
-    public void ValidateSuggestedBlock_enforces_bal_index_bounds(uint index, bool expectedValid)
+    public enum ChangeFamily { Balance, Nonce, Code, Storage }
+
+    [Test]
+    public void ValidateSuggestedBlock_enforces_bal_index_bounds([Range(0, 4)] int index, [Values] ChangeFamily family)
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
-        ReadOnlyAccountChanges accountChanges = Build.An.AccountChanges
-            .WithAddress(TestItem.AddressA)
-            .WithBalanceChanges(new BalanceChange(index, 1))
-            .TestObject;
+        uint[] indices = index == 0 ? [0] : [0, (uint)index];
+        ReadOnlyAccountChanges accountChanges = new(TestItem.AddressA,
+            family == ChangeFamily.Storage ? [new ReadOnlySlotChanges(1, indices.Select(i => new StorageChange(i, 1)).ToArray())] : [],
+            [],
+            family == ChangeFamily.Balance ? indices.Select(i => new BalanceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Nonce ? indices.Select(i => new NonceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Code ? indices.Select(i => new CodeChange(i, [0])).ToArray() : []);
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(accountChanges)
             .TestObject;
+        bal = Rlp.Decode<ReadOnlyBlockAccessList>(Rlp.Encode(bal))!;
         Block suggestedBlock = Build.A.Block
             .WithParent(parent)
             .WithGasLimit(1_000_000ul)
@@ -382,7 +384,7 @@ public class BlockValidatorTests
 
         bool isValid = sut.ValidateSuggestedBlock(suggestedBlock, parent, out string? error);
 
-        AssertValidation(expectedValid, isValid, error, "InvalidBlockLevelAccessList");
+        AssertValidation(index <= 3, isValid, error, "InvalidBlockLevelAccessList");
     }
 
     [Test]
@@ -478,7 +480,7 @@ public class BlockValidatorTests
         // ValidateProcessedBlock must catch the floor against the BAL produced during execution.
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithPrecompileChanges(parent.Hash!, timestamp: 12).TestObject;
-        byte[] encodedBal = Rlp.Encode(bal).Bytes;
+        byte[] encodedBal = Rlp.Encode(bal);
         Hash256 balHash = new(ValueKeccak.Compute(encodedBal).Bytes);
 
         Block suggestedBlock = Build.A.Block
@@ -740,13 +742,38 @@ public class BlockValidatorTests
             Assert.That(error, Does.StartWith(failPrefix));
         }
     }
+
+    [Test]
+    public void ValidateBlockLevelAccessListHashMatches_reports_calculated_hash([Values(true, false, null)] bool? hashMatches)
+    {
+        byte[] encoded = Rlp.Encode(new ReadOnlyBlockAccessList());
+        Hash256 calculatedHash = Keccak.Compute(encoded);
+        Block block = Build.A.Block
+            .WithBlockAccessList(new ReadOnlyBlockAccessList())
+            .WithEncodedBlockAccessList(encoded)
+            .WithBlockAccessListHash(hashMatches switch
+            {
+                true => calculatedHash,
+                false => TestItem.KeccakA,
+                null => null
+            })
+            .TestObject;
+
+        bool result = BlockValidator.ValidateBlockLevelAccessListHashMatches(block, out Hash256? balRoot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(hashMatches is true));
+            Assert.That(balRoot, Is.EqualTo(calculatedHash));
+        }
+    }
 }
 
 file static class BalBuilderExtensions
 {
     public static BlockBuilder WithBal(this BlockBuilder builder, ReadOnlyBlockAccessList bal)
     {
-        byte[] encoded = Rlp.Encode(bal).Bytes;
+        byte[] encoded = Rlp.Encode(bal);
         return builder
             .WithBlockAccessList(bal)
             .WithEncodedBlockAccessList(encoded)

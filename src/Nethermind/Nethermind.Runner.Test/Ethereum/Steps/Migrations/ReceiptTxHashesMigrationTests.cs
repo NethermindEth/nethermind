@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -37,7 +38,7 @@ public class ReceiptTxHashesMigrationTests
         using Chain chain = new(3);
         for (ulong number = 1; number <= 3; number++)
         {
-            chain.Store(number, CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
         }
 
         await chain.RunMigration();
@@ -46,11 +47,11 @@ public class ReceiptTxHashesMigrationTests
         {
             for (ulong number = 1; number <= 3; number++)
             {
-                Assert.That(chain.Read(number), Is.EqualTo(CompactDecoder.EncodeAsBytes(chain.ReceiptsWithTxHashes(number), RlpBehaviors.Storage)));
+                Assert.That(chain.Read(number), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(number), RlpBehaviors.Storage)));
             }
         }
 
-        byte[] writtenAfterCompletion = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(3), RlpBehaviors.Storage);
+        byte[] writtenAfterCompletion = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(3), RlpBehaviors.Storage);
         chain.Store(3, writtenAfterCompletion);
         await chain.RunMigration();
         Assert.That(chain.Read(3), Is.EqualTo(writtenAfterCompletion));
@@ -60,9 +61,9 @@ public class ReceiptTxHashesMigrationTests
     public async Task Leaves_values_that_cannot_take_transaction_hashes_unchanged()
     {
         using Chain chain = new(4);
-        byte[] withHashes = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithTxHashes(1), RlpBehaviors.Storage);
-        byte[] full = new ReceiptArrayStorageDecoder(compactEncoding: false).EncodeAsBytes(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage);
-        byte[] withoutBody = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(4), RlpBehaviors.Storage);
+        byte[] withHashes = CompactDecoder.Encode(chain.ReceiptsWithTxHashes(1), RlpBehaviors.Storage);
+        byte[] full = new ReceiptArrayStorageDecoder(compactEncoding: false).Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage);
+        byte[] withoutBody = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(4), RlpBehaviors.Storage);
         chain.Store(1, withHashes);
         chain.Store(2, full);
         chain.Store(4, withoutBody);
@@ -83,7 +84,7 @@ public class ReceiptTxHashesMigrationTests
     public async Task Waits_until_block_processing_stops_before_a_block()
     {
         using Chain chain = new(1);
-        byte[] withoutHashes = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
+        byte[] withoutHashes = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
         chain.Store(1, withoutHashes);
         chain.ProcessingQueue.IsProcessingBlocks(Arg.Any<ulong?>()).Returns(true, true, false);
 
@@ -97,7 +98,7 @@ public class ReceiptTxHashesMigrationTests
     public async Task Waits_while_blocks_are_queued_for_processing()
     {
         using Chain chain = new(1);
-        byte[] withoutHashes = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
+        byte[] withoutHashes = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
         chain.Store(1, withoutHashes);
         chain.ProcessingQueue.IsEmpty.Returns(false, false, true);
 
@@ -114,7 +115,7 @@ public class ReceiptTxHashesMigrationTests
         byte[][] withoutHashes = new byte[4][];
         for (ulong number = 1; number <= 3; number++)
         {
-            withoutHashes[number] = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage);
+            withoutHashes[number] = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage);
             chain.Store(number, withoutHashes[number]);
         }
 
@@ -125,7 +126,7 @@ public class ReceiptTxHashesMigrationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(chain.Read(3), Is.EqualTo(CompactDecoder.EncodeAsBytes(chain.ReceiptsWithTxHashes(3), RlpBehaviors.Storage)));
+            Assert.That(chain.Read(3), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(3), RlpBehaviors.Storage)));
             Assert.That(chain.Read(2), Is.EqualTo(withoutHashes[2]));
             Assert.That(chain.Read(1), Is.EqualTo(withoutHashes[1]));
             Assert.That(logger.LogList.Last(static line => line.StartsWith("Receipt hashes")), Does.Match(@"^Receipt hashes\s+1 /\s+1 "));
@@ -133,10 +134,77 @@ public class ReceiptTxHashesMigrationTests
     }
 
     [Test]
+    public async Task Migrates_below_the_ancient_barrier_once_the_pruner_loads_its_pointers([Values] bool restarted)
+    {
+        using Chain chain = new(3);
+        byte[][] withoutHashes = new byte[4][];
+        for (ulong number = 1; number <= 3; number++)
+        {
+            withoutHashes[number] = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage);
+            chain.Store(number, withoutHashes[number]);
+        }
+
+        bool pointersLoaded = false;
+        chain.BlockTree.NewOldestBlock(3);
+        chain.HistoryPruner.OldestUnreclaimedBlockNumber.Returns(_ => pointersLoaded ? 1UL : 3UL);
+        chain.HistoryPruner.OldestBlockHeader.Returns(_ =>
+        {
+            pointersLoaded = true;
+            chain.BlockTree.NewOldestBlock(1);
+            return chain.Blocks[1].Header;
+        });
+        if (restarted) chain.SavePosition(2);
+
+        await chain.RunMigration();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Read(3), Is.EqualTo(restarted ? withoutHashes[3] : CompactDecoder.Encode(chain.ReceiptsWithTxHashes(3), RlpBehaviors.Storage)));
+            Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
+            Assert.That(chain.Read(1), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(1), RlpBehaviors.Storage)));
+        }
+    }
+
+    [Test]
+    public async Task Keeps_its_position_at_the_ancient_barrier_until_the_pruner_loads_its_pointers()
+    {
+        using Chain chain = new(3);
+        for (ulong number = 1; number <= 3; number++)
+        {
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+        }
+
+        bool pointersLoaded = false;
+        chain.BlockTree.NewOldestBlock(3);
+        chain.HistoryPruner.OldestUnreclaimedBlockNumber.Returns(_ => pointersLoaded ? 2UL : 3UL);
+        chain.HistoryPruner.OldestBlockHeader.Returns(_ => pointersLoaded ? chain.Blocks[2].Header : null);
+
+        await chain.RunMigration();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(2), RlpBehaviors.Storage)));
+            Assert.That(chain.ReadPosition(), Is.EqualTo(2UL));
+        }
+
+        pointersLoaded = true;
+        chain.BlockTree.NewOldestBlock(2);
+        await chain.RunMigration();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Read(3), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(3), RlpBehaviors.Storage)));
+            Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
+            Assert.That(chain.Read(1), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage)));
+            Assert.That(chain.ReadPosition(), Is.EqualTo(1UL));
+        }
+    }
+
+    [Test]
     public async Task Keeps_a_margin_above_the_history_pruning_cutoff()
     {
         using Chain chain = new(2);
-        byte[] withoutHashes = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(2), RlpBehaviors.Storage);
+        byte[] withoutHashes = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(2), RlpBehaviors.Storage);
         chain.Store(2, withoutHashes);
         chain.HistoryPruner.CutoffBlockNumber.Returns(0UL);
 
@@ -151,17 +219,17 @@ public class ReceiptTxHashesMigrationTests
         using Chain chain = new(2);
         for (ulong number = 1; number <= 2; number++)
         {
-            chain.Store(number, CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
         }
 
         await chain.RunMigration();
-        byte[] writtenWhileDisabled = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(2), RlpBehaviors.Storage);
+        byte[] writtenWhileDisabled = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(2), RlpBehaviors.Storage);
         chain.Store(2, writtenWhileDisabled);
         await chain.RunMigration(new ReceiptConfig { StoreTxHashes = false });
 
         await chain.RunMigration();
 
-        Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.EncodeAsBytes(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
+        Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
     }
 
     [Test]
@@ -178,7 +246,7 @@ public class ReceiptTxHashesMigrationTests
         using Chain chain = new(3);
         for (ulong number = 1; number <= 3; number++)
         {
-            chain.Store(number, CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
         }
 
         TestLogger logger = new();
@@ -193,7 +261,7 @@ public class ReceiptTxHashesMigrationTests
         using Chain chain = new(3);
         for (ulong number = 1; number <= 3; number++)
         {
-            chain.Store(number, CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
         }
 
         chain.SavePosition(2);
@@ -209,7 +277,7 @@ public class ReceiptTxHashesMigrationTests
         using Chain chain = new(3);
         for (ulong number = 1; number <= 3; number++)
         {
-            chain.Store(number, CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
         }
 
         TestLogger logger = new();
@@ -219,10 +287,41 @@ public class ReceiptTxHashesMigrationTests
     }
 
     [Test]
+    public async Task Borrows_each_receipts_value_and_writes_the_new_value_as_a_span()
+    {
+        using Chain chain = new(3);
+        for (ulong number = 1; number <= 3; number++)
+        {
+            chain.Store(number, CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(number), RlpBehaviors.Storage));
+        }
+
+        IColumnsDb<ReceiptsColumns> columns = chain.ReceiptsDb;
+        SpanCountingDb blocks = new(columns.GetColumnDb(ReceiptsColumns.Blocks));
+        IColumnsDb<ReceiptsColumns> observed = Substitute.For<IColumnsDb<ReceiptsColumns>>();
+        observed.GetColumnDb(ReceiptsColumns.Blocks).Returns(blocks);
+        observed.GetColumnDb(ReceiptsColumns.Default).Returns(columns.GetColumnDb(ReceiptsColumns.Default));
+
+        TestLogger logger = new();
+        await chain.RunMigration(new ReceiptConfig(), new OneLoggerLogManager(new(logger)), receiptsDb: observed);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blocks.Borrows, Is.EqualTo(3));
+            Assert.That(blocks.CacheMissHints, Is.EqualTo(3));
+            Assert.That(blocks.Spans, Is.Zero);
+            Assert.That(blocks.ArrayReads, Is.Zero);
+            Assert.That(blocks.SpanWrites, Is.EqualTo(3));
+            Assert.That(blocks.ArrayWrites, Is.Zero);
+            Assert.That(logger.LogList, Has.Some.Contains("of 3 blocks, 198 bytes added"));
+            Assert.That(chain.Read(2), Is.EqualTo(CompactDecoder.Encode(chain.ReceiptsWithTxHashes(2), RlpBehaviors.Storage)));
+        }
+    }
+
+    [Test]
     public async Task Does_nothing_when_disabled()
     {
         using Chain chain = new(1);
-        byte[] withoutHashes = CompactDecoder.EncodeAsBytes(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
+        byte[] withoutHashes = CompactDecoder.Encode(chain.ReceiptsWithoutTxHashes(1), RlpBehaviors.Storage);
         chain.Store(1, withoutHashes);
 
         await chain.RunMigration(new ReceiptConfig { StoreTxHashes = false });
@@ -279,8 +378,17 @@ public class ReceiptTxHashesMigrationTests
 
         public byte[] Read(ulong number) => _receipts.Get(Key(number));
 
+        public IBlockTree BlockTree => _container.Resolve<IBlockTree>();
+
+        public IColumnsDb<ReceiptsColumns> ReceiptsDb => _container.Resolve<IColumnsDb<ReceiptsColumns>>();
+
         public void SavePosition(ulong next) =>
             _container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Default).PutSpan(ReceiptTxHashesMigration.NextBlockKey.Bytes, next.ToBigEndianSpanWithoutLeadingZeros(out _));
+
+        public ulong? ReadPosition() =>
+            _container.Resolve<IColumnsDb<ReceiptsColumns>>().GetColumnDb(ReceiptsColumns.Default).Get(ReceiptTxHashesMigration.NextBlockKey.Bytes) is { } value
+                ? value.AsSpan().ToULongFromBigEndianByteArrayWithoutLeadingZeros()
+                : null;
 
         public void DeleteBody(ulong number) => _container.Resolve<IBlockStore>().Delete(number, Blocks[number].Hash!);
 
@@ -294,13 +402,17 @@ public class ReceiptTxHashesMigrationTests
         /// Runs a new instance over the same databases, as a node restart does. Unless a clock is given, each clock read
         /// is one progress interval later than the previous one, so every block is a point at which progress is due.
         /// </summary>
-        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper timestamper = null)
+        public async Task RunMigration(ReceiptConfig config, ILogManager logManager, ITimestamper timestamper = null, IColumnsDb<ReceiptsColumns> receiptsDb = null)
         {
-            await using ILifetimeScope scope = _container.BeginLifetimeScope(builder => builder
-                .AddSingleton<IReceiptConfig>(config)
-                .AddSingleton<ILogManager>(logManager)
-                .AddSingleton<ITimestamper>(timestamper ?? new SteppingTimestamper())
-                .AddSingleton<ReceiptTxHashesMigration>());
+            await using ILifetimeScope scope = _container.BeginLifetimeScope(builder =>
+            {
+                builder
+                    .AddSingleton<IReceiptConfig>(config)
+                    .AddSingleton<ILogManager>(logManager)
+                    .AddSingleton<ITimestamper>(timestamper ?? new SteppingTimestamper())
+                    .AddSingleton<ReceiptTxHashesMigration>();
+                if (receiptsDb is not null) builder.AddSingleton(receiptsDb);
+            });
             ReceiptTxHashesMigration migration = scope.Resolve<ReceiptTxHashesMigration>();
 
             await migration.Run(CancellationToken.None);
@@ -328,5 +440,55 @@ public class ReceiptTxHashesMigrationTests
         }
 
         public void Dispose() => _container.Dispose();
+    }
+
+    private sealed class SpanCountingDb(IDb inner) : IDb
+    {
+        public int Borrows { get; private set; }
+        public int CacheMissHints { get; private set; }
+        public int Spans { get; private set; }
+        public int ArrayReads { get; private set; }
+        public int SpanWrites { get; private set; }
+        public int ArrayWrites { get; private set; }
+
+        bool IReadOnlyKeyValueStore.TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg)
+        {
+            Borrows++;
+            if ((flags & ReadFlags.HintCacheMiss) != 0) CacheMissHints++;
+            return inner.TryGet(key, flags, action, arg);
+        }
+
+        public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            Spans++;
+            return inner.GetSpan(key, flags);
+        }
+
+        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
+
+        public byte[] Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            ArrayReads++;
+            return inner.Get(key, flags);
+        }
+
+        void IWriteOnlyKeyValueStore.PutSpan(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags)
+        {
+            SpanWrites++;
+            inner.PutSpan(key, value, flags);
+        }
+
+        public void Set(scoped ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None)
+        {
+            ArrayWrites++;
+            inner.Set(key, value, flags);
+        }
+        public string Name => inner.Name;
+        public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => inner.GetAll(ordered);
+        public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => inner.GetAllKeys(ordered);
+        public IEnumerable<byte[]> GetAllValues(bool ordered = false) => inner.GetAllValues(ordered);
+        public IWriteBatch StartWriteBatch() => inner.StartWriteBatch();
+        public void Flush(bool onlyWal = false) => inner.Flush(onlyWal);
+        public void Dispose() { }
     }
 }

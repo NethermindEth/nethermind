@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -32,6 +33,7 @@ using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;
 using Nethermind.Synchronization.Test.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -185,7 +187,12 @@ public abstract class StateSyncFeedTestsBase(
             feedTask,
             Task.Delay(timeout));
 
-        if (completed == feedTask) return;
+        if (completed == feedTask)
+        {
+            // Observe the round: a fault, or a cancellation this helper did not ask for, must fail the test here.
+            await feedTask;
+            return;
+        }
 
         // TreeSync may only be reset outside dispatcher.Run, so a timed-out round has to drain before the caller
         // resets the feed or starts another round on it. Drain before failing too: disposing the linked source
@@ -258,6 +265,20 @@ public abstract class StateSyncFeedTestsBase(
         }
     }
 
+    protected sealed class VerificationTreeSyncStore(
+        ITreeSyncStore inner,
+        Func<BlockHeader, CancellationToken, bool> verifyState) : ITreeSyncStore
+    {
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.NodeExists(address, path, hash);
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => inner.RemoveMismatchedNode(address, path, hash);
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
+        public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
+        public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+            verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
+    }
+
     protected class SyncPeerMock : BaseSyncPeerMock
     {
         public override string Name => "Mock";
@@ -289,13 +310,13 @@ public abstract class StateSyncFeedTestsBase(
 
             PruningConfig pruningConfig = new();
             TestFinalizedStateProvider testFinalizedStateProvider = new(pruningConfig.PruningBoundary);
-            TrieStore trieStore = new(new NodeStorage(stateDb), Nethermind.Trie.Pruning.No.Pruning,
+            TrieStore trieStore = new(new NodeStorage(stateDb), Nethermind.Trie.PruningTrieStore.No.Pruning,
                 Persist.EveryBlock, testFinalizedStateProvider, pruningConfig, LimboLogs.Instance);
             _stateDb = trieStore.TrieNodeRlpStore;
             _snapServer = new SnapServer(
                 new SnapStateServer(trieStore.AsReadOnly(), LimboLogs.Instance),
                 codeDb,
-                Substitute.For<IBlockTree>(),
+                Substitute.For<IHeaderStore>(),
                 Substitute.For<IBlockAccessListStore>());
         }
 
@@ -308,7 +329,7 @@ public abstract class StateSyncFeedTestsBase(
         {
             if (_maxRandomizedLatencyMs != 0)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(TestContext.CurrentContext.Random.NextLong() % _maxRandomizedLatencyMs));
+                await Task.Delay(TimeSpan.FromMilliseconds(TestContext.CurrentContext.Random.NextLong() % _maxRandomizedLatencyMs), token);
             }
 
             if (_executorResultFunction is not null) return await _executorResultFunction(hashes);

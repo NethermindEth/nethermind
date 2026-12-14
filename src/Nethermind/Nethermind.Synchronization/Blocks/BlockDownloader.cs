@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -16,8 +18,10 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Threading;
 using Nethermind.History;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 using Nethermind.Stats;
@@ -38,6 +42,7 @@ namespace Nethermind.Synchronization.Blocks
 
         private static readonly IRlpDecoder<TxReceipt> _receiptEncoder = Rlp.GetDecoder<TxReceipt>() ?? throw new InvalidOperationException();
 
+        private readonly IBlockAdmissionDelay _admissionDelay;
         private readonly IBlockTree _blockTree;
         private readonly IBlockValidator _blockValidator;
         private readonly ISyncReport _syncReport;
@@ -95,8 +100,10 @@ namespace Nethermind.Synchronization.Blocks
             IBlockProcessingQueue processingQueue,
             ISyncConfig syncConfig,
             BlockAccessListServingWindow balServingWindow,
+            IBlockAdmissionDelay admissionDelay,
             ILogManager logManager)
         {
+            _admissionDelay = admissionDelay;
             _blockTree = blockTree;
             _blockValidator = blockValidator;
             _syncReport = syncReport;
@@ -212,7 +219,7 @@ namespace Nethermind.Synchronization.Blocks
                     (shouldProcess, downloadReceipts) = ReceiptEdgeCase(headersSpan[1].Number, originalShouldProcess, originalDownloadReceiptOpts);
                 }
 
-                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, shouldProcess, downloadReceipts);
+                using ArrayPoolList<BlockEntry> satisfiedEntry = AssembleSatisfiedEntries(headers!, shouldProcess, downloadReceipts, out BlockEntry? invalidBodyEntry);
 
                 if (satisfiedEntry.Count == 0)
                 {
@@ -255,6 +262,8 @@ namespace Nethermind.Synchronization.Blocks
                     }
                 }
 
+                if (invalidBodyEntry is not null && !cancellation.IsCancellationRequested) OnInvalidBlockBody(invalidBodyEntry.Header);
+
                 // Should only happen because of a lot of reorg
                 // or if the `HeaderLookupSize` become smaller significantly.
                 if (_downloadRequests.Count > headers.Count * 2)
@@ -292,7 +301,7 @@ namespace Nethermind.Synchronization.Blocks
         private void PruneRequestMap(IOwnedReadOnlyList<BlockHeader> currentHeaders)
         {
             ReadOnlySpan<BlockHeader> currentHeadersSpan = currentHeaders.AsSpan();
-            HashSet<Hash256> currentHeaderHashes = new(currentHeadersSpan.Length);
+            HashSet<Hash256> currentHeaderHashes = [with(currentHeadersSpan.Length)];
             foreach (BlockHeader header in currentHeadersSpan)
             {
                 currentHeaderHashes.Add(header.Hash);
@@ -318,27 +327,72 @@ namespace Nethermind.Synchronization.Blocks
             return false;
         }
 
-        /// <summary>The highest head of the peers that serve block access lists, or <c>null</c> when no such peer is connected.</summary>
-        /// <remarks>The access list allocation takes only a peer whose head is at or above the requested blocks.</remarks>
+        /// <summary>The highest head of the awake peers that serve block access lists, or <c>null</c> when no such peer is connected.</summary>
+        /// <remarks>
+        /// The access list allocation takes only an awake peer whose head is at or above the requested blocks.
+        /// A peer sleeps for lists after it answers without one, see <see cref="SleepForAccessLists"/>.
+        /// </remarks>
         private ulong? GetBlockAccessListsPeerHead()
         {
             ulong? head = null;
             foreach (PeerInfo peer in _syncPeerPool.InitializedPeers)
             {
-                if (peer.SyncPeer.SupportsBlockAccessLists()) head = ulong.Max(head ?? 0, peer.HeadNumber);
+                if (peer.SyncPeer.SupportsBlockAccessLists() && !peer.IsAsleep(AllocationContexts.BlockAccessLists)) head = ulong.Max(head ?? 0, peer.HeadNumber);
             }
 
             return head;
         }
 
+        /// <summary>Marks whether no awake eth/71 peer has the block, for a block that executes without its list.</summary>
+        /// <remarks>
+        /// Without such a peer every request for the list fails, so the block executes without waiting for the retries.
+        /// This is checked on each pass, so a peer that connects or wakes later serves the list. The peers are read once per pass.
+        /// </remarks>
+        private void UpdateNoAccessListPeer(BlockEntry entry, ref ulong? peerHead, ref bool peerHeadKnown)
+        {
+            if (!entry.CanExecuteMissingData) return;
+
+            if (!peerHeadKnown)
+            {
+                peerHead = GetBlockAccessListsPeerHead();
+                peerHeadKnown = true;
+            }
+
+            entry.NoAccessListPeer = peerHead is not { } head || entry.Header.Number > head;
+        }
+
         private async Task<BlocksRequest?> AssembleRequest(IOwnedReadOnlyList<BlockHeader> headers, bool shouldProcess, bool shouldDownloadReceipt, CancellationToken cancellation)
         {
-            BlocksRequestContentType? requestContentType = null;
+            ArrayPoolList<BlockHeader> receiptsToDownload = [with(headers.Count)];
+            ArrayPoolList<int> expectedReceiptCounts = [with(headers.Count)];
+            ArrayPoolList<BlockHeader> bodiesToDownload = [with(headers.Count)];
+            ArrayPoolList<BlockHeader> blockAccessListsToDownload = [with(headers.Count)];
+            try
+            {
+                return await FillRequest(headers, shouldProcess, shouldDownloadReceipt, receiptsToDownload, expectedReceiptCounts, bodiesToDownload, blockAccessListsToDownload, cancellation);
+            }
+            catch
+            {
+                // The lists go to the request only on success, and the empty request disposes them itself.
+                bodiesToDownload.Dispose();
+                blockAccessListsToDownload.Dispose();
+                receiptsToDownload.Dispose();
+                expectedReceiptCounts.Dispose();
+                throw;
+            }
+        }
 
-            ArrayPoolList<BlockHeader> receiptsToDownload = new(headers.Count);
-            ArrayPoolList<int> expectedReceiptCounts = new(headers.Count);
-            ArrayPoolList<BlockHeader> bodiesToDownload = new(headers.Count);
-            ArrayPoolList<BlockHeader> blockAccessListsToDownload = new(headers.Count);
+        private async Task<BlocksRequest?> FillRequest(
+            IOwnedReadOnlyList<BlockHeader> headers,
+            bool shouldProcess,
+            bool shouldDownloadReceipt,
+            ArrayPoolList<BlockHeader> receiptsToDownload,
+            ArrayPoolList<int> expectedReceiptCounts,
+            ArrayPoolList<BlockHeader> bodiesToDownload,
+            ArrayPoolList<BlockHeader> blockAccessListsToDownload,
+            CancellationToken cancellation)
+        {
+            BlocksRequestContentType? requestContentType = null;
 
             int bodiesRequestSize =
                 (await _syncPeerPool.EstimateRequestLimit(RequestType.Bodies, EstimatedAllocationStrategy, AllocationContexts.Blocks, cancellation))
@@ -376,21 +430,14 @@ namespace Nethermind.Synchronization.Blocks
                             EncodedAccessList: null)
                         { AccessListStored = IsAccessListStored(blockHeader) });
                 }
+
+                // Neither a block whose body is invalid nor its descendants are downloaded.
+                if (entry.HasInvalidBody) break;
+
                 entry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
                 parentHeader = blockHeader;
 
-                // Without an eth/71 peer that has the block every request for an optional list fails, so the block executes
-                // without waiting for the retries. This is checked on each request, so a peer that connects later serves the list.
-                if (entry.CanExecuteMissingData)
-                {
-                    if (!blockAccessListsPeerHeadKnown)
-                    {
-                        blockAccessListsPeerHead = GetBlockAccessListsPeerHead();
-                        blockAccessListsPeerHeadKnown = true;
-                    }
-
-                    entry.NoAccessListPeer = blockAccessListsPeerHead is not { } peerHead || blockHeader.Number > peerHead;
-                }
+                UpdateNoAccessListPeer(entry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
 
                 if ((requestContentType is null or BlocksRequestContentType.Bodies) && entry.NeedBodyDownload)
                 {
@@ -469,12 +516,16 @@ namespace Nethermind.Synchronization.Blocks
             };
         }
 
-        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, bool shouldProcess, bool shouldDownloadReceipt)
+        /// <param name="invalidBodyEntry">The entry after the satisfied ones when its body is rejected as invalid in its block.</param>
+        private ArrayPoolList<BlockEntry> AssembleSatisfiedEntries(IOwnedReadOnlyList<BlockHeader?> headers, bool shouldProcess, bool shouldDownloadReceipt, out BlockEntry? invalidBodyEntry)
         {
             ArrayPoolList<BlockEntry>? satisfiedEntry = null;
+            invalidBodyEntry = null;
             try
             {
-                satisfiedEntry = new ArrayPoolList<BlockEntry>(headers.Count);
+                satisfiedEntry = [with(headers.Count)];
+                ulong? blockAccessListsPeerHead = null;
+                bool blockAccessListsPeerHeadKnown = false;
                 ReadOnlySpan<BlockHeader?> headersSpan = headers.AsSpan();
                 for (int i = 1; i < headersSpan.Length; i++)
                 {
@@ -488,9 +539,17 @@ namespace Nethermind.Synchronization.Blocks
                     }
 
                     blockEntry.CanExecuteMissingData = shouldProcess && ShouldDownloadAccessList(blockHeader, true);
-                    if (blockEntry.Block is null) break;
+                    if (blockEntry.Block is null)
+                    {
+                        if (blockEntry.HasInvalidBody) invalidBodyEntry = blockEntry;
+                        break;
+                    }
+                    // A peer that answered without the list sleeps for lists, so the block need not wait for the next request.
+                    UpdateNoAccessListPeer(blockEntry, ref blockAccessListsPeerHead, ref blockAccessListsPeerHeadKnown);
                     if (ShouldDownloadAccessList(blockHeader, shouldProcess) && !blockEntry.HasAccessList) break;
                     if (ShouldDownloadReceipts(blockHeader, shouldProcess, shouldDownloadReceipt) && !blockEntry.HasReceipt) break;
+
+                    if (_admissionDelay.ShouldDefer(blockEntry.Block.Header)) break;
 
                     satisfiedEntry.Add(blockEntry);
                     _downloadRequests.Remove(blockHeader.Hash, out _);
@@ -508,29 +567,128 @@ namespace Nethermind.Synchronization.Blocks
         public SyncResponseHandlingResult HandleResponse(BlocksRequest response, PeerInfo? peer)
         {
             using BlocksRequest _ = response;
-            BlockBody[]? bodies = response.OwnedBodies?.Bodies;
-            response.OwnedBodies?.Disown();
+            SyncResponseHandlingResult result = SyncResponseHandlingResult.OK;
+            BlockBody[]? bodies;
+            bool[]? wideVBodies = null;
+            int requestedBodies = response.BodiesRequests?.Count ?? 0;
+            int receivedBodies = response.OwnedBodies?.Count ?? 0;
+            if (receivedBodies > requestedBodies)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {receivedBodies} bodies for {requestedBodies} requested");
+                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "more block bodies received than requested");
+                bodies = null;
+                result = SyncResponseHandlingResult.LesserQuality;
+            }
+            else
+            {
+                try
+                {
+                    bodies = response.OwnedBodies?.Bodies;
+                }
+                // Any decode failure comes from the bytes the peer sent, so it is the peer's fault, unless the downloader
+                // records invalid blocks and each body that fails holds a legacy v too wide to decode, which makes its block
+                // invalid as it makes engine_newPayload answer invalid.
+                catch (Exception e)
+                {
+                    bodies = e is RlpReaderException && RecordsInvalidBlockBodies ? response.OwnedBodies!.DecodeEachAlone(out wideVBodies) : null;
+                    if (bodies is null)
+                    {
+                        if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
+                        if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+                        result = SyncResponseHandlingResult.LesserQuality;
+                    }
+                    else if (_logger.IsDebug) _logger.Debug($"Block bodies from {peer:hide} hold a legacy v too wide to decode: {e.Message}");
+                }
+            }
+
+            // Disposed before the response, whose encoded memory the transactions of these bodies refer to.
+            using WideVBodyRentals wideVBodyRentals = new(bodies, wideVBodies);
+            if (wideVBodies is null) response.OwnedBodies?.Disown();
             IOwnedReadOnlyList<byte[]?>? blockAccessLists = response.BlockAccessLists;
             bool unsupportedBlockAccessListsPeer = response.BlockAccessListsRequests.Count > 0 &&
                                                    peer is not null &&
                                                    !peer.SyncPeer.SupportsBlockAccessLists();
 
-            SyncResponseHandlingResult result = SyncResponseHandlingResult.OK;
             using ArrayPoolListRef<Block> blocks = new(response.BodiesRequests?.Count ?? 0);
             int bodiesCount = 0;
+            int invalidBodiesCount = 0;
+            bool undecodableBodyFits = false;
             int blockAccessListsCount = 0;
             int receiptsCount = 0;
 
             // Body replies are sparse: a peer omits the bodies it does not have, so the reply is consumed
             // with a cursor and a body that does not fit its header is retried against the headers behind it.
-            int bodyIndex = 0;
+            int requestedBodiesCount = response.BodiesRequests.Count;
+            int receivedBodiesCount = bodies?.Length ?? 0;
+            int speculativeBodyCount = Math.Min(requestedBodiesCount, receivedBodiesCount);
+            int requestedReceiptsCount = response.ReceiptsRequests.Count;
+            int receiptsServed = response.Receipts?.Count ?? 0;
+            int preparedReceiptsCount = Math.Min(requestedReceiptsCount, receiptsServed);
+            int processorCount = Environment.ProcessorCount;
+            using ParallelUnbalancedWork.WorkerScope? workerScope =
+                (speculativeBodyCount >= 2 || preparedReceiptsCount >= 2) && processorCount > 1
+                    ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
+                    : null;
+
+            int firstBodyMismatch = 0;
+            if (speculativeBodyCount >= 2)
+            {
+                firstBodyMismatch = speculativeBodyCount;
+                ParallelUnbalancedWork.For(0, speculativeBodyCount, i =>
+                {
+                    if (i >= Volatile.Read(ref firstBodyMismatch)) return;
+                    BlockBody? candidate = bodies![i];
+                    if (candidate is null) return;
+                    if (!_blockValidator.ValidateBodyAgainstHeader(response.BodiesRequests[i], candidate, out string? ignoredError))
+                    {
+                        InterlockedEx.Min(ref firstBodyMismatch, i);
+                    }
+                });
+
+                for (int i = 0; i < firstBodyMismatch; i++)
+                {
+                    BlockHeader header = response.BodiesRequests[i];
+                    _downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry);
+                    BlockBody? body = bodies![i];
+                    if (body is null)
+                    {
+                        entry?.RetryBlockRequest();
+                        continue;
+                    }
+
+                    if (entry is not null && wideVBodies is not null && wideVBodies[i])
+                    {
+                        if (RejectInvalidBody(header, entry)) invalidBodiesCount++;
+                        else undecodableBodyFits = true;
+                        continue;
+                    }
+
+                    if (entry is null)
+                    {
+                        continue;
+                    }
+
+                    Block block = new(entry.Header, body)
+                    {
+                        EncodedBlockAccessList = entry.EncodedAccessList
+                    };
+
+                    if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
+                    entry.Block = block;
+                    entry.PeerInfo = peer;
+                    blocks.Add(block);
+                    bodiesCount++;
+                }
+            }
+
+            int bodyIndex = firstBodyMismatch;
             Hash256? rejectedBodyTxRoot = null;
-            for (int i = 0; i < response.BodiesRequests.Count; i++)
+            for (int i = firstBodyMismatch; i < requestedBodiesCount; i++)
             {
                 BlockHeader header = response.BodiesRequests[i];
                 _downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry);
 
-                if ((bodies?.Length ?? 0) <= bodyIndex)
+                if (receivedBodiesCount <= bodyIndex)
                 {
                     entry?.RetryBlockRequest();
                     continue;
@@ -556,6 +714,15 @@ namespace Nethermind.Synchronization.Blocks
                     continue;
                 }
 
+                if (entry is not null && wideVBodies is not null && wideVBodies[bodyIndex])
+                {
+                    if (RejectInvalidBody(header, entry)) invalidBodiesCount++;
+                    else undecodableBodyFits = true;
+                    bodyIndex++;
+                    rejectedBodyTxRoot = null;
+                    continue;
+                }
+
                 bodyIndex++;
                 rejectedBodyTxRoot = null;
                 if (entry is null)
@@ -575,7 +742,14 @@ namespace Nethermind.Synchronization.Blocks
                 bodiesCount++;
             }
 
-            if (bodyIndex < (bodies?.Length ?? 0))
+            if (undecodableBodyFits)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: a body with a legacy v too wide to decode is not proven invalid in its block");
+                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+                result = SyncResponseHandlingResult.LesserQuality;
+            }
+
+            if (bodyIndex < receivedBodiesCount)
             {
                 if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block from {peer:hide}, a body matches none of the requested headers");
 
@@ -596,72 +770,102 @@ namespace Nethermind.Synchronization.Blocks
                 }
             }
 
-            for (int i = 0; i < response.ReceiptsRequests.Count; i++)
+            if (preparedReceiptsCount > 0)
+            {
+                ReceiptValidationItem[] items = ArrayPool<ReceiptValidationItem>.Shared.Rent(preparedReceiptsCount);
+                items.AsSpan(0, preparedReceiptsCount).Clear();
+                try
+                {
+                    if (preparedReceiptsCount == 1)
+                    {
+                        PrepareReceiptItem(response.ReceiptsRequests[0], response.Receipts!, 0, ref items[0]);
+                    }
+                    else
+                    {
+                        ParallelUnbalancedWork.For(0, preparedReceiptsCount, i =>
+                            PrepareReceiptItem(response.ReceiptsRequests[i], response.Receipts!, i, ref items[i]));
+                    }
+
+                    for (int i = 0; i < preparedReceiptsCount; i++)
+                    {
+                        BlockHeader header = response.ReceiptsRequests[i];
+                        ref ReceiptValidationItem item = ref items[i];
+                        switch (item.Outcome)
+                        {
+                            case ReceiptItemOutcome.NotInMap:
+                                break;
+
+                            case ReceiptItemOutcome.DecodeFailed:
+                                if (_logger.IsDebug) _logger.Debug($"Invalid receipts from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}: {item.ErrorMessage}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipts received");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.NullReceipts:
+                                item.Entry!.RecordMissingReceipt();
+                                item.Entry.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.MissingBlock:
+                                // Could happen if the buffer is reduced and then reenlarged.
+                                item.Entry!.RetryBlockRequest();
+                                item.Entry.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.RecoveryFailed:
+                                if (_logger.IsDebug) _logger.Debug($"Recovery failure from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "receipt recovery failed");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.InvalidRoot:
+                                if (_logger.IsDebug) _logger.Debug($"Invalid receipt root from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipt root");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.Valid:
+                                if (_logger.IsTrace) _logger.Trace($"Adding receipts to requests map {item.Entry!.Header.Number}");
+                                item.Entry!.ResetMissingReceipt();
+                                item.Entry.Receipts = item.Receipts;
+                                item.Entry.PeerInfo = peer;
+                                receiptsCount++;
+                                break;
+                        }
+                    }
+                }
+                finally
+                {
+                    ArrayPool<ReceiptValidationItem>.Shared.Return(items, clearArray: true);
+                }
+            }
+
+            for (int i = preparedReceiptsCount; i < requestedReceiptsCount; i++)
             {
                 BlockHeader header = response.ReceiptsRequests[i];
-                if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry entry))
+                if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry))
                 {
                     continue;
                 }
 
-                int receiptsServed = response.Receipts?.Count ?? 0;
-                if (receiptsServed <= i)
-                {
-                    // A non-empty reply cut short by the peer's size limit is not evidence the data is missing.
-                    if (receiptsServed == 0) entry.RecordMissingReceipt();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                TxReceipt[]? receipts = response.Receipts[i];
-                if (receipts is null)
-                {
-                    entry.RecordMissingReceipt();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                Block block = entry.Block!;
-
-                if (block is null)
-                {
-                    // Could happen if the buffer is reduced and then reenlarged.
-                    entry.RetryBlockRequest();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                if (_receiptsRecovery.TryRecover(block, receipts, false) == ReceiptsRecoveryResult.Fail)
-                {
-                    if (_logger.IsDebug) _logger.Debug($"Recovery failure from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
-                    if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "receipt recovery failed");
-                    result = SyncResponseHandlingResult.LesserQuality;
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-                if (!ValidateReceiptsRoot(block, receipts))
-                {
-                    if (_logger.IsDebug) _logger.Debug($"Invalid receipt root from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
-
-                    if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipt root");
-                    result = SyncResponseHandlingResult.LesserQuality;
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                if (_logger.IsTrace) _logger.Trace($"Adding receipts to requests map {entry.Header.Number}");
-                entry.ResetMissingReceipt();
-                entry.Receipts = receipts;
-                entry.PeerInfo = peer;
-                receiptsCount++;
+                // A non-empty reply cut short by the peer's size limit is not evidence the data is missing.
+                if (receiptsServed == 0) entry.RecordMissingReceipt();
+                entry.RetryReceiptRequest();
             }
 
             long blockAccessListsBytes = 0;
+            // An answer that stores no list is still progress, so the zero-progress rule below does not put the peer to sleep for blocks.
+            int answeredWithoutStoredListCount = 0;
             for (int i = 0; i < response.BlockAccessListsRequests.Count; i++)
             {
                 BlockHeader header = response.BlockAccessListsRequests[i];
                 if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry entry))
                 {
+                    // The block left the buffer while the request was in flight, e.g. released without its list.
+                    if (blockAccessLists is not null) answeredWithoutStoredListCount++;
                     continue;
                 }
 
@@ -669,6 +873,10 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     blockAccessListsCount++;
                     blockAccessListsBytes += entry.EncodedAccessList!.Length;
+                }
+                else if (blockAccessLists is not null && entry.CanExecuteMissingData)
+                {
+                    answeredWithoutStoredListCount++;
                 }
             }
 
@@ -680,7 +888,7 @@ namespace Nethermind.Synchronization.Blocks
             if (result == SyncResponseHandlingResult.OK)
             {
                 // Request and body does not have the same size so this heuristic is wrong.
-                if (bodiesCount + blockAccessListsCount + receiptsCount == 0)
+                if (bodiesCount + invalidBodiesCount + blockAccessListsCount + answeredWithoutStoredListCount + receiptsCount == 0)
                 {
                     // Trigger sleep
                     result = SyncResponseHandlingResult.LesserQuality;
@@ -710,6 +918,7 @@ namespace Nethermind.Synchronization.Blocks
                 }
 
                 if (served == 0) entry.RecordMissingAccessList();
+                if (blockAccessLists is { Count: 0 }) SleepForAccessLists(entry, peer);
                 entry.RetryAccessListRequest();
                 return false;
             }
@@ -719,12 +928,14 @@ namespace Nethermind.Synchronization.Blocks
             {
                 entry.RecordMissingAccessList();
                 entry.RetryAccessListRequest();
+                SleepForAccessLists(entry, peer);
                 bool mustServe = _balServingWindow.MustServe(header, peer?.HeadNumber ?? 0);
                 // Outside the serving window (e.g. full sync resuming far behind after downtime) a required list may be
                 // pruned on every peer, so the answer is not proof of withholding.
                 if (mustServe || !entry.CanExecuteMissingData)
                 {
-                    result = SyncResponseHandlingResult.LesserQuality;
+                    // A weak peer sleeps, so each retry of a list that the block does not need would hold the block back.
+                    if (!entry.CanExecuteMissingData) result = SyncResponseHandlingResult.LesserQuality;
                     WarnUnservedAccessList(header, peer, mustServe, entry.CanExecuteMissingData);
                     // The peer that served this block's body or receipts has the block, so it is withholding the list.
                     // When processing can go ahead without the list, a peer still backfilling lists is not worth dropping.
@@ -757,6 +968,16 @@ namespace Nethermind.Synchronization.Blocks
             return true;
         }
 
+        /// <summary>Puts a peer that answered without the list of a block that executes without it to sleep for lists only.</summary>
+        /// <remarks>
+        /// A retry then goes to another peer. With no other awake list peer that has the block, the block executes at once.
+        /// The pool wakes the peer later, so a peer that was still backfilling lists serves them again.
+        /// </remarks>
+        private static void SleepForAccessLists(BlockEntry entry, PeerInfo? peer)
+        {
+            if (entry.CanExecuteMissingData) peer?.PutToSleep(AllocationContexts.BlockAccessLists, DateTime.UtcNow);
+        }
+
         /// <summary>Warns, at most once a minute, that a static or trusted peer did not serve a block access list it must serve.</summary>
         /// <remarks>
         /// Only an operator-chosen peer is worth a warning: with it as the sole peer, sync cannot pass a block that needs the list,
@@ -772,7 +993,7 @@ namespace Nethermind.Synchronization.Blocks
 
             string reason = insideServingWindow ? "withheld" : "withheld or past the retention window";
             string effect = canExecuteWithoutList
-                ? "the block executes without it after the retries"
+                ? "another peer serves it, or the block executes without it"
                 : "sync cannot pass this block until another peer serves it";
             _logger.Warn($"{(node.IsStatic ? "Static" : "Trusted")} peer {peer:hide} did not serve the block access list of {header.ToString(BlockHeader.Format.Short)} ({reason}); {effect}.");
         }
@@ -784,9 +1005,100 @@ namespace Nethermind.Synchronization.Blocks
             Receipts
         }
 
-        private bool ValidateReceiptsRoot(Block block, TxReceipt[] blockReceipts)
+        private enum ReceiptItemOutcome : byte
         {
-            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(_specProvider.GetSpec(block.Header), blockReceipts, _receiptEncoder);
+            NotInMap,
+            DecodeFailed,
+            NullReceipts,
+            MissingBlock,
+            RecoveryFailed,
+            InvalidRoot,
+            Valid
+        }
+
+        private struct ReceiptValidationItem
+        {
+            public ReceiptItemOutcome Outcome;
+            public BlockEntry? Entry;
+            public TxReceipt[]? Receipts;
+            public string? ErrorMessage;
+        }
+
+        private void PrepareReceiptItem(
+            BlockHeader header,
+            IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
+            int index,
+            ref ReceiptValidationItem result)
+        {
+            if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry))
+            {
+                result.Outcome = ReceiptItemOutcome.NotInMap;
+                return;
+            }
+
+            result.Entry = entry;
+            TxReceipt[]? receipts;
+            try
+            {
+                receipts = responseReceipts[index];
+            }
+            // Receipts kept encoded decode on this first read, so a failure comes from the bytes the peer sent.
+            catch (Exception e)
+            {
+                result.Outcome = ReceiptItemOutcome.DecodeFailed;
+                result.ErrorMessage = e.Message;
+                return;
+            }
+
+            if (receipts is null)
+            {
+                result.Outcome = ReceiptItemOutcome.NullReceipts;
+                return;
+            }
+
+            Block? block = entry.Block;
+            if (block is null)
+            {
+                result.Outcome = ReceiptItemOutcome.MissingBlock;
+                return;
+            }
+
+            if (_receiptsRecovery.TryRecover(block, receipts, false) == ReceiptsRecoveryResult.Fail)
+            {
+                result.Outcome = ReceiptItemOutcome.RecoveryFailed;
+                return;
+            }
+
+            if (!ValidateReceiptsRoot(block, receipts, responseReceipts, index))
+            {
+                result.Outcome = ReceiptItemOutcome.InvalidRoot;
+                return;
+            }
+
+            result.Outcome = ReceiptItemOutcome.Valid;
+            result.Receipts = receipts;
+        }
+
+        private bool ValidateReceiptsRoot(
+            Block block,
+            TxReceipt[] blockReceipts,
+            IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
+            int index)
+        {
+            IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+            if (block.ReceiptsRoot == Keccak.EmptyTreeHash)
+            {
+                return blockReceipts.Length == 0;
+            }
+
+            if (responseReceipts is NetworkBlockReceipts { WithBloom: false } network
+                && ReceiptTrie.TryCalculateRoot(spec, network.GetEncoded(index).Span, withBloom: false, out Hash256 encodedRoot)
+                && encodedRoot == block.ReceiptsRoot)
+            {
+                return true;
+            }
+
+            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, blockReceipts, _receiptEncoder);
             return receiptsRoot == block.ReceiptsRoot;
         }
 
@@ -805,6 +1117,56 @@ namespace Nethermind.Synchronization.Blocks
         /// </summary>
         /// <returns>The stored block, or <c>null</c> when the body has to be downloaded from a peer.</returns>
         protected virtual Block? FindLocalBlock(BlockHeader header) => null;
+
+        /// <summary>
+        /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body that holds a legacy transaction whose
+        /// <c>v</c> is too wide to decode makes the block invalid rather than the peer at fault.
+        /// </summary>
+        /// <remarks>Without it, such a body is the peer's fault and no body of the reply is used.</remarks>
+        protected virtual bool RecordsInvalidBlockBodies => false;
+
+        /// <summary>
+        /// Called for a requested block that is invalid because its body, bound to the header by its hash and every body
+        /// root, holds a legacy transaction whose <c>v</c> is too wide to decode.
+        /// </summary>
+        /// <remarks>
+        /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
+        /// as for a block that fails validation when suggested. Called again on each later pass that reaches the block, so
+        /// that a record that is no longer kept is made again, and its last valid hash once its parent is executed.
+        /// </remarks>
+        protected virtual void OnInvalidBlockBody(BlockHeader header) { }
+
+        /// <summary>
+        /// Rejects the body of <paramref name="header"/>, which fits the header by every body root and holds a canonical
+        /// legacy transaction whose <c>v</c> is too wide to decode.
+        /// </summary>
+        /// <remarks>A rejected body is not downloaded again.</remarks>
+        /// <returns>Whether the body is rejected; otherwise the body is not proven to be that of the block and the peer is at fault.</returns>
+        private bool RejectInvalidBody(BlockHeader header, BlockEntry entry)
+        {
+            if (entry.Block is not null || !HeaderValidator.ValidateHash(header))
+            {
+                entry.RetryBlockRequest();
+                return false;
+            }
+
+            if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: a legacy transaction has a v too wide to decode");
+            entry.RejectBody();
+            return true;
+        }
+
+        /// <summary>Returns the pooled transactions of the bodies that hold a <c>v</c> too wide to decode.</summary>
+        private readonly struct WideVBodyRentals(BlockBody?[]? bodies, bool[]? wideVBodies) : IDisposable
+        {
+            public void Dispose()
+            {
+                if (wideVBodies is null) return;
+                for (int i = 0; i < wideVBodies.Length; i++)
+                {
+                    if (wideVBodies[i]) BlockBodyDecoder.ReturnTransactions(bodies![i]);
+                }
+            }
+        }
 
         private Block? TryGetLocalBlock(BlockHeader header)
         {
@@ -1027,11 +1389,15 @@ namespace Nethermind.Synchronization.Blocks
             public bool AccessListStored { get; init; }
             public bool SkipReceiptDownload { get; set; }
             public bool HasAccessList => AccessListStored || (CanExecuteMissingData && (SkipAccessListDownload || NoAccessListPeer)) || Header.BlockAccessListHash is null || EncodedAccessList is not null || Block?.BlockAccessList is not null;
-            public bool HasReceipt => (CanExecuteMissingData && (SkipReceiptDownload || SkipAccessListDownload || NoAccessListPeer)) || !Header.HasTransactions || Receipts?.Length > 0;
+            public bool HasReceipt => (CanExecuteMissingData && (SkipReceiptDownload || SkipAccessListDownload || (NoAccessListPeer && !AccessListStored && EncodedAccessList is null))) || !Header.HasTransactions || Receipts?.Length > 0;
             private DateTimeOffset _blockRequestDeadline = DateTimeOffset.MinValue;
             public bool NeedBodyDownload => Block is null && _blockRequestDeadline < DateTimeOffset.Now;
             public void MarkBlockRequestSent() => _blockRequestDeadline = DateTimeOffset.UtcNow + RequestHardTimeout;
             public void RetryBlockRequest() => _blockRequestDeadline = DateTimeOffset.MinValue;
+
+            /// <summary>Whether the body is invalid in its block, so that it is not downloaded again.</summary>
+            public bool HasInvalidBody { get; private set; }
+            public void RejectBody() => HasInvalidBody = true;
 
             private DateTimeOffset _accessListRequestDeadline = DateTimeOffset.MinValue;
             public bool NeedAccessListDownload =>

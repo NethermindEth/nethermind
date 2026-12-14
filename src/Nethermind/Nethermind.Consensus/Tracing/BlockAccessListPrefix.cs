@@ -36,7 +36,7 @@ internal sealed class BlockAccessListPrefix
         TransactionCount = transactionCount;
         _accessList = accessList;
         ReadOnlySpan<ReadOnlyAccountChanges> accounts = accessList.AccountChanges.AsSpan();
-        _firstStorageWrites = new Dictionary<AddressAsKey, uint>(accounts.Length);
+        _firstStorageWrites = [with(accounts.Length)];
         _deployedCode = [];
         foreach (ReadOnlyAccountChanges changes in accounts)
         {
@@ -95,6 +95,16 @@ internal sealed class BlockAccessListPrefix
 
         value = change.Value;
         return true;
+    }
+
+    public void ApplyStorage(IWorldState state, Address address, uint transactionIndex)
+    {
+        if (_accessList.GetAccountChanges(address) is not { } changes) return;
+        foreach (ReadOnlySlotChanges slot in changes.StorageChanges)
+        {
+            if (slot.TryGetLastBefore(transactionIndex + FirstTransactionIndex, out StorageChange change) && change.Index >= FirstTransactionIndex)
+                state.Set(new StorageCell(address, slot.Key), change.Value);
+        }
     }
 
     /// <summary>Whether a transaction before <paramref name="transactionIndex"/> wrote any slot of the account.</summary>

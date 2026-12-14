@@ -159,7 +159,7 @@ public partial class EngineModuleTests
             Assert.That(getPayloadResultBlobsBundle.Proofs!.Length, Is.EqualTo(blobTxCount));
         }
         ShardBlobNetworkWrapper wrapper = new(getPayloadResultBlobsBundle.Blobs,
-            getPayloadResultBlobsBundle.Commitments, getPayloadResultBlobsBundle.Proofs, ProofVersion.V0);
+            getPayloadResultBlobsBundle.Commitments, [.. getPayloadResultBlobsBundle.Proofs.SelectMany(static proof => proof)], ProofVersion.V0);
         Assert.That(IBlobProofsManager.For(ProofVersion.V0).ValidateProofs(wrapper), Is.True);
     }
 
@@ -167,13 +167,14 @@ public partial class EngineModuleTests
     [TestCase(true, PayloadStatus.Invalid)]
     public virtual async Task NewPayloadV3_should_decline_mempool_encoding(bool inMempoolForm, string expectedPayloadStatus)
     {
-        (IEngineRpcModule rpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule rpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
 
         ExecutionPayloadV3 payload = (await rpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
-        RlpBehaviors rlpBehaviors = (inMempoolForm ? RlpBehaviors.InMempoolForm : RlpBehaviors.None) | RlpBehaviors.SkipTypedWrapping;
-        payload.Transactions = transactions.Select(tx => TxDecoder.Instance.Encode(tx, rlpBehaviors).Bytes).ToArray();
+        payload.Transactions = transactions.Select(tx => inMempoolForm
+            ? MempoolTxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping)
+            : TxDecoder.Instance.Encode(tx.Transaction, RlpBehaviors.SkipTypedWrapping)).ToArray();
         Hash256[] blobVersionedHashes = transactions.SelectMany(tx => tx.BlobVersionedHashes ?? []).Select(h => new Hash256(h!)).ToArray();
 
         ResultWrapper<PayloadStatusV1> result = await rpcModule.engine_newPayloadV3(payload, blobVersionedHashes, payload.ParentBeaconBlockRoot);
@@ -189,7 +190,7 @@ public partial class EngineModuleTests
     [TestCase(true, PayloadStatus.Invalid)]
     public virtual async Task NewPayloadV3_should_decline_incorrect_blobgasused(bool isBlobGasUsedBroken, string expectedPayloadStatus)
     {
-        (IEngineRpcModule prevRpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule prevRpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await prevRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
@@ -216,7 +217,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV3_WrongBlockNumber_BlockIsRejectedWithCorrectErrorMessage()
     {
-        (IEngineRpcModule prevRpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule prevRpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await prevRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
@@ -243,7 +244,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV3_WrongStateRoot_CorrectErrorIsReturnedAfterProcessing()
     {
-        (IEngineRpcModule prevRpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule prevRpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await prevRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
@@ -260,12 +261,12 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV3_UnsupportedTxType_BlockIsRejectedWithCorrectErrorMessage()
     {
-        (IEngineRpcModule prevRpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule prevRpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await prevRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
         Block? b = payload.TryGetBlock().Data;
-        byte[] txRlp = TxDecoder.Instance.EncodeTx(payload.TryGetTransactions().Data![0], RlpBehaviors.SkipTypedWrapping).Bytes;
+        byte[] txRlp = TxDecoder.Instance.EncodeTx(payload.TryGetTransactions().Data![0], RlpBehaviors.SkipTypedWrapping);
         txRlp[0] = 100; // set TxType to 100
         payload.Transactions = [txRlp];
         payload.BlockHash = b!.CalculateHash();
@@ -279,7 +280,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV3_EmptyRlpListTransaction_IsRejectedAsInvalid()
     {
-        (IEngineRpcModule prevRpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
+        (IEngineRpcModule prevRpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) = await BuildAndGetPayloadV3Result(Cancun.Instance, 1);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await prevRpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
 
@@ -726,7 +727,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task ForkChoiceUpdated_should_return_invalid_params_but_change_latest_block()
     {
-        (IEngineRpcModule rpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) =
+        (IEngineRpcModule rpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) =
             await BuildAndGetPayloadV3Result(Cancun.Instance, 0);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await rpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
@@ -754,7 +755,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task ForkChoiceUpdated_should_return_unsupported_fork_but_change_latest_block()
     {
-        (IEngineRpcModule rpcModule, string? payloadId, Transaction[] transactions, MergeTestBlockchain chain) =
+        (IEngineRpcModule rpcModule, string? payloadId, MempoolTransaction[] transactions, MergeTestBlockchain chain) =
                 await BuildAndGetPayloadV3Result(Cancun.Instance, 0);
         using MergeTestBlockchain disposeChain = chain;
         ExecutionPayloadV3 payload = (await rpcModule.engine_getPayloadV3(Bytes.FromHexString(payloadId!))).Data!.ExecutionPayload;
@@ -909,12 +910,55 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task ForkChoiceUpdated_rejects_null_or_missing_forkchoice_state_hash_without_applying_it(
+        [Values(EngineApiVersions.Fcu.V3, EngineApiVersions.Fcu.V4, EngineApiVersions.Fcu.V5)] int version,
+        [Values("headBlockHash", "safeBlockHash", "finalizedBlockHash")] string field,
+        [Values] bool omit)
+    {
+        IReleaseSpec releaseSpec = version switch { EngineApiVersions.Fcu.V3 => Cancun.Instance, EngineApiVersions.Fcu.V4 => Amsterdam.Instance, _ => Bogota.Instance };
+        (JsonRpcService jsonRpcService, JsonRpcContext context, EthereumJsonSerializer serializer, _, MergeTestBlockchain chain)
+            = await PreparePayloadRequestEnv(releaseSpec);
+        using MergeTestBlockchain disposeChain = chain;
+        IBlockCacheService blockCacheService = chain.Container.Resolve<IBlockCacheService>();
+        Hash256? cachedHead = blockCacheService.HeadBlockHash;
+        Hash256? safe = chain.BlockTree.SafeHash;
+        Hash256? finalized = chain.BlockTree.FinalizedHash;
+        int forkChoiceUpdatedCount = 0;
+        chain.BlockTree.OnForkChoiceUpdated += (_, _) => forkChoiceUpdatedCount++;
+
+        // Unknown hashes take the syncing path, which would record whatever forkchoice state got through.
+        JsonObject forkchoiceState = new()
+        {
+            ["headBlockHash"] = TestItem.KeccakA.ToString(),
+            ["safeBlockHash"] = TestItem.KeccakB.ToString(),
+            ["finalizedBlockHash"] = TestItem.KeccakC.ToString()
+        };
+        if (omit)
+            forkchoiceState.Remove(field);
+        else
+            forkchoiceState[field] = null;
+
+        using JsonRpcResponse response = await jsonRpcService.SendRequestAsync(
+            RpcTest.BuildJsonRequest($"engine_forkchoiceUpdatedV{version}", serializer.Serialize(forkchoiceState), null), context);
+
+        Error error = RpcTest.AssertError(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.Code, Is.EqualTo(ErrorCodes.InvalidParams));
+            Assert.That(blockCacheService.HeadBlockHash, Is.EqualTo(cachedHead));
+            Assert.That(chain.BlockTree.SafeHash, Is.EqualTo(safe));
+            Assert.That(chain.BlockTree.FinalizedHash, Is.EqualTo(finalized));
+            Assert.That(forkChoiceUpdatedCount, Is.Zero);
+        }
+    }
+
+    [Test]
     public async Task GetBlobsV1_should_throw_if_more_than_128_requested_blobs([Values(128, 129)] int requestSize)
     {
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Cancun.Instance);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        List<byte[]> request = new(requestSize);
+        List<byte[]> request = [with(requestSize)];
         for (int i = 0; i < requestSize; i++)
         {
             request.Add(Bytes.FromHexString(i.ToString("X64")));
@@ -961,12 +1005,12 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Cancun.Instance);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(numberOfBlobs)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
@@ -976,7 +1020,7 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Data.Select(static b => b!.Blob), Is.EqualTo(wrapper.Blobs));
-            Assert.That(result.Data.Select(static b => b!.Proof), Is.EqualTo(wrapper.Proofs));
+            Assert.That(result.Data.Select(static b => b!.Proof), Is.EqualTo(wrapper.SplitProofs()));
         }
     }
 
@@ -1009,17 +1053,17 @@ public partial class EngineModuleTests
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Cancun.Instance);
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
-        Transaction blobTx = Build.A.Transaction
+        MempoolTransaction blobTx = Build.A.Transaction
             .WithShardBlobTxTypeAndFields(numberOfBlobs)
             .WithMaxFeePerGas(1.GWei)
             .WithMaxPriorityFeePerGas(1.GWei)
             .WithMaxFeePerBlobGas(1000.Wei)
-            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
-        List<byte[]> blobVersionedHashesRequest = new(requestSize);
-        List<BlobAndProofV1?> blobsAndProofs = new(requestSize);
+        List<byte[]> blobVersionedHashesRequest = [with(requestSize)];
+        List<BlobAndProofV1?> blobsAndProofs = [with(requestSize)];
 
         int actualIndex = 0;
         for (int i = 0; i < requestSize; i++)
@@ -1027,7 +1071,7 @@ public partial class EngineModuleTests
             bool addActualHash = i % 10 == 0;
 
             blobsAndProofs.Add(addActualHash && blobTx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
-                ? new BlobAndProofV1(wrapper.Blobs[actualIndex], wrapper.Proofs[actualIndex])
+                ? new BlobAndProofV1(wrapper.Blobs[actualIndex], wrapper.GetProofs(actualIndex).ToArray())
                 : null);
             blobVersionedHashesRequest.Add(addActualHash ? blobTx.BlobVersionedHashes![actualIndex++]! : Bytes.FromHexString(i.ToString("X64")));
         }
@@ -1043,7 +1087,7 @@ public partial class EngineModuleTests
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(resultBlobsAndProofs[i]!.Blob, Is.EqualTo(((ShardBlobNetworkWrapper)blobTx.NetworkWrapper!).Blobs[i / 10]));
-                    Assert.That(resultBlobsAndProofs[i]!.Proof, Is.EqualTo(((ShardBlobNetworkWrapper)blobTx.NetworkWrapper!).Proofs[i / 10]));
+                    Assert.That(resultBlobsAndProofs[i]!.Proof, Is.EqualTo(((ShardBlobNetworkWrapper)blobTx.NetworkWrapper!).GetProofs(i / 10).ToArray()));
                 }
             }
             else
@@ -1071,7 +1115,7 @@ public partial class EngineModuleTests
     {
         const int Count = 16;
         byte[]?[] blobs = new byte[Count][];
-        ReadOnlyMemory<byte[]>[] proofs = new ReadOnlyMemory<byte[]>[Count];
+        ReadOnlyMemory<byte>[] proofs = new ReadOnlyMemory<byte>[Count];
         BlobsV2DirectResponse response = new(blobs, proofs, Count);
 
         FlushCountingBufferWriter writer = new();
@@ -1090,7 +1134,7 @@ public partial class EngineModuleTests
     {
         byte[] blob = RandomBytes((int)Eip4844Constants.GasPerBlob);
         byte[]?[] blobs = [blob];
-        ReadOnlyMemory<byte[]>[] proofs = [Array.Empty<byte[]>()];
+        ReadOnlyMemory<byte>[] proofs = [Array.Empty<byte>()];
         BlobsV2DirectResponse response = new(blobs, proofs, 1);
 
         FlushCountingBufferWriter writer = new();
@@ -1165,7 +1209,7 @@ public partial class EngineModuleTests
         await rpcModuleC.engine_forkchoiceUpdatedV3(new(payloadResultB3.BlockHash, chainC.BlockTree.GenesisHash!, chainC.BlockTree.GenesisHash!), null);
 
         BlockHeader[]? heads = new ChainLevelHelper(chainC.BlockTree, chainC.BeaconPivot!, new SyncConfig(), chainC.LogManager)
-            .GetNextHeaders(10, 3);
+            .GetNextHeaders(10);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1364,14 +1408,14 @@ public partial class EngineModuleTests
         return payload.ExecutionPayload;
     }
 
-    private async Task<(IEngineRpcModule, string?, Transaction[], MergeTestBlockchain chain)> BuildAndGetPayloadV3Result(
+    private async Task<(IEngineRpcModule, string?, MempoolTransaction[], MergeTestBlockchain chain)> BuildAndGetPayloadV3Result(
         IReleaseSpec spec, int transactionCount = 0, bool oneBlobPerTx = true, ISpecProvider? specProvider = null)
     {
         MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: spec, configurer: specProvider is null
             ? null
             : builder => builder.AddSingleton<ISpecProvider>(specProvider));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
-        Transaction[] txs = [];
+        MempoolTransaction[] txs = [];
 
         Task blockImprovementWait = transactionCount != 0
             ? chain.WaitForImprovedBlock()
@@ -1381,8 +1425,8 @@ public partial class EngineModuleTests
 
         if (transactionCount is not 0)
         {
-            txs = BuildTransactions(chain, currentHeadHash, TestItem.PrivateKeyA, TestItem.AddressB, oneBlobPerTx ? (uint)transactionCount : 1, 0, out _, out _, oneBlobPerTx ? 1 : transactionCount, spec);
-            chain.AddTransactions(txs);
+            txs = BuildMempoolTransactions(chain.BlockTree, chain.SpecProvider, chain.StateReader, Timestamper, currentHeadHash, TestItem.PrivateKeyA, TestItem.AddressB, oneBlobPerTx ? (uint)transactionCount : 1, 0, out _, out _, oneBlobPerTx ? 1 : transactionCount, spec);
+            foreach (MempoolTransaction tx in txs) chain.TxPool.SubmitTx(tx, TxHandlingOptions.None);
         }
 
         PayloadAttributes payloadAttributes = new()

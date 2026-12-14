@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
@@ -40,6 +41,17 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
         _analyzer = null;
     }
 
+    /// <summary>Creates a precompile descriptor that also exposes its stored bytecode to code inspection operations.</summary>
+    /// <param name="precompile">The implementation used when the descriptor is dispatched as a precompile.</param>
+    /// <param name="code">The stored bytecode exposed by code inspection operations.</param>
+    /// <remarks>The bytecode is not analyzed for regular EVM execution because precompile dispatch handles it.</remarks>
+    public CodeInfo(IPrecompile precompile, ReadOnlyMemory<byte> code)
+    {
+        Precompile = precompile;
+        InitializeCode(code);
+        _analyzer = null;
+    }
+
     public partial ReadOnlyMemory<byte> Code { get; }
     public partial ReadOnlySpan<byte> CodeSpan { get; }
 
@@ -47,6 +59,24 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     internal partial int CodeLength { get; }
 
     partial void InitializeCode(ReadOnlyMemory<byte> code);
+
+    /// <summary>Creates the code info that a creation frame at <paramref name="callDepth"/> runs <paramref name="initCode"/> with.</summary>
+    /// <param name="initCode">The init code, from <see cref="LoadInitCode"/> or owned by the caller.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">The owned padded array returned for these bytes by <see cref="LoadInitCode"/>, if available.</param>
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer = null);
+
+    /// <summary>
+    /// Loads the <paramref name="length"/> bytes of <paramref name="memory"/> at <paramref name="location"/> as the init code
+    /// of a creation frame at <paramref name="callDepth"/>, for <see cref="ForInitCode"/>.
+    /// </summary>
+    /// <param name="memory">The memory of the creating frame, whose expansion over the range has been charged.</param>
+    /// <param name="location">The start of the init code in <paramref name="memory"/>.</param>
+    /// <param name="length">The length of the init code.</param>
+    /// <param name="callDepth">The call depth of the creation frame.</param>
+    /// <param name="executionBuffer">Receives the owned padded array when the load prepares one for the child.</param>
+    /// <returns>The init code in natural byte order.</returns>
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer);
 
     /// <summary>The number of zero bytes that follow <see cref="ExecutionCodeSpan"/> in its backing array.</summary>
     /// <remarks>
@@ -62,7 +92,7 @@ public sealed partial class CodeInfo : IEquatable<CodeInfo>
     /// </remarks>
     internal partial ReadOnlySpan<byte> ExecutionCodeSpan { get; }
 
-    private static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
+    internal static byte[] CreatePaddedCode(ReadOnlySpan<byte> code)
     {
         byte[] padded = CreateExecutionBuffer(code.Length);
         code.CopyTo(padded);

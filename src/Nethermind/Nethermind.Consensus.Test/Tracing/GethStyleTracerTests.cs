@@ -3,21 +3,25 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.IO.Abstractions;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Logging;
 using Nethermind.State.OverridableEnv;
 using NSubstitute;
 using NUnit.Framework;
@@ -631,17 +635,8 @@ public class GethStyleTracerTests
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.TestObject).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock(block.Number, BlockTreeLookupOptions.RequireCanonical).Returns(block);
-
-        GethStyleTracer tracer = new(
-            Substitute.For<IReceiptStorage>(),
-            blockTree,
-            Substitute.For<IBadBlockStore>(),
-            Substitute.For<ISpecProvider>(),
-            new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
-            Substitute.For<IFileSystem>(),
-            Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
-            NullPrefixStateSeedSource.Instance,
-            Substitute.For<IOverridableCodeInfoRepository>());
+        GethStyleTracer tracer = CreateTracer(blockTree, new ChangeableTransactionProcessorAdapter(Substitute.For<ITransactionProcessor>()),
+            NullCallTransactionProcessorDecorator.Instance);
 
 #pragma warning disable CS0618
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
@@ -651,14 +646,57 @@ public class GethStyleTracerTests
         Assert.That(exception.Message, Does.Contain("the requested tx index was -1"));
     }
 
+    [Test]
+    public void Trace_call_keeps_the_adapter_factory_when_the_call_decorator_throws()
+    {
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(Arg.Any<BlockParameter>(), Arg.Any<bool>()).Returns(Build.A.BlockHeader.TestObject);
+        ICallTransactionProcessorDecorator callDecorator = Substitute.For<ICallTransactionProcessorDecorator>();
+        callDecorator.AppliesTo.Returns(_ => throw new InvalidOperationException("plugin failure"));
+        ChangeableTransactionProcessorAdapter adapter = new(Substitute.For<ITransactionProcessor>());
+        TransactionProcessorAdapterFactory factory = adapter.CurrentAdapterFactory;
+        GethStyleTracer tracer = CreateTracer(blockTree, adapter, callDecorator);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(() =>
+            tracer.Trace(BlockParameter.Latest, Build.A.Transaction.TestObject, GethTraceOptions.Default, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exception.Message, Is.EqualTo("plugin failure"));
+            Assert.That(adapter.CurrentAdapterFactory, Is.SameAs(factory), "later traces would run with the call's adapter");
+        }
+    }
+
+    private static GethStyleTracer CreateTracer(IBlockTree blockTree, ChangeableTransactionProcessorAdapter adapter,
+        ICallTransactionProcessorDecorator callDecorator) => new(
+        Substitute.For<IReceiptStorage>(),
+        blockTree,
+        Substitute.For<IBadBlockStore>(),
+        Substitute.For<ISpecProvider>(),
+        adapter,
+        Substitute.For<IFileSystem>(),
+        Substitute.For<IOverridableEnv<GethStyleTracer.BlockProcessingComponents>>(),
+        NullPrefixStateSeedSource.Instance,
+        Substitute.For<IOverridableCodeInfoRepository>(),
+        LimboLogs.Instance,
+        NoPoS.Instance,
+        callDecorator);
+
     /// <remarks>
-    /// A tracer that is neither native nor loadable as JavaScript, an unknown name or inline code that does not
-    /// compile, used to reach the JavaScript block tracer, which built a V8 engine per traced transaction only to
-    /// fail loading the script.
+    /// Selectors outside native registrations and shipped JavaScript tracers are compiled as JavaScript
+    /// expressions. Evaluation and callback validation are deferred until a transaction is traced.
     /// </remarks>
-    [TestCase("flatCallTracer", "not found")]
-    [TestCase("_bigInteger", "not found")]
-    [TestCase("{ ) }", "could not be compiled")]
+    [TestCase("flatCallTracer", true)]
+    [TestCase("_bigInteger", true)]
+    public async Task Create_options_tracer_defers_valid_javascript_expression_evaluation(string tracer, bool javascript)
+    {
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create();
+        using IDisposable result = (IDisposable)GethStyleTracer.CreateOptionsTracer(chain.BlockTree.Head!.Header,
+            GethTraceOptions.Default with { Tracer = tracer }, chain.MainWorldState, chain.SpecProvider);
+        Assert.That(result is Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript.GethLikeBlockJavaScriptTracer, Is.EqualTo(javascript));
+    }
+
+    [TestCase("{ ) }", "SyntaxError: Unexpected token ')'")]
     public void Create_options_tracer_rejects_an_unusable_tracer(string tracer, string expectedMessage)
     {
         BlockHeader header = Build.A.BlockHeader.TestObject;
@@ -666,6 +704,6 @@ public class GethStyleTracerTests
 
         Assert.That(
             () => GethStyleTracer.CreateOptionsTracer(header, options, Substitute.For<IWorldState>(), Substitute.For<ISpecProvider>()),
-            Throws.ArgumentException.With.Message.Contains(expectedMessage));
+            Throws.TypeOf<InvalidDataException>().With.Message.EqualTo(expectedMessage));
     }
 }

@@ -279,6 +279,18 @@ try
         Equal(scenario["extra_flags"]!.ToJsonString(), "[\"--engine.slow-block-threshold=0\"]");
         Equal(scenario["extra_env"]!.ToJsonString(), "{}"); Equal(scenario["extra_volumes"]!.ToJsonString(), "{}"); Equal(scenario["extra_commands"]!.ToJsonString(), "[]");
     });
+    foreach (var (client, source, waits) in new[]
+    {
+        ("nethermind", "/mnt/sda/nethermind-flat-snapshot", true),
+        ("nethermind", "/mnt/sda/nethermind-flat-25490000", false),
+        ("reth", "/snapshot", false),
+    }) Check($"head wait without a checkpoint {client}/{source}", () =>
+    {
+        var original = new JsonObject { ["scenarios"] = new JsonObject { ["nethermind"] = new JsonObject { ["snapshot_source"] = source } } };
+        var (config, name) = Driver(("CLIENT", client), ("STATE_LAYOUT", "flat"), ("FLAT_SNAPSHOT_DIR", "/mnt/sda/nethermind-flat-snapshot"), ("FLAT_SNAPSHOT_BLOCK_DIR", "/mnt/sda/nethermind-flat-25490000"),
+            ("CLIENT_SNAPSHOT_DIR", "/snapshot"), ("SNAPSHOT_MOUNT_PATH", "/execution-data")).Render(original, image, 1);
+        Equal(config["scenarios"]![name]!["startup_wait_for_head"]?.GetValue<bool>() ?? false, waits);
+    });
     foreach (var pair in new[] { ("MEASUREMENT_MODE", "compute-warm"), ("TRACE_BLOCKS", "25490001"), ("CLIENT_ENV", "DOTNET_gcServer=1"), ("CLIENT_SNAPSHOT_DIR", "") })
         Check($"reference client rejects {pair.Item1}", () => Reject(() => Driver(("CLIENT", "geth"), ("CLIENT_SNAPSHOT_DIR", "/snapshot"), ("SNAPSHOT_MOUNT_PATH", "/data"), pair).Render(Base(), image, 1)));
     Check("reject unknown client", () => Reject(() => Driver(("CLIENT", "erigon")).Render(Base(), image, 1)));
@@ -368,7 +380,7 @@ try
     Check("summary formats averages missing values and image mapping", () =>
     {
         var root = Directory.CreateDirectory(Path.Combine(temporary.FullName, "summary"));
-        Driver().WriteSummary(root.FullName, new JsonArray((JsonNode)new JsonObject { ["id"] = "image-1", ["image"] = "repo:tag" }), 2,
+        Driver().WriteSummary(root.FullName, [new JsonObject { ["id"] = "image-1", ["image"] = "repo:tag" }], 2,
             new JsonArray((JsonNode)Sample("image-1", 1, "success", 23.007412345678901), (JsonNode)Sample("image-1", 2, "failed", null)));
         var text = File.ReadAllText(Path.Combine(root.FullName, "summary.md"));
         foreach (var expected in new[] { "| image-1-run1 | success | SSE | 1 | 23.0074 | 23.0074 | n/a | n/a | n/a |", "| image-1-run2 | failed | SSE | 1 | n/a | n/a | n/a | n/a | n/a |", "- `image-1` → `repo:tag`", "Image image-1: mean AVG=23.0074 ms;" })

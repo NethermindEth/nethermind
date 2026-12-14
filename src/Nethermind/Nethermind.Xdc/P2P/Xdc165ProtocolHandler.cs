@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -81,7 +80,7 @@ internal class Xdc165ProtocolHandler(
     protected override void Handle(NewPooledTransactionHashesMessage msg) =>
         RequestPooledTransactions<XdcGetPooledTransactionsMessage>(msg.Hashes);
 
-    protected override PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<Transaction> transactions) =>
+    protected override PooledTransactionsMessage CreatePooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction> transactions) =>
         new XdcPooledTransactionsMessage(transactions);
 
     protected override NewPooledTransactionHashesMessage CreateAnnouncementMessage(IOwnedReadOnlyList<Hash256> hashes) =>
@@ -100,7 +99,7 @@ internal class Xdc165ProtocolHandler(
 
     void IXdcConsensusPeer.Dispatch<T>(T message) => Send(message);
 
-    T IXdcMessageContext.Decode<T>(IByteBuffer buffer) => Deserialize<T>(buffer);
+    T IXdcMessageContext.Decode<T>(ZeroPacket packet) => Deserialize<T>(packet);
 
     void IXdcMessageContext.Report(MessageBase message, int size) => ReportIn(message, size);
 

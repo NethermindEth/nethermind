@@ -5,7 +5,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Common.Utilities;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
@@ -22,24 +21,11 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         IMessageSerializationService serializer,
         IBackgroundTaskScheduler backgroundTaskScheduler,
         ILogManager logManager)
-        : ProtocolHandlerBase(session, nodeStats, serializer, backgroundTaskScheduler, logManager), IZeroProtocolHandler
+        : ProtocolHandlerBase(session, nodeStats, serializer, backgroundTaskScheduler, logManager)
     {
         protected readonly INodeStats _nodeStats = nodeStats.GetOrAdd(session.Node);
 
-        public override void HandleMessage(Packet message)
-        {
-            ZeroPacket zeroPacket = new(message);
-            try
-            {
-                HandleMessage(zeroPacket);
-            }
-            finally
-            {
-                zeroPacket.SafeRelease();
-            }
-        }
-
-        public void HandleMessage(ZeroPacket message)
+        public override void HandleMessage(ZeroPacket message)
         {
             BeforeHandleMessage(message);
             if (!HandleMessageCore(message))
@@ -121,7 +107,7 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
                         {
                             t.Result.TryDispose();
                         }
-                    });
+                    }, CancellationToken.None);
                 }
 
                 StatsManager.ReportTransferSpeedEvent(Session.Node, speedType, 0L);

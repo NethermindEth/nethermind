@@ -12,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -28,6 +29,94 @@ namespace Nethermind.Evm.Test;
 
 public class EvmPooledMemoryTests : EvmMemoryTestsBase
 {
+    [Test]
+    public void Swizzled_move_matches_memmove([Range(0, 7)] int source, [Range(0, 7)] int destination,
+        [Values(0, 1, 3, 4, 31, 32, 255, 256, 257, 1024)] int length)
+    {
+        byte[] expected = new byte[length + 16];
+        new Random(42).NextBytes(expected);
+        ReadOnlyMemory<byte> swizzled = SwizzledMemory.FromNatural(expected);
+        expected.AsSpan(source, length).CopyTo(expected.AsSpan(destination, length));
+        ref byte data = ref MemoryMarshal.GetReference(swizzled.Span);
+        SwizzledMemory.Move(ref Unsafe.Add(ref data, destination), ref Unsafe.Add(ref data, source), length);
+        Assert.That(SwizzledMemory.ToNatural(swizzled).ToArray(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Swizzled_move_does_not_allocate([Values(0, 1, 4, 65540, 65541)] int destination)
+    {
+        byte[] data = new byte[131080];
+        SwizzledMemory.Move(ref data[destination], ref data[0], 65536);
+        // A per-call allocation shows in every window. A one-off runtime allocation on the test thread, seen in CI
+        // while methods tier up, shows in one window only, so the minimum excludes it.
+        long allocated = long.MaxValue;
+        for (int window = 0; window < 5; window++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++) SwizzledMemory.Move(ref data[destination], ref data[0], 65536);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Assert.That(allocated, Is.Zero);
+    }
+
+    [Test]
+    public void Swizzled_hash_matches_natural([Range(0, 3)] int offset,
+        [Values(0, 1, 32, 64, 135, 136, 137, 256, 257, 65536, 65537, 131073)] int length)
+    {
+        byte[] data = new byte[length + offset];
+        new Random(42).NextBytes(data);
+        ReadOnlyMemory<byte> swizzled = SwizzledMemory.FromNatural(data);
+        SwizzledMemory.ComputeHash(ref Unsafe.Add(ref MemoryMarshal.GetReference(swizzled.Span), offset), length, out ValueHash256 hash);
+        Assert.That(hash, Is.EqualTo(ValueKeccak.Compute(data.AsSpan(offset))));
+    }
+
+    [Test]
+    public void Swizzled_hash_reuses_scratch([Values(32, 257, 65536, 131072)] int length)
+    {
+        byte[] data = new byte[length + 8];
+        SwizzledMemory.ComputeHash(ref data[1], length, out _);
+        SwizzledMemory.ComputeHash(ref data[1], length, out _);
+        // Runtime tier-up can allocate on this thread during a round; reused scratch leaves at least one round clean.
+        long allocated = long.MaxValue;
+        for (int round = 0; round < 5 && allocated != 0; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 10; i++) SwizzledMemory.ComputeHash(ref data[1], length, out _);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.That(allocated, Is.Zero);
+    }
+
+    [Test]
+    public void Swizzled_input_realigns_without_changing_bytes([Range(0, 3)] int offset,
+        [Values(0, 1, 2, 3, 4, 31, 32, 33)] int length)
+    {
+        byte[] natural = Enumerable.Range(0, 40).Select(i => (byte)i).ToArray();
+        ReadOnlyMemory<byte> swizzled = SwizzledMemory.FromNatural(natural);
+        ReadOnlyMemory<byte> aligned = SwizzledMemory.Realign(swizzled.Span.Slice(offset, length));
+        Assert.That(SwizzledMemory.ToNatural(aligned).ToArray(), Is.EqualTo(natural.AsSpan(offset, length).ToArray()));
+    }
+
+    [Test]
+    public void Swizzled_input_keeps_its_length_in_whole_groups([Range(0, 9)] int length)
+    {
+        byte[] natural = Enumerable.Range(1, length).Select(i => (byte)i).ToArray();
+        ReadOnlyMemory<byte> swizzled = SwizzledMemory.FromNatural(natural);
+
+        // The byte at offset o lies at o ^ 3; the positions of the last group no byte takes are zero.
+        byte[] expected = new byte[(length + 3) & ~3];
+        for (int i = 0; i < length; i++) expected[i ^ 3] = natural[i];
+
+        Assert.That(MemoryMarshal.TryGetArray(swizzled, out ArraySegment<byte> segment), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(segment.Count, Is.EqualTo(length));
+            Assert.That(segment.Array, Is.EqualTo(expected));
+            Assert.That(SwizzledMemory.ToNatural(swizzled).ToArray(), Is.EqualTo(natural));
+        }
+    }
+
     public enum StoreKind
     {
         Byte,
@@ -924,6 +1013,40 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
+    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity - 64, EvmPooledMemory.InlineCapacity)] int offset)
+    {
+        using EvmFrameMemory owner = new();
+        EvmPooledMemory memory = new(owner);
+        byte[] written = CreatePattern(32, 0x31);
+        byte[] expected = new byte[96];
+        written.CopyTo(expected, 0);
+        try
+        {
+            bool saved = memory.TrySave((UInt256)offset, written);
+            memory.CalculateMemoryCost((UInt256)offset, (ulong)expected.Length, out bool outOfGas);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out byte[]? buffer);
+            CodeInfo code = CodeInfo.ForInitCode(initCode, 1, buffer);
+            bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
+            Assert.That(MemoryMarshal.TryGetArray(code.Code, out ArraySegment<byte> ownedCode), Is.True);
+            ReadOnlySpan<byte> execution = code.ExecutionCodeSpan;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(saved && !outOfGas && overwritten, Is.True);
+                Assert.That(buffer is not null, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
+                Assert.That(execution.SequenceEqual(expected), Is.True);
+                Assert.That(Unsafe.AreSame(ref MemoryMarshal.GetReference(execution), ref MemoryMarshal.GetReference(ownedCode.AsSpan())), Is.True);
+                Assert.That(ownedCode.Array!.AsSpan(ownedCode.Offset + ownedCode.Count, CodeInfo.ExecutionPadding).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
+                if (buffer is not null)
+                    Assert.That(ownedCode.Array, Is.SameAs(buffer));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [Test]
     public void VmState_owned_load_survives_inline_memory_reuse()
     {
         VmState<EthereumGasPolicy> owner = new();
@@ -1190,6 +1313,94 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
 
             AssertDirtyTailWasReused(ref memory);
             Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    public enum MemoryBacking
+    {
+        Array,
+        ReusedInline,
+        FreshInline
+    }
+
+    [Test]
+    public void GetActiveInitializedByte_changes_only_its_byte_and_rejects_past_size(
+        [Values] MemoryBacking backing, [Values(0, 512, 2048)] int start)
+    {
+        const int length = 3 * EvmPooledMemory.WordSize;
+        byte[] pattern = CreatePattern(length, 0x31);
+        byte[] expected = new byte[start + length];
+        pattern.CopyTo(expected, start);
+
+        using EvmFrameMemory owner = new();
+        bool fresh = backing == MemoryBacking.FreshInline;
+        if (fresh) owner.GetSpan().Clear(); else owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = backing == MemoryBacking.Array ? default : new(owner, fresh);
+        try
+        {
+            for (int i = 0; i < length; i += EvmPooledMemory.WordSize)
+            {
+                UInt256 wordLocation = (UInt256)(start + i);
+                memory.CalculateMemoryCost(in wordLocation, (ulong)EvmPooledMemory.WordSize, out bool outOfGas);
+                Assert.That(outOfGas, Is.False);
+                StoreWord(ref memory, in wordLocation, pattern[i..(i + EvmPooledMemory.WordSize)], nativeWord: false);
+            }
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(start + length))), Is.True);
+
+            for (int i = 0; i < length; i++)
+            {
+                byte value = (byte)~expected[start + i];
+                expected[start + i] = value;
+                ref byte target = ref memory.GetActiveInitializedByte((ulong)(start + i));
+                Assert.That(Unsafe.IsNullRef(ref target), Is.False, $"byte {i}");
+                target = value;
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected), $"byte {i}");
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [TestCase(0, 5)]
+    [TestCase(0, 31)]
+    [TestCase(40, 50)]
+    public void Byte_store_into_partly_initialized_word_keeps_both_bytes(int first, int second)
+    {
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner, isFresh: false);
+        try
+        {
+            UInt256 firstLocation = (UInt256)first;
+            memory.CalculateMemoryCost(in firstLocation, 1, out bool outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in firstLocation, 0x11);
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)second)), Is.True);
+
+            UInt256 secondLocation = (UInt256)second;
+            memory.CalculateMemoryCost(in secondLocation, 1, out outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in secondLocation, 0x22);
+
+            ref byte firstByte = ref memory.GetActiveInitializedByte((ulong)first);
+            ref byte secondByte = ref memory.GetActiveInitializedByte((ulong)second);
+            byte[] expected = new byte[AlignToWord(second + 1)];
+            expected[first] = 0x11;
+            expected[second] = 0x22;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
+                Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
         }
         finally
         {

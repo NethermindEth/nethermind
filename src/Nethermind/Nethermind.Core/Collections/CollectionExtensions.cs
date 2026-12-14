@@ -21,6 +21,27 @@ namespace Nethermind.Core.Collections
         /// <summary>Default capacity <c>ClearAndTrim</c> shrinks a collection back to once <see cref="DefaultTrimAboveCapacity"/> is exceeded.</summary>
         public const int DefaultTrimToCapacity = 1024;
 
+        // Removing entries one by one beats zeroing every bucket only while few remain: add, restore, clear and reuse
+        // cycles on Address and StorageCell journals put the crossover between about Capacity/100 and Capacity/1000.
+        public const int SparseClearCapacityDivisor = 256;
+
+        public static bool IsSparseForRemoval(int count, int capacity) =>
+            capacity <= DefaultTrimAboveCapacity && count <= capacity / SparseClearCapacityDivisor;
+
+        /// <summary>Sorts the items in place and returns the prefix containing each distinct item once.</summary>
+        internal static Span<T> SortUnique<T, TComparer>(this Span<T> items, TComparer comparer) where TComparer : IComparer<T>
+        {
+            if (items.Length < 2) return items;
+            items.Sort(comparer);
+            int unique = 1;
+            for (int i = 1; i < items.Length; i++)
+            {
+                if (comparer.Compare(items[i], items[unique - 1]) != 0) items[unique++] = items[i];
+            }
+
+            return items[..unique];
+        }
+
         public static void AddRange<T>(this ICollection<T> list, IEnumerable<T> items)
         {
             switch (items)

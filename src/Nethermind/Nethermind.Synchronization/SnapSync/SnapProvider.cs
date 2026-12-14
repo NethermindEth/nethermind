@@ -50,7 +50,9 @@ namespace Nethermind.Synchronization.SnapSync
         {
             AddRangeResult result;
 
-            if (response.PathAndAccounts.Count == 0)
+            // A peer without the state replies with no account and no proof. No account with a proof proves that
+            // no account exists from the starting hash on, and completes the range.
+            if (response.PathAndAccounts.Count == 0 && response.Proofs.Count == 0)
             {
                 _logger.Trace($"SNAP - GetAccountRange - requested expired RootHash:{request.RootHash}");
 
@@ -84,11 +86,11 @@ namespace Nethermind.Synchronization.SnapSync
             IByteArrayList proofs = null,
             in ValueHash256? hashLimit = null!)
         {
-            if (accounts.Count == 0)
-                throw new ArgumentException("Cannot be empty.", nameof(accounts));
+            if (accounts.Count == 0 && proofs is not { Count: > 0 })
+                throw new ArgumentException("Cannot be empty without a proof.", nameof(accounts));
             ValueHash256 effectiveHashLimit = hashLimit ?? ValueKeccak.MaxValue;
 
-            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount> accountsWithStorage, List<ValueHash256> codeHashes, Hash256 actualRootHash) =
+            (AddRangeResult result, bool moreChildrenToRight, List<PathWithAccount>? accountsWithStorage, List<ValueHash256>? codeHashes, Hash256 actualRootHash) =
                 SnapProviderHelper.AddAccountRange(_trieFactory, blockNumber, expectedRootHash, startingHash, effectiveHashLimit, accounts, proofs);
 
             if (result == AddRangeResult.OK)
@@ -111,7 +113,7 @@ namespace Nethermind.Synchronization.SnapSync
                     _progressTracker.EnqueueCodeHash(code);
                 }
 
-                ValueHash256 nextPath = accounts[^1].Path.IncrementPath();
+                ValueHash256 nextPath = accounts.Count == 0 ? effectiveHashLimit : accounts[^1].Path.IncrementPath();
                 _progressTracker.UpdateAccountRangePartitionProgress(effectiveHashLimit, nextPath, moreChildrenToRight);
             }
             if (_logger.IsTrace)
@@ -294,12 +296,18 @@ namespace Nethermind.Synchronization.SnapSync
 
             try
             {
-                (AddRangeResult result, bool moreChildrenToRight, Hash256 actualRootHash, bool isRootPersisted) = SnapProviderHelper.AddStorageRange(_trieFactory, pathWithAccount, slots, request.StartingHash, request.LimitHash, proofs);
+                // A refresh of the other half of a split storage can replace the account meanwhile, and the range has
+                // to be verified against the root its run is decided on.
+                PathWithAccount verifiedAccount = new(pathWithAccount.Path, pathWithAccount.Account);
+                ValueHash256 storageRoot = verifiedAccount.Account.StorageRoot;
+                ValueHash256 runStart = request.PrevRunRoot == storageRoot ? request.PrevRunStart : request.StartingHash ?? ValueKeccak.Zero;
+
+                (AddRangeResult result, bool moreChildrenToRight, Hash256 actualRootHash, bool isRootPersisted) = SnapProviderHelper.AddStorageRange(_trieFactory, verifiedAccount, slots, request.StartingHash, runStart, request.LimitHash, proofs);
                 if (result == AddRangeResult.OK)
                 {
                     if (moreChildrenToRight)
                     {
-                        _progressTracker.EnqueueNextSlot(request, accountIndex, slots[^1].Path, slots.Count);
+                        _progressTracker.EnqueueNextSlot(request, accountIndex, slots[^1].Path, slots.Count, storageRoot, runStart);
                     }
                     else if (accountIndex == 0 && request.Accounts.Count == 1)
                     {
@@ -308,9 +316,9 @@ namespace Nethermind.Synchronization.SnapSync
 
                     if (!moreChildrenToRight && (request.LimitHash == null || request.LimitHash == ValueKeccak.MaxValue) && !isRootPersisted)
                     {
-                        // Sometimes the stitching does not work. Likely because part of the storage is using different
-                        // pivot, sometimes the proof is in a form that we cannot cleanly verify if it should persist or not,
-                        // but also because of stitching bug. So we just force trigger healing and continue on with our lives.
+                        // The root is persisted only once every range of the storage is stitched under it, which takes
+                        // them all to be downloaded at one root without a split, so a refreshed or split storage is left
+                        // for healing.
                         _progressTracker.TrackAccountToHeal(accounts[accountIndex].Path);
                     }
 
@@ -353,11 +361,12 @@ namespace Nethermind.Synchronization.SnapSync
             ValueHash256 path = requestedPath.PathAndAccount.Path;
 
             AddRangeResult result;
-            switch (VerifyRefreshedAccount(response, request.RootHash, path, out Account? account))
+            switch (VerifyRefreshedAccount(response, request.RootHash, path, out AccountStruct account))
             {
                 case RefreshVerifyResult.Verified:
                     result = AddRangeResult.OK;
-                    requestedPath.PathAndAccount.Account = requestedPath.PathAndAccount.Account.WithChangedStorageRoot(account!.StorageRoot);
+                    AccountStruct oldAccount = requestedPath.PathAndAccount.Account;
+                    requestedPath.PathAndAccount.Account = new AccountStruct(oldAccount.Nonce, oldAccount.Balance, account.StorageRoot, oldAccount.CodeHash);
                     // Read and reset in one step, for the same reason as above.
                     int emptyResponses = Interlocked.Exchange(ref requestedPath.PathAndAccount.EmptyStorageResponses, 0);
 
@@ -419,9 +428,9 @@ namespace Nethermind.Synchronization.SnapSync
         /// isolated, empty-backed trie - the account leaf is set from the response, not assumed to be in the proof -
         /// then extracts the verified account at <paramref name="path"/>. Nothing is written to the client state DB.
         /// </summary>
-        private RefreshVerifyResult VerifyRefreshedAccount(AccountsAndProofs response, Hash256 stateRoot, in ValueHash256 path, out Account? account)
+        private RefreshVerifyResult VerifyRefreshedAccount(AccountsAndProofs response, Hash256 stateRoot, in ValueHash256 path, out AccountStruct account)
         {
-            account = null;
+            account = default;
             IReadOnlyList<PathWithAccount> accounts = response.PathAndAccounts;
             // An empty response carries no range to verify, so the account's absence cannot be proven here -
             // retry rather than concluding (unproven) that it was deleted.
@@ -464,6 +473,7 @@ namespace Nethermind.Synchronization.SnapSync
         public void AddCodes(IReadOnlyList<ValueHash256> requestedHashes, IByteArrayList codes)
         {
             HashSet<ValueHash256> set = requestedHashes.ToHashSet();
+            int storedCodes = 0;
 
             using (IWriteBatch writeBatch = _codeDb.StartWriteBatch())
             {
@@ -476,11 +486,13 @@ namespace Nethermind.Synchronization.SnapSync
                     {
                         Interlocked.Add(ref Metrics.SnapStateSynced, codeSpan.Length);
                         writeBatch.PutSpan(codeHash.Bytes, codeSpan);
+                        storedCodes++;
                     }
                 }
             }
 
-            Interlocked.Add(ref Metrics.SnapSyncedCodes, codes.Count);
+            // Not codes.Count: a response can carry unrequested or duplicate items, which are not stored and are not progress.
+            Interlocked.Add(ref Metrics.SnapSyncedCodes, storedCodes);
 
             foreach (ValueHash256 unserved in set)
             {

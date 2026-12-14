@@ -28,6 +28,12 @@ public class JsonRpcWebSocketsModuleTests
 {
     private const int PublicConcurrency = 16;
 
+    /// <remarks>
+    /// Only a hang guard: other fixtures in this assembly can starve the thread pool on CI runners, which stalls
+    /// socket completions for seconds.
+    /// </remarks>
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
     [Test]
     public async Task CreateClient_EngineConnection_ProcessesPipelinedRequestsInOrder()
     {
@@ -36,7 +42,7 @@ public class JsonRpcWebSocketsModuleTests
         // 3. The fast request must start only after the slow one has answered.
         TaskCompletionSource fastSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PipelinedRequestRecorder processor = new(slowGate: fastSent.Task);
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource cts = new(Timeout);
 
         await using (WsConnection connection = await WsConnection.OpenAsync(CreateUrl(isAuthenticated: true, engine: true), processor.Processor, cts.Token))
         {
@@ -65,7 +71,7 @@ public class JsonRpcWebSocketsModuleTests
         // 3. Processing one request at a time would never answer the fast request, so the bounded wait fails.
         TaskCompletionSource releaseSlow = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PipelinedRequestRecorder processor = new(slowGate: releaseSlow.Task);
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource cts = new(Timeout);
 
         await using WsConnection connection = await WsConnection.OpenAsync(CreateUrl(isAuthenticated: false, engine: false), processor.Processor, cts.Token);
         try
@@ -88,7 +94,7 @@ public class JsonRpcWebSocketsModuleTests
     public async Task CreateClient_PublicConnection_RejectsMessagesOverTheConfiguredBodyCap(long? urlCap, long? configuredCap)
     {
         PipelinedRequestRecorder processor = new(slowGate: Task.CompletedTask);
-        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        using CancellationTokenSource cts = new(Timeout);
         JsonRpcUrl url = CreateUrl(isAuthenticated: false, engine: false, maxRequestBodySize: urlCap);
 
         await using WsConnection connection = await WsConnection.OpenAsync(url, processor.Processor, cts.Token, configuredCap);
@@ -99,11 +105,34 @@ public class JsonRpcWebSocketsModuleTests
         Assert.That(processor.Events, Is.Empty);
     }
 
+    [Test]
+    public async Task CreateClient_BehindLoopbackProxy_KeysTheClientByTheForwardedAddress()
+    {
+        TaskCompletionSource<JsonRpcContext> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+        processor.ProcessAsync(default, null!, null!, default, default)
+            .ReturnsForAnyArgs(call => { received.TrySetResult(call.Arg<JsonRpcContext>()); return ValueTask.CompletedTask; });
+        using CancellationTokenSource cts = new(Timeout);
+
+        await using WsConnection connection = await WsConnection.OpenAsync(
+            CreateUrl(isAuthenticated: false, engine: false), processor, cts.Token,
+            clientResolver: new ClientAddressResolver([]),
+            configureContext: static context =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
+                context.Request.Headers["X-Forwarded-For"] = "198.51.100.1";
+            });
+        await connection.SendAsync("{}", cts.Token);
+        JsonRpcContext context = await received.Task.WaitAsync(cts.Token);
+
+        Assert.That(context.ClientKey, Is.EqualTo(new JsonRpcContext(RpcEndpoint.Ws) { RemoteAddress = IPAddress.Parse("198.51.100.1") }.ClientKey));
+    }
+
     private static JsonRpcUrl CreateUrl(bool isAuthenticated, bool engine, long? maxRequestBodySize = null) =>
         new("http", "127.0.0.1", 8551, RpcEndpoint.Http | RpcEndpoint.Ws, isAuthenticated,
             engine ? [ModuleType.Engine, ModuleType.Eth] : [ModuleType.Eth], maxRequestBodySize);
 
-    private static JsonRpcWebSocketsModule CreateModule(JsonRpcUrl url, IJsonRpcProcessor processor, long? maxRequestBodySize = null)
+    private static JsonRpcWebSocketsModule CreateModule(JsonRpcUrl url, IJsonRpcProcessor processor, long? maxRequestBodySize = null, ClientAddressResolver? clientResolver = null)
     {
         IRpcAuthentication authentication = Substitute.For<IRpcAuthentication>();
         authentication.Authenticate(Arg.Any<string>()).Returns(true);
@@ -118,7 +147,8 @@ public class JsonRpcWebSocketsModuleTests
             authentication,
             maxBatchResponseBodySize: null,
             PublicConcurrency,
-            maxRequestBodySize);
+            maxRequestBodySize,
+            clientResolver: clientResolver);
     }
 
     private sealed class SingleUrlCollection : Dictionary<int, JsonRpcUrl>, IJsonRpcUrlCollection
@@ -145,7 +175,8 @@ public class JsonRpcWebSocketsModuleTests
 
         public Task ReceiveLoop => _receiveLoop;
 
-        public static async Task<WsConnection> OpenAsync(JsonRpcUrl url, IJsonRpcProcessor processor, CancellationToken token, long? maxRequestBodySize = null)
+        public static async Task<WsConnection> OpenAsync(JsonRpcUrl url, IJsonRpcProcessor processor, CancellationToken token, long? maxRequestBodySize = null,
+            ClientAddressResolver? clientResolver = null, Action<HttpContext>? configureContext = null)
         {
             using Socket listener = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -165,7 +196,8 @@ public class JsonRpcWebSocketsModuleTests
                 DefaultHttpContext context = new();
                 context.Connection.LocalPort = url.Port;
                 context.Request.Headers.Authorization = "Bearer test";
-                ISocketsClient socketsClient = await CreateModule(url, processor, maxRequestBodySize).CreateClient(server, "test", context);
+                configureContext?.Invoke(context);
+                ISocketsClient socketsClient = await CreateModule(url, processor, maxRequestBodySize, clientResolver).CreateClient(server, "test", context);
 
                 CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
                 Task receiveLoop = Task.Run(() => socketsClient.ReceiveLoopAsync(stop.Token), CancellationToken.None);

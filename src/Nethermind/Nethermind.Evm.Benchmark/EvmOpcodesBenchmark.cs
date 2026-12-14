@@ -14,6 +14,8 @@ using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Environments;
 using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Toolchains.CsProj;
+using BenchmarkDotNet.Toolchains.DotNetCli;
 using Perfolizer.Mathematics.OutlierDetection;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -50,8 +52,6 @@ public unsafe class EvmOpcodesBenchmark
     private const int DynamicStorageKeyCount = InnerCount * 8;
     private const int DynamicCallTargetCount = InnerCount;
     private const int ExtendedStackDepth = 20;
-    /// <summary>The entries of a table that dispatch; an untraced table may carry plain handlers past them.</summary>
-    private const int DispatchEntries = byte.MaxValue + 1;
     private const byte ExtendedStackImmediate = 0x80;
     private const string OpcodeFilterEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_OPCODES";
     private const string InvocationCountEnvironmentVariable = "NETHERMIND_EVM_BENCHMARK_INVOCATION_COUNT";
@@ -276,12 +276,9 @@ public unsafe class EvmOpcodesBenchmark
         _opcodeHandlers = _vm.GetOpcodeHandlers<OffFlag, OffFlag>();
         delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] continuationHandlers =
             new delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[_opcodeHandlers.Length];
-        for (int i = 0; i < DispatchEntries; i++)
+        for (int i = 0; i < continuationHandlers.Length; i++)
             continuationHandlers[i] = (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
                 delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CompleteOpcode;
-        // A fast path that falls back runs the plain handler past the dispatch entries, which then completes.
-        for (int i = DispatchEntries; i < continuationHandlers.Length; i++)
-            continuationHandlers[i] = _opcodeHandlers[i];
 
         _continuationHandlersHandle = GCHandle.Alloc(continuationHandlers, GCHandleType.Pinned);
         // Safety: the handle pins the complete table until GlobalCleanup, and every entry has the
@@ -768,6 +765,7 @@ public unsafe class EvmOpcodesBenchmark
         Gas = ref Unsafe.AsRef(in gas),
         OpcodeHandlers = _continuationHandlers,
         Vm = _vm,
+        Memory = ref _vm.VmState.Memory,
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1060,10 +1058,11 @@ public unsafe class EvmOpcodesBenchmark
 
             // 2 process launches x 15 measurement iterations = 30 data points.
             // GcForce ensures a GC collection between iterations to reduce allocation noise.
-            // Without an explicit job, BDN falls back to Job.Default (1 launch, auto-pilot)
-            // because the runner's DashboardConfig.AddJob is commented out.
             AddJob(Job.Default
+                // BenchmarkDotNet 0.15.8 doesn't recognize .NET 11 and fails validating such a job, so it claims .NET 10
+                // and the toolchain builds for net11.0. TODO: use the host runtime once BenchmarkDotNet 0.16.0 is released.
                 .WithRuntime(CoreRuntime.Core10_0)
+                .WithToolchain(CsProjCoreToolchain.From(new NetCoreAppSettings("net11.0", null, ".NET 11.0")))
                 .WithGcForce(true)
                 .WithEnvironmentVariable("DOTNET_GCServer", "1")
                 .WithEnvironmentVariable("DOTNET_gcConcurrent", "0")

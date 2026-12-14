@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
@@ -55,6 +56,7 @@ public class DebugModuleFactory(
             .AddScoped<GethStyleTracer.TraceCallRequestState>()
             .AddScoped<IBlobBaseFeeOverrideProvider, TraceCallBlobBaseFeeOverrideProvider>()
             .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeOverrideCalculatorDecorator>()
+            .AddDecorator<IBlockhashProvider, BlockNumberOverrideBlockhashProvider>()
 
             // So the debug rpc change the adapter sometime.
             .AddScoped<ITransactionProcessorAdapter, ChangeableTransactionProcessorAdapter>()
@@ -77,7 +79,8 @@ public class DebugModuleFactory(
 
         ILifetimeScope tracerLifecycle = rootLifetimeScope.BeginLifetimeScope((builder) =>
         {
-            ConfigureTracerContainer(builder, validationBlockProcessingModules).AddModule(env);
+            // Requests here can carry state overrides, so the block access list workers apply the env's precompile overrides too.
+            ConfigureTracerContainer(builder, validationBlockProcessingModules).AddModule(env).AddBalWorkerPrecompileOverrides();
             if (parallelTracer is not null) builder.AddScoped<IParallelBlockTracer>(parallelTracer);
             // The debug_* replays and traced calls run here. Last, as in every query environment, so what a module
             // registers takes precedence.
