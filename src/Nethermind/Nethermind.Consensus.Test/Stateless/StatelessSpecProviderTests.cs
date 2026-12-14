@@ -87,15 +87,19 @@ public class StatelessSpecProviderTests
     }
 
     [Test]
-    public void Pins_amsterdam_with_the_chiado_fee_collector_and_deposit_contract()
+    public void Pins_amsterdam_with_the_chain_fee_collector_and_deposit_contract(
+        [Values(BlockchainIds.Gnosis, BlockchainIds.Chiado)] ulong chainId)
     {
-        ForkActivation activation = (ChiadoSpecProvider.GenesisBlockNumber, ChiadoSpecProvider.OsakaTimestamp);
-        IReleaseSpec spec = StatelessSpecProvider.Create(BlockchainIds.Chiado, ProtocolFork.Amsterdam, activation).GetSpec(activation);
+        bool chiado = chainId == BlockchainIds.Chiado;
+        ForkActivation activation = chiado
+            ? new ForkActivation(ChiadoSpecProvider.GenesisBlockNumber, ChiadoSpecProvider.OsakaTimestamp)
+            : _gnosisOsakaActivation;
+        IReleaseSpec spec = StatelessSpecProvider.Create(chainId, ProtocolFork.Amsterdam, activation).GetSpec(activation);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(spec.FeeCollector, Is.EqualTo(ChiadoSpecProvider.FeeCollector));
-            Assert.That(spec.DepositContractAddress, Is.EqualTo(Eip6110Constants.ChiadoDepositContractAddress));
+            Assert.That(spec.FeeCollector, Is.EqualTo(chiado ? ChiadoSpecProvider.FeeCollector : GnosisSpecProvider.FeeCollector));
+            Assert.That(spec.DepositContractAddress, Is.EqualTo(chiado ? Eip6110Constants.ChiadoDepositContractAddress : Eip6110Constants.GnosisDepositContractAddress));
         }
     }
 

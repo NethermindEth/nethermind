@@ -27,13 +27,13 @@ internal sealed partial class StatelessSpecProvider(
     IReleaseSpec payloadSpec)
     : ISpecProvider
 {
-    private static readonly AmsterdamGnosis GnosisAmsterdam = new()
+    private static AmsterdamGnosis GnosisAmsterdam => field ??= new()
     {
         FeeCollector = GnosisSpecProvider.FeeCollector,
         DepositContractAddress = Eip6110Constants.GnosisDepositContractAddress
     };
 
-    private static readonly AmsterdamGnosis ChiadoAmsterdam = new()
+    private static AmsterdamGnosis ChiadoAmsterdam => field ??= new()
     {
         FeeCollector = ChiadoSpecProvider.FeeCollector,
         DepositContractAddress = Eip6110Constants.ChiadoDepositContractAddress
