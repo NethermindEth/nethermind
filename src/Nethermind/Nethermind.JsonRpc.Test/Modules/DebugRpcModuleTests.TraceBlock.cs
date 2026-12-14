@@ -591,11 +591,6 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public Task ByNumber_streamed_backpressure_preserves_execution_deadline_scope(
-        [Values("", NativeCallTracer.CallTracer)] string tracer, [Values] bool cancelExternal) =>
-        AssertNamedBlockBackpressure(nameof(IDebugRpcModule.debug_traceBlockByNumber), tracer, cancelExternal);
-
-    [Test]
     public Task Specified_block_streamed_backpressure_preserves_execution_deadline_scope(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
         [Values("", NativeCallTracer.CallTracer)] string tracer, [Values] bool cancelExternal) =>
@@ -702,20 +697,15 @@ public partial class DebugRpcModuleTests
     public Task Streaming_deadline_selection_preserves_execution_and_owner_lifetime(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
         [Values("full", "selected", "unmatched", "empty")] string selection,
-        [Values("reset", "before", "after", "external")] string expiry) => AssertStreamingDeadlineSelection(selection, expiry, method: method);
+        [Values("reset", "before", "after", "external")] string expiry) => AssertStreamingDeadlineSelection(method, selection, expiry);
 
     [Test]
     public Task Streaming_js_nonpositive_timeout_does_not_start_without_a_selected_transaction(
         [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
         [Values("empty", "unmatched")] string selection) =>
-        AssertStreamingDeadlineSelection(selection, "reset", immediateJavaScript: true, method: method);
+        AssertStreamingDeadlineSelection(method, selection, "reset", immediateJavaScript: true);
 
-    [Test]
-    public Task ByNumber_javascript_stream_request_without_selection_preserves_buffered_fallback(
-        [Values("empty", "unmatched")] string selection) => AssertStreamingDeadlineSelection(selection, "reset", immediateJavaScript: true);
-
-    private static async Task AssertStreamingDeadlineSelection(string selection, string expiry, bool immediateJavaScript = false,
-        string method = nameof(IDebugRpcModule.debug_traceBlockByNumber))
+    private static async Task AssertStreamingDeadlineSelection(string method, string selection, string expiry, bool immediateJavaScript = false)
     {
         DeadlineExecution clock = new();
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
