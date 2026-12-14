@@ -298,6 +298,74 @@ namespace Nethermind.Synchronization.Blocks
             return _blockValidator.ValidateSuggestedBlock(block, parent, out errorMessage, validateHashes: false);
         }
 
+        /// <summary>
+        /// Rejects the body of each requested block that is bound to its header by every body root but does not decode,
+        /// as such a body makes the block invalid, not only the peer that served it.
+        /// </summary>
+        private void RejectUndecodableBodies(BlocksRequest response)
+        {
+            OwnedBlockBodies? ownedBodies = response.OwnedBodies;
+            IOwnedReadOnlyList<BlockHeader>? headers = response.BodiesRequests;
+            if (ownedBodies is null || headers is null) return;
+
+            for (int i = 0; i < ownedBodies.Count; i++)
+            {
+                ReadOnlySpan<byte> encodedBody = ownedBodies.GetEncoded(i).Span;
+                if (IsDecodableBody(encodedBody)) continue;
+
+                foreach (BlockHeader header in headers.AsSpan())
+                {
+                    if (!IsEncodedBodyBoundToHeader(encodedBody, header)) continue;
+                    if (_downloadRequests.TryGetValue(header.Hash!, out BlockEntry? entry)) RejectInvalidBody(header, entry);
+                    break;
+                }
+            }
+        }
+
+        private static bool IsEncodedBodyBoundToHeader(ReadOnlySpan<byte> encodedBody, BlockHeader header)
+        {
+            try
+            {
+                RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
+                if (CalculateIndexedRoot(body.ReadEncodedItem()) != header.TxRoot) return false;
+                if (Keccak.Compute(body.ReadEncodedItem()) != header.UnclesHash) return false;
+                Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem()) : null;
+                return !body.HasNext && withdrawalsRoot == header.WithdrawalsRoot;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static Hash256 CalculateIndexedRoot(ReadOnlySpan<byte> encodedSequence)
+        {
+            RlpReader items = new RlpReader(encodedSequence).EnterSequence(out _);
+            List<byte[]> values = [];
+            while (items.HasNext)
+            {
+                values.Add(items.IsNextSequence ? items.ReadEncodedItem().ToArray() : items.ReadBytes().ToArray());
+            }
+
+            return values.Count == 0 ? Keccak.EmptyTreeHash : TxTrie.CalculateRoot(values.ToArray());
+        }
+
+        private static bool IsDecodableBody(ReadOnlySpan<byte> encodedBody)
+        {
+            try
+            {
+                RlpReader reader = new(encodedBody);
+                BlockBody? body = BlockBodyDecoder.Instance.Decode(ref reader);
+                reader.CheckEnd();
+                BlockBodyDecoder.ReturnTransactions(body);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         private void PruneRequestMap(IOwnedReadOnlyList<BlockHeader> currentHeaders)
         {
             ReadOnlySpan<BlockHeader> currentHeadersSpan = currentHeaders.AsSpan();
@@ -594,6 +662,7 @@ namespace Nethermind.Synchronization.Blocks
                     if (bodies is null)
                     {
                         if (_logger.IsDebug) _logger.Debug($"Invalid block bodies from {peer:hide}: {e.Message}");
+                        if (RecordsInvalidBlockBodies) RejectUndecodableBodies(response);
                         if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
                         result = SyncResponseHandlingResult.LesserQuality;
                     }
@@ -1119,15 +1188,15 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual Block? FindLocalBlock(BlockHeader header) => null;
 
         /// <summary>
-        /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body that holds a legacy transaction whose
-        /// <c>v</c> is too wide to decode makes the block invalid rather than the peer at fault.
+        /// Whether <see cref="OnInvalidBlockBody"/> records the block, so that a body bound to its header that does not decode
+        /// makes the block invalid rather than only the peer at fault.
         /// </summary>
         /// <remarks>Without it, such a body is the peer's fault and no body of the reply is used.</remarks>
         protected virtual bool RecordsInvalidBlockBodies => false;
 
         /// <summary>
         /// Called for a requested block that is invalid because its body, bound to the header by its hash and every body
-        /// root, holds a legacy transaction whose <c>v</c> is too wide to decode.
+        /// root, does not decode.
         /// </summary>
         /// <remarks>
         /// Called only when <see cref="RecordsInvalidBlockBodies"/> is set, once the ancestors of the block are suggested,
@@ -1137,8 +1206,7 @@ namespace Nethermind.Synchronization.Blocks
         protected virtual void OnInvalidBlockBody(BlockHeader header) { }
 
         /// <summary>
-        /// Rejects the body of <paramref name="header"/>, which fits the header by every body root and holds a canonical
-        /// legacy transaction whose <c>v</c> is too wide to decode.
+        /// Rejects the body of <paramref name="header"/>, which fits the header by every body root and does not decode.
         /// </summary>
         /// <remarks>A rejected body is not downloaded again.</remarks>
         /// <returns>Whether the body is rejected; otherwise the body is not proven to be that of the block and the peer is at fault.</returns>
@@ -1150,7 +1218,7 @@ namespace Nethermind.Synchronization.Blocks
                 return false;
             }
 
-            if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: a legacy transaction has a v too wide to decode");
+            if (_logger.IsDebug) _logger.Debug($"Invalid block {header.ToString(BlockHeader.Format.Short)}: its body does not decode");
             entry.RejectBody();
             return true;
         }

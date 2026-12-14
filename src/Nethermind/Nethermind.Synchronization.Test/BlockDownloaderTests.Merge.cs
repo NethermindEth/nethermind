@@ -714,6 +714,62 @@ public partial class BlockDownloaderTests
             : [0xf8, (byte)content.Length, .. content];
     }
 
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[0], true, TestName = "Committed body with a legacy nonce above 64 bits marks its block invalid")]
+    [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, new byte[0], true, TestName = "Committed body with a malformed frame transaction marks its block invalid")]
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, new byte[] { 0xc1, 0x80 }, false, TestName = "Undecodable body with items its header does not bind leaves its block unmarked")]
+    public async Task Records_block_whose_committed_body_does_not_decode(byte[] encodedTx, byte[] extraItems, bool tracked)
+    {
+        byte[] leaf = encodedTx[0] >= Rlp.EmptyListByte ? encodedTx : encodedTx[1..];
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader invalidChild) =
+            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([leaf]));
+        await using IContainer container = node;
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        byte[] txs = [(byte)(Rlp.EmptyListByte + encodedTx.Length), .. encodedTx];
+        request.OwnedBodies = EncodedBodies([(byte)(Rlp.EmptyListByte + 1 + txs.Length + extraItems.Length), .. txs, Rlp.EmptyListByte, .. extraItems]);
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+        SyncResponseHandlingResult result = downloader.HandleResponse(request, peerInfo);
+        using BlocksRequest? retry = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(tracker.IsOnKnownInvalidChain(invalidChild.Hash!, out _), Is.EqualTo(tracked));
+            Assert.That(retry is null, Is.EqualTo(tracked), "a rejected body must not be requested again");
+        }
+        ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(IBlockValidator blockValidator, Hash256 txRoot)
+    {
+        IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();
+        TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 0 };
+        IContainer container = CreateMergeNode(builder => builder
+            .AddSingleton<IForwardHeaderProvider>(headerProvider)
+            .AddSingleton<ISpecProvider>(specProvider)
+            .AddSingleton(blockValidator), new MergeConfig { TerminalTotalDifficulty = "0" });
+        Context ctx = container.Resolve<Context>();
+
+        BlockHeader genesis = ctx.BlockTree.Genesis!;
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithTransactionsRoot(txRoot)
+            .WithUnclesHash(Keccak.OfAnEmptySequenceRlp).WithWithdrawalsRoot(null).TestObject;
+        BlockHeader?[] chain = [genesis, child];
+        headerProvider.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => Task.FromResult<IOwnedReadOnlyList<BlockHeader?>?>(new ArrayPoolList<BlockHeader?>(chain.Length, chain)));
+
+        return (ctx.FullSyncFeedComponent.BlockDownloader, container.Resolve<IInvalidChainTracker>(), ctx, container, child);
+    }
+
+    private static OwnedBlockBodies EncodedBodies(byte[] body)
+    {
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(body.Length);
+        body.CopyTo(memory.Memory);
+        return new OwnedBlockBodies(memory, [new Range(0, body.Length)], BlockBodyDecoder.Instance);
+    }
+
     private IContainer CreateMergeNode(Action<ContainerBuilder>? configurer = null, params IConfig[] configs)
     {
         IConfigProvider configProvider = new ConfigProvider(configs);
