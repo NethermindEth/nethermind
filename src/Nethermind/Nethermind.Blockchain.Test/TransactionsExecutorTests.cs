@@ -424,7 +424,7 @@ namespace Nethermind.Blockchain.Test
         // The middle transaction passes the picker but the processor rejects it, either before its receipt is
         // written (intrinsic gas too low, as every real failure does today) or, simulated, after it.
         [Test]
-        public void BlockProductionTransactionsExecutor_discarded_transaction_leaves_no_trace_in_receipts_or_gas_used(
+        public void BlockProductionTransactionsExecutor_discarded_transaction_leaves_no_trace_in_state_receipts_or_gas_used(
             [Values] bool amsterdam,
             [Values] bool failsAfterReceipt)
         {
@@ -477,6 +477,8 @@ namespace Nethermind.Blockchain.Test
                 Assert.That(receipts.Select(static r => r.TxHash), Is.EqualTo(new[] { first.Hash, last.Hash }));
                 Assert.That(receipts.Select(static r => r.Index), Is.EqualTo(new[] { 0, 1 }));
                 Assert.That(blockToProduce.Header.GasUsed, Is.EqualTo(2 * GasCostOf.Transaction));
+                Assert.That(stateProvider.GetNonce(TestItem.AddressB), Is.Zero);
+                Assert.That(stateProvider.GetBalance(TestItem.AddressB), Is.EqualTo(1.Ether));
             }
 
             static Transaction BuildTransfer(PrivateKey sender, ulong gasLimit) => Build.A.Transaction
