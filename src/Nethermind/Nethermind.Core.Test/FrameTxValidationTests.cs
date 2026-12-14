@@ -725,7 +725,7 @@ public class FrameTxValidationTests
         ulong contentBytes = 0;
         foreach (TxFrame frame in tx.Frames!)
         {
-            contentBytes += (ulong)TxFrameDecoder.Instance.GetLength(frame, RlpBehaviors.None);
+            contentBytes += (ulong)TxFrameDecoder.Instance.Encode(frame).Length;
         }
 
         bool priced = FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out ulong floorGas, out _);
