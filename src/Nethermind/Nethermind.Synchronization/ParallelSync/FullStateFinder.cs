@@ -63,6 +63,9 @@ public class FullStateFinder(
         return bestFullState;
     }
 
+    // The search from the best suggested header then looks back as far as the synced block.
+    public void OnStateSynced(ulong blockNumber) => _lastKnownState = blockNumber;
+
     private ulong SearchForFullState(BlockHeader startHeader)
     {
         ulong bestFullState = 0;
