@@ -114,6 +114,30 @@ public class TxPermissionFilterTest
         }
     }
 
+    [Test]
+    public async Task V2_cached_denial_does_not_apply_to_a_different_recipient()
+    {
+        using TestTxPermissionsBlockchain chain = await TestContractBlockchain.ForTest<TestTxPermissionsBlockchain, TxPermissionFilterTest>(nameof(V2));
+        chain.TxPermissionFilterCache.Permissions.Clear();
+        chain.TransactionPermissionContractVersions.Clear();
+        BlockHeader parent = chain.BlockTree.Head?.Header ?? throw new AssertionException("Expected a parent block.");
+        TxFilterContext context = new(parent, chain.SpecProvider.GetSpec(parent));
+        PrivateKey sender = GetPrivateKey(6);
+        Transaction denied = CreateV2Transaction(new Test { SenderKey = sender, To = Address.Zero }, ITransactionPermissionContract.TxPermissions.Basic).TestObject;
+        Transaction allowed = CreateV2Transaction(new Test { SenderKey = sender, ToKey = GetPrivateKey(7) }, ITransactionPermissionContract.TxPermissions.Basic).TestObject;
+
+        bool first = chain.PermissionBasedTxFilter.IsAllowed(denied, context);
+        bool cached = chain.TxPermissionFilterCache.Permissions.Contains((parent.Hash, denied.SenderAddress, denied.To));
+        bool second = chain.PermissionBasedTxFilter.IsAllowed(allowed, context);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.False);
+            Assert.That(cached, Is.True);
+            Assert.That(second, Is.True);
+        }
+    }
+
     public static IEnumerable<TestCaseData> V2Tests()
     {
         IList<Test> tests =
