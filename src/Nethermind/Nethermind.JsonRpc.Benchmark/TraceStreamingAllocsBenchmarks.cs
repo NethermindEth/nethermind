@@ -49,7 +49,7 @@ public class TraceStreamingAllocsBenchmarks
     [Benchmark(Baseline = true, Description = "Buffered: accumulate all tx trees in memory, then serialize at end")]
     public int Buffered()
     {
-        List<ParityLikeTxTrace> traces = new(TxsPerBlock);
+        List<ParityLikeTxTrace> traces = [with(TxsPerBlock)];
         for (int txIdx = 0; txIdx < TxsPerBlock; txIdx++)
         {
             ParityLikeTxTracer tracer = new(_block, _tx, ParityTraceTypes.Trace | ParityTraceTypes.VmTrace);
@@ -113,7 +113,7 @@ public class TraceStreamingAllocsBenchmarks
             {
                 tracer.StartOperation(op, Instruction.SSTORE, (ulong)(1_000_000 - op), _envByDepth[depth]);
                 tracer.ReportStackPush(value);
-                tracer.ReportStorageChange(value, value);
+                tracer.ReportOperationStorageChange(value, value);
                 tracer.ReportOperationRemainingGas((ulong)(900_000 - op));
             }
         }

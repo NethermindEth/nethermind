@@ -3,6 +3,7 @@
 
 using Nethermind.Core.Collections;
 using Nethermind.Network.Discovery.Discv5.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Discovery.Discv5.Serializers;
@@ -12,7 +13,7 @@ internal sealed class RegConfirmationMsgSerializer() : MsgSerializerBase<RegConf
     protected override int GetContentLengthCore(RegConfirmationMsg msg)
         => Rlp.LengthOf(msg.Total) + Rlp.LengthOf(msg.Ticket) + Rlp.LengthOf(msg.WaitTimeMilliseconds);
 
-    protected override void SerializeCore<TWriter>(ref TWriter writer, RegConfirmationMsg msg)
+    protected override void SerializeCore(ref RlpWriter writer, RegConfirmationMsg msg)
     {
         Encode(ref writer, msg.Total);
         writer.Encode(msg.Ticket);
@@ -21,9 +22,9 @@ internal sealed class RegConfirmationMsgSerializer() : MsgSerializerBase<RegConf
 
     protected override RegConfirmationMsg DeserializeCore(in RequestId requestId, ref RlpReader ctx, ReadOnlyMemory<byte> ownedMessage, ArrayPoolSpan<byte>? owner)
     {
-        int total = ctx.DecodePositiveInt();
+        int total = ctx.DecodeByte();
         ReadOnlyMemory<byte> ticket = DecodeByteMemory(ref ctx, ownedMessage);
-        long waitTimeMilliseconds = ctx.DecodePositiveLong();
+        long waitTimeMilliseconds = TopicMessageSerializer.DecodeSaturating<long>(ref ctx);
         return new RegConfirmationMsg(requestId, total, ticket, waitTimeMilliseconds, owner);
     }
 }

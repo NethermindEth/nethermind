@@ -26,13 +26,7 @@ public interface IKademliaAdapter : IKademliaMessageSender<PublicKey, Node>, IAs
     /// <param name="topic">The 32-byte discovery topic.</param>
     /// <param name="distances">Topic-table distances requested as auxiliary routing information.</param>
     /// <param name="token">Cancellation token for the request.</param>
-    Task<Node[]?> FindTopicNodes(Node receiver, Hash256 topic, IEnumerable<int> distances, CancellationToken token);
-
-    /// <summary>
-    /// Gets validated auxiliary topic-service nodes learned for <paramref name="topic"/>.
-    /// </summary>
-    /// <param name="topic">The 32-byte discovery topic.</param>
-    Node[] GetTopicServiceNodes(Hash256 topic);
+    Task<TopicQueryResult?> FindTopicNodes(Node receiver, Hash256 topic, ReadOnlyMemory<int> distances, CancellationToken token);
 
     /// <summary>
     /// Registers the local node record as an advertiser for <paramref name="topic"/> with <paramref name="registrar"/>.
@@ -42,7 +36,7 @@ public interface IKademliaAdapter : IKademliaMessageSender<PublicKey, Node>, IAs
     /// <param name="distances">Topic-table distances requested as auxiliary routing information.</param>
     /// <param name="ticket">Registrar-issued ticket from a previous attempt, or empty for the first attempt.</param>
     /// <param name="token">Cancellation token for the request.</param>
-    Task<TopicRegistrationResult?> RegisterTopic(Node registrar, Hash256 topic, IEnumerable<int> distances, ReadOnlyMemory<byte> ticket, CancellationToken token);
+    Task<TopicRegistrationResult?> RegisterTopic(Node registrar, Hash256 topic, ReadOnlyMemory<int> distances, ReadOnlyMemory<byte> ticket, CancellationToken token);
 
     Task RunAsync(CancellationToken token);
 }

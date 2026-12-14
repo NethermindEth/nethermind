@@ -1,8 +1,7 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
-using DotNetty.Codecs;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using System;
 using System.Diagnostics;
@@ -10,34 +9,54 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Nethermind.Network.Rlpx
 {
-    internal class FrameHeaderReader
+    internal static class FrameHeaderReader
     {
-        private int? _currentContextId;
+        private const int HeaderBodyOffset = 3;
+        private const int HeaderBodyLength = Frame.HeaderSize - HeaderBodyOffset;
+        private const byte ShortListMaxPrefix = 0xf7;
 
-        public byte[] HeaderBytes { get; } = new byte[Frame.HeaderSize];
-
-        public FrameInfo ReadFrameHeader(IByteBuffer input)
+        /// <summary>Reads a decrypted frame header.</summary>
+        /// <exception cref="InvalidFrameException">The header is not well formed, or its sizes are out of range.</exception>
+        public static FrameInfo ReadFrameHeader(ReadOnlySpan<byte> header)
         {
-            input.ReadBytes(HeaderBytes);
-            int frameSize = HeaderBytes[0] & 0xFF;
-            frameSize = (frameSize << 8) + (HeaderBytes[1] & 0xFF);
-            frameSize = (frameSize << 8) + (HeaderBytes[2] & 0xFF);
+            int frameSize = header[0] & 0xFF;
+            frameSize = (frameSize << 8) + (header[1] & 0xFF);
+            frameSize = (frameSize << 8) + (header[2] & 0xFF);
 
-            RlpReader headerBodyItems = new(HeaderBytes.AsSpan(3, 13));
-            int headerDataEnd = headerBodyItems.ReadSequenceLength() + headerBodyItems.Position;
-            int numberOfItems = headerBodyItems.PeekNumberOfItemsRemaining(headerDataEnd);
-            headerBodyItems.DecodeInt(); // not needed - adaptive IDs - DO NOT COMMENT OUT!!! - decode takes int of the RLP sequence and moves the position
-            int? contextId = numberOfItems > 1 ? headerBodyItems.DecodeInt() : (int?)null;
-            _currentContextId = contextId;
-            int? totalPacketSize = numberOfItems > 2 ? headerBodyItems.DecodeInt() : (int?)null;
+            ReadHeaderBody(header.Slice(HeaderBodyOffset, HeaderBodyLength), out int? contextId, out int? totalPacketSize);
 
             ValidateTotalPacketSize(frameSize, totalPacketSize);
+            return new FrameInfo(frameSize, contextId, totalPacketSize);
+        }
 
-            bool isChunked = totalPacketSize.HasValue || contextId.HasValue && _currentContextId == contextId && contextId != 0;
-            bool isFirst = totalPacketSize.HasValue || !isChunked;
+        /// <summary>Decodes the RLP header body of a frame header.</summary>
+        /// <remarks>
+        /// Kept separate from <see cref="ReadFrameHeader"/> so that the exception handling region covers the RLP
+        /// decoding only, rather than also spanning the frame size read and <see cref="ValidateTotalPacketSize"/>.
+        /// </remarks>
+        /// <exception cref="InvalidFrameException">The header body is not a well formed RLP sequence.</exception>
+        private static void ReadHeaderBody(ReadOnlySpan<byte> body, out int? contextId, out int? totalPacketSize)
+        {
+            try
+            {
+                // The header body is shorter than 56 bytes, so its sequence prefix holds the length.
+                if (body[0] is >= Rlp.EmptyListByte and <= ShortListMaxPrefix && body[0] - Rlp.EmptyListByte > body.Length - 1)
+                {
+                    throw new InvalidFrameException($"Invalid Rlpx header lengths, header body RLP length {body[0] - Rlp.EmptyListByte} exceeds the {body.Length - 1} bytes left in the header");
+                }
 
-            headerBodyItems.Check(headerDataEnd);
-            return new FrameInfo(isChunked, isFirst, frameSize, totalPacketSize ?? frameSize);
+                RlpReader headerBody = new(body);
+                RlpReader headerBodyItems = headerBody.EnterSequence(out _);
+                int numberOfItems = headerBodyItems.CountItems();
+                headerBodyItems.DecodeInt(); // not needed - adaptive IDs - DO NOT COMMENT OUT!!! - decode takes int of the RLP sequence and moves the position
+                contextId = numberOfItems > 1 ? headerBodyItems.DecodeInt() : (int?)null;
+                totalPacketSize = numberOfItems > 2 ? headerBodyItems.DecodeInt() : (int?)null;
+                headerBodyItems.CheckEnd();
+            }
+            catch (Exception exception) when (exception is RlpReaderException or ArgumentOutOfRangeException or IndexOutOfRangeException)
+            {
+                throw new InvalidFrameException(exception);
+            }
         }
 
         private static void ValidateTotalPacketSize(int frameSize, int? totalPacketSize)
@@ -46,25 +65,24 @@ namespace Nethermind.Network.Rlpx
             {
                 if (totalPacketSize <= 0 || totalPacketSize > SnappyParameters.MaxSnappyLength)
                 {
-                    ThrowCorruptedFrameException(frameSize, totalPacketSize.Value);
+                    ThrowInvalidFrameException(frameSize, totalPacketSize.Value);
                 }
 
                 if (frameSize > totalPacketSize)
                 {
-                    ThrowCorruptedFrameException(frameSize, totalPacketSize.Value);
+                    ThrowInvalidFrameException(frameSize, totalPacketSize.Value);
                 }
             }
 
             [DoesNotReturn, StackTraceHidden]
-            static void ThrowCorruptedFrameException(int frameSize, int totalPacketSize) => throw new CorruptedFrameException($"Invalid Rlpx header lengths, packet size {totalPacketSize}, frame size {frameSize}");
+            static void ThrowInvalidFrameException(int frameSize, int totalPacketSize) => throw new InvalidFrameException($"Invalid Rlpx header lengths, packet size {totalPacketSize}, frame size {frameSize}");
         }
 
-        internal readonly struct FrameInfo(bool isChunked, bool isFirst, int size, int totalPacketSize)
+        internal readonly struct FrameInfo(int size, int? contextId, int? totalPacketSize)
         {
-            public bool IsChunked { get; } = isChunked;
-            public bool IsFirst { get; } = isFirst;
             public int Size { get; } = size;
-            public int TotalPacketSize { get; } = totalPacketSize;
+            public int? ContextId { get; } = contextId;
+            public int? TotalPacketSize { get; } = totalPacketSize;
             public int Padding => Frame.CalculatePadding(Size);
 
             public int PayloadSize => Size + Padding;

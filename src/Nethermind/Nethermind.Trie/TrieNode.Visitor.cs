@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Trie.Pruning;
 
@@ -114,7 +115,7 @@ namespace Nethermind.Trie
                         if (!isStorage && visitor.ExpectAccounts)
                         {
                             RlpReader decoderContext = new(node.Value.AsSpan());
-                            if (!_accountDecoder.TryDecodeStruct(ref decoderContext, out AccountStruct account))
+                            if (!_accountDecoder.TryDecodeStruct<OffFlag>(ref decoderContext, out AccountStruct account))
                             {
                                 throw new InvalidDataException("Non storage leaf should be an account");
                             }
@@ -132,7 +133,7 @@ namespace Nethermind.Trie
 
                                     TNodeContext storageContext = leafContext.AddStorage(storageAccount);
                                     TreePath emptyPath = TreePath.Empty;
-                                    actualSubtreeSize += Accept(storageRoot!, storageContext, nodeResolver.GetStorageTrieNodeResolver(storageAccount), ref emptyPath, true, subtreeSizeHint);
+                                    actualSubtreeSize += Accept(storageRoot, storageContext, nodeResolver.GetStorageTrieNodeResolver(storageAccount), ref emptyPath, true, subtreeSizeHint);
                                 }
                                 else
                                 {
@@ -192,7 +193,7 @@ namespace Nethermind.Trie
             for (int i = 0; i < TrieNode.BranchesCount; i++)
             {
                 if (output[i] is null) continue;
-                TrieNode child = output[i];
+                TrieNode child = output[i]!;
                 path.SetLast(i);
                 child.ResolveKey(nodeResolver, ref path);
                 TNodeContext childContext = nodeContext.Add((byte)i);
@@ -226,7 +227,7 @@ namespace Nethermind.Trie
             {
                 if (output[i] is null) continue;
                 handledChild++;
-                TrieNode child = output[i];
+                TrieNode child = output[i]!;
                 path.SetLast(i);
                 child.ResolveKey(trieNodeResolver, ref path);
                 TNodeContext childContext = nodeContext.Add((byte)i);
@@ -251,7 +252,7 @@ namespace Nethermind.Trie
 
             for (int i = 0; i < tasks.Count; i++)
             {
-                actualSubtreeSize += tasks[i].Result;
+                actualSubtreeSize += tasks[i]!.Result;
             }
 
             return actualSubtreeSize;

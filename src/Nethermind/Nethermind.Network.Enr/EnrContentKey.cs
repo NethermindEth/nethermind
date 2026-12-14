@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 namespace Nethermind.Network.Enr
@@ -45,6 +45,12 @@ namespace Nethermind.Network.Enr
         public static ReadOnlySpan<byte> SecP256k1U8 => "secp256k1"u8;
 
         /// <summary>
+        /// Snap protocol support, a list of served snap versions; empty means snap/1 only
+        /// </summary>
+        public const string Snap = "snap";
+        public static ReadOnlySpan<byte> SnapU8 => "snap"u8;
+
+        /// <summary>
         /// TCP port, big endian integer
         /// </summary>
         public const string Tcp = "tcp";
@@ -57,6 +63,18 @@ namespace Nethermind.Network.Enr
         public static ReadOnlySpan<byte> Tcp6U8 => "tcp6"u8;
 
         /// <summary>
+        /// IPv4 libp2p QUIC port, big endian integer
+        /// </summary>
+        public const string Quic = "quic";
+        public static ReadOnlySpan<byte> QuicU8 => "quic"u8;
+
+        /// <summary>
+        /// IPv6-specific libp2p QUIC port, big endian integer
+        /// </summary>
+        public const string Quic6 = "quic6";
+        public static ReadOnlySpan<byte> Quic6U8 => "quic6"u8;
+
+        /// <summary>
         /// UDP port, big endian integer
         /// </summary>
         public const string Udp = "udp";
@@ -65,8 +83,8 @@ namespace Nethermind.Network.Enr
         /// <summary>
         /// Topic discovery protocol version.
         /// </summary>
-        public const string TopicDiscovery = "topic-discovery";
-        public static ReadOnlySpan<byte> TopicDiscoveryU8 => "topic-discovery"u8;
+        public const string TopicDiscovery = "td";
+        public static ReadOnlySpan<byte> TopicDiscoveryU8 => "td"u8;
 
         /// <summary>
         /// IPv6-specific UDP port, big endian integer

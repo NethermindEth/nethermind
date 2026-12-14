@@ -25,16 +25,19 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
     private readonly Utf8JsonWriter _writer;
     private readonly PipeWriter? _pipeWriter;
     private readonly CancellationToken _cancellationToken;
+    private readonly long _destroyRefund;
     private bool _innerEnvelopeOpen;
     private bool _isDisposed;
     private Hash256? _currentTxHash;
     private GethLikeTxDirectStreamingTracer? _reusableTxTracer;
+    private bool _isPostMerge;
 
     public GethLikeBlockEnvelopeStreamingTracer(
         GethTraceOptions options,
         Utf8JsonWriter writer,
         PipeWriter? pipeWriter,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long destroyRefund = 0)
         : base(options.TxHash)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -43,6 +46,7 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _writer = writer;
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
+        _destroyRefund = destroyRefund;
     }
 
     protected override GethLikeTxDirectStreamingTracer OnStart(Transaction? tx)
@@ -56,13 +60,21 @@ public sealed class GethLikeBlockEnvelopeStreamingTracer : BlockTracerBase<GethL
         _currentTxHash = tx?.Hash;
         if (_reusableTxTracer is null)
         {
-            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken);
+            _reusableTxTracer = new GethLikeTxDirectStreamingTracer(tx, _options, _writer, _pipeWriter, _cancellationToken, destroyRefund: _destroyRefund);
         }
         else
         {
             _reusableTxTracer.ResetForNextTx(tx);
         }
+        _reusableTxTracer.IsPostMerge = _isPostMerge;
         return _reusableTxTracer;
+    }
+
+    /// <inheritdoc/>
+    public override void StartNewBlockTrace(Block block)
+    {
+        base.StartNewBlockTrace(block);
+        _isPostMerge = block.Header.IsPostMerge;
     }
 
     protected override GethLikeTxTrace OnEnd(GethLikeTxDirectStreamingTracer txTracer)

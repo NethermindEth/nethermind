@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Concurrent;
-using Nethermind.Logging;
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Nethermind.Kademlia;
 
@@ -14,12 +16,21 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     IRoutingTable<TNode, TKadKey> routingTable,
     INodeHashProvider<TNode, TKadKey> nodeHashProvider,
     IKademliaMessageSender<TKey, TNode> kademliaMessageSender,
-    ILogManager? logManager = null
+    ILoggerFactory loggerFactory
 ) : INodeHealthTracker<TNode>, IDisposable, IAsyncDisposable
     where TNode : notnull
     where TKadKey : notnull
 {
-    private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
+    public NodeHealthTracker(
+        KademliaConfig<TNode> config,
+        IRoutingTable<TNode, TKadKey> routingTable,
+        INodeHashProvider<TNode, TKadKey> nodeHashProvider,
+        IKademliaMessageSender<TKey, TNode> kademliaMessageSender)
+        : this(config, routingTable, nodeHashProvider, kademliaMessageSender, NullLoggerFactory.Instance)
+    {
+    }
+
+    private readonly ILogger _logger = loggerFactory.CreateLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
 
     private readonly ConcurrentDictionary<TKadKey, bool> _isRefreshing = new();
     private readonly ConcurrentDictionary<TKadKey, Task> _refreshTasks = new();
@@ -74,7 +85,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             catch (Exception e)
             {
                 OnRequestFailed(toRefresh);
-                if (_logger.IsDebug) _logger.Debug($"Error while refreshing node {toRefresh}: {e}");
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
             }
 
             if (_isRefreshing.TryRemove(nodeHash, out _))
@@ -154,7 +165,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
             completed = true;
             if (!HasOnlyCancellationExceptions(e))
             {
-                if (_logger.IsDebug) _logger.Debug($"Error while disposing node health tracker: {e}");
+                if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug($"Error while disposing node health tracker: {e}");
             }
         }
 
@@ -177,6 +188,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         }
         catch (TimeoutException)
         {
+            if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug($"Node health tracker refreshes did not stop within {_refreshPingTimeout + TimeSpan.FromMilliseconds(500)} of disposal");
         }
         catch (OperationCanceledException)
         {
@@ -185,7 +197,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         catch (Exception e)
         {
             completed = true;
-            if (_logger.IsDebug) _logger.Debug($"Error while disposing node health tracker: {e}");
+            if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug($"Error while disposing node health tracker: {e}");
         }
 
         if (completed)
@@ -244,7 +256,7 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     private sealed class PeerFailureCache(int capacity)
     {
         private readonly Lock _lock = new();
-        private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = new(capacity);
+        private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = [with(capacity)];
         private readonly LinkedList<TKadKey> _order = [];
 
         public bool TryGet(TKadKey hash, out int failureCount)
@@ -268,16 +280,19 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         {
             lock (_lock)
             {
-                if (_values.TryGetValue(hash, out (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry))
+                ref (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry =
+                    ref CollectionsMarshal.GetValueRefOrAddDefault(_values, hash, out bool exists);
+                if (exists)
                 {
-                    _order.Remove(entry.OrderNode);
-                    _order.AddLast(entry.OrderNode);
-                    _values[hash] = (failureCount, entry.OrderNode);
+                    LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
+                    _order.Remove(existingOrderNode);
+                    _order.AddLast(existingOrderNode);
+                    entry = (failureCount, existingOrderNode);
                     return;
                 }
 
                 LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
-                _values[hash] = (failureCount, orderNode);
+                entry = (failureCount, orderNode);
                 Trim();
             }
         }

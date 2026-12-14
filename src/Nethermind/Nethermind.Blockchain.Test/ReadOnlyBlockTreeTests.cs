@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using NSubstitute;
 using NUnit.Framework;
@@ -20,6 +21,13 @@ public class ReadOnlyBlockTreeTests
     {
         _innerBlockTree = Substitute.For<IBlockTree>();
         _blockTree = new ReadOnlyBlockTree(_innerBlockTree);
+    }
+
+    [TestCase]
+    public void TryRewindHead_refuses_mutation()
+    {
+        Assert.That(() => _blockTree.TryRewindHead(TestItem.KeccakA), Throws.InvalidOperationException);
+        _innerBlockTree.DidNotReceive().TryRewindHead(TestItem.KeccakA);
     }
 
     [TestCase]
@@ -58,6 +66,26 @@ public class ReadOnlyBlockTreeTests
         else
         {
             Assert.That(action, Throws.Nothing);
+        }
+    }
+
+    [Test]
+    public void FindCanonicalHeadersIfBloomMatches_forwards_both_overloads([Values] bool sparse)
+    {
+        Func<ReadOnlySpan<byte>, bool> bloomMatches = static _ => true;
+        Memory<BlockHeader?> headers = new BlockHeader?[2];
+        Memory<bool> found = new bool[2];
+
+        if (sparse)
+        {
+            ReadOnlyMemory<ulong> blockNumbers = new ulong[] { 3, 7 };
+            _blockTree.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+            _innerBlockTree.Received(1).FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        }
+        else
+        {
+            _blockTree.FindCanonicalHeadersIfBloomMatches(3UL, bloomMatches, headers, found);
+            _innerBlockTree.Received(1).FindCanonicalHeadersIfBloomMatches(3UL, bloomMatches, headers, found);
         }
     }
 }

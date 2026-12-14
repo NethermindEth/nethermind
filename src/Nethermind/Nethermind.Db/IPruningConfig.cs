@@ -83,16 +83,16 @@ public interface IPruningConfig : IConfig
     [ConfigItem(Description = "The number of past states before the state gets pruned. Used to determine how old of a state to keep from the head.", DefaultValue = "64")]
     ulong PruningBoundary { get; set; }
 
-    [ConfigItem(Description = "Dirty node shard count", DefaultValue = "8")]
+    [ConfigItem(Description = "Number of dirty node shards as a base-2 exponent; the shard count is 2^DirtyNodeShardBit. Must be between 1 and 30.", DefaultValue = "8")]
     int DirtyNodeShardBit { get; set; }
 
     [ConfigItem(Description = "Portion of persisted node to be prune at a time", DefaultValue = "0.05")]
     double PrunePersistedNodePortion { get; set; }
 
-    [ConfigItem(Description = "Minimum persisted cache prune target", DefaultValue = "50000000")]
+    [ConfigItem(Description = "Minimum persisted cache prune target", DefaultValue = "52428800")]
     long PrunePersistedNodeMinimumTarget { get; set; }
 
-    [ConfigItem(Description = "Maximum number of blocks worth of unpersisted state in memory. Default is 297, which is the number of mainnet blocks per hour.", DefaultValue = "297")]
+    [ConfigItem(Description = "Maximum number of blocks worth of unpersisted state in memory. Default is 300, which is about one hour of mainnet blocks.", DefaultValue = "300")]
     ulong MaxUnpersistedBlockCount { get; set; }
 
     [ConfigItem(Description = "Minimum number of block worth of unpersisted state in memory. Prevent memory pruning too often due to insufficient dirty cache memory.", DefaultValue = "8")]

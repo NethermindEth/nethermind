@@ -59,6 +59,29 @@ public class SyncStatusListTests
     }
 
     [Test]
+    public void Pointer_stays_above_the_lower_bound_until_it_is_inserted()
+    {
+        const ulong lowerBound = 90;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindCanonicalBlockInfo(Arg.Any<ulong>())
+            .Returns(static ci => new BlockInfo(TestItem.KeccakA, 0) { BlockNumber = ci.ArgAt<ulong>(0) });
+        SyncStatusList syncStatusList = new(blockTree, 100, null, lowerBound);
+
+        syncStatusList.TryGetInfosForBatch(50, new AlwaysDownloadStrategy(), out _);
+        for (ulong number = lowerBound + 1; number <= 100; number++)
+        {
+            syncStatusList.MarkInserted(number);
+        }
+
+        syncStatusList.TryGetInfosForBatch(50, new AlwaysDownloadStrategy(), out _);
+        Assert.That(syncStatusList.LowestInsertWithoutGaps, Is.EqualTo(lowerBound + 1));
+
+        syncStatusList.MarkInserted(lowerBound);
+        syncStatusList.TryGetInfosForBatch(50, new AlwaysDownloadStrategy(), out _);
+        Assert.That(syncStatusList.LowestInsertWithoutGaps, Is.EqualTo(lowerBound - 1));
+    }
+
+    [Test]
     public void Will_skip_existing_keys()
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -87,6 +110,43 @@ public class SyncStatusListTests
         Assert.That(TryGetInfos(), Is.EquivalentTo([99000UL, 99001UL, 99003UL])); // If the next 50 failed, it will try looking far back.
         Assert.That(TryGetInfos(), Is.Empty); // If it look far back enough and still does not find anything it will just return so that progress can update.
         Assert.That(TryGetInfos(), Is.EquivalentTo([85000UL])); // But as the existing blocks was already marked as inserted, it should be able to make progress on later call.
+    }
+
+    [Test]
+    public void Transiently_unresolvable_block_is_retried_instead_of_orphaned_in_sent()
+    {
+        const ulong unsettled = 95;
+        bool settled = false;
+
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindCanonicalBlockInfo(Arg.Any<ulong>())
+            .Returns(ci =>
+            {
+                ulong blockNumber = ci.ArgAt<ulong>(0);
+                return blockNumber == unsettled && !settled
+                    ? null
+                    : new BlockInfo(TestItem.KeccakA, 0) { BlockNumber = blockNumber };
+            });
+
+        SyncStatusList syncStatusList = new(blockTree, 100, null, 90);
+
+        List<ulong> GetAndInsert()
+        {
+            syncStatusList.TryGetInfosForBatch(50, new AlwaysDownloadStrategy(), out BlockInfo?[] infos);
+            List<ulong> numbers = [.. infos.Where(static bi => bi is not null).Select(static bi => bi!.BlockNumber)];
+            foreach (ulong number in numbers)
+            {
+                syncStatusList.MarkInserted(number);
+            }
+            return numbers;
+        }
+
+        Assert.That(GetAndInsert(), Does.Not.Contain(unsettled));
+        settled = true;
+        Assert.That(GetAndInsert(), Does.Contain(unsettled));
+
+        syncStatusList.TryGetInfosForBatch(50, new AlwaysDownloadStrategy(), out _);
+        Assert.That(syncStatusList.LowestInsertWithoutGaps, Is.LessThan(unsettled));
     }
 
     [Test]

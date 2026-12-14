@@ -31,10 +31,6 @@ namespace Nethermind.Core.Extensions
         public static readonly IEqualityComparer<byte[]> EqualityComparer = new BytesEqualityComparer();
         public static readonly IEqualityComparer<byte[]?> NullableEqualityComparer = new NullableBytesEqualityComparer();
         public static readonly BytesComparer Comparer = new();
-        // The ReadOnlyMemory<byte> needs to be initialized = or it will be created each time.
-        public static ReadOnlyMemory<byte> ZeroByte = new byte[] { 0 };
-        public static ReadOnlyMemory<byte> OneByte = new byte[] { 1 };
-        public static ReadOnlyMemory<byte> TwoByte = new byte[] { 2 };
         // The Jit converts a ReadOnlySpan<byte> => new byte[] to a data section load, no allocation.
         public static ReadOnlySpan<byte> ZeroByteSpan => new byte[] { 0 };
         public static ReadOnlySpan<byte> OneByteSpan => new byte[] { 1 };
@@ -115,7 +111,7 @@ namespace Nethermind.Core.Extensions
             return a1.SequenceEqual(a2);
         }
 
-        public static bool IsZero(this byte[] bytes) => bytes.AsSpan().IndexOfAnyExcept((byte)0) < 0;
+        public static bool IsZero([NotNullWhen(false)] this byte[]? bytes) => bytes.AsSpan().IndexOfAnyExcept((byte)0) < 0;
 
         public static bool IsZero(this Span<byte> bytes) => bytes.IndexOfAnyExcept((byte)0) < 0;
 
@@ -148,11 +144,10 @@ namespace Nethermind.Core.Extensions
 
         public static ReadOnlySpan<byte> WithoutLeadingZeros(this ReadOnlySpan<byte> bytes)
         {
-            if (bytes.Length == 0) return ZeroByteSpan;
-
             int nonZeroIndex = bytes.IndexOfAnyExcept((byte)0);
-            // Keep one or it will be interpreted as null
-            return nonZeroIndex < 0 ? bytes[^1..] : bytes[nonZeroIndex..];
+            // Keep one zero byte or it will be interpreted as null; return the shared constant
+            // instead of aliasing the source.
+            return nonZeroIndex < 0 ? ZeroByteSpan : bytes[nonZeroIndex..];
         }
 
         public static byte[] Concat(byte prefix, byte[] bytes)
@@ -226,9 +221,9 @@ namespace Nethermind.Core.Extensions
             return result;
         }
 
-        public static byte[] Concat(params byte[][] parts) => Concat(parts.AsSpan());
+        public static byte[] Concat(byte[][] parts) => Concat(parts.AsSpan());
 
-        public static byte[] Concat(ReadOnlySpan<byte[]> bytes)
+        public static byte[] Concat(params ReadOnlySpan<byte[]> bytes)
         {
             int totalLength = 0;
             foreach (byte[] byteArray in bytes)
@@ -496,7 +491,7 @@ namespace Nethermind.Core.Extensions
             return new BitArray(inverted);
         }
 
-        public static string ToHexString(this byte[] bytes) => ByteArrayToHexViaLookup32(bytes, false, false, false);
+        public static string ToHexString(this byte[] bytes) => Convert.ToHexStringLower(bytes);
 
         public static void StreamHex(this byte[] bytes, TextWriter streamWriter) => bytes.AsSpan().StreamHex(streamWriter);
 
@@ -514,12 +509,6 @@ namespace Nethermind.Core.Extensions
         public static string ToHexString(this byte[] bytes, bool withZeroX, bool noLeadingZeros = false, bool withEip55Checksum = false) =>
             ByteArrayToHexViaLookup32(bytes, withZeroX, noLeadingZeros, withEip55Checksum);
 
-        private readonly struct StateSmall(byte[] bytes, bool withZeroX)
-        {
-            public readonly byte[] Bytes = bytes;
-            public readonly bool WithZeroX = withZeroX;
-        }
-
         private readonly struct State(byte[] bytes, int leadingZeros, bool withZeroX)
         {
             public readonly byte[] Bytes = bytes;
@@ -530,31 +519,20 @@ namespace Nethermind.Core.Extensions
         [DebuggerStepThrough]
         public static string ByteArrayToHexViaLookup32Safe(byte[] bytes, bool withZeroX)
         {
-            if (bytes.Length == 0)
+            if (!withZeroX)
             {
-                return withZeroX ? "0x" : string.Empty;
+                return Convert.ToHexStringLower(bytes);
             }
 
-            int length = bytes.Length * 2 + (withZeroX ? 2 : 0);
-            StateSmall stateToPass = new(bytes, withZeroX);
+            if (bytes.Length == 0)
+            {
+                return EmptyHexValue;
+            }
 
-            return string.Create(length, stateToPass, static (chars, state) =>
+            return string.Create(bytes.Length * 2 + 2, bytes, static (chars, bytes) =>
             {
                 ref char charsRef = ref MemoryMarshal.GetReference(chars);
-
-                byte[] bytes = state.Bytes;
-                if (bytes.Length == 0)
-                {
-                    if (state.WithZeroX)
-                    {
-                        chars[1] = 'x';
-                        chars[0] = '0';
-                    }
-
-                    return;
-                }
-
-                OutputBytesToCharHex(ref bytes[0], state.Bytes.Length, ref charsRef, state.WithZeroX, leadingZeros: 0);
+                OutputBytesToCharHex(ref bytes[0], bytes.Length, ref charsRef, withZeroX: true, leadingZeros: 0);
             });
         }
 
@@ -562,6 +540,11 @@ namespace Nethermind.Core.Extensions
         private static string ByteArrayToHexViaLookup32(byte[] bytes, bool withZeroX, bool skipLeadingZeros,
             bool withEip55Checksum)
         {
+            if (!withZeroX && !skipLeadingZeros && !withEip55Checksum)
+            {
+                return Convert.ToHexStringLower(bytes);
+            }
+
             int leadingZerosFirstCheck = skipLeadingZeros ? CountLeadingNibbleZeros(bytes) : 0;
             int length = bytes.Length * 2 + (withZeroX ? 2 : 0) - leadingZerosFirstCheck;
             if (skipLeadingZeros && length == (withZeroX ? 2 : 0))
@@ -598,53 +581,20 @@ namespace Nethermind.Core.Extensions
 
         public static void OutputBytesToByteHex(this ReadOnlySpan<byte> bytes, Span<byte> hex, bool extraNibble)
         {
-            int toProcess = bytes.Length;
-            if (hex.Length != (toProcess * 2) - (extraNibble ? 1 : 0))
+            if (hex.Length != (bytes.Length * 2) - (extraNibble ? 1 : 0))
             {
                 ThrowArgumentOutOfRangeException();
             }
 
-            ref byte input = ref MemoryMarshal.GetReference(bytes);
-            ref ushort lookup32 = ref Lookup16[0];
-            ref ushort output = ref Unsafe.As<byte, ushort>(ref MemoryMarshal.GetReference(hex));
             if (extraNibble)
             {
-                // Odd number of hex bytes, handle the first
-                // separately so loop can work in pairs
-                ushort val = Unsafe.Add(ref lookup32, input);
-                Unsafe.As<ushort, byte>(ref output) = (byte)(val >> 8);
-
-                output = ref Unsafe.AddByteOffset(ref output, 1);
-                input = ref Unsafe.Add(ref input, 1);
-                toProcess--;
+                // Odd number of hex chars: the first byte contributes only its low nibble.
+                hex[0] = "0123456789abcdef"u8[bytes[0] & 0xF];
+                bytes = bytes[1..];
+                hex = hex[1..];
             }
 
-            while (toProcess >= 8)
-            {
-                output = Unsafe.Add(ref lookup32, input);
-                Unsafe.Add(ref output, 1) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 1));
-                Unsafe.Add(ref output, 2) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 2));
-                Unsafe.Add(ref output, 3) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 3));
-                Unsafe.Add(ref output, 4) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 4));
-                Unsafe.Add(ref output, 5) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 5));
-                Unsafe.Add(ref output, 6) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 6));
-                Unsafe.Add(ref output, 7) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 7));
-
-                output = ref Unsafe.Add(ref output, 8);
-                input = ref Unsafe.Add(ref input, 8);
-
-                toProcess -= 8;
-            }
-
-            while (toProcess > 0)
-            {
-                output = Unsafe.Add(ref lookup32, input);
-
-                output = ref Unsafe.Add(ref output, 1);
-                input = ref Unsafe.Add(ref input, 1);
-
-                toProcess -= 1;
-            }
+            HexEncoder.EncodeToHex(ref MemoryMarshal.GetReference(hex), bytes);
 
             [DoesNotReturn]
             static void ThrowArgumentOutOfRangeException() => throw new ArgumentOutOfRangeException(nameof(hex), "Output hex span has incorrect length.");
@@ -673,95 +623,13 @@ namespace Nethermind.Core.Extensions
             }
 
             int toProcess = length - skip;
-            if ((AdvSimd.Arm64.IsSupported || Ssse3.IsSupported) && toProcess >= 4)
+            if (toProcess > 0)
             {
-                // From HexConvertor.EncodeToUtf16_Vector128 in dotnet/runtime however that isn't exposed
-                // in an accessible api that will give the lowercase output directly
-                Vector128<byte> shuffleMask = Vector128.Create(
-                    0xFF, 0xFF, 0, 0xFF, 0xFF, 0xFF, 1, 0xFF,
-                    0xFF, 0xFF, 2, 0xFF, 0xFF, 0xFF, 3, 0xFF);
-
-                Vector128<byte> asciiTable = Vector128.Create((byte)'0', (byte)'1', (byte)'2', (byte)'3',
-                    (byte)'4', (byte)'5', (byte)'6', (byte)'7',
-                    (byte)'8', (byte)'9', (byte)'a', (byte)'b',
-                    (byte)'c', (byte)'d', (byte)'e', (byte)'f');
-
-                nuint pos = 0;
-                Debug.Assert(toProcess >= 4);
-
-                // it's used to ensure we can process the trailing elements in the same SIMD loop (with possible overlap)
-                // but we won't double compute for any evenly divisible by 4 length since we
-                // compare pos > lengthSubVector128 rather than pos >= lengthSubVector128
-                nuint lengthSubVector128 = (nuint)toProcess - (nuint)Vector128<int>.Count;
-                ref byte destRef = ref Unsafe.As<char, byte>(ref charsRef);
-                do
-                {
-                    // Read 32bits from "bytes" span at "pos" offset
-                    uint block = Unsafe.ReadUnaligned<uint>(
-                        ref Unsafe.Add(ref input, pos));
-
-                    // Calculate nibbles
-                    Vector128<byte> lowNibbles = Vector128.Shuffle(
-                        Vector128.CreateScalarUnsafe(block).AsByte(), shuffleMask);
-
-                    // ExtractVector128 is not entirely the same as ShiftRightLogical128BitLane, but it works here since
-                    // first two bytes in lowNibbles are guaranteed to be zeros
-                    Vector128<byte> shifted = Sse2.IsSupported ? Sse2.ShiftRightLogical128BitLane(lowNibbles, 2) : AdvSimd.ExtractVector128(lowNibbles, lowNibbles, 2);
-
-                    Vector128<byte> highNibbles = Vector128.ShiftRightLogical(shifted.AsInt32(), 4).AsByte();
-
-                    // Lookup the hex values at the positions of the indices
-                    Vector128<byte> indices = (lowNibbles | highNibbles) & Vector128.Create((byte)0xF);
-                    Vector128<byte> hex = Vector128.Shuffle(asciiTable, indices);
-
-                    // The high bytes (0x00) of the chars have also been converted
-                    // to ascii hex '0', so clear them out.
-                    hex &= Vector128.Create((ushort)0xFF).AsByte();
-                    hex.StoreUnsafe(ref destRef, pos * 4); // we encode 4 bytes as a single char (0x0-0xF)
-                    pos += (nuint)Vector128<int>.Count;
-
-                    if (pos == (nuint)toProcess)
-                    {
-                        return;
-                    }
-
-                    // Overlap with the current chunk for trailing elements
-                    if (pos > lengthSubVector128)
-                    {
-                        pos = lengthSubVector128;
-                    }
-                } while (true);
-            }
-            else
-            {
-                ref uint lookup32 = ref Lookup32[0];
-                ref uint output = ref Unsafe.As<char, uint>(ref charsRef);
-                while (toProcess >= 8)
-                {
-                    output = Unsafe.Add(ref lookup32, input);
-                    Unsafe.Add(ref output, 1) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 1));
-                    Unsafe.Add(ref output, 2) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 2));
-                    Unsafe.Add(ref output, 3) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 3));
-                    Unsafe.Add(ref output, 4) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 4));
-                    Unsafe.Add(ref output, 5) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 5));
-                    Unsafe.Add(ref output, 6) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 6));
-                    Unsafe.Add(ref output, 7) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 7));
-
-                    output = ref Unsafe.Add(ref output, 8);
-                    input = ref Unsafe.Add(ref input, 8);
-
-                    toProcess -= 8;
-                }
-
-                while (toProcess > 0)
-                {
-                    output = Unsafe.Add(ref lookup32, input);
-
-                    output = ref Unsafe.Add(ref output, 1);
-                    input = ref Unsafe.Add(ref input, 1);
-
-                    toProcess -= 1;
-                }
+                bool encoded = Convert.TryToHexStringLower(
+                    MemoryMarshal.CreateReadOnlySpan(ref input, toProcess),
+                    MemoryMarshal.CreateSpan(ref charsRef, toProcess * 2),
+                    out _);
+                Debug.Assert(encoded);
             }
         }
 
@@ -835,31 +703,18 @@ namespace Nethermind.Core.Extensions
             state.Bytes.AsSpan().OutputBytesToCharHexWithEip55Checksum(chars, state.WithZeroX, state.LeadingZeros);
         });
 
-        internal static uint[] Lookup32 = CreateLookup32("x2");
-        internal static ushort[] Lookup16 = CreateLookup16("x2");
-
-        private static ushort[] CreateLookup16(string format)
-        {
-            ushort[] result = new ushort[256];
-            for (int i = 0; i < 256; i++)
-            {
-                string s = i.ToString(format);
-                result[i] = (ushort)(s[0] + (s[1] << 8));
-            }
-
-            return result;
-        }
-
-        private static uint[] CreateLookup32(string format)
+        // Plain arithmetic rather than formatting each byte, which allocated and parsed a string per entry.
+        private static uint[] CreateLookup32()
         {
             uint[] result = new uint[256];
             for (int i = 0; i < 256; i++)
             {
-                string s = i.ToString(format);
-                result[i] = s[0] + ((uint)s[1] << 16);
+                result[i] = HexDigit(i >> 4) + (HexDigit(i & 0xF) << 16);
             }
 
             return result;
+
+            static uint HexDigit(int nibble) => (uint)(nibble < 10 ? '0' + nibble : 'a' - 10 + nibble);
         }
 
         public static int CountLeadingNibbleZeros(this ReadOnlySpan<byte> bytes)
@@ -942,16 +797,134 @@ namespace Nethermind.Core.Extensions
                 data = data[i..];
             }
 
-            for (int i = 0; i < data.Length; i++)
+            return totalZeros + CountZerosWordAtATime(data);
+        }
+
+        /// <summary>Counts the zero bytes in <paramref name="data"/> a word at a time, without vector instructions.</summary>
+        /// <remarks>
+        /// The tail of <see cref="CountZeros(ReadOnlySpan{byte})"/>, and its whole loop on targets without vector
+        /// acceleration (e.g. the zkVM guest), where a byte-at-a-time scan of transaction calldata dominates
+        /// intrinsic gas calculation. Each byte lane of an accumulator counts the non-zero bytes at its position,
+        /// so a word costs a few ALU ops and the lanes are summed once per chunk. The bytes before the first word
+        /// boundary are counted one by one, so every word load is aligned: a strict-alignment target such as the
+        /// SP1 guest reads a misaligned word a byte at a time.
+        /// </remarks>
+        internal static unsafe int CountZerosWordAtATime(ReadOnlySpan<byte> data)
+        {
+            if (IntPtr.Size == sizeof(uint)) return CountZerosInAlignedWords(data);
+
+            // Lanes reach at most 28, so the sum of all eight fits the byte a multiply-fold leaves it in, and a chunk
+            // is a whole number of the four-word steps below.
+            const int maxChunkBytes = 28 * sizeof(ulong);
+            int headZeros = 0;
+            // The span is not pinned, but only the low address bits are read; a GC move keeps them, as array data
+            // stays 8-byte aligned.
+            int head = Math.Min(data.Length, (int)((nuint)(-(nint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(data))) & (sizeof(ulong) - 1)));
+            foreach (byte b in data[..head])
             {
-                if (data[i] == 0)
+                if (b == 0) headZeros++;
+            }
+
+            data = data[head..];
+            ref byte bytes = ref MemoryMarshal.GetReference(data);
+            int wordBytes = data.Length & ~(sizeof(ulong) - 1);
+            int nonZeros = 0;
+            int offset = 0;
+            while (offset < wordBytes)
+            {
+                int chunkEnd = Math.Min(wordBytes, offset + maxChunkBytes);
+                ulong laneCounts = 0;
+                // Four words a step pay for the loop's test and the offset's add once.
+                for (; offset <= chunkEnd - 4 * sizeof(ulong); offset += 4 * sizeof(ulong))
                 {
-                    totalZeros++;
+                    ref byte words = ref Unsafe.Add(ref bytes, offset);
+                    laneCounts += NonZeroLanes(Unsafe.ReadUnaligned<ulong>(ref words)) +
+                        NonZeroLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref words, sizeof(ulong)))) +
+                        NonZeroLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref words, 2 * sizeof(ulong)))) +
+                        NonZeroLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref words, 3 * sizeof(ulong))));
+                }
+
+                for (; offset < chunkEnd; offset += sizeof(ulong))
+                {
+                    laneCounts += NonZeroLanes(Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref bytes, offset)));
+                }
+
+                // Sum the lanes without PopCount, which lacks a hardware instruction on some targets.
+                nonZeros += (int)((laneCounts * 0x0101010101010101UL) >> 56);
+            }
+
+            int zeros = headZeros + wordBytes - nonZeros;
+            for (; offset < data.Length; offset++)
+            {
+                if (Unsafe.Add(ref bytes, offset) == 0)
+                {
+                    zeros++;
                 }
             }
 
-            return totalZeros;
+            return zeros;
         }
+
+        /// <summary><see cref="CountZerosWordAtATime"/> on a 32-bit target, from aligned 32-bit words.</summary>
+        /// <remarks>
+        /// A 32-bit core that rejects misaligned accesses reads an unaligned word as an alignment test and a byte gather,
+        /// and splits each 64-bit lane operation in two: here the bytes up to a word boundary are counted one by one, and
+        /// every word after is a plain load.
+        /// </remarks>
+        internal static int CountZerosInAlignedWords(ReadOnlySpan<byte> data)
+        {
+            // Lanes reach at most 60, so the sum of all four fits the byte a multiply-fold leaves it in.
+            const int maxChunkWords = 60;
+            ref byte bytes = ref MemoryMarshal.GetReference(data);
+            int length = data.Length;
+            int head = Math.Min(length, (int)((uint)-(nint)Unsafe.AsPointer(ref bytes) & (sizeof(uint) - 1)));
+            int zeros = 0;
+            for (int i = 0; i < head; i++)
+            {
+                if (Unsafe.Add(ref bytes, i) == 0) zeros++;
+            }
+
+            int offset = head;
+            int wordEnd = head + ((length - head) & ~(sizeof(uint) - 1));
+            int nonZeros = 0;
+            while (offset < wordEnd)
+            {
+                int chunkEnd = Math.Min(wordEnd, offset + maxChunkWords * sizeof(uint));
+                uint laneCounts = 0;
+                for (; offset <= chunkEnd - 4 * sizeof(uint); offset += 4 * sizeof(uint))
+                {
+                    ref uint words = ref Unsafe.As<byte, uint>(ref Unsafe.Add(ref bytes, offset));
+                    laneCounts += NonZeroLanes(words) + NonZeroLanes(Unsafe.Add(ref words, 1)) +
+                        NonZeroLanes(Unsafe.Add(ref words, 2)) + NonZeroLanes(Unsafe.Add(ref words, 3));
+                }
+
+                for (; offset < chunkEnd; offset += sizeof(uint))
+                {
+                    laneCounts += NonZeroLanes(Unsafe.As<byte, uint>(ref Unsafe.Add(ref bytes, offset)));
+                }
+
+                nonZeros += (int)((laneCounts * 0x01010101U) >> 24);
+            }
+
+            zeros += wordEnd - head - nonZeros;
+            for (; offset < length; offset++)
+            {
+                if (Unsafe.Add(ref bytes, offset) == 0) zeros++;
+            }
+
+            return zeros;
+        }
+
+        /// <summary><see cref="NonZeroLanes(ulong)"/> for a 32-bit word.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint NonZeroLanes(uint word) =>
+            ((((word & 0x7F7F7F7FU) + 0x7F7F7F7FU) | word) >> 7) & 0x01010101U;
+
+        /// <summary>One in each byte lane of <paramref name="word"/> that holds a non-zero byte.</summary>
+        /// <remarks>Sets 0x80 in every non-zero byte; the add carries within each byte only, so lanes stay apart.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong NonZeroLanes(ulong word) =>
+            ((((word & 0x7F7F7F7F7F7F7F7FUL) + 0x7F7F7F7F7F7F7F7FUL) | word) >> 7) & 0x0101010101010101UL;
 
         [DebuggerStepThrough]
         public static byte[] FromUtf8HexString(scoped ReadOnlySpan<byte> hexString)
@@ -1041,7 +1014,7 @@ namespace Nethermind.Core.Extensions
 
         private static bool TryDecodeFromUtf16(ReadOnlySpan<char> chars, Span<byte> writeToSpan, int oddMod)
         {
-            if (oddMod == 0 && BitConverter.IsLittleEndian)
+            if (oddMod == 0)
             {
                 if (Avx512BW.IsSupported && chars.Length >= Vector512<ushort>.Count * 2)
                 {

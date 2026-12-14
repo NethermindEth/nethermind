@@ -20,6 +20,7 @@ using NSubstitute;
 using NUnit.Framework;
 using System.Linq;
 using System.Threading.Tasks;
+using Nethermind.Xdc.RLP;
 using Nethermind.Xdc.Test.Helpers;
 
 namespace Nethermind.Xdc.Test;
@@ -37,14 +38,14 @@ internal class XdcBlockProducerTest
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcReleaseSpec);
         IEpochSwitchManager epochManager = Substitute.For<IEpochSwitchManager>();
         IWorldState stateProvider = Substitute.For<IWorldState>();
-        stateProvider.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(true);
+        stateProvider.HasStateForTargetBlock(Arg.Any<BlockHeader>()).Returns(true);
 
         PrivateKey[] masterNodes = XdcTestHelper.GeneratePrivateKeys(108);
         epochManager
             .GetEpochSwitchInfo(Arg.Any<XdcBlockHeader>())
             .Returns(new Types.EpochSwitchInfo(masterNodes.Select(m => m.Address).ToArray(), [], [], new Types.BlockRoundInfo(Hash256.Zero, 0, 0)));
 
-        ISealer sealer = new XdcSealer(new Signer(0, new ProtectedPrivateKey(masterNodes[1], ""), NullLogManager.Instance), NullLogManager.Instance);
+        ISealer sealer = new XdcSealer(new Signer(0, new ProtectedPrivateKey(masterNodes[1], ""), NullLogManager.Instance), new XdcHeaderDecoder(), NullLogManager.Instance);
 
         XdcBlockHeader parent = Build.A.XdcBlockHeader().TestObject;
 

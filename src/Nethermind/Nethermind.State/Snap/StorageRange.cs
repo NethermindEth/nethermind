@@ -15,12 +15,12 @@ namespace Nethermind.State.Snap
         /// <summary>
         /// Root hash of the account trie to serve
         /// </summary>
-        public Hash256 RootHash { get; set; }
+        public Hash256? RootHash { get; set; }
 
         /// <summary>
         /// Accounts of the storage tries to serve
         /// </summary>
-        public IOwnedReadOnlyList<PathWithAccount> Accounts { get; set; }
+        public IOwnedReadOnlyList<PathWithAccount> Accounts { get; set; } = IOwnedReadOnlyList<PathWithAccount>.Empty;
 
         /// <summary>
         /// Account hash of the first to retrieve
@@ -32,6 +32,15 @@ namespace Nethermind.State.Snap
         /// </summary>
         public ValueHash256? LimitHash { get; set; }
 
+        /// <summary>
+        /// The storage root the range this one continues was verified against, or <c>null</c> when it continues none.
+        /// Snap sync bookkeeping only; not part of the wire format.
+        /// </summary>
+        public ValueHash256? PrevRunRoot { get; set; }
+
+        /// <summary>Where the consecutive ranges of the storage downloaded at <see cref="PrevRunRoot"/> begin.</summary>
+        public ValueHash256 PrevRunStart { get; set; }
+
         public StorageRange Copy() => new()
         {
             BlockNumber = BlockNumber,
@@ -39,10 +48,12 @@ namespace Nethermind.State.Snap
             Accounts = Accounts.AsSpan().ToPooledList(),
             StartingHash = StartingHash,
             LimitHash = LimitHash,
+            PrevRunRoot = PrevRunRoot,
+            PrevRunStart = PrevRunStart,
         };
 
         public override string ToString() => $"StorageRange: ({BlockNumber}, {RootHash}, {StartingHash}, {LimitHash})";
 
-        public void Dispose() => Accounts?.Dispose();
+        public void Dispose() => Accounts.Dispose();
     }
 }

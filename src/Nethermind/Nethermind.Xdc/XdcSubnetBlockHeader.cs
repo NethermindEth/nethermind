@@ -38,12 +38,8 @@ public class XdcSubnetBlockHeader(
         set { _nextValidatorsAddress = value; }
     }
 
-    public override ValueHash256 CalculateHash()
-    {
-        KeccakRlpWriter writer = new();
-        _headerDecoder.Encode(ref writer, this);
-        return writer.GetHash();
-    }
+    public override ValueHash256 CalculateHash(RlpBehaviors behaviors = RlpBehaviors.None) =>
+        _headerDecoder.ComputeValueHash(this, behaviors);
 
     /// <inheritdoc />
     public override BlockHeader CreateSimulatedChild(ulong timestamp)
@@ -62,6 +58,73 @@ public class XdcSubnetBlockHeader(
         {
             MixHash = Hash256.Zero,
             RequestsHash = requestsHash,
+            SlotNumber = SlotNumber + 1,
         };
+    }
+
+    public static new XdcSubnetBlockHeader FromBlockHeader(BlockHeader src)
+    {
+        XdcSubnetBlockHeader x = new(
+            src.ParentHash,
+            src.UnclesHash,
+            src.Beneficiary,
+            src.Difficulty,
+            src.Number,
+            src.GasLimit,
+            src.Timestamp,
+            src.ExtraData)
+        {
+            Bloom = src.Bloom ?? Bloom.Empty,
+            Hash = src.Hash,
+            MixHash = src.MixHash,
+            Nonce = src.Nonce,
+            TxRoot = src.TxRoot,
+            TotalDifficulty = src.TotalDifficulty,
+            ReceiptsRoot = src.ReceiptsRoot,
+            BaseFeePerGas = src.BaseFeePerGas,
+            WithdrawalsRoot = src.WithdrawalsRoot,
+            RequestsHash = src.RequestsHash,
+            IsPostMerge = src.IsPostMerge,
+            ParentBeaconBlockRoot = src.ParentBeaconBlockRoot,
+            ExcessBlobGas = src.ExcessBlobGas,
+            BlobGasUsed = src.BlobGasUsed,
+            SlotNumber = src.SlotNumber,
+        };
+
+        if (src is XdcBlockHeader xdc)
+        {
+            x.Validator = xdc.Validator;
+            x.Validators = xdc.Validators;
+            x.Penalties = xdc.Penalties;
+        }
+
+        if (src is XdcSubnetBlockHeader subnet)
+        {
+            x.NextValidators = subnet.NextValidators;
+        }
+
+        return x;
+    }
+
+    /// <inheritdoc/>
+    public override BlockHeader CloneForProcessing()
+    {
+        XdcSubnetBlockHeader header = new(
+            ParentHash,
+            UnclesHash,
+            Beneficiary,
+            Difficulty,
+            Number,
+            GasLimit,
+            Timestamp,
+            ExtraData,
+            IsSelfMined)
+        {
+            NextValidators = NextValidators,
+        };
+
+        CopyFieldsForProcessing(header);
+
+        return header;
     }
 }

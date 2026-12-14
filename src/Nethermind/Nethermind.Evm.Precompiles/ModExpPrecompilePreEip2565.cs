@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Numerics;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -15,7 +14,7 @@ namespace Nethermind.Evm.Precompiles;
 ///     https://github.com/ethereum/EIPs/blob/vbuterin-patch-2/EIPS/bigint_modexp.md
 /// </summary>
 [Obsolete("Pre-eip2565 implementation")]
-public class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePreEip2565>
+public partial class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePreEip2565>
 {
     public static ModExpPrecompilePreEip2565 Instance { get; } = new();
     private static readonly UInt256 Eight = 8;
@@ -24,9 +23,7 @@ public class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePreEip2565
     {
     }
 
-    public static Address Address { get; } = Address.FromNumber(5);
-
-    public static string Name => "MODEXP";
+    public string Name => "MODEXP";
 
     public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0UL;
 
@@ -93,35 +90,22 @@ public class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePreEip2565
 
         UInt256 lengthOver32 = expLength <= 32 ? 0 : expLength - 32;
         UInt256 adjusted = AdjustedExponentLength(lengthOver32, expSignificantBytes);
-        UInt256 gas = complexity * UInt256.Max(adjusted, UInt256.One) / 20;
+        // A product that does not fit in 256 bits is far above any gas limit: saturate instead of wrapping.
+        if (UInt256.MultiplyOverflow(complexity, UInt256.Max(adjusted, UInt256.One), out UInt256 product))
+        {
+            return ulong.MaxValue;
+        }
+
+        UInt256 gas = product / 20;
         return gas > ulong.MaxValue ? ulong.MaxValue : (ulong)gas;
     }
 
-    public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
-    {
-        Metrics.ModExpPrecompile++;
-
-        ReadOnlySpan<byte> span = inputData.Span;
-        int baseLength = SafeCast(span.SliceWithZeroPaddingEmptyOnError(0, 32).ToUnsignedBigInteger());
-        int expLength = SafeCast(span.SliceWithZeroPaddingEmptyOnError(32, 32).ToUnsignedBigInteger());
-        int modulusLength = SafeCast(span.SliceWithZeroPaddingEmptyOnError(64, 32).ToUnsignedBigInteger());
-
-        BigInteger modulusInt = SafeSlice(span, 96L + baseLength + expLength, modulusLength).ToUnsignedBigInteger();
-
-        if (modulusInt.IsZero)
-        {
-            return new byte[modulusLength];
-        }
-
-        BigInteger baseInt = span.SliceWithZeroPaddingEmptyOnError(96, baseLength).ToUnsignedBigInteger();
-        BigInteger expInt = SafeSlice(span, 96L + baseLength, expLength).ToUnsignedBigInteger();
-        return BigInteger.ModPow(baseInt, expInt, modulusInt).ToBigEndianByteArray(modulusLength);
-    }
-
-    private static int SafeCast(BigInteger value) => value > int.MaxValue ? int.MaxValue : (int)value;
-
-    private static ReadOnlySpan<byte> SafeSlice(ReadOnlySpan<byte> bytes, long startIndex, int length) =>
-        startIndex > int.MaxValue ? default : bytes.SliceWithZeroPaddingEmptyOnError((int)startIndex, length);
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Split by build: the body is the only BigInteger user in the EVM, and EIP-2565 has been active
+    /// since Berlin, so a guest built for later forks can never reach it.
+    /// </remarks>
+    public partial Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec);
 
     private static UInt256 MultComplexity(in UInt256 adjustedExponentLength)
     {
@@ -135,7 +119,13 @@ public class ModExpPrecompilePreEip2565 : IPrecompile<ModExpPrecompilePreEip2565
             return adjustedExponentLength * adjustedExponentLength / 4 + 96 * adjustedExponentLength - 3072;
         }
 
-        return adjustedExponentLength * adjustedExponentLength / 16 + 480 * adjustedExponentLength - 199680;
+        // The square can exceed 256 bits; when it fits, the length is below 2^128 and the sum cannot overflow.
+        if (UInt256.MultiplyOverflow(adjustedExponentLength, adjustedExponentLength, out UInt256 square))
+        {
+            return UInt256.MaxValue;
+        }
+
+        return square / 16 + 480 * adjustedExponentLength - 199680;
     }
 
     private static UInt256 AdjustedExponentLength(in UInt256 lengthOver32, ReadOnlySpan<byte> exponent)

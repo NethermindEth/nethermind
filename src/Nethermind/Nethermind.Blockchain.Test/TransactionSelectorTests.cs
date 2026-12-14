@@ -1,13 +1,15 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Transactions;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -30,6 +32,8 @@ namespace Nethermind.Blockchain.Test
     [Parallelizable(ParallelScope.All)]
     public class TransactionSelectorTests
     {
+        private static readonly ConditionalWeakTable<Transaction, ShardBlobNetworkWrapper> BlobSidecars = [];
+
         public static IEnumerable ProperTransactionsSelectedTestCases
         {
             get
@@ -154,18 +158,15 @@ namespace Nethermind.Blockchain.Test
                 ProperTransactionsSelectedTestCase maxTransactionsSelected = ProperTransactionsSelectedTestCase.Eip1559Default;
                 maxTransactionsSelected.ReleaseSpec = Cancun.Instance;
                 maxTransactionsSelected.BaseFee = 1;
-                maxTransactionsSelected.Transactions.ForEach(static tx =>
-                {
-                    tx.Type = TxType.Blob;
-                    tx.BlobVersionedHashes = new byte[1][];
-                    tx.MaxFeePerBlobGas = 1;
-                    tx.NetworkWrapper = new ShardBlobNetworkWrapper(new byte[1][], new byte[1][], new byte[1][], ProofVersion.V0);
-                });
-                maxTransactionsSelected.Transactions[1].BlobVersionedHashes =
-                    new byte[maxTransactionsSelected.ReleaseSpec.MaxBlobCount - 1][];
-                maxTransactionsSelected.Transactions[1].NetworkWrapper = new ShardBlobNetworkWrapper(new byte[5][], new byte[5][], new byte[5][], ProofVersion.V0);
-                maxTransactionsSelected.ExpectedSelectedTransactions.AddRange(
-                    maxTransactionsSelected.Transactions.OrderBy(static t => t.Nonce).Take(2));
+                int maxBlobCount = checked((int)maxTransactionsSelected.ReleaseSpec.MaxBlobCount);
+                maxTransactionsSelected.Transactions =
+                [
+                    CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 10, blobCount: 1, nonce: 3),
+                    CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 10, blobCount: maxBlobCount - 1, nonce: 1),
+                    CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 10, blobCount: 1, nonce: 2),
+                ];
+                maxTransactionsSelected.ExpectedSelectedTransactions.Add(maxTransactionsSelected.Transactions[1]);
+                maxTransactionsSelected.ExpectedSelectedTransactions.Add(maxTransactionsSelected.Transactions[2]);
                 yield return new TestCaseData(maxTransactionsSelected).SetName("Enough transactions selected");
 
                 ProperTransactionsSelectedTestCase enoughTransactionsSelected =
@@ -173,19 +174,16 @@ namespace Nethermind.Blockchain.Test
                 enoughTransactionsSelected.ReleaseSpec = Cancun.Instance;
                 enoughTransactionsSelected.BaseFee = 1;
 
-                ulong maxBlobCount = enoughTransactionsSelected.ReleaseSpec.MaxBlobCount;
-                Transaction[] expectedSelectedTransactions =
-                    enoughTransactionsSelected.Transactions.OrderBy(static t => t.Nonce).ToArray();
-                expectedSelectedTransactions[0].Type = TxType.Blob;
-                expectedSelectedTransactions[0].BlobVersionedHashes = new byte[maxBlobCount][];
-                expectedSelectedTransactions[0].NetworkWrapper = new ShardBlobNetworkWrapper(new byte[maxBlobCount][], new byte[maxBlobCount][], new byte[maxBlobCount][], ProofVersion.V0);
-                expectedSelectedTransactions[0].MaxFeePerBlobGas = 1;
-                expectedSelectedTransactions[1].Type = TxType.Blob;
-                expectedSelectedTransactions[1].BlobVersionedHashes = new byte[1][];
-                expectedSelectedTransactions[1].NetworkWrapper = new ShardBlobNetworkWrapper(new byte[1][], new byte[1][], new byte[1][], ProofVersion.V0);
-                expectedSelectedTransactions[1].MaxFeePerBlobGas = 1;
-                enoughTransactionsSelected.ExpectedSelectedTransactions.AddRange(
-                    expectedSelectedTransactions.Where(static (_, index) => index != 1));
+                int fullBlockBlobCount = checked((int)enoughTransactionsSelected.ReleaseSpec.MaxBlobCount);
+                Transaction regularTransactionAfterBlobGap = enoughTransactionsSelected.Transactions[0];
+                enoughTransactionsSelected.Transactions =
+                [
+                    regularTransactionAfterBlobGap,
+                    CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 10, blobCount: fullBlockBlobCount, nonce: 1),
+                    CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 10, blobCount: 1, nonce: 2),
+                ];
+                enoughTransactionsSelected.ExpectedSelectedTransactions.Add(enoughTransactionsSelected.Transactions[1]);
+                enoughTransactionsSelected.ExpectedSelectedTransactions.Add(regularTransactionAfterBlobGap);
                 yield return new TestCaseData(enoughTransactionsSelected).SetName(
                     "Enough shard blob transactions and others selected");
 
@@ -231,15 +229,19 @@ namespace Nethermind.Blockchain.Test
             => CreateBlobTransaction(address, key, maxFee, blobCount, nonce: 1);
 
         private static Transaction CreateBlobTransaction(
-            Address address, PrivateKey key, UInt256 maxFee, int blobCount, ulong nonce, uint priority = 1) =>
-            Build.A.Transaction
+            Address address, PrivateKey key, UInt256 maxFee, int blobCount, ulong nonce, uint priority = 1, IReleaseSpec? sidecarSpec = null)
+        {
+            MempoolTransaction blobTx = Build.A.Transaction
                 .WithSenderAddress(address)
-                .WithShardBlobTxTypeAndFields(blobCount)
+                .WithShardBlobTxTypeAndFields(blobCount, spec: sidecarSpec)
                 .WithNonce(nonce)
                 .WithMaxFeePerGas(maxFee)
                 .WithMaxPriorityFeePerGas(priority)
-                .WithGasLimit(20)
-                .SignedAndResolved(key).TestObject;
+                .WithGasLimit(100_000)
+                .SignedAndResolved(key).MempoolTestObject;
+            BlobSidecars.Add(blobTx.Transaction, blobTx.NetworkWrapper!);
+            return blobTx.Transaction;
+        }
 
         public static IEnumerable BlobTransactionOrderingTestCases
         {
@@ -441,6 +443,20 @@ namespace Nethermind.Blockchain.Test
                     yield return new TestCaseData(blobTxs).SetName("Blob Transaction Ordering, Multiple Accounts, Nonce Order 7b");
                 }
 
+                {
+                    // A stale proof version cuts its sender's chain, so the next nonce cannot take a blob slot.
+                    ProperTransactionsSelectedTestCase blobTxs = CreateTestCase();
+                    blobTxs.Transactions =
+                    [
+                        CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 1000, blobCount: 1, nonce: 1, priority: 10, sidecarSpec: Osaka.Instance),
+                        CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 1000, blobCount: 1, nonce: 2, priority: 10),
+                        CreateBlobTransaction(TestItem.AddressB, TestItem.PrivateKeyB, maxFee: 1000, blobCount: 1, nonce: 1, priority: 1),
+                    ];
+                    blobTxs.ExpectedSelectedTransactions.Add(blobTxs.Transactions[2]);
+
+                    yield return new TestCaseData(blobTxs).SetName("Blob Transaction Ordering, Stale Proof Version Cuts The Sender Chain");
+                }
+
                 static ProperTransactionsSelectedTestCase CreateTestCase()
                 {
                     ProperTransactionsSelectedTestCase higherPriorityTransactionsSelected = ProperTransactionsSelectedTestCase.Eip1559Default;
@@ -537,30 +553,35 @@ namespace Nethermind.Blockchain.Test
             specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
             TransactionComparerProvider transactionComparerProvider =
                 new(specProvider, blockTree);
-            IComparer<Transaction> defaultComparer = transactionComparerProvider.GetDefaultComparer();
-            IComparer<Transaction> comparer = CompareTxByNonce.Instance.ThenBy(defaultComparer);
+            IComparer<MempoolTransaction> defaultComparer = transactionComparerProvider.GetDefaultComparer();
+            IComparer<MempoolTransaction> comparer = CompareTxByNonce.Instance.ForMempool().ThenBy(defaultComparer);
 
-            Dictionary<AddressAsKey, Transaction[]> GroupTransactions(bool supportBlobs) =>
+            Dictionary<AddressAsKey, MempoolTransaction[]> GroupTransactions(bool supportBlobs) =>
                 testCase.Transactions
                     .Where(t => t.SenderAddress is not null)
                     .Where(t => t.SupportsBlobs == supportBlobs)
                     .GroupBy(t => t.SenderAddress)
                     .ToDictionary(
                         g => new AddressAsKey(g.Key!),
-                        g => g.OrderBy(t => t, comparer).ToArray());
+                        g => g.Select(static t => (MempoolTransaction)t).OrderBy(t => t, comparer).ToArray());
 
-            Dictionary<AddressAsKey, Transaction[]> transactions = GroupTransactions(false);
-            Dictionary<AddressAsKey, Transaction[]> blobTransactions = GroupTransactions(true);
-            transactionPool.GetPendingTransactionsBySender().Returns(transactions);
-            transactionPool.GetPendingLightBlobTransactionsBySender().Returns(blobTransactions);
-            foreach (Transaction blobTx in blobTransactions.SelectMany(kvp => kvp.Value))
+            Dictionary<AddressAsKey, MempoolTransaction[]> transactions = GroupTransactions(false);
+            Dictionary<AddressAsKey, MempoolTransaction[]> blobTransactions = GroupTransactions(true);
+            transactionPool.GetPendingForProduction(Arg.Any<BlockHeader>(), Arg.Any<bool>(), Arg.Any<UInt256>())
+                .Returns(new PendingTransactionsView(transactions, blobTransactions, isRevalidated: true));
+            foreach (MempoolTransaction[] senderBlobTxs in blobTransactions.Values)
             {
-                transactionPool.TryGetPendingBlobTransaction(Arg.Is<Hash256>(h => h == blobTx.Hash),
-                    out Arg.Any<Transaction?>()).Returns(x =>
+                for (int i = 0; i < senderBlobTxs.Length; i++)
                 {
-                    x[1] = blobTx;
-                    return true;
-                });
+                    MempoolTransaction blobTx = new(senderBlobTxs[i].Transaction, BlobSidecars.TryGetValue(senderBlobTxs[i].Transaction, out ShardBlobNetworkWrapper? sidecar) ? sidecar : null);
+                    senderBlobTxs[i] = new LightTransaction(blobTx);
+                    transactionPool.TryGetPendingBlobTransaction(Arg.Is<Hash256>(h => h == blobTx.Hash),
+                        out Arg.Any<MempoolTransaction?>()).Returns(x =>
+                    {
+                        x[1] = blobTx;
+                        return true;
+                    });
+                }
             }
 
             BlocksConfig blocksConfig = new() { MinGasPrice = testCase.MinGasPriceForMining };
@@ -572,7 +593,8 @@ namespace Nethermind.Blockchain.Test
             Hash256 stateRoot = SetAccountStates(testCase.MissingAddresses);
 
             TxPoolTxSource poolTxSource = new(transactionPool, specProvider,
-                transactionComparerProvider, LimboLogs.Instance, txFilterPipeline, blocksConfig);
+                transactionComparerProvider, LimboLogs.Instance, txFilterPipeline, blocksConfig,
+                new SpecChangeTxValidator(specProvider.ChainId));
 
             BlockHeaderBuilder parentHeader = Build.A.BlockHeader.WithStateRoot(stateRoot).WithBaseFee(testCase.BaseFee);
             if (spec.IsEip4844Enabled)
@@ -580,7 +602,9 @@ namespace Nethermind.Blockchain.Test
                 parentHeader = parentHeader.WithExcessBlobGas(0);
             }
 
-            return poolTxSource.GetTransactions(parentHeader.TestObject, testCase.GasLimit).ToArray();
+            BlockHeader parent = parentHeader.TestObject;
+            BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(parent.Number + 1).TestObject;
+            return poolTxSource.GetTransactions(parent, targetBlock, testCase.GasLimit).Select(static tx => tx.Transaction).ToArray();
         }
 
         public class ProperTransactionsSelectedTestCase

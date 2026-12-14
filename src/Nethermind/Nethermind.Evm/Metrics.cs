@@ -8,7 +8,6 @@ using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Threading;
-using Nethermind.Int256;
 
 [assembly: InternalsVisibleTo("Nethermind.Consensus")]
 [assembly: InternalsVisibleTo("Nethermind.State")]
@@ -29,36 +28,49 @@ namespace Nethermind.Evm;
 /// <see cref="BlocksConfig.SlowBlockThresholdMs"/>. The threshold gates slow-block JSON
 /// emission only, not the exported counter increments.</para>
 /// <para>To eliminate the counter overhead entirely (e.g. for performance-critical benchmark
-/// builds), rebuild with the <c>NETHERMIND_NO_EXECUTION_METRICS</c> symbol defined: the JIT
+/// builds), rebuild with the <c>NO_EXEC_METRICS</c> symbol defined: the JIT
 /// folds <see cref="IsActive"/> to <c>false</c>, every <c>if (!ExecutionMetricsFlag.IsActive)
 /// return;</c> guard becomes an unconditional early return, and with
 /// <c>AggressiveInlining</c> the empty bodies are inlined into callers — eliminating both
 /// the call and the atomic write.</para>
-/// <para>Pre-existing counters (Calls, SLoad/SStore, CodeDbCache, …) are not gated by this
-/// flag; their cost is unaffected by the symbol.</para>
 /// </remarks>
 public readonly struct ExecutionMetricsFlag : IFlag
 {
     public static bool IsActive =>
-#if NETHERMIND_NO_EXECUTION_METRICS
+#if NO_EXEC_METRICS
         false;
 #else
         true;
 #endif
 }
 
-public class Metrics
+public partial class Metrics
 {
     private static bool IsBlockProcessingThread => ProcessingThread.IsBlockProcessingThread;
 
+    [ThreadStatic] private static StrongBox<ExecutionCounts>? _capture;
+
+    /// <summary>While set, also adds to <paramref name="capture"/> what executions on this thread count.</summary>
+    internal static void Capture(StrongBox<ExecutionCounts>? capture) => _capture = capture;
+
+    internal static void AddCaptured(in ExecutionMetricsCounters counters) => _capture?.Value.Counters.Add(in counters);
+
+    // Fires per code lookup, i.e. per call frame: the single shared "other" word made this a
+    // contended cross-core RMW for every concurrent RPC/prewarm thread — striped instead.
     [CounterMetric]
     [Description("Number of Code DB cache reads.")]
-    public static long CodeDbCache => _mainCodeDbCache.Value + _otherCodeDbCache.Value;
+    public static long CodeDbCache => _mainCodeDbCache.Value + _otherCodeDbCache.Sum;
     private static CacheLinePaddedLong _mainCodeDbCache;
-    private static CacheLinePaddedLong _otherCodeDbCache;
+    private static readonly StripedLong _otherCodeDbCache = new();
     [Description("Number of Code DB cache reads on main processing thread.")]
     public static long MainThreadCodeDbCache => _mainCodeDbCache.Value;
-    internal static void IncrementCodeDbCache() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainCodeDbCache.Value : ref _otherCodeDbCache.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void IncrementCodeDbCache()
+    {
+        if (!ExecutionMetricsFlag.IsActive) return;
+        if (IsBlockProcessingThread) Interlocked.Increment(ref _mainCodeDbCache.Value);
+        else _otherCodeDbCache.Increment();
+    }
     [CounterMetric]
     [Description("Number of EVM exceptions thrown by contracts.")]
     public static long EvmExceptions { get; set; }
@@ -70,7 +82,21 @@ public class Metrics
     private static CacheLinePaddedLong _otherOpCodes;
     [Description("Number of opcodes executed on main processing thread.")]
     public static long MainThreadOpCodes => _mainOpCodes.Value;
-    public static void IncrementOpCodes(int count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainOpCodes.Value : ref _otherOpCodes.Value, count);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void IncrementOpCodes(int count)
+    {
+        if (!ExecutionMetricsFlag.IsActive) return;
+        Interlocked.Add(ref IsBlockProcessingThread ? ref _mainOpCodes.Value : ref _otherOpCodes.Value, count);
+        if (_capture is { } capture) capture.Value.OpCodes += count;
+    }
+
+    internal static void AddSLoadOpcode(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainSLoadOpcode.Value : ref _otherSLoadOpcode.Value, count);
+    internal static void AddSStoreOpcode(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainSStoreOpcode.Value : ref _otherSStoreOpcode.Value, count);
+    internal static void AddStorageDeleted(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainStorageDeleted.Value : ref _otherStorageDeleted.Value, count);
+    internal static void AddCalls(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainCalls.Value : ref _otherCalls.Value, count);
+    internal static void AddEmptyCalls(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainEmptyCalls.Value : ref _otherEmptyCalls.Value, count);
+    internal static void AddCreates(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainCreates.Value : ref _otherCreates.Value, count);
+    internal static void AddSelfDestructs(long count) => Interlocked.Add(ref IsBlockProcessingThread ? ref _mainSelfDestructs.Value : ref _otherSelfDestructs.Value, count);
 
     [CounterMetric]
     [Description("Number of SELFDESTRUCT calls.")]
@@ -79,7 +105,6 @@ public class Metrics
     private static CacheLinePaddedLong _otherSelfDestructs;
     [Description("Number of SELFDESTRUCT calls on main processing thread.")]
     public static long MainThreadSelfDestructs => _mainSelfDestructs.Value;
-    public static void IncrementSelfDestructs() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainSelfDestructs.Value : ref _otherSelfDestructs.Value);
 
     [CounterMetric]
     [Description("Number of calls to other contracts.")]
@@ -88,7 +113,6 @@ public class Metrics
     private static CacheLinePaddedLong _otherCalls;
     [Description("Number of calls to other contracts on main processing thread.")]
     public static long MainThreadCalls => _mainCalls.Value;
-    public static void IncrementCalls() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainCalls.Value : ref _otherCalls.Value);
 
     [CounterMetric]
     [Description("Number of SLOAD opcodes executed.")]
@@ -97,7 +121,6 @@ public class Metrics
     private static CacheLinePaddedLong _otherSLoadOpcode;
     [Description("Number of SLOAD opcodes executed on main processing thread.")]
     public static long MainThreadSLoadOpcode => _mainSLoadOpcode.Value;
-    public static void IncrementSLoadOpcode() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainSLoadOpcode.Value : ref _otherSLoadOpcode.Value);
 
     [CounterMetric]
     [Description("Number of SSTORE opcodes executed.")]
@@ -106,7 +129,6 @@ public class Metrics
     private static CacheLinePaddedLong _otherSStoreOpcode;
     [Description("Number of SSTORE opcodes executed on main processing thread.")]
     public static long MainThreadSStoreOpcode => _mainSStoreOpcode.Value;
-    public static void IncrementSStoreOpcode() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainSStoreOpcode.Value : ref _otherSStoreOpcode.Value);
 
     [CounterMetric]
     [Description("Number of calls made to addresses without code.")]
@@ -115,7 +137,13 @@ public class Metrics
     private static CacheLinePaddedLong _otherEmptyCalls;
     [Description("Number of calls made to addresses without code on main processing thread.")]
     public static long MainThreadEmptyCalls => _mainEmptyCalls.Value;
-    public static void IncrementEmptyCalls() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainEmptyCalls.Value : ref _otherEmptyCalls.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void IncrementEmptyCalls()
+    {
+        if (!ExecutionMetricsFlag.IsActive) return;
+        Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainEmptyCalls.Value : ref _otherEmptyCalls.Value);
+        if (_capture is { } capture) capture.Value.Counters.EmptyCalls++;
+    }
 
     [CounterMetric]
     [Description("Number of contract create calls.")]
@@ -124,7 +152,13 @@ public class Metrics
     private static CacheLinePaddedLong _otherCreates;
     [Description("Number of contract create calls on main processing thread.")]
     public static long MainThreadCreates => _mainCreates.Value;
-    public static void IncrementCreates() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainCreates.Value : ref _otherCreates.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void IncrementCreates()
+    {
+        if (!ExecutionMetricsFlag.IsActive) return;
+        Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainCreates.Value : ref _otherCreates.Value);
+        if (_capture is { } capture) capture.Value.Counters.Creates++;
+    }
 
     [Description("Number of contracts' code analysed for jump destinations.")]
     public static long ContractsAnalysed => _mainContractsAnalysed.Value + _otherContractsAnalysed.Value;
@@ -132,7 +166,12 @@ public class Metrics
     private static CacheLinePaddedLong _otherContractsAnalysed;
     [Description("Number of contracts' code analysed for jump destinations on main processing thread.")]
     public static long MainThreadContractsAnalysed => _mainContractsAnalysed.Value;
-    public static void IncrementContractsAnalysed() => Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainContractsAnalysed.Value : ref _otherContractsAnalysed.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void IncrementContractsAnalysed()
+    {
+        if (!ExecutionMetricsFlag.IsActive) return;
+        Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainContractsAnalysed.Value : ref _otherContractsAnalysed.Value);
+    }
 
     // Cross-client execution metrics gated by ExecutionMetricsFlag.
     // Each Increment* method short-circuits when ExecutionMetricsFlag.IsActive is false:
@@ -192,12 +231,6 @@ public class Metrics
     private static CacheLinePaddedLong _mainStorageDeleted;
     private static CacheLinePaddedLong _otherStorageDeleted;
     internal static long MainThreadStorageDeleted => _mainStorageDeleted.Value;
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static void IncrementStorageDeleted()
-    {
-        if (!ExecutionMetricsFlag.IsActive) return;
-        Interlocked.Increment(ref IsBlockProcessingThread ? ref _mainStorageDeleted.Value : ref _otherStorageDeleted.Value);
-    }
 
     [CounterMetric]
     [Description("Number of code writes during execution.")]
@@ -342,143 +375,9 @@ public class Metrics
     public static long TotalBackgroundTasksExecuted => _totalBackgroundTasksExecuted.Value;
     public static void IncrementTotalBackgroundTasksExecuted() => Interlocked.Increment(ref _totalBackgroundTasksExecuted.Value);
 
-    // Lock-free per-tx block gas-price aggregates: each packs two interdependent values into one long
-    // CAS'd atomically - (min, max) and (count, running average). Not cache-line padded: they are
-    // true-shared (every worker CASes all three per tx), so padding cannot reduce the inherent contention.
-    private static long _minMaxGasPriceBits = PackFloats(float.MaxValue, 0f);
-    private static long _countAveGasPriceBits;
-    // Order-dependent streaming estimate (already non-deterministic under parallelism); its own CAS.
-    private static float _blockEstMedianGasPrice;
-
-    internal static long BlockTransactions => LoInt(Volatile.Read(ref _countAveGasPriceBits));
-    internal static float BlockAveGasPrice => HiFloat(Volatile.Read(ref _countAveGasPriceBits));
-    internal static float BlockMinGasPrice => LoFloat(Volatile.Read(ref _minMaxGasPriceBits));
-    internal static float BlockMaxGasPrice => HiFloat(Volatile.Read(ref _minMaxGasPriceBits));
-    internal static float BlockEstMedianGasPrice => Volatile.Read(ref _blockEstMedianGasPrice);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long PackFloats(float lo, float hi)
-        => (uint)BitConverter.SingleToInt32Bits(lo) | ((long)(uint)BitConverter.SingleToInt32Bits(hi) << 32);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long PackCountAve(int count, float ave)
-        => (uint)count | ((long)(uint)BitConverter.SingleToInt32Bits(ave) << 32);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float LoFloat(long bits) => BitConverter.Int32BitsToSingle((int)bits);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float HiFloat(long bits) => BitConverter.Int32BitsToSingle((int)(bits >> 32));
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int LoInt(long bits) => (int)bits;
-
-    /// <summary>
-    /// Gets block gas price data for external access. Returns (min, estMedian, ave, max).
-    /// Returns null if no gas data available (min is float.MaxValue).
-    /// </summary>
-    public static (float Min, float EstMedian, float Ave, float Max)? GetBlockGasPrices()
-    {
-        float min = BlockMinGasPrice;
-        return min == float.MaxValue ? null : (min, BlockEstMedianGasPrice, BlockAveGasPrice, BlockMaxGasPrice);
-    }
-
-    [GaugeMetric]
-    [Description("Minimum tx gas price in block")]
-    public static float GasPriceMin { get; private set; }
-
-    [GaugeMetric]
-    [Description("Median tx gas price in block")]
-    public static float GasPriceMedian { get; private set; }
-
-    [GaugeMetric]
-    [Description("Mean tx gas price in block")]
-    public static float GasPriceAve { get; private set; }
-
-    [GaugeMetric]
-    [Description("Maximum tx gas price in block")]
-    public static float GasPriceMax { get; private set; }
-
-    public static void ResetBlockStats()
-    {
-        Volatile.Write(ref _minMaxGasPriceBits, PackFloats(float.MaxValue, 0f));
-        Volatile.Write(ref _countAveGasPriceBits, 0L);
-        Volatile.Write(ref _blockEstMedianGasPrice, 0f);
-    }
-
-    /// <summary>Folds a transaction's effective gas price into the per-block aggregates (lock-free).</summary>
-    /// <remarks>
-    /// Prices >= <see cref="ulong.MaxValue"/> wei/gas (~18.4 ETH) are not meaningful and are skipped,
-    /// avoiding the multi-limb <see cref="UInt256"/>-to-<see cref="double"/> conversion.
-    /// </remarks>
-    internal static void UpdateBlockGasPrice(in UInt256 effectiveGasPrice)
-    {
-        if (!effectiveGasPrice.IsUint64) return;
-
-        float gasPrice = (float)(effectiveGasPrice.u0 / 1_000_000_000.0);
-
-        long mm = Volatile.Read(ref _minMaxGasPriceBits);
-        while (true)
-        {
-            long updated = PackFloats(MathF.Min(LoFloat(mm), gasPrice), MathF.Max(HiFloat(mm), gasPrice));
-            if (updated == mm) break;
-            long prev = Interlocked.CompareExchange(ref _minMaxGasPriceBits, updated, mm);
-            if (prev == mm) break;
-            mm = prev;
-        }
-
-        float newAve;
-        long ca = Volatile.Read(ref _countAveGasPriceBits);
-        while (true)
-        {
-            int count = LoInt(ca);
-            newAve = (HiFloat(ca) * count + gasPrice) / (count + 1);
-            long prev = Interlocked.CompareExchange(ref _countAveGasPriceBits, PackCountAve(count + 1, newAve), ca);
-            if (prev == ca) break;
-            ca = prev;
-        }
-
-        float median = Volatile.Read(ref _blockEstMedianGasPrice);
-        while (true)
-        {
-            float updated = median + newAve * 0.01f * float.Sign(gasPrice - median);
-            if (updated == median) break;
-            float prev = Interlocked.CompareExchange(ref _blockEstMedianGasPrice, updated, median);
-            if (prev == median) break;
-            median = prev;
-        }
-        // Gauges published once by PublishBlockGasPriceGauges after workers join, not here (a slow
-        // worker could otherwise leave a stale value).
-    }
-
-    /// <summary>
-    /// Seeds the gas-price aggregates with the block base fee when no transaction contributed (empty /
-    /// system-only block). Skips zero base fee (pre-EIP-1559, genesis) - "0.000" is less useful than blank.
-    /// </summary>
-    internal static void SeedBlockGasPriceIfEmpty(in UInt256 baseFee)
-    {
-        if (!baseFee.IsUint64 || baseFee.IsZero) return;
-
-        float gasPrice = (float)(baseFee.u0 / 1_000_000_000.0);
-
-        long empty = PackFloats(float.MaxValue, 0f);
-        if (Interlocked.CompareExchange(ref _minMaxGasPriceBits, PackFloats(gasPrice, gasPrice), empty) != empty)
-            return; // a transaction already contributed
-
-        // Only ever called after all tx workers have joined, so no concurrent UpdateBlockGasPrice can
-        // observe the gap between the CAS above and these non-atomic seed writes.
-        Volatile.Write(ref _countAveGasPriceBits, PackCountAve(0, gasPrice));
-        Volatile.Write(ref _blockEstMedianGasPrice, gasPrice);
-    }
-
-    /// <summary>
-    /// Publishes the latest-block gas-price gauges from the final aggregates. Call once after all
-    /// (possibly parallel) transactions are processed, so a slow worker cannot leave a stale value.
-    /// </summary>
-    internal static void PublishBlockGasPriceGauges()
-    {
-        float min = BlockMinGasPrice;
-        if (min == float.MaxValue) return; // no data this block; keep previous gauge values
-
-        GasPriceMin = min;
-        GasPriceMax = BlockMaxGasPrice;
-        GasPriceAve = BlockAveGasPrice;
-        GasPriceMedian = BlockEstMedianGasPrice;
-    }
+    private static long _balAdoptedCodeMissing;
+    [CounterMetric]
+    [Description("EIP-8298 code adoptions applied from a block access list whose bytecode was neither in the code database nor deposited in the block.")]
+    public static long BalAdoptedCodeMissing => Volatile.Read(ref _balAdoptedCodeMissing);
+    internal static void IncrementBalAdoptedCodeMissing() => Interlocked.Increment(ref _balAdoptedCodeMissing);
 }

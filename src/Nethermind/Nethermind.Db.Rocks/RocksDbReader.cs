@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Runtime.InteropServices;
+using System.Buffers;
 using System.Threading;
 using Nethermind.Core;
-using RocksDbSharp;
+using Nethermind.RocksDbBindings;
 
 namespace Nethermind.Db.Rocks;
 
@@ -25,23 +25,27 @@ public class RocksDbReader(DbOnTheRocks mainDb,
     ReadOptions options,
     ReadOptions hintCacheMissOptions,
     Func<ReadOptions> readOptionsFactory,
-    DbOnTheRocks.IteratorManager? iteratorManager = null,
-    ColumnFamilyHandle? columnFamily = null) : ISortedKeyValueStore, IDisposable
+    DisposableLazy<DbOnTheRocks.IteratorManager>? iteratorManager = null,
+    IColumnFamilyHandle? columnFamily = null) : ISortedKeyValueStore, IReadPrefetcher, IDisposable
 {
     private readonly DbOnTheRocks _mainDb = mainDb;
     private readonly Func<ReadOptions> _readOptionsFactory = readOptionsFactory;
-    private readonly DbOnTheRocks.IteratorManager? _iteratorManager = iteratorManager;
-    private readonly ColumnFamilyHandle? _columnFamily = columnFamily;
+    private readonly DisposableLazy<DbOnTheRocks.IteratorManager>? _iteratorManager = iteratorManager;
+    private readonly IColumnFamilyHandle? _columnFamily = columnFamily;
 
     private readonly ReadOptions _options = options;
     private readonly ReadOptions _hintCacheMissOptions = hintCacheMissOptions;
     private readonly bool _ownsReadOptions;
     private int _disposed;
 
+    internal DisposableLazy<DbOnTheRocks.IteratorManager>? IteratorManager => _iteratorManager;
+
+    internal InFlightOperations? Reads { get; init; }
+
     public RocksDbReader(DbOnTheRocks mainDb,
         Func<ReadOptions> readOptionsFactory,
-        DbOnTheRocks.IteratorManager? iteratorManager = null,
-        ColumnFamilyHandle? columnFamily = null)
+        DisposableLazy<DbOnTheRocks.IteratorManager>? iteratorManager = null,
+        IColumnFamilyHandle? columnFamily = null)
         : this(mainDb, readOptionsFactory(), readOptionsFactory(), readOptionsFactory, iteratorManager, columnFamily)
     {
         _ownsReadOptions = true;
@@ -55,48 +59,115 @@ public class RocksDbReader(DbOnTheRocks mainDb,
             return;
         }
 
-        DestroyReadOptions(_options);
-        DestroyReadOptions(_hintCacheMissOptions);
+        _options.Dispose();
+        _hintCacheMissOptions.Dispose();
     }
 
-    /// <summary>
-    /// Destroys a native ReadOptions handle and suppresses its finalizer to prevent
-    /// finalizer queue buildup from short-lived ReadOptions instances.
-    /// </summary>
-    internal static void DestroyReadOptions(ReadOptions options)
+    [ThreadStatic]
+    private static int _readsOnThread;
+
+    internal bool DrainReads() => Reads is not { } reads || DrainReads(reads, _mainDb.PinnedSliceDrainTimeout);
+
+    internal void ReleaseAfterReads(Action release) => _mainDb.ReleaseSnapshotAfterReads(Reads!, release);
+
+    internal static bool DrainReads(InFlightOperations reads, TimeSpan timeout)
     {
-        RocksDbSharp.Native.Instance.rocksdb_readoptions_destroy(options.Handle);
-        GC.SuppressFinalize(options);
+        reads.Close();
+        return _readsOnThread == 0 ? reads.WaitForAll(timeout) : reads.Count == 0;
+    }
+
+    private InFlightOperations? BeginRead()
+    {
+        InFlightOperations? reads = Reads;
+        if (reads is null) return null;
+        ObjectDisposedException.ThrowIf(!reads.TryBegin(), this);
+        _readsOnThread++;
+        return reads;
+    }
+
+    private static void EndRead(InFlightOperations? reads)
+    {
+        if (reads is null) return;
+        _readsOnThread--;
+        reads.End();
     }
 
     public byte[]? Get(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
     {
-        if ((flags & ReadFlags.HintReadAhead) != 0 && _iteratorManager is not null)
+        InFlightOperations? reads = BeginRead();
+        try
         {
-            byte[]? result = _mainDb.GetWithIterator(key, _columnFamily, _iteratorManager, flags, out bool success);
-            if (success)
+            if ((flags & ReadFlags.HintReadAhead) != 0 && _iteratorManager is not null)
             {
-                return result;
+                byte[]? result = _mainDb.GetWithIterator(key, _iteratorManager.Value, flags, out bool success);
+                if (success)
+                {
+                    return result;
+                }
             }
-        }
 
-        ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
-        return _mainDb.Get(key, _columnFamily, readOptions);
+            ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
+            return _mainDb.Get(key, _columnFamily, readOptions);
+        }
+        finally
+        {
+            EndRead(reads);
+        }
     }
 
     public int Get(scoped ReadOnlySpan<byte> key, Span<byte> output, ReadFlags flags = ReadFlags.None)
     {
-        ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
-        return _mainDb.GetCStyleWithColumnFamily(key, output, _columnFamily, readOptions);
+        InFlightOperations? reads = BeginRead();
+        try
+        {
+            ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
+            return _mainDb.GetCStyleWithColumnFamily(key, output, _columnFamily, readOptions);
+        }
+        finally
+        {
+            EndRead(reads);
+        }
     }
 
     public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
     {
-        ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
-        return _mainDb.GetSpanWithColumnFamily(key, _columnFamily, readOptions);
+        InFlightOperations? reads = BeginRead();
+        try
+        {
+            ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
+            return _mainDb.GetSpanWithColumnFamily(key, _columnFamily, readOptions);
+        }
+        finally
+        {
+            EndRead(reads);
+        }
+    }
+
+    public bool TryGet<TArg>(scoped ReadOnlySpan<byte> key, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+    {
+        InFlightOperations? reads = BeginRead();
+        try
+        {
+            if ((flags & ReadFlags.HintReadAhead) != 0 && _iteratorManager is not null
+                && _mainDb.TryGetWithIterator(key, _iteratorManager.Value, flags, action, arg, out bool found))
+            {
+                return found;
+            }
+
+            ReadOptions readOptions = ((flags & ReadFlags.HintCacheMiss) != 0 ? _hintCacheMissOptions : _options);
+            return _mainDb.TryGetPinnedWithColumnFamily(key, _columnFamily, readOptions, action, arg);
+        }
+        finally
+        {
+            EndRead(reads);
+        }
     }
 
     public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => _mainDb.DangerousReleaseMemory(span);
+
+    public void Prefetch(ReadOnlySpan<byte> keys, int keyLength) => _mainDb.Prefetch(keys, keyLength, _columnFamily, _options);
+
+    public bool IsCached(ReadOnlySpan<byte> key) => _mainDb.IsCached(key, _columnFamily);
 
     public bool KeyExists(ReadOnlySpan<byte> key) => _mainDb.KeyExistsWithColumn(key, _columnFamily);
 
@@ -105,9 +176,17 @@ public class RocksDbReader(DbOnTheRocks mainDb,
     {
         get
         {
-            using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
-            iterator.SeekToFirst();
-            return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+            InFlightOperations? reads = BeginRead();
+            try
+            {
+                using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
+                iterator.SeekToFirst();
+                return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+            }
+            finally
+            {
+                EndRead(reads);
+            }
         }
     }
 
@@ -115,31 +194,66 @@ public class RocksDbReader(DbOnTheRocks mainDb,
     {
         get
         {
-            using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
-            iterator.SeekToLast();
-            return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+            InFlightOperations? reads = BeginRead();
+            try
+            {
+                using Iterator iterator = _mainDb.CreateIterator(_options, _columnFamily);
+                iterator.SeekToLast();
+                return iterator.Valid() ? iterator.GetKeySpan().ToArray() : null;
+            }
+            finally
+            {
+                EndRead(reads);
+            }
         }
     }
 
-    public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey)
+    internal bool TryGetCeilingInSnapshot(
+        scoped ReadOnlySpan<byte> lowerBoundInclusive, scoped ReadOnlySpan<byte> upperBoundExclusive,
+        Span<byte> keyBuffer, out int keyLength, Span<byte> valueBuffer, out int valueLength)
+    {
+        _mainDb.ThrowIfDisposing();
+        keyLength = valueLength = 0;
+        InFlightOperations? reads = BeginRead();
+        try
+        {
+            using ReadOptions readOptions = _readOptionsFactory();
+            if (_mainDb.CrossesPrefixBucket(lowerBoundInclusive, upperBoundExclusive)) readOptions.SetTotalOrderSeek(true);
+            readOptions.SetIterateBounds(lowerBoundInclusive, upperBoundExclusive);
+            using Iterator iterator = _mainDb.CreateIterator(readOptions, _columnFamily);
+            iterator.SeekToFirst();
+            if (!iterator.Valid())
+            {
+                iterator.ThrowIfError();
+                return false;
+            }
+
+            ReadOnlySpan<byte> key = iterator.GetKeySpan();
+            ReadOnlySpan<byte> value = iterator.GetValueSpan();
+            keyLength = key.Length;
+            valueLength = value.Length;
+            key.TryCopyTo(keyBuffer);
+            value.TryCopyTo(valueBuffer);
+            return true;
+        }
+        finally
+        {
+            EndRead(reads);
+        }
+    }
+
+    public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKey, ReadOnlySpan<byte> lastKey, ReadFlags flags = ReadFlags.None)
     {
         ReadOptions readOptions = _readOptionsFactory();
-
-        IntPtr iterateLowerBound = IntPtr.Zero;
-        IntPtr iterateUpperBound = IntPtr.Zero;
-
-        unsafe
-        {
-            iterateLowerBound = Marshal.AllocHGlobal(firstKey.Length);
-            firstKey.CopyTo(new Span<byte>(iterateLowerBound.ToPointer(), firstKey.Length));
-            Native.Instance.rocksdb_readoptions_set_iterate_lower_bound(readOptions.Handle, iterateLowerBound, (UIntPtr)firstKey.Length);
-
-            iterateUpperBound = Marshal.AllocHGlobal(lastKey.Length);
-            lastKey.CopyTo(new Span<byte>(iterateUpperBound.ToPointer(), lastKey.Length));
-            Native.Instance.rocksdb_readoptions_set_iterate_upper_bound(readOptions.Handle, iterateUpperBound, (UIntPtr)lastKey.Length);
-        }
+        if ((flags & ReadFlags.HintCacheMiss) != 0) readOptions.SetFillCache(false);
+        if ((flags & ReadFlags.HintReadAhead) != 0) readOptions.SetReadaheadSize(_mainDb.ReadAheadSize);
+        bool totalOrder = _mainDb.CrossesPrefixBucket(firstKey, lastKey);
+        if (totalOrder) readOptions.SetTotalOrderSeek(true);
+        readOptions.SetIterateBounds(firstKey, lastKey);
 
         Iterator iterator = _mainDb.CreateIterator(readOptions, _columnFamily);
-        return new RocksdbSortedView(iterator, readOptions, iterateLowerBound, iterateUpperBound);
+        return (flags & ReadFlags.HintRepeatedReads) != 0
+            ? new RebindableRocksdbSortedView(iterator, readOptions, _mainDb, firstKey.Length, lastKey.Length, totalOrder)
+            : new RocksdbSortedView(iterator, readOptions);
     }
 }

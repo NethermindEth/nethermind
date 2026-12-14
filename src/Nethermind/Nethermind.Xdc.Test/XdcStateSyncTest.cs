@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
@@ -21,9 +23,10 @@ namespace Nethermind.Xdc.Test;
 [TestFixture]
 public class XdcStateSyncTest : StateSyncFeedTestsBase
 {
-    [TestCase(0)]
-    [TestCase(2)]
-    public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(int gapBlockCount)
+    [Test]
+    public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(
+        [Values(0, 2)] int gapBlockCount,
+        [Values] bool verifyTrieOnStateSyncFinished)
     {
         RemoteDbContext remote = new(_logManager);
 
@@ -55,10 +58,21 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
         {
-            builder.AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager);
+            builder
+                .AddDecorator<ISyncConfig>((_, syncConfig) =>
+                {
+                    syncConfig.VerifyTrieOnStateSyncFinished = verifyTrieOnStateSyncFinished;
+                    return syncConfig;
+                })
+                .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager);
 
             builder.AddSingleton<IStateSyncPivot>(context =>
             {
+                // The XDC pivot is queued through a narrow mock, but its final hash is taken from the
+                // real canonical fixture so StateSyncRunner's verification guard checks normal chain state.
+                IBlockTree canonicalBlockTree = context.Resolve<IBlockTree>();
+                xdcFinalPivot.Hash = canonicalBlockTree.FindHeader(xdcFinalPivot.Number)!.Hash;
+
                 IBlockTree blockTree = Substitute.For<IBlockTree>();
                 blockTree.FindHeader(xdcFinalPivot.Number).Returns(xdcFinalPivot);
 
@@ -66,24 +80,81 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 syncConfig.PivotNumber.Returns(xdcFinalPivot.Number);
 
                 IStateReader stateReader = context.Resolve<IStateReader>();
-                return new XdcStateSyncPivot(blockTree, syncConfig, stateReader, snapshotManager);
+                return new XdcStateSyncPivot(blockTree, syncConfig, stateReader, snapshotManager, _logManager);
             });
         });
 
         SafeContext ctx = container.Resolve<SafeContext>();
+        IStateReader stateReader = container.Resolve<IStateReader>();
+        IStateBoundary stateBoundary = container.Resolve<IStateBoundary>();
+        List<ulong> storedGapBlockNumbers = [];
+
+        snapshotManager.When(manager => manager.StoreSnapshot(Arg.Any<XdcBlockHeader>())).Do(callInfo =>
+        {
+            XdcBlockHeader gapBlock = callInfo.Arg<XdcBlockHeader>();
+            storedGapBlockNumbers.Add(gapBlock.Number);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(
+                    stateReader.HasStateForBlock(gapBlock),
+                    Is.True,
+                    $"gap block {gapBlock.Number} state must be visible before its snapshot is stored");
+                Assert.That(
+                    stateBoundary.OldestStateBlock,
+                    Is.Null,
+                    "state boundary must not advance while gap snapshots are stored");
+            }
+        });
 
         await ActivateAndWait(ctx);
 
-        foreach (XdcBlockHeader gapBlock in gapBlocks)
-        {
-            snapshotManager.Received(1).StoreSnapshot(gapBlock);
-        }
+        Assert.That(
+            storedGapBlockNumbers,
+            Is.EqualTo(gapBlocks.Select(static block => block.Number)),
+            "gap snapshots must be consumed in order");
 
-        IStateReader stateReader = container.Resolve<IStateReader>();
-        foreach (XdcBlockHeader gapBlock in gapBlocks)
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(stateReader.HasStateForBlock(gapBlock), Is.True, $"gap block {gapBlock.Number} state must be synced");
+            foreach (XdcBlockHeader gapBlock in gapBlocks)
+            {
+                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.True, $"gap block {gapBlock.Number} state must be synced");
+            }
+
+            Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
+            Assert.That(
+                stateBoundary.OldestStateBlock,
+                Is.EqualTo(xdcFinalPivot.Number),
+                "only the final pivot may advance the state boundary");
         }
-        Assert.That(stateReader.HasStateForBlock(xdcFinalPivot), Is.True, "final pivot state must be synced");
+    }
+
+    [Test]
+    public void GetPivotHeader_WhenHeadersAreNotDownloadedYet_RetriesUntilGapBlocksResolve()
+    {
+        XdcBlockHeader pivot = new XdcBlockHeaderBuilder().WithNumber(100).TestObject;
+        XdcBlockHeader gapBlock = new XdcBlockHeaderBuilder().WithNumber(50).TestObject;
+
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.PivotNumber.Returns(pivot.Number);
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
+
+        XdcStateSyncPivot statePivot = new(blockTree, syncConfig, stateReader, snapshotManager, _logManager);
+
+        // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
+        Assert.That(statePivot.GetPivotHeader(), Is.Null);
+
+        // Pivot inserted, but the gap blocks below it have not arrived
+        blockTree.FindHeader(pivot.Number).Returns(pivot);
+        snapshotManager.GetGapBlocks(pivot).Returns((XdcBlockHeader[]?)null);
+        Assert.That(statePivot.GetPivotHeader(), Is.Null);
+
+        snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
+        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
+
+        // The gap block is enqueued exactly once, so completing it advances to the pivot
+        stateReader.HasStateForBlock(gapBlock).Returns(true);
+        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(pivot));
     }
 }

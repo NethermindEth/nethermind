@@ -9,17 +9,26 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Blockchain;
 
-public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree
+public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTree) : IBlockTree, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent =>
+        GetType() == typeof(BlockTreeOverlay) && IStackIndependentBlockhashLookup.Declares(baseTree) && IStackIndependentBlockhashLookup.Declares(overlayTree);
+
     private readonly IBlockTree _baseTree = baseTree ?? throw new ArgumentNullException(nameof(baseTree));
     private readonly IBlockTree _overlayTree = overlayTree ?? throw new ArgumentNullException(nameof(overlayTree));
 
     // Cannot be called until blocktree is ready.
-    public void ResetMainChain() =>
-        _overlayTree.TryUpdateMainChain(_baseTree.Head!.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: new[] { _baseTree.Head! });
+    public void ResetMainChain()
+    {
+        Block head = _baseTree.Head!;
+        // BAL persistence clears fields on the block instance, so do not pass the base tree's live head.
+        Block detachedHead = new(head.Header, head.Body);
+        _overlayTree.TryUpdateMainChain(head.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [detachedHead]);
+    }
 
     public ulong NetworkId => _baseTree.NetworkId;
     public ulong ChainId => _baseTree.ChainId;
@@ -65,7 +74,6 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         }
     }
     public Block? Head => _overlayTree.Head ?? _baseTree.Head;
-    public ulong? BestPersistedState { get => _overlayTree.BestPersistedState; set => _overlayTree.BestPersistedState = value; }
 
     public AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None) =>
         _overlayTree.Insert(header, headerOptions);
@@ -80,8 +88,18 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         WriteFlags bodiesWriteFlags = WriteFlags.None) =>
         _overlayTree.Insert(block, insertBlockOptions, insertHeaderOptions, bodiesWriteFlags);
 
+    public AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body,
+        BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+        BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
+        WriteFlags bodiesWriteFlags = WriteFlags.None) =>
+        _overlayTree.Insert(header, body, insertBlockOptions, insertHeaderOptions, bodiesWriteFlags);
+
     public void UpdateHeadBlock(Hash256 blockHash) =>
         _overlayTree.UpdateHeadBlock(blockHash);
+
+    /// <inheritdoc/>
+    public bool TryRewindHead(Hash256 blockHash) =>
+        _overlayTree.TryRewindHead(blockHash);
 
     public AddBlockResult SuggestBlock(Block block,
         BlockTreeSuggestOptions options = BlockTreeSuggestOptions.ShouldProcess) =>
@@ -116,7 +134,7 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public ChainLevelInfo? FindLevel(ulong number) => _overlayTree.FindLevel(number) ?? _baseTree.FindLevel(number);
 
-    public BlockInfo FindCanonicalBlockInfo(ulong blockNumber) => _overlayTree.FindCanonicalBlockInfo(blockNumber) ?? _baseTree.FindCanonicalBlockInfo(blockNumber);
+    public BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => _overlayTree.FindCanonicalBlockInfo(blockNumber) ?? _baseTree.FindCanonicalBlockInfo(blockNumber);
 
     public Hash256 FindHash(ulong blockNumber) => _overlayTree.FindHash(blockNumber) ?? _baseTree.FindHash(blockNumber);
 
@@ -128,6 +146,9 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
 
     public void DeleteInvalidBlock(Block invalidBlock) =>
         _overlayTree.DeleteInvalidBlock(invalidBlock);
+
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot) =>
+        _overlayTree.DeleteBranchWithoutBadBlockReport(branchRoot);
 
     public void ReportBadBlock(Block badBlock) =>
         _overlayTree.ReportBadBlock(badBlock);
@@ -191,6 +212,26 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
             {
                 _baseTree.BlockAddedToMain -= value;
                 _overlayTree.BlockAddedToMain -= value;
+            }
+        }
+    }
+
+    public event EventHandler<BlockHeaderEventArgs>? BlockRemovedFromMain
+    {
+        add
+        {
+            if (value is not null)
+            {
+                _baseTree.BlockRemovedFromMain += value;
+                _overlayTree.BlockRemovedFromMain += value;
+            }
+        }
+        remove
+        {
+            if (value is not null)
+            {
+                _baseTree.BlockRemovedFromMain -= value;
+                _overlayTree.BlockRemovedFromMain -= value;
             }
         }
     }
@@ -265,7 +306,6 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         get => _baseTree.SyncPivot;
         set => _baseTree.SyncPivot = value;
     }
-    public bool IsProcessingBlock { get => _baseTree.IsProcessingBlock; set => _baseTree.IsProcessingBlock = value; }
 
     public Block? FindBlock(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null) =>
         _overlayTree.FindBlock(blockHash, options, blockNumber) ?? _baseTree.FindBlock(blockHash, options, blockNumber);
@@ -298,6 +338,9 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
     public ulong GetLowestBlock() => _baseTree.GetLowestBlock();
 
     public void NewOldestBlock(ulong oldestBlock) => _baseTree.NewOldestBlock(oldestBlock);
+
+    public void DeleteOldBlockRange(ulong fromInclusive, ulong toExclusive)
+        => _baseTree.DeleteOldBlockRange(fromInclusive, toExclusive);
 
     public void DeleteOldBlock(ulong blockNumber, Hash256 blockHash)
         => _baseTree.DeleteOldBlock(blockNumber, blockHash);

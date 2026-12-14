@@ -49,8 +49,9 @@ Option<TimeSpan?> reportAtOption = new("--report-at")
     Description = "UTC time of day at which to report execution statistics (e.g. 12:00:00)"
 };
 
-RootCommand rootCommand = new("Monitors a running node by periodically executing dynamic RPC tests against a reference node")
-{
+RootCommand rootCommand =
+[
+    with("Monitors a running node by periodically executing dynamic RPC tests against a reference node"),
     targetOption,
     referenceOption,
     testsOption,
@@ -58,7 +59,7 @@ RootCommand rootCommand = new("Monitors a running node by periodically executing
     parallelismOption,
     devOption,
     reportAtOption
-};
+];
 
 rootCommand.SetAction(async (parseResult, ct) =>
 {
@@ -71,12 +72,19 @@ rootCommand.SetAction(async (parseResult, ct) =>
     };
 
     string name = parseResult.GetValue(nameOption) ?? string.Join('|', parseResult.GetRequiredValue(testsOption));
-    using HttpClient client = new() { Timeout = TimeSpan.FromMinutes(1) };
     using INotifier notifier = GetNotifier(name, parseResult.GetRequiredValue(devOption));
+    using RpcClient target = new(args.TargetUrl);
+    using RpcClient? reference = args.ReferenceUrl is { } referenceUrl ? new(referenceUrl) : null;
+    ReorgTracker reorgTracker = new();
+    BlockProvider blockProvider = new(target);
+    EmptyTestsTracker emptyTests = new();
 
     TimeSpan? reportAt = parseResult.GetValue(reportAtOption);
-    IStatsReporter stats = reportAt is { } time ? new StatsReporter(notifier, time) : NullStatsReporter.Instance;
-    MonitorRunner runner = new(args, notifier, stats, client);
+    IStatsReporter stats = reportAt is { } time ? new StatsReporter(notifier, time, reorgTracker, emptyTests) : NullStatsReporter.Instance;
+    target.OnRequestStart += stats.RecordTargetRequest;
+    reference?.OnRequestStart += stats.RecordReferenceRequest;
+
+    MonitorRunner runner = new(args, notifier, stats, target, reference, reorgTracker, blockProvider, emptyTests);
 
     await Task.WhenAll(
         runner.RunAsync(ct),

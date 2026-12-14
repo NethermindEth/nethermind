@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.Json;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -29,7 +30,9 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
         public ulong Nonce { get; set; }
         public Address Address { get; set; }
         public ulong? YParity { get; set; }
+        [JsonConverter(typeof(UInt256Converter))]
         public UInt256 S { get; set; }
+        [JsonConverter(typeof(UInt256Converter))]
         public UInt256 R { get; set; }
 
         public RpcAuthTuple() { }
@@ -58,7 +61,7 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
 
     public AuthorizationTuple[] ToAuthorizationList() => _tuples
         .Select(static tuple => new AuthorizationTuple(
-            (ulong)tuple.ChainId,
+            tuple.ChainId,
             tuple.Address,
             tuple.Nonce,
             new Signature(tuple.R, tuple.S, tuple.YParity.GetValueOrDefault() + Signature.VOffset))
@@ -72,7 +75,7 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
     {
         public override AuthorizationListForRpc? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
         {
-            List<RpcAuthTuple>? list = JsonSerializer.Deserialize<List<RpcAuthTuple>>(ref reader, options);
+            List<RpcAuthTuple>? list = TypeInfoJsonSerializer.Deserialize<List<RpcAuthTuple>>(ref reader, options);
             if (list is not null)
             {
                 foreach (RpcAuthTuple tuple in list)
@@ -84,6 +87,6 @@ public class AuthorizationListForRpc : IEnumerable<RpcAuthTuple>
             return list is null ? null : new AuthorizationListForRpc(list);
         }
 
-        public override void Write(Utf8JsonWriter writer, AuthorizationListForRpc value, JsonSerializerOptions options) => JsonSerializer.Serialize(writer, value._tuples, options);
+        public override void Write(Utf8JsonWriter writer, AuthorizationListForRpc value, JsonSerializerOptions options) => TypeInfoJsonSerializer.Serialize(writer, value._tuples, options);
     }
 }

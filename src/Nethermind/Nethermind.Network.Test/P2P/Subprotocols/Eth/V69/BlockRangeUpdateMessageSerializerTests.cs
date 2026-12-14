@@ -3,7 +3,9 @@
 
 using System.Collections.Generic;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
+using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V69;
@@ -39,10 +41,18 @@ public class BlockRangeUpdateMessageSerializerTests
     {
         BlockRangeUpdateMessageSerializer serializer = new();
 
-        SerializerTester.TestZero(
+        SerializerTester.Test(
             serializer,
             message,
             expected
         );
+    }
+
+    [Test]
+    public void Rejects_empty_latest_block_hash()
+    {
+        BlockRangeUpdateMessageSerializer serializer = new();
+
+        Assert.That(() => serializer.Deserialize(Bytes.FromHexString("c3808080")), Throws.InstanceOf<RlpReaderException>());
     }
 }

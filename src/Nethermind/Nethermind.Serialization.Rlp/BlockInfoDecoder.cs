@@ -4,7 +4,9 @@
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
+using Nethermind.Serialization.FluentRlp;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 
 namespace Nethermind.Serialization.Rlp
 {
@@ -13,7 +15,7 @@ namespace Nethermind.Serialization.Rlp
     {
         public static BlockInfoDecoder Instance { get; } = new();
 
-        public override void Encode<TWriter>(ref TWriter writer, BlockInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        public override void Encode(ref RlpWriter writer, BlockInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         {
             if (item is null)
             {
@@ -24,7 +26,7 @@ namespace Nethermind.Serialization.Rlp
             int contentLength = GetContentLength(item, rlpBehaviors);
 
             bool hasMetadata = item.Metadata != BlockMetadata.None;
-            writer.StartSequence(contentLength);
+            RlpSequence sequence = writer.StartSequence(contentLength);
             writer.Encode(item.BlockHash);
             writer.Encode(item.WasProcessed);
             writer.Encode(item.TotalDifficulty);
@@ -32,6 +34,8 @@ namespace Nethermind.Serialization.Rlp
             {
                 writer.Encode((int)item.Metadata);
             }
+
+            writer.EndSequence(sequence);
         }
 
         private static int GetContentLength(BlockInfo item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
@@ -50,33 +54,30 @@ namespace Nethermind.Serialization.Rlp
             return contentLength;
         }
 
-        public override int GetLength(BlockInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => item is null ? Rlp.OfEmptyList.Length : Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
+        public override int GetLength(BlockInfo? item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) => item is null ? Rlp.LengthOfNull : Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
 
-        protected override BlockInfo? DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        protected override BlockInfo? DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+            => rlpBehaviors.IsTrustedInput() ? Decode<OffFlag>(ref reader, rlpBehaviors) : Decode<OnFlag>(ref reader, rlpBehaviors);
+
+        // Not inlined into the decode entry, so that its reads keep the inline budget.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static BlockInfo? Decode<TCanonicalChecks>(ref RlpReader reader, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
         {
-            if (decoderContext.IsNextItemEmptyList())
-            {
-                decoderContext.ReadByte();
-                return null;
-            }
+            if (reader.TryReadEmptySequence()) return null;
 
-            int lastCheck = decoderContext.ReadSequenceLength() + decoderContext.Position;
-
-            Hash256? blockHash = decoderContext.DecodeKeccak();
-            bool wasProcessed = decoderContext.DecodeBool();
-            UInt256 totalDifficulty = decoderContext.DecodeUInt256();
+            RlpReader fields = reader.EnterSequence<TCanonicalChecks>(out int itemLength);
+            Hash256? blockHash = fields.DecodeKeccakOrNull();
+            bool wasProcessed = fields.DecodeBool();
+            UInt256 totalDifficulty = fields.DecodeUInt256<TCanonicalChecks>();
 
             BlockMetadata metadata = BlockMetadata.None;
             // if we hadn't reached the end of the stream, assume we have metadata to decode
-            if (decoderContext.Position != lastCheck)
+            if (fields.HasNext)
             {
-                metadata = (BlockMetadata)decoderContext.DecodeUInt();
+                metadata = (BlockMetadata)fields.DecodeUInt<TCanonicalChecks>();
             }
 
-            if ((rlpBehaviors & RlpBehaviors.AllowExtraBytes) != RlpBehaviors.AllowExtraBytes)
-            {
-                decoderContext.Check(lastCheck);
-            }
+            reader.ExitSequence(in fields, itemLength, rlpBehaviors);
 
             if (blockHash is null)
             {

@@ -12,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Network.Discovery.Discv5.Messages;
 using Nethermind.Network.Enr;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Discovery.Discv5.Packets;
@@ -103,10 +104,11 @@ public sealed class PacketCodec(
             ephemeralPublicKey.CopyTo(authData[(HandshakeAuthDataHeadSize + IdSignatureSize)..]);
             record.CopyTo(authData[(HandshakeAuthDataHeadSize + IdSignatureSize + EphemeralPublicKeySize)..]);
 
-            session = new Session(destination, recipientKey, initiatorKey);
             Span<byte> nonce = stackalloc byte[NonceSize];
             _cryptoRandom.GenerateRandomBytes(nonce);
-            return EncodePacket(destination.Hash.Bytes, PacketFlag.Handshake, nonce, authData, initiatorKey, message);
+            byte[] packet = EncodePacket(destination.Hash.Bytes, PacketFlag.Handshake, nonce, authData, initiatorKey, message);
+            session = new Session(destination, recipientKey, initiatorKey);
+            return packet;
         }
         finally
         {
@@ -209,10 +211,7 @@ public sealed class PacketCodec(
         }
     }
 
-    internal bool TryDecryptMessage(scoped in Packet packet, ReadOnlySpan<byte> encryptionKey, out Discv5Message message)
-        => TryDecryptMessageForTest(in packet, encryptionKey, out message);
-
-    internal static bool TryDecryptMessageForTest(scoped in Packet packet, ReadOnlySpan<byte> encryptionKey, out Discv5Message message)
+    internal static bool TryDecryptMessage(scoped in Packet packet, ReadOnlySpan<byte> encryptionKey, out Discv5Message message)
     {
         message = null!;
         ReadOnlySpan<byte> encryptedMessage = packet.Message.Span;
@@ -261,7 +260,7 @@ public sealed class PacketCodec(
     {
         if (packet.AuthData.Length != WhoAreYouAuthDataSize)
         {
-            throw new RlpException("Invalid WHOAREYOU authdata length.");
+            throw new RlpReaderException("Invalid WHOAREYOU authdata length.");
         }
 
         ulong enrSequence = BinaryPrimitives.ReadUInt64BigEndian(packet.AuthData.Span[IdNonceSize..]);
@@ -372,7 +371,9 @@ public sealed class PacketCodec(
         int messageAdLength = MaskingIvSize + headerLength;
         int encryptedMessageLength = plaintext.IsEmpty ? 0 : plaintext.Length + AesGcmTagSize;
 
-        byte[] packet = new byte[MaskingIvSize + headerLength + encryptedMessageLength];
+        int packetLength = messageAdLength + encryptedMessageLength;
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(packetLength, MaxPacketSize);
+        byte[] packet = new byte[packetLength];
         Span<byte> maskingIv = packet.AsSpan(0, MaskingIvSize);
         _cryptoRandom.GenerateRandomBytes(maskingIv);
 
@@ -449,29 +450,56 @@ public sealed class PacketCodec(
     [SkipLocalsInit]
     private static void AesCtrTransform(Aes aes, ReadOnlySpan<byte> iv, ReadOnlySpan<byte> input, Span<byte> output)
     {
+        if (iv.Length != MaskingIvSize)
+        {
+            throw new ArgumentException("Masking IV must be 16 bytes.", nameof(iv));
+        }
+
         if (output.Length < input.Length)
         {
             throw new ArgumentException("Output span must be at least as long as input.", nameof(output));
         }
 
-        Span<byte> counter = stackalloc byte[MaskingIvSize];
+        Unsafe.SkipInit(out CounterBuffer counterStorage);
+        Unsafe.SkipInit(out MaskingBatchBuffer countersStorage);
+        Unsafe.SkipInit(out MaskingBatchBuffer keyStreamStorage);
+        Span<byte> counter = counterStorage;
+        Span<byte> counters = countersStorage;
+        Span<byte> keyStream = keyStreamStorage;
         iv.CopyTo(counter);
-        Span<byte> keyStream = stackalloc byte[MaskingIvSize];
 
         int offset = 0;
         while (offset < input.Length)
         {
-            aes.EncryptEcb(counter, keyStream, PaddingMode.None);
+            int batchLength = Math.Min(MaxStackPacketBufferSize, input.Length - offset);
+            int paddedLength = (batchLength + MaskingIvSize - 1) & -MaskingIvSize;
+            for (int i = 0; i < paddedLength; i += MaskingIvSize)
+            {
+                counter.CopyTo(counters.Slice(i, MaskingIvSize));
+                IncrementCounter(counter);
+            }
 
-            int blockLength = Math.Min(MaskingIvSize, input.Length - offset);
-            for (int i = 0; i < blockLength; i++)
+            // One native key import per batch instead of one per counter block.
+            aes.EncryptEcb(counters[..paddedLength], keyStream, PaddingMode.None);
+            for (int i = 0; i < batchLength; i++)
             {
                 output[offset + i] = (byte)(input[offset + i] ^ keyStream[i]);
             }
 
-            IncrementCounter(counter);
-            offset += blockLength;
+            offset += batchLength;
         }
+    }
+
+    [InlineArray(MaskingIvSize)]
+    private struct CounterBuffer
+    {
+        private byte _element0;
+    }
+
+    [InlineArray(MaxStackPacketBufferSize)]
+    private struct MaskingBatchBuffer
+    {
+        private byte _element0;
     }
 
     private static Aes CreateMaskingAes(ReadOnlySpan<byte> key)

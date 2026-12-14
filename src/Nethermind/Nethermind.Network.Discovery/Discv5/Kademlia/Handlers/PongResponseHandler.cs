@@ -6,15 +6,18 @@ using Nethermind.Stats.Model;
 
 namespace Nethermind.Network.Discovery.Discv5.Kademlia.Handlers;
 
-internal sealed class PongResponseHandler(Node receiver) : ResponseHandler<PongMsg>(MessageType.Pong)
+internal sealed class PongResponseHandler(Node receiver) : ResponseHandler<PongMsg>
 {
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public override Task Task => _completion.Task;
 
+    public ulong EnrSequence { get; private set; }
+
     public override bool Handle(PongMsg message)
     {
         receiver.ValidatedProtocol = true;
+        EnrSequence = message.EnrSequence;
         _completion.TrySetResult();
         return true;
     }

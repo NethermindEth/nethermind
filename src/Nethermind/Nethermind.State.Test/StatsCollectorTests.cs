@@ -12,6 +12,7 @@ using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
 using Nethermind.State;
 using Nethermind.Trie;
+using Nethermind.Trie.NodeBuffer;
 using NUnit.Framework;
 using System;
 
@@ -21,13 +22,38 @@ namespace Nethermind.Store.Test
     public class StatsCollectorTests
     {
         [Test]
+        public void Strict_code_hash_validation_rejects_mismatching_content(
+            [Values(false, true)] bool matchingCodeHash)
+        {
+            byte[] code = [1, 2, 3];
+            Hash256 codeHash = Keccak.Compute(matchingCodeHash ? code : [4, 5, 6]);
+            using MemDb codeDb = new();
+            codeDb[codeHash.Bytes] = code;
+
+            TrieStatsCollector collector = new(codeDb, LimboLogs.Instance, default, expectAccounts: true, verifyCodeHashes: true);
+            TrieStatsCollector.Context context = default;
+            NodeRecordRef node = default;
+            AccountStruct account = new Account(1).WithChangedCodeHash(codeHash).ToStruct();
+
+            collector.VisitAccount(in context, node, in account);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(collector.Stats.CodeCount, Is.EqualTo(matchingCodeHash ? 1 : 0));
+                Assert.That(collector.Stats.CodeSize, Is.EqualTo(matchingCodeHash ? code.Length : 0));
+                Assert.That(collector.Stats.MissingCode, Is.EqualTo(matchingCodeHash ? 0 : 1));
+                Assert.That(collector.Stats.MissingNodes, Is.EqualTo(matchingCodeHash ? 0 : 1));
+            }
+        }
+
+        [Test]
         public void Can_collect_stats([Values(false, true)] bool parallel)
         {
             MemDb codeDb = new();
             MemDb stateDb = new();
             NodeStorage nodeStorage = new(stateDb);
             TestRawTrieStore trieStore = new(nodeStorage);
-            WorldState stateProvider = new(new TrieStoreScopeProvider(trieStore, codeDb, LimboLogs.Instance), LimboLogs.Instance);
+            WorldState stateProvider = new(new TrieStoreScopeProvider(trieStore, codeDb, UnavailableStateHeaderProvider.Instance, LimboLogs.Instance), LimboLogs.Instance);
             StateReader stateReader = new(trieStore, codeDb, LimboLogs.Instance);
             BlockHeader baseBlock;
 
@@ -42,7 +68,7 @@ namespace Nethermind.Store.Test
                 for (int i = 0; i < 1000; i++)
                 {
                     StorageCell storageCell = new(TestItem.AddressA, (UInt256)i);
-                    stateProvider.Set(storageCell, new byte[] { (byte)i });
+                    stateProvider.Set(storageCell, new UInt256(new byte[] { (byte)i }, isBigEndian: true));
                 }
 
                 stateProvider.Commit(Istanbul.Instance);
@@ -66,7 +92,7 @@ namespace Nethermind.Store.Test
                 MaxDegreeOfParallelism = parallel ? 0 : 1
             };
 
-            stateReader.RunTreeVisitor(statsCollector, baseBlock, visitingOptions);
+            stateReader.RunTreeVisitor(statsCollector, baseBlock, visitingOptions, diagnostics: null);
             TrieStats stats = statsCollector.Stats;
 
             using (Assert.EnterMultipleScope())

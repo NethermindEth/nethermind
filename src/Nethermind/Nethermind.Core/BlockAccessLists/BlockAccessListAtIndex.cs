@@ -8,6 +8,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Resettables;
 using Nethermind.Int256;
 
@@ -18,9 +20,11 @@ namespace Nethermind.Core.BlockAccessLists;
 /// record every state mutation a tx performs. Many of these are produced as the block runs;
 /// they are then merged into a <see cref="GeneratedBlockAccessList"/>.
 /// Supports <see cref="IJournal{TSnapshot}"/> for tx-level revert and <see cref="IResettable"/>
-/// for pooling via <see cref="Caching.StaticPool{T}"/>.
+/// for pooling.
 /// </summary>
-public class BlockAccessListAtIndex : IJournal<int>, IResettable
+/// <param name="initialChangeCapacity">Undo-journal entries preallocated for the slice.</param>
+/// <param name="maxPooledAccountChanges">Spare account entries <see cref="Clear"/> keeps for reuse.</param>
+public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAccountChanges) : IJournal<int>, IResettable
 {
     private const int InitialChangeCapacity = 64;
 
@@ -29,49 +33,61 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
 
     public uint Index { get; set; }
 
-    private readonly Dictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = new(GenericEqualityComparer.GetOptimized<AddressAsKey>());
-    private readonly List<Change> _changes = new(InitialChangeCapacity);
+    /// <summary>Distinct chargeable declared reads recorded by worker coverage for this slice.</summary>
+    public ulong CoveredStorageReads { get; set; }
+
+    private readonly OptimizedDictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
+    private readonly List<Change> _changes = [with(initialChangeCapacity)];
+    private ulong _storageJournalEpoch;
 
     private readonly List<CodeChange> _previousCodeChanges = [];
 
     private readonly Stack<AccountChangesAtIndex> _accountChangesPool = new();
 
-    // Single-slot cache: repeated same-address reads skip the dict probe. Reset in Clear() (pooled);
-    // safe as entries are never individually removed.
+    // Two-slot cache, the last account resolved first: repeated same-address reads skip the dict probe, and so do
+    // changes that move between two accounts, such as a sender's and its call's or a factory's and its new contract's.
+    // Reset in Clear() (pooled); safe as entries are never individually removed.
     private Address? _lastReadAddress;
     private AccountChangesAtIndex? _lastReadChanges;
+    private Address? _previousAddress;
+    private AccountChangesAtIndex? _previousChanges;
 
-    public Dictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
+    public BlockAccessListAtIndex() : this(InitialChangeCapacity, MaxPooledAccountChanges) { }
+
+    /// <summary>Undo-journal entries the slice holds without growing; <see cref="Clear"/> keeps it.</summary>
+    public int ChangeCapacity => _changes.Capacity;
+
+    public OptimizedDictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
     public int AccountCount => _accountChanges.Count;
     public bool HasAccount(Address address) => _accountChanges.ContainsKey(address);
     public AccountChangesAtIndex? GetAccountChanges(Address address)
     {
-        // Read-only fast path reusing the single-slot cache (see RecordReadAndGet). Never creates an
+        // Read-only path through the two-slot cache (see RecordReadAndGet). Never creates an
         // entry; only memoizes a dict hit, so it cannot change recorded BAL contents.
         if (address.Equals(_lastReadAddress)) return _lastReadChanges;
-        if (_accountChanges.TryGetValue(address, out AccountChangesAtIndex? value))
-        {
-            _lastReadAddress = address;
-            _lastReadChanges = value;
-            return value;
-        }
-        return null;
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
+        return _accountChanges.TryGetValue(address, out AccountChangesAtIndex? value) ? PromoteToLast(address, value) : null;
     }
 
     public void Clear()
     {
+        CoveredStorageReads = 0;
         int spareCount = _accountChangesPool.Count;
         foreach (AccountChangesAtIndex value in _accountChanges.Values)
         {
-            if (spareCount >= MaxPooledAccountChanges) break;
+            if (spareCount >= maxPooledAccountChanges) break;
+            value.Reset(value.Address);
             _accountChangesPool.Push(value);
             spareCount++;
         }
-        _accountChanges.Clear();
+        _accountChanges.ClearAndTrim();
         _changes.Clear();
+        _storageJournalEpoch = 0;
         _previousCodeChanges.Clear();
         _lastReadAddress = null;
         _lastReadChanges = null;
+        _previousAddress = null;
+        _previousChanges = null;
     }
 
     public void Reset()
@@ -80,20 +96,29 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         Index = 0;
     }
 
+    /// <summary>Records physical account existence for execution and snapshot restoration.</summary>
+    public void RecordAccountExistence(Address address, bool exists)
+    {
+        AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
+        bool? previous = accountChanges.AccountExists;
+        if (previous == exists) return;
+
+        _changes.Add(new Change(previousValue: previous == true ? UInt256.One : UInt256.Zero)
+        {
+            Account = accountChanges,
+            Type = ChangeType.AccountExistence,
+            HasPrevious = previous.HasValue,
+        });
+        accountChanges.AccountExists = exists;
+    }
+
     public void AddBalanceChange(Address address, UInt256 before, UInt256 after)
     {
-        bool isZeroBalanceChange = before == after;
-        if (address == Address.SystemUser && isZeroBalanceChange)
-        {
-            return;
-        }
-
         AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
 
-        // Don't add zero balance transfers, but DO add empty account changes — EELS/pyspec
-        // include touched-but-unchanged accounts (e.g. EIP-1559 zero-tip coinbase credits) in
-        // the suggested BAL, so dropping them on our side would diverge from the BAL hash.
-        if (isZeroBalanceChange)
+        // Don't add zero balance transfers, but DO add empty account changes: EIP-7928 includes
+        // touched-but-unchanged accounts in the suggested BAL, so dropping them diverges from the hash.
+        if (before == after)
         {
             return;
         }
@@ -101,13 +126,12 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         UInt256 preTxBalance = accountChanges.PreTxBalance ??= before;
 
         BalanceChange? previous = accountChanges.BalanceChange;
-        _changes.Add(new Change
+        _changes.Add(new Change(previousValue: previous?.Value ?? default)
         {
             Account = accountChanges,
             Type = ChangeType.BalanceChange,
             HasPrevious = previous.HasValue,
             PreviousIndex = previous?.Index ?? 0,
-            PreviousValue = new ChangeValue(previous?.Value ?? default),
         });
 
         accountChanges.BalanceChange = preTxBalance != after
@@ -115,17 +139,25 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
             : null;
     }
 
-    public void AddCodeChange(Address address, byte[] before, ReadOnlyMemory<byte> after)
+    public void AddCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after)
+        => AddCodeChange(address, before, after, adoptedCodeHash: null);
+
+    /// <summary>Records code adopted by EIP-8298 <c>SETCODEFROM</c>, which the change records by its hash.</summary>
+    public void AddAdoptedCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after, in ValueHash256 codeHash)
+        => AddCodeChange(address, before, after, codeHash);
+
+    private void AddCodeChange(Address address, ReadOnlyMemory<byte> before, ReadOnlyMemory<byte> after, ValueHash256? adoptedCodeHash)
     {
-        if (before.AsSpan().SequenceEqual(after.Span))
+        if (before.Span.SequenceEqual(after.Span))
         {
             return;
         }
 
         AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
 
-        bool isFirstCall = accountChanges.PreTxCode is null;
-        byte[] preTxCode = accountChanges.PreTxCode ??= before;
+        bool isFirstCall = accountChanges.PreTxCode.IsNull();
+        if (isFirstCall) accountChanges.PreTxCode = before.IsNull() ? Array.Empty<byte>() : before;
+        ReadOnlyMemory<byte> preTxCode = accountChanges.PreTxCode;
 
         CodeChange? previous = accountChanges.CodeChange;
         if (previous.HasValue) _previousCodeChanges.Add(previous.Value);
@@ -136,12 +168,20 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
             HasPrevious = previous.HasValue,
         });
 
-        accountChanges.CodeChange = isFirstCall || !preTxCode.AsSpan().SequenceEqual(after.Span)
-            ? new CodeChange(Index, after.ToArray())
+        // EIP-8298: the form follows whichever write left the code, so a later adoption makes the change hash-only.
+        accountChanges.CodeChange = isFirstCall || !preTxCode.Span.SequenceEqual(after.Span)
+            ? adoptedCodeHash is { } codeHash ? CodeChange.Adopted(Index, in codeHash, after.ToArray()) : new CodeChange(Index, after.ToArray())
             : null;
     }
 
-    public void AddNonceChange(Address address, ulong newNonce)
+    /// <summary>Records a nonce change and captures <paramref name="before"/> as the pre-tx nonce on the first one.</summary>
+    public void AddNonceChange(Address address, ulong before, ulong after)
+    {
+        if (after != 0) GetOrAddAccountChanges(address).PreTxNonce ??= before;
+        AddNonceChange(address, after);
+    }
+
+    private void AddNonceChange(Address address, ulong newNonce)
     {
         if (newNonce == 0)
         {
@@ -151,13 +191,12 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
 
         NonceChange? previous = accountChanges.NonceChange;
-        _changes.Add(new Change
+        _changes.Add(new Change(previousValue: previous?.Value ?? 0UL)
         {
             Account = accountChanges,
             Type = ChangeType.NonceChange,
             HasPrevious = previous.HasValue,
             PreviousIndex = previous?.Index ?? 0,
-            PreviousValue = new ChangeValue(previous?.Value ?? 0UL),
         });
 
         accountChanges.NonceChange = new NonceChange(Index, newNonce);
@@ -165,19 +204,11 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
 
     public void AddAccountRead(Address address) => RecordReadAndGet(address);
 
-    /// <summary>Records an account read and returns its entry; one-slot cache skips repeat same-address probes.</summary>
-    public AccountChangesAtIndex RecordReadAndGet(Address address)
-    {
-        if (!address.Equals(_lastReadAddress))
-        {
-            _lastReadChanges = GetOrAddAccountChanges(address);
-            _lastReadAddress = address;
-        }
-        return _lastReadChanges!;
-    }
+    /// <summary>Records an account read and returns its entry; the two-slot cache skips repeat probes.</summary>
+    public AccountChangesAtIndex RecordReadAndGet(Address address) => GetOrAddAccountChanges(address);
 
     /// <summary>Records a storage-slot read and returns the account entry in a single account resolution.</summary>
-    public AccountChangesAtIndex RecordStorageReadAndGet(Address address, UInt256 key)
+    public AccountChangesAtIndex RecordStorageReadAndGet(Address address, in UInt256 key)
     {
         AccountChangesAtIndex accountChanges = RecordReadAndGet(address);
         if (!accountChanges.HasStorageChange(key))
@@ -185,79 +216,65 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         return accountChanges;
     }
 
-    public void AddStorageChange(Address address, UInt256 key, UInt256 before, UInt256 after)
+    public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after)
+    {
+        int slotHint = -1;
+        AddStorageChange(address, in key, in before, in after, ref slotHint);
+    }
+
+    /// <summary>Records a write of <paramref name="after"/> over <paramref name="before"/> to <paramref name="key"/> of <paramref name="address"/>.</summary>
+    /// <param name="slotHint">
+    /// Where the slot's record was found last, which a caller keeps per slot to skip the slot lookup; updated to where
+    /// it is now. Any value is safe: a hint that does not hold this slot only misses.
+    /// </param>
+    public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after, ref int slotHint)
     {
         if (before == after) return;
 
-        AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
-
-        accountChanges.TryRemoveStorageChange(key, out StorageChange? oldStorageChange);
-
-        UInt256 preTxStorage = accountChanges.GetOrCapturePreTxStorage(key, before);
-
-        _changes.Add(new Change
+        AccountChangesAtIndex accountChanges = RecordReadAndGet(address);
+        if (accountChanges.RecordStorageWrite(in key, in before, in after, Index, _storageJournalEpoch, out StorageChange previous, out bool hadChange, ref slotHint))
         {
-            Account = accountChanges,
-            Slot = key,
-            Type = ChangeType.StorageChange,
-            HasPrevious = oldStorageChange.HasValue,
-            PreviousIndex = oldStorageChange?.Index ?? 0,
-            PreviousValue = new ChangeValue(oldStorageChange?.Value ?? default),
-        });
-
-        if (preTxStorage != after)
-        {
-            accountChanges.SetStorageChange(key, new StorageChange(Index, after));
-            accountChanges.RemoveStorageRead(key);
-        }
-        else
-        {
-            accountChanges.AddStorageRead(key);
+            _changes.Add(new Change(slot: key, previousValue: previous.Value)
+            {
+                Account = accountChanges,
+                Type = ChangeType.StorageChange,
+                HasPrevious = hadChange,
+                PreviousIndex = previous.Index,
+            });
         }
     }
 
-    public void AddStorageChange(in StorageCell storageCell, UInt256 before, UInt256 after)
-        => AddStorageChange(storageCell.Address, storageCell.Index, before, after);
+    public void AddStorageChange(in StorageCell storageCell, in UInt256 before, in UInt256 after)
+        => AddStorageChange(storageCell.Address, in storageCell.Index, in before, in after);
 
     public void AddStorageRead(in StorageCell storageCell) => AddStorageRead(storageCell.Address, storageCell.Index);
 
-    public void AddStorageRead(Address address, UInt256 key)
-    {
-        AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
-        if (!accountChanges.HasStorageChange(key))
-        {
-            accountChanges.AddStorageRead(key);
-        }
-    }
+    public void AddStorageRead(Address address, in UInt256 key) => RecordStorageReadAndGet(address, in key);
 
     public void DeleteAccount(Address address, UInt256 oldBalance)
     {
         AccountChangesAtIndex accountChanges = GetOrAddAccountChanges(address);
 
-        using ArrayPoolListRef<UInt256> changedSlots = new(accountChanges.StorageChangeCount);
         foreach (KeyValuePair<UInt256, StorageChange> kv in accountChanges.StorageChanges)
         {
-            changedSlots.Add(kv.Key);
-            _changes.Add(new Change
+            accountChanges.AddStorageRead(kv.Key);
+            _changes.Add(new Change(slot: kv.Key, previousValue: kv.Value.Value)
             {
                 Account = accountChanges,
                 Type = ChangeType.StorageChange,
-                Slot = kv.Key,
                 HasPrevious = true,
                 PreviousIndex = kv.Value.Index,
-                PreviousValue = new ChangeValue(kv.Value.Value),
             });
         }
 
         if (accountChanges.NonceChange is { } nonce)
         {
-            _changes.Add(new Change
+            _changes.Add(new Change(previousValue: nonce.Value)
             {
                 Account = accountChanges,
                 Type = ChangeType.NonceChange,
                 HasPrevious = true,
                 PreviousIndex = nonce.Index,
-                PreviousValue = new ChangeValue(nonce.Value),
             });
         }
 
@@ -273,23 +290,24 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         }
 
         // SELFDESTRUCT clears storage (changes become reads), nonce and code
-        foreach (UInt256 slot in changedSlots.AsSpan())
-        {
-            accountChanges.RemoveStorageChange(slot);
-            accountChanges.AddStorageRead(slot);
-        }
+        accountChanges.ClearStorageChanges();
         accountChanges.NonceChange = null;
         accountChanges.CodeChange = null;
 
         AddBalanceChange(address, oldBalance, 0);
     }
 
-    public int TakeSnapshot() => _changes.Count;
+    public int TakeSnapshot()
+    {
+        _storageJournalEpoch++;
+        return _changes.Count;
+    }
 
     public void Restore(int snapshot)
     {
-        // Intentionally does not reset _lastReadAddress/_lastReadChanges: Restore reverts entry values
-        // in place and never evicts an entry, so the cached reference stays valid. See class invariant.
+        _storageJournalEpoch++;
+        // Intentionally does not reset the last or previous slot: Restore reverts entry values
+        // in place and never evicts an entry, so the cached references stay valid. See class invariant.
         snapshot = int.Max(0, snapshot);
         Span<Change> span = CollectionsMarshal.AsSpan(_changes);
         int end = span.Length;
@@ -304,9 +322,12 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
             AccountChangesAtIndex accountChanges = change.Account;
             switch (change.Type)
             {
+                case ChangeType.AccountExistence:
+                    accountChanges.AccountExists = change.HasPrevious ? !change.PreviousValue.IsZero : null;
+                    break;
                 case ChangeType.BalanceChange:
                     accountChanges.BalanceChange = change.HasPrevious
-                        ? new BalanceChange(change.PreviousIndex, change.PreviousValue.Balance)
+                        ? new BalanceChange(change.PreviousIndex, change.PreviousValue)
                         : null;
                     break;
                 case ChangeType.CodeChange:
@@ -322,19 +343,19 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
                     break;
                 case ChangeType.NonceChange:
                     accountChanges.NonceChange = change.HasPrevious
-                        ? new NonceChange(change.PreviousIndex, change.PreviousValue.Nonce)
+                        ? new NonceChange(change.PreviousIndex, change.PreviousValue.u0)
                         : null;
                     break;
                 case ChangeType.StorageChange:
                     UInt256 slot = change.Slot;
-                    accountChanges.RemoveStorageChange(slot);
                     if (change.HasPrevious)
                     {
-                        accountChanges.SetStorageChange(slot, new StorageChange(change.PreviousIndex, change.PreviousValue.Storage));
+                        accountChanges.SetStorageChange(slot, new StorageChange(change.PreviousIndex, change.PreviousValue));
                         accountChanges.RemoveStorageRead(slot);
                     }
                     else
                     {
+                        accountChanges.RemoveStorageChange(slot);
                         // No prior change in this tx — the slot was accessed (SSTORE implies
                         // SLOAD at the EVM level), so mark it as a read to preserve that the
                         // slot was touched even though the change was reverted.
@@ -364,21 +385,36 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         return sb.ToString();
     }
 
-    private AccountChangesAtIndex GetOrAddAccountChanges(Address address)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private AccountChangesAtIndex GetOrAddAccountChanges(Address address) =>
+        address.Equals(_lastReadAddress) ? _lastReadChanges! : GetOrAddOtherAccountChanges(address);
+
+    /// <summary>Resolves an account other than the last one, through the previous slot or the map.</summary>
+    private AccountChangesAtIndex GetOrAddOtherAccountChanges(Address address)
     {
-        if (!_accountChanges.TryGetValue(address, out AccountChangesAtIndex? existing))
-        {
-            existing = RentAccountChanges(address);
-            _accountChanges.Add(address, existing);
-        }
-        return existing;
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
+
+        ref AccountChangesAtIndex? existing = ref _accountChanges.GetValueRefOrAddDefault(address, out _);
+        // Renting touches only the pool and rented entry, never _accountChanges, so the ref stays valid.
+        return PromoteToLast(address, existing ??= RentAccountChanges(address));
+    }
+
+    /// <summary>Caches <paramref name="changes"/> in the last slot and moves the last slot to the previous one.</summary>
+    private AccountChangesAtIndex PromoteToLast(Address address, AccountChangesAtIndex changes)
+    {
+        _previousAddress = _lastReadAddress;
+        _previousChanges = _lastReadChanges;
+        _lastReadAddress = address;
+        _lastReadChanges = changes;
+        return changes;
     }
 
     private AccountChangesAtIndex RentAccountChanges(Address address)
     {
         if (_accountChangesPool.TryPop(out AccountChangesAtIndex? recycled))
         {
-            recycled.Reset(address);
+            // Clear reset the entry before pooling it.
+            recycled.Address = address;
             return recycled;
         }
         return new AccountChangesAtIndex(address);
@@ -390,32 +426,17 @@ public class BlockAccessListAtIndex : IJournal<int>, IResettable
         CodeChange = 1,
         NonceChange = 2,
         StorageChange = 3,
+        AccountExistence = 4,
     }
 
-    private readonly struct Change
+    private readonly struct Change(in UInt256 previousValue = default, in UInt256 slot = default)
     {
-        public AccountChangesAtIndex Account { get; init; }
+        public required AccountChangesAtIndex Account { get; init; }
         public ChangeType Type { get; init; }
         public bool HasPrevious { get; init; }
         public uint PreviousIndex { get; init; }
-        public UInt256 Slot { get; init; }
-        public ChangeValue PreviousValue { get; init; }
-    }
-
-    private readonly struct ChangeValue
-    {
-        private readonly UInt256 _data;
-
-        public ChangeValue(UInt256 balance) => _data = balance;
-
-        public ChangeValue(ulong nonce) => _data = new UInt256(nonce);
-
-        public ChangeValue(in EvmWord storage) => _data = Unsafe.As<EvmWord, UInt256>(ref Unsafe.AsRef(in storage));
-
-        public UInt256 Balance => _data;
-
-        public ulong Nonce => _data.u0;
-
-        public EvmWord Storage => Unsafe.As<UInt256, EvmWord>(ref Unsafe.AsRef(in _data));
+        public readonly UInt256 Slot = slot;
+        // Balance or storage value as written; a nonce occupies the low limb.
+        public readonly UInt256 PreviousValue = previousValue;
     }
 }

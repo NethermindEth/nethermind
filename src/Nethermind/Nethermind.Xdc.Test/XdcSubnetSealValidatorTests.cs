@@ -39,6 +39,24 @@ public class XdcSubnetSealValidatorTests
     }
 
     [Test]
+    public void EpochSwitch_ValidatorsInDifferentOrderThanSnapshot_HeaderIsValid()
+    {
+        (IXdcReleaseSpec _, ISpecProvider specProvider) = CreateSubnetSpec();
+        Address[] candidates = [Address.FromNumber(1), Address.FromNumber(2)];
+        ISubnetMasternodesCalculator calculator = Substitute.For<ISubnetMasternodesCalculator>();
+        calculator.CalculateNextEpochMasternodes(Arg.Any<ulong>(), Arg.Any<Hash256>(), Arg.Any<IXdcReleaseSpec>()).Returns((candidates, Array.Empty<Address>()));
+        XdcSubnetSealValidator validator = CreateValidator(specProvider, calculator, CreateEpochSwitchManager(true));
+        XdcSubnetBlockHeader parent = BuildParentHeader(899);
+        XdcSubnetBlockHeader header = BuildSubnetHeader(parent, 900, 110,
+            b => b.WithValidators([candidates[1], candidates[0]])
+            .WithAuthor(candidates[0]));
+
+        bool ok = validator.ValidateParams(parent, header, out string? error);
+
+        Assert.That(ok, Is.True, error);
+    }
+
+    [Test]
     public void NonGapPlusOne_WithNextValidators_Invalid()
     {
         (IXdcReleaseSpec _, ISpecProvider specProvider) = CreateSubnetSpec();
@@ -50,8 +68,11 @@ public class XdcSubnetSealValidatorTests
 
         bool ok = validator.ValidateParams(parent, header, out string? error);
 
-        Assert.That(ok, Is.False);
-        Assert.That(error, Does.Contain("NextValidators"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("NextValidators"));
+        }
     }
 
     [Test]
@@ -66,8 +87,11 @@ public class XdcSubnetSealValidatorTests
 
         bool ok = validator.ValidateParams(parent, header, out string? error);
 
-        Assert.That(ok, Is.False);
-        Assert.That(error, Does.Contain("Penalties"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("Penalties"));
+        }
     }
 
     [Test]
@@ -87,8 +111,11 @@ public class XdcSubnetSealValidatorTests
 
         bool ok = validator.ValidateParams(parent, header, out string? error);
 
-        Assert.That(ok, Is.False);
-        Assert.That(error, Does.Contain("NextValidators"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("NextValidators"));
+        }
     }
 
     [Test]
@@ -110,8 +137,11 @@ public class XdcSubnetSealValidatorTests
 
         bool ok = validator.ValidateParams(parent, header, out string? error);
 
-        Assert.That(ok, Is.False);
-        Assert.That(error, Does.Contain("Penalties"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ok, Is.False);
+            Assert.That(error, Does.Contain("Penalties"));
+        }
     }
 
     [Test]

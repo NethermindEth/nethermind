@@ -3,8 +3,8 @@
 
 using System;
 using System.Net;
-using DotNetty.Common.Utilities;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
@@ -120,6 +120,10 @@ namespace Nethermind.Core.Test.Builders
         public static TestExecutionRequest ExecutionRequestG = new() { RequestType = 2, RequestDataParts = [AddressA.Bytes.ToArray(), PublicKeyA.Bytes.Slice(0, 48), PublicKeyB.Bytes.Slice(0, 48)] };
         public static TestExecutionRequest ExecutionRequestH = new() { RequestType = 2, RequestDataParts = [AddressB.Bytes.ToArray(), PublicKeyB.Bytes.Slice(0, 48), PublicKeyC.Bytes.Slice(0, 48)] };
         public static TestExecutionRequest ExecutionRequestI = new() { RequestType = 2, RequestDataParts = [AddressC.Bytes.ToArray(), PublicKeyC.Bytes.Slice(0, 48), PublicKeyA.Bytes.Slice(0, 48)] };
+        public static TestExecutionRequest ExecutionRequestJ = new() { RequestType = 3, RequestDataParts = [PublicKeyA.Bytes.Slice(0, 48), KeccakA.Bytes.ToArray(), BitConverter.GetBytes((ulong)1_000_000_000), SignatureBytes] };
+        public static TestExecutionRequest ExecutionRequestK = new() { RequestType = 3, RequestDataParts = [PublicKeyB.Bytes.Slice(0, 48), KeccakB.Bytes.ToArray(), BitConverter.GetBytes((ulong)2_000_000_000), SignatureBytes] };
+        public static TestExecutionRequest ExecutionRequestL = new() { RequestType = 4, RequestDataParts = [AddressA.Bytes.ToArray(), PublicKeyA.Bytes.Slice(0, 48)] };
+        public static TestExecutionRequest ExecutionRequestM = new() { RequestType = 4, RequestDataParts = [AddressB.Bytes.ToArray(), PublicKeyB.Bytes.Slice(0, 48)] };
 
         public static IPEndPoint IPEndPointA = IPEndPoint.Parse("10.0.0.1");
         public static IPEndPoint IPEndPointB = IPEndPoint.Parse("10.0.0.2");
@@ -134,7 +138,7 @@ namespace Nethermind.Core.Test.Builders
         {
             EthereumJsonSerializer serializer = new();
             string data = serializer.Serialize(value);
-            return serializer.Deserialize<T>(data);
+            return serializer.Deserialize<T>(data)!;
         }
 
         public static Address GetRandomAddress(Random? random = null)
@@ -169,7 +173,7 @@ namespace Nethermind.Core.Test.Builders
             accountDecoder ??= _accountDecoder;
             Account account = GenerateRandomAccount();
             IRlpDecoder<Account?> encoder = accountDecoder;
-            byte[] value = encoder.Encode(account).Bytes;
+            byte[] value = encoder.Encode(account);
             return value;
         }
 
@@ -188,7 +192,7 @@ namespace Nethermind.Core.Test.Builders
 
             Account account = GenerateIndexedAccount(index);
             IRlpDecoder<Account?> encoder = accountDecoder;
-            byte[] value = encoder.Encode(account).Bytes;
+            byte[] value = encoder.Encode(account);
             return value;
         }
 

@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network
@@ -18,22 +21,61 @@ namespace Nethermind.Network
 
         protected override NetworkNode DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         {
-            int contentEnd = decoderContext.ReadSequenceLength() + decoderContext.Position;
-            ReadOnlySpan<byte> firstItem = decoderContext.DecodeByteArraySpan(RlpLimit);
-            return IsEnrString(firstItem)
-                ? DecodeEnrFormat(ref decoderContext, firstItem, contentEnd)
-                : DecodeLegacyFormat(ref decoderContext, firstItem);
+            RlpReader fields = decoderContext.EnterSequence(out int itemLength);
+            ReadOnlySpan<byte> firstItem = fields.DecodeByteArraySpan(RlpLimit);
+            NetworkNode node = IsNodeString(firstItem)
+                ? DecodeNodeStringFormat(ref fields, firstItem)
+                : DecodeLegacyFormat(ref fields, firstItem);
+            // The legacy format never checked its end.
+            decoderContext.ExitSequenceIgnoringRest(fields, itemLength);
+            return node;
         }
 
-        private static NetworkNode DecodeEnrFormat(ref RlpReader decoderContext, ReadOnlySpan<byte> firstItem, int contentEnd)
+        private static NetworkNode DecodeNodeStringFormat(ref RlpReader decoderContext, ReadOnlySpan<byte> firstItem)
         {
             string nodeString = Encoding.UTF8.GetString(firstItem);
             long reputation = decoderContext.DecodeLong();
-            decoderContext.Check(contentEnd);
-            return new NetworkNode(nodeString)
+            decoderContext.CheckEnd();
+            NetworkNode node = new(NormalizeLegacyUnbracketedIpv6Enode(nodeString));
+            node.Reputation = reputation;
+            return node;
+        }
+
+        private static string NormalizeLegacyUnbracketedIpv6Enode(string nodeString)
+        {
+            if (!nodeString.StartsWith("enode://", StringComparison.OrdinalIgnoreCase))
             {
-                Reputation = reputation
-            };
+                return nodeString;
+            }
+
+            int hostSeparator = nodeString.IndexOf('@');
+            if (hostSeparator < 0)
+            {
+                return nodeString;
+            }
+
+            int hostStart = hostSeparator + 1;
+            int queryStart = nodeString.IndexOf('?', hostStart);
+            int endpointEnd = queryStart < 0 ? nodeString.Length : queryStart;
+            // The persisted legacy format always ends its endpoint with :port, including unbracketed IPv6 hosts.
+            int portSeparator = nodeString.LastIndexOf(':', endpointEnd - 1);
+            if (portSeparator <= hostStart)
+            {
+                return nodeString;
+            }
+
+            ReadOnlySpan<char> hostText = nodeString.AsSpan(hostStart, portSeparator - hostStart);
+            if (hostText[0] == '['
+                || !IPAddress.TryParse(hostText, out IPAddress? host)
+                || host.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return nodeString;
+            }
+
+            return string.Concat(
+                nodeString.AsSpan(0, hostStart),
+                Enode.FormatEnodeHost(host),
+                nodeString.AsSpan(portSeparator));
         }
 
         private static NetworkNode DecodeLegacyFormat(ref RlpReader decoderContext, ReadOnlySpan<byte> publicKeyBytes)
@@ -42,38 +84,41 @@ namespace Nethermind.Network
             string ip = decoderContext.DecodeString(RlpLimit);
             int port = (int)decoderContext.DecodeByteArraySpan(RlpLimit.L8).ReadEthUInt64();
             decoderContext.SkipItem();
-            long reputation = 0L;
+            long reputation;
             try
             {
                 reputation = decoderContext.DecodeLong();
             }
-            catch (RlpException)
+            catch (RlpReaderException)
             {
                 // regression - old format
+                reputation = 0L;
             }
 
             NetworkNode networkNode = new(publicKey, ip != string.Empty ? ip : null, port, reputation);
             return networkNode;
         }
 
-        public override void Encode<TWriter>(ref TWriter writer, NetworkNode item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        public override void Encode(ref RlpWriter writer, NetworkNode item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
         {
             int contentLength = GetContentLength(item, rlpBehaviors);
-            writer.StartSequence(contentLength);
-            if (!item.IsEnr)
+            RlpSequence sequence = writer.StartSequence(contentLength);
+            if (!ShouldEncodeNodeString(item))
             {
                 EncodeLegacyFormat(ref writer, item);
-                return;
+            }
+            else
+            {
+                writer.Encode(item.ToString());
+                writer.Encode(item.Reputation);
             }
 
-            writer.Encode(item.ToString());
-            writer.Encode(item.Reputation);
+            writer.EndSequence(sequence);
         }
 
         public override int GetLength(NetworkNode item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
 
-        private static void EncodeLegacyFormat<TWriter>(ref TWriter writer, NetworkNode item)
-            where TWriter : struct, IRlpWriteBackend, allows ref struct
+        private static void EncodeLegacyFormat(ref RlpWriter writer, NetworkNode item)
         {
             writer.Encode(item.NodeId.Bytes);
             writer.Encode(item.Host);
@@ -82,7 +127,7 @@ namespace Nethermind.Network
             writer.Encode(item.Reputation);
         }
 
-        private static int GetContentLength(NetworkNode item, RlpBehaviors rlpBehaviors) => item.IsEnr
+        private static int GetContentLength(NetworkNode item, RlpBehaviors rlpBehaviors) => ShouldEncodeNodeString(item)
             ? Rlp.LengthOf(item.ToString())
                 + Rlp.LengthOf(item.Reputation)
             : Rlp.LengthOf(item.NodeId.Bytes)
@@ -91,8 +136,10 @@ namespace Nethermind.Network
                 + 1
                 + Rlp.LengthOf(item.Reputation);
 
-        private static bool IsEnrString(ReadOnlySpan<byte> value) =>
+        private static bool ShouldEncodeNodeString(NetworkNode item) => item.IsEnr || item.DiscoveryPort != item.Port;
+
+        private static bool IsNodeString(ReadOnlySpan<byte> value) =>
             value.Length != PublicKey.LengthInBytes &&
-            value is [(byte)'e', (byte)'n', (byte)'r', (byte)':', ..];
+            (value.StartsWith("enr:"u8) || value.StartsWith("enode:"u8));
     }
 }

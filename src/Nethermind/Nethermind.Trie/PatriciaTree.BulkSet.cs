@@ -4,10 +4,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
 
 namespace Nethermind.Trie;
@@ -17,7 +16,6 @@ public partial class PatriciaTree
     public const int MinEntriesToParallelizeThreshold = 128;
     private const int InPlaceSortThreshold = 32;
     private const int BSearchThreshold = 128;
-    private const int FullBranch = (1 << TrieNode.BranchesCount) - 1;
 
     [Flags]
     public enum Flags
@@ -27,10 +25,10 @@ public partial class PatriciaTree
         DoNotParallelize = 2
     }
 
-    public readonly struct BulkSetEntry(in ValueHash256 path, byte[] value) : IComparable<BulkSetEntry>
+    public readonly struct BulkSetEntry(in ValueHash256 path, byte[]? value) : IComparable<BulkSetEntry>
     {
         public readonly ValueHash256 Path = path;
-        public readonly byte[] Value = value;
+        public readonly byte[]? Value = value;
 
         public int CompareTo(BulkSetEntry entry) => Path.CompareTo(entry.Path);
 
@@ -59,9 +57,12 @@ public partial class PatriciaTree
     {
         if (entries.Count == 0)
             return;
-#if ZK_EVM
-        flags |= Flags.DoNotParallelize;
-#endif
+        AdjustBulkSetFlags(ref flags);
+
+        using ParallelUnbalancedWork.WorkerScope? workers = !Core.Cpu.RuntimeInformation.IsSingleProcessor
+            && entries.Count >= MinEntriesToParallelizeThreshold && (flags & Flags.DoNotParallelize) == 0
+            ? ParallelUnbalancedWork.BeginWorkerScope(Core.Cpu.RuntimeInformation.ProcessorCount)
+            : null;
 
         TraverseStack traverseStack = GetTraverseStack();
 
@@ -119,7 +120,76 @@ public partial class PatriciaTree
         ReturnTraverseStack(traverseStack);
     }
 
+    /// <summary>Lets the build adjust the flags of a bulk set; the guest never parallelizes one.</summary>
+    partial void AdjustBulkSetFlags(ref Flags flags);
+
     private readonly record struct Context(BulkSetEntry[] OriginalEntriesArray, BulkSetEntry[] OriginalSortBufferArray);
+
+    private void BulkSetParallelJobs(
+        in Context ctx,
+        ArrayPoolList<(int startIdx, int count, int nibble, TreePath appendedPath, TrieNode? currentChild, TrieNode? newChild)> jobs,
+        Span<BulkSetEntry> entries,
+        ref TreePath path,
+        TrieNode node,
+        ReadOnlySpan<int> indexes,
+        int nibMask,
+        int flipCount,
+        Flags flags)
+    {
+        Context closureCtx = ctx;
+        BulkSetEntry[] originalEntriesArray = (flipCount % 2 == 0) ? ctx.OriginalEntriesArray : ctx.OriginalSortBufferArray;
+        BulkSetEntry[] originalBufferArray = (flipCount % 2 == 0) ? ctx.OriginalSortBufferArray : ctx.OriginalEntriesArray;
+        TrieNode.ChildIterator childIterator = node.CreateChildIterator();
+
+        while (nibMask != 0)
+        {
+            int nib = BitOperations.TrailingZeroCount(nibMask);
+            nibMask &= nibMask - 1;
+            int startRange = indexes[nib];
+
+            int endRange = nibMask != 0 ? indexes[BitOperations.TrailingZeroCount(nibMask)] : entries.Length;
+
+            Span<BulkSetEntry> jobEntry = entries.Slice(startRange, endRange - startRange);
+
+            TreePath childPath = path.Append(nib);
+            TrieNode? child = childIterator.GetChildWithChildPath(TrieStore, ref childPath, nib);
+            jobs.Add((jobEntry.OffsetIn(originalEntriesArray), jobEntry.Length, nib, childPath, child, null));
+        }
+
+        ParallelUnbalancedWork.For(0, jobs.Count, ParallelUnbalancedWork.DefaultOptions,
+            GetTraverseStack,
+            (i, workerTraverseStack) =>
+            {
+                (int startIdx, int count, int nib, TreePath childPath, TrieNode? child, TrieNode? _) = jobs[i];
+
+                Span<BulkSetEntry> jobEntries = originalEntriesArray.AsSpan(startIdx, count);
+                Span<BulkSetEntry> bufferEntries = originalBufferArray.AsSpan(startIdx, count);
+
+                TrieNode? newChild = BulkSet(
+                    in closureCtx,
+                    workerTraverseStack,
+                    jobEntries,
+                    bufferEntries,
+                    ref childPath,
+                    child,
+                    flipCount,
+                    flags & ~Flags.DoNotParallelize); // A nested level with enough entries under a branch with at least two children parallelizes too.
+
+                jobs[i] = (startIdx, count, nib, childPath, child, newChild); // Just need the child actually...
+
+                return workerTraverseStack;
+            },
+            ReturnJobTraverseStack
+        );
+    }
+
+    /// <summary>Returns a worker's stack to its thread empty, also when one of its jobs threw part way through a walk.</summary>
+    /// <remarks>The loop runs this after an exception too, and the next write on the thread takes the stack as it finds it.</remarks>
+    private static void ReturnJobTraverseStack(TraverseStack stack)
+    {
+        stack.Clear();
+        ReturnTraverseStack(stack);
+    }
 
     /// <param name="ctx">Just to reduce the param count</param>
     /// <param name="traverseStack">Stack used in set. Parallel call use different stack.</param>
@@ -199,7 +269,7 @@ public partial class PatriciaTree
         bool hasRemove = false;
         int nonNullChildCount = 0;
 
-        if (entries.Length >= MinEntriesToParallelizeThreshold && nibMask == FullBranch && !flags.HasFlag(Flags.DoNotParallelize))
+        if (!Core.Cpu.RuntimeInformation.IsSingleProcessor && entries.Length >= MinEntriesToParallelizeThreshold && BitOperations.PopCount((uint)nibMask) >= 2 && !flags.HasFlag(Flags.DoNotParallelize))
         {
             using ArrayPoolList<(
                 int startIdx,
@@ -208,55 +278,13 @@ public partial class PatriciaTree
                 TreePath appendedPath,
                 TrieNode? currentChild,
                 TrieNode? newChild
-                )> jobs = new(TrieNode.BranchesCount, TrieNode.BranchesCount);
+                )> jobs = new(TrieNode.BranchesCount);
 
-            Context closureCtx = ctx;
-            BulkSetEntry[] originalEntriesArray = (flipCount % 2 == 0) ? ctx.OriginalEntriesArray : ctx.OriginalSortBufferArray;
-            BulkSetEntry[] originalBufferArray = (flipCount % 2 == 0) ? ctx.OriginalSortBufferArray : ctx.OriginalEntriesArray;
-            TrieNode.ChildIterator childIterator = node.CreateChildIterator();
+            // Kept separate: its lambda captures parameters, whose closure would otherwise be allocated on every
+            // recursive BulkSet call.
+            BulkSetParallelJobs(in ctx, jobs, entries, ref path, node, indexes, nibMask, flipCount, flags);
 
-            while (nibMask != 0)
-            {
-                int nib = BitOperations.TrailingZeroCount(nibMask);
-                nibMask &= nibMask - 1;
-                int startRange = indexes[nib];
-
-                int endRange = nibMask != 0 ? indexes[BitOperations.TrailingZeroCount(nibMask)] : entries.Length;
-
-                Span<BulkSetEntry> jobEntry = entries.Slice(startRange, endRange - startRange);
-
-                TreePath childPath = path.Append(nib);
-                TrieNode? child = childIterator.GetChildWithChildPath(TrieStore, ref childPath, nib);
-                jobs[nib] = (GetSpanOffset(originalEntriesArray, jobEntry), jobEntry.Length, nib, childPath, child, null);
-            }
-
-            Parallel.For(0, TrieNode.BranchesCount, ParallelUnbalancedWork.DefaultOptions,
-                GetTraverseStack,
-                (i, _, workerTraverseStack) =>
-                {
-                    (int startIdx, int count, int nib, TreePath childPath, TrieNode? child, TrieNode? _) = jobs[i];
-
-                    Span<BulkSetEntry> jobEntries = originalEntriesArray.AsSpan(startIdx, count);
-                    Span<BulkSetEntry> bufferEntries = originalBufferArray.AsSpan(startIdx, count);
-
-                    TrieNode? newChild = BulkSet(
-                        in closureCtx,
-                        workerTraverseStack,
-                        jobEntries,
-                        bufferEntries,
-                        ref childPath,
-                        child,
-                        flipCount,
-                        flags & ~Flags.DoNotParallelize); // Only parallelize at top level.
-
-                    jobs[i] = (startIdx, count, nib, childPath, child, newChild); // Just need the child actually...
-
-                    return workerTraverseStack;
-                },
-                ReturnTraverseStack
-            );
-
-            for (int i = 0; i < TrieNode.BranchesCount; i++)
+            for (int i = 0; i < jobs.Count; i++)
             {
                 TrieNode? child = jobs[i].currentChild;
                 TrieNode? newChild = jobs[i].newChild;
@@ -270,9 +298,9 @@ public partial class PatriciaTree
                     nonNullChildCount++;
 
                 if (node.IsSealed)
-                    node = node.Clone();
+                    node = node.Unseal();
 
-                node.SetChild(i, newChild);
+                node.SetChild(jobs[i].nibble, newChild);
             }
         }
         else
@@ -296,7 +324,7 @@ public partial class PatriciaTree
                 else
                     endRange = entries.Length;
 
-                TrieNode newChild = (endRange - startRange == 1)
+                TrieNode? newChild = (endRange - startRange == 1)
                     ? BulkSetOne(traverseStack, entries[startRange], ref path, child)
                     : BulkSet(in ctx,
                         traverseStack,
@@ -318,7 +346,7 @@ public partial class PatriciaTree
                     nonNullChildCount++;
 
                 if (node.IsSealed)
-                    node = node.Clone();
+                    node = node.Unseal();
 
                 node.SetChild(nib, newChild);
             }
@@ -341,15 +369,16 @@ public partial class PatriciaTree
         Nibbles.BytesToNibbleBytes(entry.Path.BytesAsSpan, nibble);
         Span<byte> remainingKey = nibble[path.Length..];
 
-        byte[] value = entry.Value;
+        byte[]? value = entry.Value;
         return SetNew(traverseStack, remainingKey, value, ref path, node);
     }
 
-    private TrieNode? MakeFakeBranch(ref TreePath currentPath, TrieNode? existingNode)
+    private TrieNode MakeFakeBranch(ref TreePath currentPath, TrieNode existingNode)
     {
-        ReadOnlySpan<byte> shortenedKey = existingNode.Key.AsSpan(1, existingNode.Key.Length - 1);
+        byte[] existingKey = existingNode.Key!;
+        ReadOnlySpan<byte> shortenedKey = existingKey.AsSpan(1, existingKey.Length - 1);
 
-        int branchIdx = existingNode.Key[0];
+        int branchIdx = existingKey[0];
 
         TrieNode newChild;
 
@@ -359,9 +388,10 @@ public partial class PatriciaTree
         }
         else
         {
-            TrieNode child = existingNode.GetChild(TrieStore, ref currentPath, 0);
+            TrieNode child = existingNode.GetChild(TrieStore, ref currentPath, 0)
+                ?? throw new InvalidOperationException("An extension node cannot be converted to a branch without a child.");
 
-            if (existingNode.Key.Length == 1)
+            if (existingKey.Length == 1)
             {
                 newChild = child;
             }
@@ -687,13 +717,5 @@ public partial class PatriciaTree
         }
 
         return usedMask;
-    }
-
-    private static int GetSpanOffset<T>(T[] array, Span<T> span)
-    {
-        ref T spanRef = ref MemoryMarshal.GetReference(span);
-        ref T arrRef = ref MemoryMarshal.GetArrayDataReference(array);
-
-        return (int)(Unsafe.ByteOffset(ref arrRef, ref spanRef) / Unsafe.SizeOf<T>());
     }
 }

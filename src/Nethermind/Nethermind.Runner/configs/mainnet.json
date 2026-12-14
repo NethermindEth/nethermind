@@ -4,18 +4,16 @@
     "ChainSpecPath": "chainspec/foundation.json",
     "GenesisHash": "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3",
     "BaseDbPath": "nethermind_db/mainnet",
-    "LogFileName": "mainnet.log",
-    "MemoryHint": 1024000000
+    "LogFileName": "mainnet.log"
   },
   "Sync": {
     "FastSync": true,
     "SnapSync": true,
-    "PivotNumber": 25261000,
-    "PivotHash": "0x8aae12a2fb8b931de525cad07bd7d43747684c9e13b8a150cb2cc20afe21f139",
+    "PivotNumber": 26566000,
+    "PivotHash": "0xc6064b2bced7abd89382c7d4856d29fae4ac4c617ba1f38c575e194d5f9f38cb",
     "PivotTotalDifficulty": "58750003716598352816469",
-    "FastSyncCatchUpHeightDelta": 10000000000,
-    "AncientReceiptsBarrier": 15537394,
-    "AncientBodiesBarrier": 15537394
+    "AncientReceiptsBarrier": 24600000,
+    "AncientBodiesBarrier": 24600000
   },
   "EthStats": {
     "Server": "wss://ethstats.net/api"

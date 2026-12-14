@@ -10,7 +10,11 @@ namespace Nethermind.Logging.Microsoft;
 
 public sealed class NethermindLoggerFactory(ILogManager logManager, bool lowerLogLevel = false, MsLogLevel? maxLogLevel = null) : ILoggerFactory
 {
-    public MicrosoftLogger CreateLogger(string categoryName) => new NethermindLoggerAdapter(logManager.GetLogger(categoryName), lowerLogLevel, maxLogLevel);
+    public MicrosoftLogger CreateLogger(string categoryName)
+    {
+        string loggerName = categoryName.Replace("Nethermind.", string.Empty);
+        return new NethermindLoggerAdapter(logManager.GetLogger(loggerName), lowerLogLevel, maxLogLevel);
+    }
 
     public void Dispose() { }
 
@@ -52,38 +56,46 @@ public sealed class NethermindLoggerFactory(ILogManager logManager, bool lowerLo
                 case MsLogLevel.Error:
                     if (logger.IsError)
                     {
-                        logger.Error(formatter(state, exception));
+                        logger.Error(formatter(state, exception), exception);
                     }
                     break;
                 case MsLogLevel.Warning:
                     if (logger.IsWarn)
                     {
-                        logger.Warn(formatter(state, exception));
+                        logger.Warn(FormatMessage(state, exception, formatter));
                     }
                     break;
                 case MsLogLevel.Information:
                     if (logger.IsInfo)
                     {
-                        logger.Info(formatter(state, exception));
+                        logger.Info(FormatMessage(state, exception, formatter));
                     }
                     break;
                 case MsLogLevel.Debug:
                     if (logger.IsDebug)
                     {
-                        logger.Debug(formatter(state, exception));
+                        logger.Debug(FormatMessage(state, exception, formatter));
                     }
                     break;
                 case MsLogLevel.Trace:
                     if (logger.IsTrace)
                     {
-                        logger.Trace(formatter(state, exception));
+                        logger.Trace(FormatMessage(state, exception, formatter));
                     }
                     break;
             }
         }
 
+        private static string FormatMessage<TState>(TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            string message = formatter(state, exception);
+            return exception is null ? message : string.Concat(message, Environment.NewLine, exception.ToString());
+        }
+
         private static MsLogLevel LowerLogLevel(MsLogLevel logLevel, MsLogLevel? maxLogLevel)
         {
+            if (logLevel == MsLogLevel.None) return logLevel;
+
             // DotNetty outputs Trace level data at Info.
             MsLogLevel loweredLogLevel = logLevel switch
             {

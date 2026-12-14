@@ -12,6 +12,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db.LogIndex;
 
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Facade.Test")]
 
 namespace Nethermind.Facade.Filters;
 
@@ -21,27 +22,73 @@ namespace Nethermind.Facade.Filters;
 /// </summary>
 public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, int fromBlock, int toBlock) : IEnumerable<int>
 {
-    internal sealed class IntersectEnumerator(IEnumerator<int> e1, IEnumerator<int> e2) : IEnumerator<int>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SkipTo(IEnumerator<int> enumerator, ISeekableIntEnumerator? seekable, int target)
     {
+        if (seekable is not null)
+            return seekable.SkipTo(target);
+
+        while (enumerator.MoveNext())
+        {
+            if (enumerator.Current >= target)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal sealed class IntersectEnumerator(IEnumerator<int> e1, IEnumerator<int> e2) : ISeekableIntEnumerator
+    {
+        private readonly ISeekableIntEnumerator? _s1 = e1 as ISeekableIntEnumerator;
+        private readonly ISeekableIntEnumerator? _s2 = e2 as ISeekableIntEnumerator;
+        private bool _started;
+        private bool _completed;
+
         public bool MoveNext()
         {
-            bool has1 = e1.MoveNext();
-            bool has2 = e2.MoveNext();
+            if (_completed) return false;
+            if (!e1.MoveNext()) return Complete();
 
-            while (has1 && has2)
+            int c1 = e1.Current;
+            return LogIndexFilterVisitor.SkipTo(e2, _s2, c1) ? Align(c1, e2.Current) : Complete();
+        }
+
+        public bool SkipTo(int target)
+        {
+            if (_completed) return false;
+            if (_started && Current >= target) return true;
+
+            if (!LogIndexFilterVisitor.SkipTo(e1, _s1, target)) return Complete();
+            int c1 = e1.Current;
+            if (!LogIndexFilterVisitor.SkipTo(e2, _s2, c1)) return Complete();
+
+            return Align(c1, e2.Current);
+        }
+
+        private bool Align(int c1, int c2)
+        {
+            while (c1 != c2)
             {
-                int c1 = e1.Current;
-                int c2 = e2.Current;
-                if (c1 == c2)
+                if (c1 < c2)
                 {
-                    Current = c1;
-                    return true;
+                    if (!LogIndexFilterVisitor.SkipTo(e1, _s1, c2)) return Complete();
+                    c1 = e1.Current;
                 }
-
-                if (c1 < c2) has1 = e1.MoveNext();
-                else has2 = e2.MoveNext();
+                else
+                {
+                    if (!LogIndexFilterVisitor.SkipTo(e2, _s2, c1)) return Complete();
+                    c2 = e2.Current;
+                }
             }
 
+            _started = true;
+            Current = c1;
+            return true;
+        }
+
+        private bool Complete()
+        {
+            _completed = true;
             return false;
         }
 
@@ -49,6 +96,9 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
         {
             e1.Reset();
             e2.Reset();
+            _started = false;
+            _completed = false;
+            Current = default;
         }
 
         public int Current { get; private set; }
@@ -57,43 +107,117 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
         public void Dispose()
         {
+            _completed = true;
             e1.Dispose();
             e2.Dispose();
         }
     }
 
-    internal sealed class UnionEnumerator(IEnumerator<int> e1, IEnumerator<int> e2) : IEnumerator<int>
+    internal sealed class UnionEnumerator(IEnumerator<int> e1, IEnumerator<int> e2) : ISeekableIntEnumerator
     {
-        private bool _has1 = e1.MoveNext();
-        private bool _has2 = e2.MoveNext();
-
-        public bool MoveNext() =>
-            (_has1, _has2) switch
-            {
-                (true, true) => e1.Current.CompareTo(e2.Current) switch
-                {
-                    0 => MoveNext(e1, out _has1) && MoveNext(e2, out _has2),
-                    < 0 => MoveNext(e1, out _has1),
-                    > 0 => MoveNext(e2, out _has2)
-                },
-                (true, false) => MoveNext(e1, out _has1),
-                (false, true) => MoveNext(e2, out _has2),
-                (false, false) => false
-            };
-
-        private bool MoveNext(IEnumerator<int> enumerator, out bool has)
+        private enum StreamState : byte
         {
-            Current = enumerator.Current;
-            has = enumerator.MoveNext();
-            return true;
+            NeedsMoveNext,
+            Ready,
+            Exhausted
+        }
+
+        private readonly ISeekableIntEnumerator? _s1 = e1 as ISeekableIntEnumerator;
+        private readonly ISeekableIntEnumerator? _s2 = e2 as ISeekableIntEnumerator;
+        private StreamState _state1 = StreamState.NeedsMoveNext;
+        private StreamState _state2 = StreamState.NeedsMoveNext;
+        private bool _started;
+        private bool _completed;
+
+        public bool MoveNext()
+        {
+            if (_completed) return false;
+
+            if (_state1 == StreamState.NeedsMoveNext)
+                _state1 = AdvanceOne(e1);
+            if (_state2 == StreamState.NeedsMoveNext)
+                _state2 = AdvanceOne(e2);
+
+            return EmitMin();
+        }
+
+        public bool SkipTo(int target)
+        {
+            if (_completed) return false;
+            if (_started && Current >= target) return true;
+
+            if (_state1 == StreamState.NeedsMoveNext || (_state1 == StreamState.Ready && e1.Current < target))
+                _state1 = LogIndexFilterVisitor.SkipTo(e1, _s1, target) ? StreamState.Ready : StreamState.Exhausted;
+            if (_state2 == StreamState.NeedsMoveNext || (_state2 == StreamState.Ready && e2.Current < target))
+                _state2 = LogIndexFilterVisitor.SkipTo(e2, _s2, target) ? StreamState.Ready : StreamState.Exhausted;
+
+            return EmitMin();
+        }
+
+        private StreamState AdvanceOne(IEnumerator<int> enumerator)
+        {
+            while (enumerator.MoveNext())
+            {
+                if (!_started || enumerator.Current != Current)
+                    return StreamState.Ready;
+            }
+
+            return StreamState.Exhausted;
+        }
+
+        private bool EmitMin()
+        {
+            switch (_state1 == StreamState.Ready, _state2 == StreamState.Ready)
+            {
+                case (true, true):
+                    int c1 = e1.Current;
+                    int c2 = e2.Current;
+                    if (c1 == c2)
+                    {
+                        Current = c1;
+                        _state1 = StreamState.NeedsMoveNext;
+                        _state2 = StreamState.NeedsMoveNext;
+                    }
+                    else if (c1 < c2)
+                    {
+                        Current = c1;
+                        _state1 = StreamState.NeedsMoveNext;
+                    }
+                    else
+                    {
+                        Current = c2;
+                        _state2 = StreamState.NeedsMoveNext;
+                    }
+                    _started = true;
+                    return true;
+
+                case (true, false):
+                    Current = e1.Current;
+                    _state1 = StreamState.NeedsMoveNext;
+                    _started = true;
+                    return true;
+
+                case (false, true):
+                    Current = e2.Current;
+                    _state2 = StreamState.NeedsMoveNext;
+                    _started = true;
+                    return true;
+
+                default:
+                    _completed = true;
+                    return false;
+            }
         }
 
         public void Reset()
         {
             e1.Reset();
             e2.Reset();
-            _has1 = e1.MoveNext();
-            _has2 = e2.MoveNext();
+            _state1 = StreamState.NeedsMoveNext;
+            _state2 = StreamState.NeedsMoveNext;
+            _started = false;
+            _completed = false;
+            Current = default;
         }
 
         public int Current { get; private set; }
@@ -102,9 +226,134 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
         public void Dispose()
         {
+            _completed = true;
             e1.Dispose();
             e2.Dispose();
         }
+    }
+
+    internal sealed class KWayUnionEnumerator(List<IEnumerator<int>> enumerators) : ISeekableIntEnumerator
+    {
+        private readonly List<IEnumerator<int>> _pending = [.. enumerators];
+        private readonly PriorityQueue<IEnumerator<int>, int> _queue = new(enumerators.Count);
+        private bool _started;
+        private bool _completed;
+
+        public bool MoveNext()
+        {
+            if (_completed) return false;
+
+            if (_pending.Count != 0)
+            {
+                for (int i = 0; i < _pending.Count; i++)
+                {
+                    IEnumerator<int> enumerator = _pending[i];
+                    while (enumerator.MoveNext())
+                    {
+                        int next = enumerator.Current;
+                        if (!_started || next != Current)
+                        {
+                            _queue.Enqueue(enumerator, next);
+                            break;
+                        }
+                    }
+                }
+                _pending.Clear();
+            }
+
+            return EmitMin();
+        }
+
+        public bool SkipTo(int target)
+        {
+            if (_completed) return false;
+            if (_started && Current >= target) return true;
+
+            if (_pending.Count != 0)
+            {
+                for (int i = 0; i < _pending.Count; i++)
+                {
+                    IEnumerator<int> enumerator = _pending[i];
+                    if (LogIndexFilterVisitor.SkipTo(enumerator, enumerator as ISeekableIntEnumerator, target))
+                        _queue.Enqueue(enumerator, enumerator.Current);
+                }
+                _pending.Clear();
+            }
+
+            while (_queue.TryPeek(out IEnumerator<int>? enumerator, out int value) && value < target)
+            {
+                if (LogIndexFilterVisitor.SkipTo(enumerator, enumerator as ISeekableIntEnumerator, target))
+                    _queue.DequeueEnqueue(enumerator, enumerator.Current);
+                else
+                    _queue.Dequeue();
+            }
+
+            return EmitMin();
+        }
+
+        private bool EmitMin()
+        {
+            if (!_queue.TryPeek(out _, out int min))
+            {
+                _completed = true;
+                return false;
+            }
+
+            do
+            {
+                _pending.Add(_queue.Dequeue());
+            } while (_queue.TryPeek(out _, out int next) && next == min);
+
+            _started = true;
+            Current = min;
+            return true;
+        }
+
+        public void Reset()
+        {
+            foreach (IEnumerator<int> enumerator in enumerators)
+                enumerator.Reset();
+
+            _queue.Clear();
+            _pending.Clear();
+            _pending.AddRange(enumerators);
+            _started = false;
+            _completed = false;
+            Current = default;
+        }
+
+        public int Current { get; private set; }
+
+        object? IEnumerator.Current => Current;
+
+        public void Dispose()
+        {
+            _completed = true;
+            foreach (IEnumerator<int> enumerator in enumerators)
+                enumerator.Dispose();
+        }
+    }
+
+    private struct UnionBuilder(int capacity)
+    {
+        private IEnumerator<int>? _first;
+        private IEnumerator<int>? _second;
+        private List<IEnumerator<int>>? _all;
+
+        public void Add(IEnumerator<int> enumerator)
+        {
+            if (_first is null)
+                _first = enumerator;
+            else if (_second is null)
+                _second = enumerator;
+            else
+                (_all ??= [with(capacity), _first, _second]).Add(enumerator);
+        }
+
+        public readonly IEnumerator<int>? Build() =>
+            _all is not null ? new KWayUnionEnumerator(_all) :
+            _second is not null ? new UnionEnumerator(_first!, _second) :
+            _first;
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -122,15 +371,12 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
     private IEnumerator<int>? Visit(AddressFilter addressFilter)
     {
-        IEnumerator<int>? result = null;
+        UnionBuilder union = new(addressFilter.Addresses.Count);
 
         foreach (AddressAsKey address in addressFilter.Addresses)
-        {
-            IEnumerator<int> next = Visit(address);
-            result = result is null ? next : new UnionEnumerator(result, next);
-        }
+            union.Add(Visit(address));
 
-        return result;
+        return union.Build();
     }
 
     private IEnumerator<int>? Visit(TopicsFilter topicsFilter)
@@ -159,17 +405,15 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
     private IEnumerator<int>? Visit(int topicIndex, OrExpression orExpression)
     {
-        IEnumerator<int>? result = null;
+        UnionBuilder union = new(orExpression.SubExpressions.TryGetNonEnumeratedCount(out int count) ? count : 0);
 
         foreach (TopicExpression expression in orExpression.SubExpressions)
         {
-            if (Visit(topicIndex, expression) is not { } next)
-                continue;
-
-            result = result is null ? next : new UnionEnumerator(result, next);
+            if (Visit(topicIndex, expression) is { } next)
+                union.Add(next);
         }
 
-        return result;
+        return union.Build();
     }
 
     private IEnumerator<int> Visit(Address address) =>

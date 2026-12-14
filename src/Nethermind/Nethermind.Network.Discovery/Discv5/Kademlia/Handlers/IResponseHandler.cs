@@ -9,22 +9,13 @@ internal interface IResponseHandler
 {
     Task Task { get; }
 
-    MessageType MessageType { get; }
-
     bool Handle(Discv5Message message);
 }
 
-internal interface IResponseHandler<in TMessage> : IResponseHandler where TMessage : Discv5Message
-{
-    bool Handle(TMessage message);
-}
-
-internal abstract class ResponseHandler<TMessage>(MessageType messageType) : IResponseHandler<TMessage>
+internal abstract class ResponseHandler<TMessage> : IResponseHandler
     where TMessage : Discv5Message
 {
     public abstract Task Task { get; }
-
-    public MessageType MessageType { get; } = messageType;
 
     public bool Handle(Discv5Message message) => message is TMessage typedMessage && Handle(typedMessage);
 

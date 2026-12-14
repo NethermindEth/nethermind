@@ -18,6 +18,9 @@ using Nethermind.Synchronization.Peers;
 using ITimer = Nethermind.Core.Timers.ITimer;
 
 [assembly: InternalsVisibleTo("Nethermind.Merge.Plugin.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Merge.Plugin.Benchmark")]
+[assembly: InternalsVisibleTo("Nethermind.Optimism")]
+[assembly: InternalsVisibleTo("Nethermind.Stateless.Executor")]
 namespace Nethermind.Merge.Plugin.Synchronization;
 
 public class PeerRefresher : IPeerRefresher, IAsyncDisposable

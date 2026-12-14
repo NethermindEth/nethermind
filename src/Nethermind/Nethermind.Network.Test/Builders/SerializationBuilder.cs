@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
@@ -14,6 +14,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V72.Messages;
 using Nethermind.Network.Rlpx.Handshake;
 using Nethermind.Specs;
 
@@ -24,7 +25,7 @@ namespace Nethermind.Network.Test.Builders
         private readonly ITimestamper _timestamper = timestamper ?? Timestamper.Default;
         private List<SerializerInfo> _serializers = [];
 
-        public SerializationBuilder With<T>(IZeroMessageSerializer<T> serializer) where T : MessageBase
+        public SerializationBuilder With<T>(IMessageSerializer<T> serializer) where T : MessageBase
         {
             _serializers.Add(SerializerInfo.Create(serializer));
             return this;
@@ -33,9 +34,9 @@ namespace Nethermind.Network.Test.Builders
         protected override void BeforeReturn() => TestObject = new MessageSerializationService(_serializers);
 
         public SerializationBuilder WithEncryptionHandshake() => With(new AuthMessageSerializer())
-                .With(new AuthEip8MessageSerializer(new Eip8MessagePad(new CryptoRandom())))
+                .With(new AuthEip8MessageSerializer())
                 .With(new AckMessageSerializer())
-                .With(new AckEip8MessageSerializer(new Eip8MessagePad(new CryptoRandom())));
+                .With(new AckEip8MessageSerializer());
 
         public SerializationBuilder WithP2P() => With(new Nethermind.Network.P2P.Messages.PingMessageSerializer())
                 .With(new Nethermind.Network.P2P.Messages.PongMessageSerializer())
@@ -83,6 +84,11 @@ namespace Nethermind.Network.Test.Builders
         public SerializationBuilder WithEth71(ISpecProvider specProvider) => WithEth70(specProvider)
                 .With(new GetBlockAccessListsMessageSerializer())
                 .With(new BlockAccessListsMessageSerializer());
+
+        public SerializationBuilder WithEth72(ISpecProvider specProvider) => WithEth71(specProvider)
+                .With(new NewPooledTransactionHashesMessageSerializer72())
+                .With(new GetCellsMessageSerializer72())
+                .With(new CellsMessageSerializer72());
 
         public SerializationBuilder WithDiscovery(PrivateKey privateKey)
         {

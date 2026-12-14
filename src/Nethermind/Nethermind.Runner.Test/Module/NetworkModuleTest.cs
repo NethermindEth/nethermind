@@ -6,21 +6,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Api;
-using Nethermind.Api.Extensions;
-using Nethermind.Blockchain;
-using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Init.Steps;
 using Nethermind.Network;
-using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
-using Nethermind.Network.Discovery.Discv4;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71;
@@ -28,11 +20,8 @@ using Nethermind.Network.P2P.Analyzers;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Logging;
-using Nethermind.Synchronization;
-using Nethermind.Synchronization.Peers;
 using Nethermind.Stats.Model;
 using NSubstitute;
-using NSubstitute.Core;
 using NUnit.Framework;
 
 namespace Nethermind.Runner.Test.Module;
@@ -80,7 +69,7 @@ public class NetworkModuleTest
     private static WeakReference CreateDisposeAndTrack(IProtocolHandlerFactory handlerFactory)
     {
         ISession session = new Session(0, new Node(TestItem.PublicKeyA, "127.0.0.1", 30303),
-            Substitute.For<DotNetty.Transport.Channels.IChannel>(),
+            Substitute.For<IRlpxConnection>(),
             Substitute.For<IDisconnectsAnalyzer>(),
             LimboLogs.Instance);
 
@@ -129,6 +118,7 @@ public class NetworkModuleTest
             .Build();
 
         ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30303));
 
         IProtocolHandler handler = cont.Resolve<IProtocolHandlerFactory[]>()
             .Where(static factory => factory.ProtocolCode == Protocol.Eth)
@@ -141,41 +131,6 @@ public class NetworkModuleTest
 
         Assert.That(handler, Is.TypeOf<Eth71ProtocolHandler>());
         handler?.Dispose();
-    }
-
-    [Test]
-    public async Task Initialize_network_registers_plugin_capabilities_before_starting_rlpx()
-    {
-        SubstitutionContext.Current?.ThreadContext?.DequeueAllArgumentSpecifications();
-
-        List<string> callOrder = [];
-        IRlpxHost rlpxHost = Substitute.For<IRlpxHost>();
-        IStaticNodesManager staticNodesManager = Substitute.For<IStaticNodesManager>();
-        ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();
-        IProtocolsManager protocolsManager = Substitute.For<IProtocolsManager>();
-        INethermindPlugin plugin = new RecordingPlugin(() => callOrder.Add("plugin"));
-
-        rlpxHost.Init().Returns(_ =>
-        {
-            callOrder.Add("rlpx");
-            return Task.CompletedTask;
-        });
-        staticNodesManager.InitAsync().Returns(Task.CompletedTask);
-        trustedNodesManager.InitAsync().Returns(Task.CompletedTask);
-
-        TestInitializeNetwork initializeNetwork = new(
-            rlpxHost,
-            staticNodesManager,
-            trustedNodesManager,
-            protocolsManager,
-            [plugin],
-            new NetworkConfig { DisableDiscV4DnsFeeder = true },
-            new SyncConfig(),
-            LimboLogs.Instance);
-
-        await initializeNetwork.RunInitPeer();
-
-        Assert.That(callOrder, Is.EqualTo(new[] { "plugin", "rlpx" }));
     }
 
     private IEnumerable<(Type MessageType, Type SerializerType)> FindSerializersInAssembly(Assembly assembly)
@@ -203,7 +158,7 @@ public class NetworkModuleTest
 
                 Type interfaceGenericDefinition = implementedInterface.GetGenericTypeDefinition();
 
-                if (interfaceGenericDefinition == typeof(IZeroMessageSerializer<>).GetGenericTypeDefinition())
+                if (interfaceGenericDefinition == typeof(IMessageSerializer<>))
                 {
                     yield return (implementedInterface.GenericTypeArguments[0], type);
                 }
@@ -211,49 +166,4 @@ public class NetworkModuleTest
         }
     }
 
-    private sealed class RecordingPlugin(Action onInitNetworkProtocol) : INethermindPlugin
-    {
-        public string Name => nameof(RecordingPlugin);
-        public string Description => nameof(RecordingPlugin);
-        public string Author => nameof(RecordingPlugin);
-        public bool Enabled => true;
-
-        public Task InitNetworkProtocol()
-        {
-            onInitNetworkProtocol();
-            return Task.CompletedTask;
-        }
-    }
-
-    private sealed class TestInitializeNetwork(
-        IRlpxHost rlpxHost,
-        IStaticNodesManager staticNodesManager,
-        ITrustedNodesManager trustedNodesManager,
-        IProtocolsManager protocolsManager,
-        INethermindPlugin[] plugins,
-        INetworkConfig networkConfig,
-        ISyncConfig syncConfig,
-        ILogManager logManager) : InitializeNetwork(
-                Substitute.For<ISyncServer>(),
-                Substitute.For<ISynchronizer>(),
-                Substitute.For<ISyncPeerPool>(),
-                new NodeSourceToDiscV4Feeder(Substitute.For<INodeSource>(), Substitute.For<IDiscoveryApp>(), Substitute.For<IProcessExitSource>()),
-                Substitute.For<IDiscoveryApp>(),
-                new Lazy<IPeerPool>(() => Substitute.For<IPeerPool>()),
-                Substitute.For<IBlockTree>(),
-                rlpxHost,
-                Substitute.For<IPeerManager>(),
-                Substitute.For<ISessionMonitor>(),
-                staticNodesManager,
-                trustedNodesManager,
-                Substitute.For<IEnode>(),
-                plugins,
-                new Lazy<IProtocolsManager>(() => protocolsManager),
-                networkConfig,
-                syncConfig,
-                Substitute.For<IInitConfig>(),
-                logManager)
-    {
-        public Task RunInitPeer() => InitPeer();
-    }
 }

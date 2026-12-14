@@ -4,7 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using Nethermind.Abi;
+using Nethermind.Blockchain.Contracts;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -16,7 +16,7 @@ namespace Nethermind.Consensus.AuRa
 {
     public class AuRaContractGasLimitOverride(
         IList<IBlockGasLimitContract> contracts,
-AuRaContractGasLimitOverride.Cache cache,
+        AuRaContractGasLimitOverride.Cache cache,
         bool minimum2MlnGasPerBlockWhenUsingBlockGasLimitContract,
         IGasLimitCalculator innerCalculator,
         ILogManager logManager) : IGasLimitCalculator
@@ -37,7 +37,10 @@ AuRaContractGasLimitOverride.Cache cache,
         private readonly IGasLimitCalculator _innerCalculator = innerCalculator ?? throw new ArgumentNullException(nameof(innerCalculator));
         private readonly ILogger _logger = logManager?.GetClassLogger<AuRaContractGasLimitOverride>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public ulong GetGasLimit(BlockHeader parentHeader) => GetGasLimitFromContract(parentHeader) ?? _innerCalculator.GetGasLimit(parentHeader);
+        public ulong GetGasLimit(BlockHeader parentHeader, ulong? targetGasLimit = null) =>
+            targetGasLimit is not null
+                ? _innerCalculator.GetGasLimit(parentHeader, targetGasLimit)
+                : GetGasLimitFromContract(parentHeader) ?? _innerCalculator.GetGasLimit(parentHeader);
 
         private ulong? GetGasLimitFromContract(BlockHeader parentHeader)
         {
@@ -78,7 +81,7 @@ AuRaContractGasLimitOverride.Cache cache,
                     ? MinimalContractGasLimit
                     : contractGasLimit;
             }
-            catch (AbiException e)
+            catch (ContractException e)
             {
                 if (_logger.IsError) _logger.Error($"Contract call failed. Not changing the block gas limit on block {parent.ToString(BlockHeader.Format.FullHashAndNumber)} {new StackTrace()}.", e);
                 return null;

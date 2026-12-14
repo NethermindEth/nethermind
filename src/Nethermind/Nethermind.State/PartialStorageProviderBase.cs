@@ -1,26 +1,78 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Resettables;
 using Nethermind.Evm.Tracing.State;
+using Nethermind.Int256;
 using Nethermind.Logging;
+#if ZK_EVM
+using JournalPosition = nint;
+#else
+using JournalPosition = byte;
+#endif
 
 namespace Nethermind.State
 {
     /// <summary>
     /// Contains common code for both Persistent and Transient storage providers
     /// </summary>
-    internal abstract class PartialStorageProviderBase(ILogManager? logManager)
+    internal abstract class PartialStorageProviderBase(ILogManager logManager)
     {
-        protected readonly Dictionary<StorageCell, StackList<int>> _intraBlockCache = [];
-        protected readonly ILogger _logger = logManager?.GetClassLogger<PartialStorageProviderBase>() ?? throw new ArgumentNullException(nameof(logManager));
-        protected readonly List<Change> _changes = new(Resettable.StartCapacity);
-        private readonly List<Change> _keptInCache = [];
+        protected readonly OptimizedDictionary<StorageCell, nint> _intraBlockCache = [];
+        protected readonly ILogger _logger = logManager.GetClassLogger<PartialStorageProviderBase>();
+        protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
+        private int _protectedPosition = Resettable.EmptyPosition;
+        private int _intraBlockCacheHighWater;
+
+        private const int CachedPositions = 128;
+
+        [InlineArray(CachedPositions)]
+        private struct JournalPositions
+        {
+            private JournalPosition _first;
+        }
+
+        private JournalPositions _positions;
+        private nuint _largeSlot;
+        private nint _largePosition = -1;
+
+        // The last cell found absent from the journal, and the journal length then. Only an append can add the cell,
+        // so the absence holds while the length is the same; a restore or reset forgets it.
+        private StorageCell _journalMissCell;
+        private int _journalMissCount = -1;
+
+        // In a large journal, cache the last write or dictionary hit. The slot's low word rejects
+        // misses before touching the journal. The full cell check handles collisions and position reuse.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ref Change FindRememberedChange(in StorageCell cell, nint after, out nint position)
+        {
+            if (_changes.Count <= CachedPositions) position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
+            else
+            {
+                position = _largePosition;
+                if ((nuint)cell.Index.u0 != _largeSlot) return ref Unsafe.NullRef<Change>();
+            }
+            Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            if (position > after && (nuint)position < (uint)changes.Length)
+            {
+                ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
+                ref readonly StorageCell candidate = ref change.StorageCell;
+                if (candidate.Address == cell.Address && candidate.Index.Equals(in cell.Index))
+                {
+                    Debug.Assert(_intraBlockCache.TryGetValue(cell, out nint head) && head == position);
+                    return ref change;
+                }
+            }
+
+            return ref Unsafe.NullRef<Change>();
+        }
 
         // stack of snapshot indexes on changes for start of each transaction
         // this is needed for OriginalValues for new transactions
@@ -30,15 +82,15 @@ namespace Nethermind.State
         /// Get the storage value at the specified storage cell
         /// </summary>
         /// <param name="storageCell">Storage location</param>
-        /// <returns>Value at cell</returns>
-        public ReadOnlySpan<byte> Get(in StorageCell storageCell) => GetCurrentValue(in storageCell);
+        /// <param name="value">Value at cell</param>
+        public void Get(in StorageCell storageCell, out UInt256 value) => GetCurrentValue(in storageCell, out value);
 
         /// <summary>
         /// Set the provided value to storage at the specified storage cell
         /// </summary>
         /// <param name="storageCell">Storage location</param>
         /// <param name="newValue">Value to store</param>
-        public virtual void Set(in StorageCell storageCell, byte[] newValue) => PushUpdate(in storageCell, newValue);
+        public abstract void Set(in StorageCell storageCell, in UInt256 newValue);
 
         /// <summary>
         /// Creates a restartable snapshot.
@@ -48,6 +100,7 @@ namespace Nethermind.State
         public int TakeSnapshot(bool newTransactionStart)
         {
             int position = _changes.Count - 1;
+            _protectedPosition = position;
             if (_logger.IsTrace) _logger.Trace($"Storage snapshot {position}");
             if (newTransactionStart && position != Resettable.EmptyPosition)
             {
@@ -72,69 +125,65 @@ namespace Nethermind.State
                 throw new InvalidOperationException($"{GetType().Name} tried to restore snapshot {snapshot} beyond current position {currentPosition}");
             }
 
+            _protectedPosition = snapshot;
+            _largePosition = -1;
+            _journalMissCount = -1;
             if (snapshot == currentPosition)
             {
                 return;
             }
 
+            if (snapshot == Resettable.EmptyPosition)
+            {
+                RestoreStorageClears();
+                ResetJournal(trim: false);
+                return;
+            }
+
+            if (_intraBlockCache.Count > _intraBlockCacheHighWater) _intraBlockCacheHighWater = _intraBlockCache.Count;
+
+            ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
             for (int i = 0; i < currentPosition - snapshot; i++)
             {
-                Change change = _changes[currentPosition - i];
-                StackList<int> stack = _intraBlockCache[change!.StorageCell];
-                if (stack.Count == 1)
+                int position = currentPosition - i;
+                ref readonly Change change = ref changes[position];
+                if (change.ChangeType == StorageChangeType.StorageClear)
                 {
-                    if (_changes[stack.Peek()]!.ChangeType == ChangeType.JustCache)
-                    {
-                        int actualPosition = stack.Pop();
-                        if (actualPosition != currentPosition - i)
-                        {
-                            throw new InvalidOperationException($"Expected actual position {actualPosition} to be equal to {currentPosition} - {i}");
-                        }
-
-                        _keptInCache.Add(change);
-                        _changes[actualPosition] = default;
-                        continue;
-                    }
+                    RestoreStorageClear(change.PrevIdx);
+                    continue;
                 }
 
-                int forAssertion = stack.Pop();
-                if (forAssertion != currentPosition - i)
+                if (change.PrevIdx == -1)
                 {
-                    throw new InvalidOperationException($"Expected checked value {forAssertion} to be equal to {currentPosition} - {i}");
+                    if (!_intraBlockCache.Remove(change.StorageCell, out nint removed) || removed != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
                 }
-
-                _changes[currentPosition - i] = default;
-
-                if (stack.Count == 0)
+                else
                 {
-                    _intraBlockCache.Remove(change.StorageCell);
-                    stack.Return();
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
+                    if (Unsafe.IsNullRef(ref head) || head != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
+
+                    head = (nint)(uint)change.PrevIdx;
                 }
             }
 
             CollectionsMarshal.SetCount(_changes, snapshot + 1);
-            currentPosition = _changes.Count - 1;
-            foreach (Change kept in _keptInCache)
-            {
-                currentPosition++;
-                _changes.Add(kept);
-                _intraBlockCache[kept.StorageCell].Push(currentPosition);
-            }
-
-            _keptInCache.Clear();
 
             while (_transactionChangesSnapshots.TryPeek(out int lastOriginalSnapshot) && lastOriginalSnapshot > snapshot)
             {
                 _transactionChangesSnapshots.Pop();
             }
-
         }
+
+        private static void ThrowInvalidHead(in StorageCell cell, int position) =>
+            throw new InvalidOperationException($"Expected the journal head for {cell} at position {position}.");
 
         /// <summary>
         /// Commit persistent storage
         /// </summary>
         /// <param name="stateTracer">State tracer</param>
-        public void Commit(IStorageTracer tracer)
+        public virtual void Commit(IStorageTracer tracer)
         {
             if (_changes.Count == 0)
             {
@@ -151,78 +200,180 @@ namespace Nethermind.State
         /// Used for storage-specific logic
         /// </summary>
         /// <param name="tracer">Storage tracer</param>
-        protected virtual void CommitCore(IStorageTracer tracer) => Reset();
+        protected virtual void CommitCore(IStorageTracer tracer) => ResetJournal(trim: true);
 
         /// <summary>
         /// Reset the storage state
         /// </summary>
-        public virtual void Reset(bool resetBlockChanges = true) => Reset();
+        public virtual void Reset(bool resetBlockChanges = true) => ResetJournal(trim: true);
 
-        private void Reset()
+        private void ResetJournal(bool trim)
         {
             if (_logger.IsTrace) _logger.Trace("Resetting storage");
 
+            ClearIntraBlockCache(trim);
             _changes.Clear();
-            _intraBlockCache.ResetAndClear();
+            _largePosition = -1;
+            _journalMissCount = -1;
+            _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
+        }
+
+        private void ClearIntraBlockCache(bool trim)
+        {
+            int highWater = Math.Max(_intraBlockCacheHighWater, _intraBlockCache.Count);
+            _intraBlockCacheHighWater = highWater;
+            if (!Core.Collections.CollectionExtensions.IsSparseForRemoval(highWater, _intraBlockCache.Capacity))
+            {
+                FullyClearIntraBlockCache(trim);
+                return;
+            }
+
+            ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            for (int i = changes.Length - 1; i >= 0; i--)
+            {
+                ref readonly Change change = ref changes[i];
+                if (change.PrevIdx == -1 && change.ChangeType == StorageChangeType.Update) _intraBlockCache.Remove(change.StorageCell);
+            }
+
+            Debug.Assert(_intraBlockCache.Count == 0, "Every cached cell has an update without a previous one.");
+            if (_intraBlockCache.Count != 0) FullyClearIntraBlockCache(trim);
+        }
+
+        private void FullyClearIntraBlockCache(bool trim)
+        {
+            if (trim)
+            {
+                _intraBlockCache.ClearAndTrim();
+                _intraBlockCacheHighWater = 0;
+            }
+            else
+            {
+                _intraBlockCache.Clear();
+            }
         }
 
         /// <summary>
         /// Attempt to get the current value at the storage cell
         /// </summary>
         /// <param name="storageCell">Storage location</param>
-        /// <param name="bytes">Resulting value</param>
+        /// <param name="value">Resulting value</param>
         /// <returns>True if value has been set</returns>
-        protected bool TryGetCachedValue(in StorageCell storageCell, out byte[]? bytes)
+        protected bool TryGetCachedValue(in StorageCell storageCell, out UInt256 value)
         {
-            // If the cache is completely empty (no writes or reads yet this transaction),
-            // skip hashing the 52-byte cell — TryGetValue would miss anyway.
-            if (_intraBlockCache.Count != 0 && _intraBlockCache.TryGetValue(storageCell, out StackList<int> stack))
+            ref Change head = ref FindJournalHead(in storageCell, out _);
+            if (!Unsafe.IsNullRef(ref head))
             {
-                int lastChangeIndex = stack.Peek();
+                value = head.Value;
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        protected ref Change FindJournalHead(in StorageCell storageCell, out nint position)
+        {
+            if (_changes.Count != 0)
+            {
+                ref Change remembered = ref FindRememberedChange(in storageCell, -1, out position);
+                if (!Unsafe.IsNullRef(ref remembered)) return ref remembered;
+
+                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+                if (!Unsafe.IsNullRef(ref head))
                 {
-                    bytes = _changes[lastChangeIndex].Value;
-                    return true;
+                    position = head;
+                    RememberPosition(in storageCell, position);
+                    return ref CollectionsMarshal.AsSpan(_changes)[(int)(uint)position];
                 }
             }
 
-            bytes = null;
-            return false;
+            RememberJournalMiss(in storageCell);
+            position = -1;
+            return ref Unsafe.NullRef<Change>();
         }
+
+        /// <summary>Records that the journal holds no entry for <paramref name="storageCell"/>.</summary>
+        /// <remarks>
+        /// Only a journal that spans transactions, as in block building, has a transaction snapshot; without one the
+        /// original never reads the journal, so nothing is recorded.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected void RememberJournalMiss(in StorageCell storageCell)
+        {
+            if (_transactionChangesSnapshots.Count == 0) return;
+            _journalMissCell = storageCell;
+            _journalMissCount = _changes.Count;
+        }
+
+        /// <summary>Whether the journal is known to hold no entry for <paramref name="storageCell"/>.</summary>
+        protected bool IsKnownJournalMiss(in StorageCell storageCell) =>
+            _journalMissCount == _changes.Count && _journalMissCell.Index.Equals(in storageCell.Index)
+            && _journalMissCell.Address == storageCell.Address;
 
         /// <summary>
         /// Get the current value at the specified location
         /// </summary>
         /// <param name="storageCell">Storage location</param>
-        /// <returns>Value at location</returns>
-        protected abstract ReadOnlySpan<byte> GetCurrentValue(in StorageCell storageCell);
+        /// <param name="value">Value at location</param>
+        protected abstract void GetCurrentValue(in StorageCell storageCell, out UInt256 value);
 
-        /// <summary>
-        /// Update the storage cell with provided value
-        /// </summary>
-        /// <param name="cell">Storage location</param>
-        /// <param name="value">Value to set</param>
-        private void PushUpdate(in StorageCell cell, byte[] value)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected bool TryCoalesceUpdate(in StorageCell cell, in UInt256 value)
         {
-            StackList<int> stack = SetupRegistry(cell);
-            stack.Push(_changes.Count);
-            _changes.Add(new Change(in cell, value, ChangeType.Update));
+            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition, out _);
+            if (Unsafe.IsNullRef(ref remembered)) return false;
+            remembered.Value = value;
+            return true;
         }
 
-        /// <summary>
-        /// Initialize the StackList at the storage cell position if needed
-        /// </summary>
-        /// <param name="cell"></param>
-        protected StackList<int> SetupRegistry(in StorageCell cell)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void RememberPosition(in StorageCell cell, nint position)
         {
-            ref StackList<int>? value = ref CollectionsMarshal.GetValueRefOrAddDefault(_intraBlockCache, cell, out bool exists);
-            if (!exists)
+            if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (JournalPosition)position;
+            else
             {
-                value = StackList<int>.Rent();
+                _largePosition = position;
+                _largeSlot = (nuint)cell.Index.u0;
+            }
+        }
+
+        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref nint head, bool exists)
+        {
+            int prevIdx = exists ? (int)(uint)head : -1;
+
+            if (prevIdx > _protectedPosition)
+            {
+                // No snapshot can observe the intermediate value of this entry.
+                RememberPosition(in cell, (nint)(uint)prevIdx);
+                CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
+                return;
             }
 
-            return value;
+            // The first write to a cell in a tx (head at or before the tx boundary) captures the
+            // overwritten value as the tx original; later writes carry it forward.
+            int currentSnapshot = _transactionChangesSnapshots.TryPeek(out int s) ? s : Resettable.EmptyPosition;
+            bool firstWriteThisTx = !exists || head <= currentSnapshot;
+            int originalIdx = firstWriteThisTx ? prevIdx : CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].OriginalIdx;
+
+            int index = _changes.Count;
+            head = (nint)(uint)index;
+            CollectionsMarshal.SetCount(_changes, index + 1);
+            CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
+            RememberPosition(in cell, (nint)(uint)index);
         }
+
+        protected void PushStorageClear(int journalIndex)
+        {
+            StorageCell marker = default;
+            _changes.Add(new Change(in marker, UInt256.Zero, StorageChangeType.StorageClear, journalIndex, -1));
+            _protectedPosition = _changes.Count - 1;
+        }
+
+        protected virtual void RestoreStorageClears() { }
+
+        protected virtual void RestoreStorageClear(int journalIndex) =>
+            throw new InvalidOperationException($"{GetType().Name} cannot restore storage clear journal entry {journalIndex}");
 
         /// <summary>
         /// Clear all storage at specified address
@@ -231,36 +382,61 @@ namespace Nethermind.State
         public virtual void ClearStorage(Address address)
         {
             // We are setting cached values to zero so we do not use previously set values
-            // when the contract is revived with CREATE2 inside the same block
-            foreach (KeyValuePair<StorageCell, StackList<int>> cellByAddress in _intraBlockCache)
+            // when the contract is revived with CREATE2 inside the same block.
+            // Clearing existing entries never adds or removes keys, so enumeration remains valid.
+            foreach (StorageCell cell in _intraBlockCache.Keys)
             {
-                if (cellByAddress.Key.Address == address)
+                if (cell.Address == address)
                 {
-                    Set(cellByAddress.Key, StorageTree.ZeroBytes);
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                    ClearSlot(in cell, ref head, exists: true);
                 }
             }
         }
 
+        protected virtual void ClearSlot(in StorageCell cell, ref nint head, bool exists) =>
+            PushUpdate(in cell, UInt256.Zero, ref head, exists);
+
         /// <summary>
         /// Used for tracking each change to storage
         /// </summary>
-        protected readonly struct Change(in StorageCell storageCell, byte[] value, ChangeType changeType)
+        protected struct Change(in StorageCell storageCell, in UInt256 value, StorageChangeType changeType, int prevIdx, int originalIdx)
         {
-            public readonly StorageCell StorageCell = storageCell;
-            public readonly byte[] Value = value;
-            public readonly ChangeType ChangeType = changeType;
+            public StorageCell StorageCell = storageCell;
+            public UInt256 Value = value;
+            public StorageChangeType ChangeType = changeType;
 
-            public bool IsNull => ChangeType == ChangeType.Null;
+            /// <summary>
+            /// Index into <c>_changes</c> of the previous change for the same cell, or the derived
+            /// provider's clear journal for <see cref="StorageChangeType.StorageClear"/>.
+            /// </summary>
+            public int PrevIdx = prevIdx;
+
+            /// <summary>
+            /// Index into <c>_changes</c> of this cell's value at the transaction's start (its EIP-2200
+            /// "original"), or -1 when that is the block-level value in <c>_originalValues</c>. Carried
+            /// forward on later same-tx writes so <see cref="PersistentStorageProvider.GetOriginal"/> is O(1).
+            /// </summary>
+            public int OriginalIdx = originalIdx;
+
+            public readonly bool IsNull => ChangeType == StorageChangeType.Null;
+
+            /// <summary>Overwrites this entry in place with an update of <paramref name="storageCell"/> to <paramref name="value"/>.</summary>
+            public void SetUpdate(in StorageCell storageCell, in UInt256 value, int prevIdx, int originalIdx)
+            {
+                StorageCell = storageCell;
+                Value = value;
+                ChangeType = StorageChangeType.Update;
+                PrevIdx = prevIdx;
+                OriginalIdx = originalIdx;
+            }
         }
 
-        /// <summary>
-        /// Type of change to track
-        /// </summary>
-        protected enum ChangeType
+        protected enum StorageChangeType
         {
-            Null = 0,
-            JustCache,
+            Null,
             Update,
+            StorageClear,
         }
     }
 }

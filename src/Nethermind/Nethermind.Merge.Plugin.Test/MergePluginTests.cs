@@ -23,7 +23,6 @@ using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Network;
 using Nethermind.Runner.Ethereum.Modules;
-using Nethermind.Runner.Test.Ethereum;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.Test.ChainSpecStyle;
@@ -97,15 +96,14 @@ public class MergePluginTests
                 configProvider ?? new ConfigProvider(_mergeConfig, _jsonRpcConfig),
                 Substitute.For<IProcessExitSource>(),
                 [_consensusPlugin!, _plugin],
+                null,
                 LimboLogs.Instance))
             .AddSingleton(Substitute.For<IRpcModuleProvider>())
             .AddSingleton(Substitute.For<IBlockProcessingQueue>())
             .AddSingleton(Substitute.For<IProtocolsManager>())
+            .AddSingleton(Substitute.For<IBlockProducer>())
             .OnBuild(ctx =>
             {
-                INethermindApi api = ctx.Resolve<INethermindApi>();
-                Build.MockOutNethermindApi((NethermindApi)api);
-
                 ctx.Resolve<IBlockProcessingQueue>().IsEmpty.Returns(true);
             });
 
@@ -137,16 +135,12 @@ public class MergePluginTests
         });
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Init_merge_plugin_does_not_throw_exception(bool enabled)
+    [Test]
+    public async Task Init_merge_plugin_does_not_throw_exception([Values] bool enabled)
     {
         using IContainer container = BuildContainer();
-        INethermindApi api = container.Resolve<INethermindApi>();
         _mergeConfig.TerminalTotalDifficulty = enabled ? "0" : null;
-        Assert.DoesNotThrowAsync(async () => await _consensusPlugin!.Init(api));
-        Assert.DoesNotThrowAsync(async () => await _plugin.Init(api));
-        Assert.DoesNotThrowAsync(async () => await _plugin.InitNetworkProtocol());
+        await Assert.DoesNotThrowAsync(async () => await container.Resolve<InitializeMergePlugin>().Execute(default));
         Assert.DoesNotThrow(() => container.Resolve<IBlockProducerFactory>().InitBlockProducer());
     }
 
@@ -187,33 +181,32 @@ public class MergePluginTests
     {
         await using IContainer container = BuildContainer();
         INethermindApi api = container.Resolve<INethermindApi>();
-        Assert.DoesNotThrowAsync(async () => await _consensusPlugin!.Init(api));
-        await _plugin.Init(api);
-        await _plugin.InitNetworkProtocol();
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
         ISyncConfig syncConfig = api.Config<ISyncConfig>();
-        Assert.That(syncConfig.NetworkingEnabled, Is.True);
-        Assert.That(api.GossipPolicy.CanGossipBlocks, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(syncConfig.NetworkingEnabled, Is.True);
+            Assert.That(container.Resolve<IGossipPolicy>().CanGossipBlocks, Is.True);
+        }
         IBlockProducer blockProducer = container.Resolve<IBlockProducerFactory>().InitBlockProducer();
-        Assert.That(blockProducer, Is.InstanceOf<MergeBlockProducer>());
-        Assert.That(container.Resolve<IBlockProductionPolicy>(), Is.InstanceOf<MergeBlockProductionPolicy>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blockProducer, Is.InstanceOf<MergeBlockProducer>());
+            Assert.That(container.Resolve<IBlockProductionPolicy>(), Is.InstanceOf<MergeBlockProductionPolicy>());
+        }
     }
 
     [Test]
     public async Task Init_registers_gas_limit_calculator_for_testing_rpc_module()
     {
         await using IContainer container = BuildContainer();
-        INethermindApi api = container.Resolve<INethermindApi>();
-        await _consensusPlugin!.Init(api);
-        await _plugin.Init(api);
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
 
         Assert.DoesNotThrow(() => container.Resolve<IGasLimitCalculator>());
     }
 
-    [TestCase(true, true)]
-    [TestCase(false, true)]
-    [TestCase(true, false)]
-    [TestCase(false, false)]
-    public async Task InitThrowsWhenNoEngineApiUrlsConfigured(bool jsonRpcEnabled, bool configuredViaAdditionalUrls)
+    [Test]
+    public async Task InitThrowsWhenNoEngineApiUrlsConfigured([Values] bool jsonRpcEnabled, [Values] bool configuredViaAdditionalUrls)
     {
         IJsonRpcConfig jsonRpcConfig;
         if (configuredViaAdditionalUrls)
@@ -233,8 +226,65 @@ public class MergePluginTests
         }
 
         using IContainer container = BuildContainer(new ConfigProvider(_mergeConfig, jsonRpcConfig));
-        INethermindApi api = container.Resolve<INethermindApi>();
-        Assert.That(async () => await _plugin.Init(api), Throws.TypeOf<InvalidConfigurationException>());
+        InitializeMergePlugin step = container.Resolve<InitializeMergePlugin>();
+        Assert.That(async () => await step.Execute(default), Throws.TypeOf<InvalidConfigurationException>());
+    }
+
+    [TestCase(null, ModuleType.Engine)]
+    [TestCase("/tmp/nethermind.ipc", ModuleType.Eth)]
+    public async Task InitThrowsWhenIpcDoesNotServeEngineApi(string? ipcUnixDomainSocketPath, string ipcModule)
+    {
+        JsonRpcConfig jsonRpcConfig = new()
+        {
+            EnabledModules = [ModuleType.Eth],
+            IpcUnixDomainSocketPath = ipcUnixDomainSocketPath,
+            IpcEnabledModules = [ipcModule]
+        };
+
+        await using IContainer container = BuildContainer(new ConfigProvider(_mergeConfig, jsonRpcConfig));
+        InitializeMergePlugin step = container.Resolve<InitializeMergePlugin>();
+        Assert.That(async () => await step.Execute(default), Throws.TypeOf<InvalidConfigurationException>());
+    }
+
+    [Test]
+    public async Task Init_accepts_engine_api_served_only_over_ipc([Values] bool jsonRpcEnabled)
+    {
+        JsonRpcConfig jsonRpcConfig = new()
+        {
+            Enabled = jsonRpcEnabled,
+            EnabledModules = [ModuleType.Eth],
+            IpcUnixDomainSocketPath = "/tmp/nethermind.ipc",
+            IpcEnabledModules = [ModuleType.Engine]
+        };
+
+        await using IContainer container = BuildContainer(new ConfigProvider(_mergeConfig, jsonRpcConfig));
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(jsonRpcConfig.Enabled, Is.True);
+            Assert.That(jsonRpcConfig.IpcEnabledModules, Is.EqualTo(new[] { ModuleType.Engine }));
+        }
+    }
+
+    [Test]
+    public void InitThrowsWhenWebSocketsPortTakesEnginePort([Values] bool webSocketsEnabled, [Values] bool configuredViaAdditionalUrls)
+    {
+        JsonRpcConfig jsonRpcConfig = new() { Enabled = true, WebSocketsPort = 8551 };
+        if (configuredViaAdditionalUrls)
+        {
+            jsonRpcConfig.AdditionalRpcUrls = ["http://localhost:8551|http;ws|net;eth;engine|no-auth"];
+        }
+        else
+        {
+            jsonRpcConfig.EnginePort = 8551;
+        }
+
+        using IContainer container = BuildContainer(new ConfigProvider(_mergeConfig, jsonRpcConfig, new InitConfig { WebSocketsEnabled = webSocketsEnabled }));
+        InitializeMergePlugin step = container.Resolve<InitializeMergePlugin>();
+        Assert.That(async () => await step.Execute(default), webSocketsEnabled
+            ? Throws.TypeOf<InvalidConfigurationException>().With.Property(nameof(InvalidConfigurationException.ExitCode)).EqualTo(ExitCodes.NoEngineModule)
+            : Throws.Nothing);
     }
 
     [Test]
@@ -252,11 +302,13 @@ public class MergePluginTests
         };
 
         await using IContainer container = BuildContainer(new ConfigProvider(_mergeConfig, jsonRpcConfig));
-        INethermindApi api = container.Resolve<INethermindApi>();
-        await _plugin.Init(api);
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
 
-        Assert.That(jsonRpcConfig.Enabled, Is.True);
-        Assert.That(jsonRpcConfig.EnabledModules, Is.Empty);
-        Assert.That(jsonRpcConfig.AdditionalRpcUrls, Is.EqualTo(new[] { "http://localhost:8551|http;ws|net;eth;subscribe;web3;engine;client" }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(jsonRpcConfig.Enabled, Is.True);
+            Assert.That(jsonRpcConfig.EnabledModules, Is.Empty);
+            Assert.That(jsonRpcConfig.AdditionalRpcUrls, Is.EqualTo(new[] { "http://localhost:8551|http;ws|net;eth;subscribe;web3;engine;client" }));
+        }
     }
 }

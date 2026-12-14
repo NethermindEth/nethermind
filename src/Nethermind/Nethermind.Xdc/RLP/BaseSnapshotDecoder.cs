@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Xdc.Types;
 
@@ -11,54 +11,33 @@ namespace Nethermind.Xdc.RLP;
 
 internal abstract class BaseSnapshotDecoder<T> : RlpDecoder<T> where T : Snapshot
 {
-    protected TResult DecodeBase<TResult>(ref RlpReader decoderContext, Func<ulong, Hash256, Address[], TResult> createSnapshot, RlpBehaviors rlpBehaviors = RlpBehaviors.None) where TResult : Snapshot
+    protected abstract T CreateSnapshot(ulong number, Hash256 hash, Address[] candidates);
+
+    protected virtual void DecodeContent(ref RlpReader fields, T snapshot) { }
+
+    protected override T DecodeInternal(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+        => (rlpBehaviors & RlpBehaviors.TrustedInput) != 0
+            ? Decode<OffFlag>(ref decoderContext, rlpBehaviors)
+            : Decode<OnFlag>(ref decoderContext, rlpBehaviors);
+
+    private T Decode<TCanonicalChecks>(ref RlpReader decoderContext, RlpBehaviors rlpBehaviors) where TCanonicalChecks : struct, IFlag
     {
-        if (decoderContext.IsNextItemEmptyList())
+        if (decoderContext.TryReadEmptySequence())
         {
-            decoderContext.ReadByte();
             return null;
         }
 
-        decoderContext.ReadSequenceLength();
-        ulong number = decoderContext.DecodeULong();
-        Hash256 hash256 = decoderContext.DecodeKeccak();
-        Address[] candidates = DecodeAddressArray(ref decoderContext);
-        return createSnapshot(number, hash256, candidates);
-    }
-    public static Address[] DecodeAddressArray(ref RlpReader decoderContext)
-    {
-        if (decoderContext.IsNextItemEmptyList())
-        {
-            _ = decoderContext.ReadByte();
-            return [];
-        }
-
-        int length = decoderContext.ReadSequenceLength();
-
-        Address[] addresses = new Address[length / Rlp.LengthOfAddressRlp];
-
-        int index = 0;
-        while (length > 0)
-        {
-            addresses[index++] = decoderContext.DecodeAddress();
-            length -= Rlp.LengthOfAddressRlp;
-        }
-
-        return addresses;
+        RlpReader fields = decoderContext.EnterSequence<TCanonicalChecks>(out int itemLength);
+        ulong number = fields.DecodeULong<TCanonicalChecks>();
+        Hash256 hash256 = fields.DecodeKeccak();
+        Address[] candidates = XdcRlpHelpers.DecodeAddressArray(ref fields);
+        T snapshot = CreateSnapshot(number, hash256, candidates);
+        DecodeContent(ref fields, snapshot);
+        decoderContext.ExitSequenceIgnoringRest(in fields, itemLength);
+        return snapshot;
     }
 
-    public override Rlp Encode(T item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
-    {
-        if (item is null)
-            return Rlp.OfEmptyList;
-
-        byte[] bytes = new byte[GetLength(item, rlpBehaviors)];
-        RlpWriter writer = new(bytes);
-        Encode(ref writer, item, rlpBehaviors);
-        return new Rlp(bytes);
-    }
-
-    public override void Encode<TWriter>(ref TWriter writer, T item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    public override void Encode(ref RlpWriter writer, T item, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
         if (item is null)
         {
@@ -66,31 +45,20 @@ internal abstract class BaseSnapshotDecoder<T> : RlpDecoder<T> where T : Snapsho
             return;
         }
 
-        writer.StartSequence(GetContentLength(item, rlpBehaviors));
+        RlpSequence sequence = writer.StartSequence(GetContentLength(item, rlpBehaviors));
         EncodeContent(ref writer, item, rlpBehaviors);
+        writer.EndSequence(sequence);
     }
 
-    protected virtual void EncodeContent<TWriter>(ref TWriter writer, T item, RlpBehaviors rlpBehaviors)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    protected virtual void EncodeContent(ref RlpWriter writer, T item, RlpBehaviors rlpBehaviors)
     {
         writer.Encode(item.BlockNumber);
         writer.Encode(item.HeaderHash);
 
         if (item.NextEpochCandidates is null)
-            writer.StartSequence(0);
+            writer.EncodeNullObject();
         else
-            EncodeAddressSequence(ref writer, item.NextEpochCandidates);
-    }
-
-    protected void EncodeAddressSequence<TWriter>(ref TWriter writer, Address[] nextEpochCandidates)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
-    {
-        int length = nextEpochCandidates.Length;
-        writer.StartSequence(Rlp.LengthOfAddressRlp * length);
-        for (int i = 0; i < length; i++)
-        {
-            writer.Encode(nextEpochCandidates[i]);
-        }
+            XdcRlpHelpers.EncodeAddressSequence(ref writer, item.NextEpochCandidates);
     }
 
     public override int GetLength(T item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, rlpBehaviors));
@@ -102,7 +70,7 @@ internal abstract class BaseSnapshotDecoder<T> : RlpDecoder<T> where T : Snapsho
         int length = 0;
         length += Rlp.LengthOf(item.BlockNumber);
         length += Rlp.LengthOf(item.HeaderHash);
-        length += Rlp.LengthOfSequence(Rlp.LengthOfAddressRlp * item.NextEpochCandidates?.Length ?? 0);
+        length += XdcRlpHelpers.LengthOfAddressSequence(item.NextEpochCandidates);
         return length;
     }
 }

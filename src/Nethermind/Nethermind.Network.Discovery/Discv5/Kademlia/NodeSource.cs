@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics.CodeAnalysis;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Discovery.Kademlia;
-using Nethermind.Network.Enr;
 using Nethermind.Stats.Model;
 
 namespace Nethermind.Network.Discovery.Discv5.Kademlia;
@@ -17,19 +17,19 @@ public sealed class NodeSource(
     IKademlia<PublicKey, Node> kademlia,
     IKademliaDiscovery<PublicKey, Node> kademliaDiscovery,
     ITopicDiscoveryService topicDiscoveryService,
-    IForkIdTopicProvider forkIdTopicProvider,
+    IEnumerable<Lazy<DiscoveryTopic>> topics,
     IDiscoveryConfig discoveryConfig,
     KademliaConfig<Node> kademliaConfig,
     IDiscv5RecordFilter recordFilter,
+    IForkInfo forkInfo,
     ILogManager logManager)
     : IKademliaNodeSource
 {
     private const int ChannelCapacity = 64;
-    private const int ForkTopicResultLimit = 16;
 
     private readonly ILogger _logger = logManager.GetClassLogger<NodeSource>();
     private readonly Hash256 _currentNodeHash = kademliaConfig.CurrentNodeId.IdHash;
-    private readonly int _recentNodeLimit = RecentNodeFilter.GetLimit(kademliaConfig.KSize, Hash256KademliaDistance.Instance.MaxDistance, ChannelCapacity);
+    private readonly int _recentNodeLimit = RecentNodeFilter.GetLimit(kademliaConfig.KSize, ValueHash256KademliaDistance.Instance.MaxDistance, ChannelCapacity);
 
     public async IAsyncEnumerable<Node> DiscoverNodes([EnumeratorCancellation] CancellationToken token)
     {
@@ -54,11 +54,15 @@ public sealed class NodeSource(
 
         if (_logger.IsDebug) _logger.Debug($"Discv5 node source emitted {initialNodes} initial nodes from the routing table.");
 
-        Task activeDiscoveryTask = DiscoverAsync();
-        Task forkTopicDiscoveryTask = discoveryConfig.IsTopicDiscoveryEnabled()
-            ? DiscoverForkTopicAsync()
-            : Task.CompletedTask;
-        Task discoverTask = Task.WhenAll(activeDiscoveryTask, forkTopicDiscoveryTask);
+        List<Task> discoveryTasks = [DiscoverAsync()];
+        if (discoveryConfig.IsTopicDiscoveryEnabled())
+        {
+            foreach (Lazy<DiscoveryTopic> service in topics)
+            {
+                discoveryTasks.Add(RunTopicAsync(service, advertise: true));
+                discoveryTasks.Add(RunTopicAsync(service, advertise: false));
+            }
+        }
         kademlia.OnNodeAdded += Handler;
         try
         {
@@ -74,7 +78,7 @@ public sealed class NodeSource(
             channel.Writer.TryComplete();
             try
             {
-                await discoverTask;
+                await Task.WhenAll(discoveryTasks);
             }
             catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
             {
@@ -99,39 +103,28 @@ public sealed class NodeSource(
             }
         }
 
-        async Task DiscoverForkTopicAsync()
+        async Task RunTopicAsync(Lazy<DiscoveryTopic> service, bool advertise)
         {
-            Hash256? currentTopic = null;
-            while (!discoveryToken.IsCancellationRequested)
+            try
             {
-                try
+                Hash256 topic = service.Value.Id;
+                if (advertise)
                 {
-                    if (forkIdTopicProvider.TryGetCurrentTopic(out Hash256 topic, out Nethermind.Network.ForkId forkId))
-                    {
-                        if (currentTopic is null || !currentTopic.Equals(topic))
-                        {
-                            currentTopic = topic;
-                            if (_logger.IsDebug) _logger.Debug($"Discv5 fork topic switched to {topic} for fork id {forkId}.");
-                        }
-
-                        _ = await topicDiscoveryService.AdvertiseAsync(topic, discoveryToken);
-                        Node[] advertisers = await topicDiscoveryService.DiscoverAsync(topic, ForkTopicResultLimit, discoveryToken);
-                        for (int i = 0; i < advertisers.Length; i++)
-                        {
-                            await WritePeerCandidate(advertisers[i], discoveryToken);
-                        }
-                    }
-                }
-                catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    if (_logger.IsError) _logger.Error("Discv5 fork topic discovery loop failed.", ex);
+                    await topicDiscoveryService.AdvertiseAsync(topic, discoveryToken);
+                    return;
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(discoveryConfig.DiscoveryInterval, 1_000)), discoveryToken);
+                await foreach (Node node in topicDiscoveryService.DiscoverAsync(topic, discoveryToken))
+                {
+                    await WritePeerCandidate(node, discoveryToken);
+                }
+            }
+            catch (OperationCanceledException ex) when (discoveryToken.IsCancellationRequested || ex.CancellationToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (_logger.IsError) _logger.Error($"Discv5 topic {(advertise ? "advertisement" : "lookup")} failed.", ex);
             }
         }
 
@@ -162,15 +155,19 @@ public sealed class NodeSource(
 
             if (channel.Writer.TryWrite(peerCandidate))
             {
-                if (_logger.IsDebug) _logger.Debug($"Discv5 node source queued discovered node {peerCandidate:s}.");
+                if (_logger.IsTrace) TraceQueuedDiscoveredNode(peerCandidate);
                 return;
             }
 
             recentlyWrittenNodes.Release(peerCandidate.IdHash);
             if (_logger.IsTrace)
             {
-                _logger.Trace($"Discv5 node source queue is full, dropping discovered node {node:s}.");
+                _logger.Trace($"Discv5 node source queue is full, dropping discovered node {node.ToString("s"):hide}.");
             }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void TraceQueuedDiscoveredNode(Node candidate) =>
+                _logger.Trace($"Discv5 node source queued discovered node {candidate.ToString("s"):hide}.");
         }
 
         bool TryReservePeerCandidate(Node node, [NotNullWhen(true)] out Node? peerCandidate)
@@ -193,24 +190,50 @@ public sealed class NodeSource(
     private bool TryCreatePeerCandidate(Node discoveryNode, [NotNullWhen(true)] out Node? peerCandidate)
     {
         peerCandidate = null;
-        if (string.IsNullOrEmpty(discoveryNode.Enr))
+        if (discoveryNode.Enr is not { Signature: not null } record)
         {
             return false;
         }
 
         try
         {
-            NodeRecord record = NodeRecord.FromEnrString(discoveryNode.Enr);
+            if (record.EnrSequence < discoveryNode.HighestObservedEnrSequence)
+            {
+                if (_logger.IsTrace) _logger.Trace($"Skipping stale discv5 ENR peer candidate for {discoveryNode.ToString("s"):hide}.");
+                return false;
+            }
+
             if (recordFilter.Excludes(record))
             {
                 return false;
             }
 
-            return Node.TryFromEnr(record, out peerCandidate);
+            if (!forkInfo.IsNodeRecordForkCompatible(record))
+            {
+                if (_logger.IsTrace) _logger.Trace($"Skipping discv5 discovered node {discoveryNode.ToString("s"):hide} with incompatible fork ID.");
+                return false;
+            }
+
+            AddressFamily addressFamily = DiscoveryAddressSupport.GetFamily(discoveryNode.DiscoveryAddress.Address);
+            // EIP-778 endpoints are independent: prefer the proven discovery family without
+            // discarding a record whose only usable RLPx endpoint belongs to the other family.
+            if (!Node.TryFromEnr(record, addressFamily, out peerCandidate) &&
+                !Node.TryFromEnr(record, out peerCandidate))
+            {
+                return false;
+            }
+
+            if (discoveryNode.IsVerifiedEnr(record))
+            {
+                peerCandidate.SetVerifiedEnr(record);
+            }
+
+            peerCandidate.ObserveEnrSequence(discoveryNode.HighestObservedEnrSequence);
+            return true;
         }
         catch (Exception e)
         {
-            if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 discovered ENR for {discoveryNode}: {e}");
+            if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 discovered ENR for {discoveryNode:hide}: {e:hide}");
             return false;
         }
     }

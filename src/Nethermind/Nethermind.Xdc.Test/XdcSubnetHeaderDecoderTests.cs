@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using Nethermind.Xdc.RLP;
@@ -17,25 +19,17 @@ namespace Nethermind.Xdc.Test
             XdcSubnetBlockHeaderBuilder builder = Build.A.XdcSubnetBlockHeader();
             XdcSubnetBlockHeader header = builder.TestObject;
 
-            Rlp encoded = codec.Encode(header, forSealing ? RlpBehaviors.ForSealing : RlpBehaviors.None);
-            return (header, encoded.Bytes);
+            byte[] encoded = codec.Encode(header, forSealing ? RlpBehaviors.ForSealing : RlpBehaviors.None);
+            return (header, encoded);
         }
 
         [Test]
         public void EncodeDecode_RoundTrip_Matches_AllFields()
         {
             XdcSubnetHeaderDecoder codec = new();
-            (XdcSubnetBlockHeader? original, byte[]? encodedBytes) = BuildHeaderAndDefaultEncode(codec);
+            XdcSubnetBlockHeader original = Build.A.XdcSubnetBlockHeader().TestObject;
 
-            // Decode
-            RlpReader context = new(encodedBytes);
-            BlockHeader? decodedBase = codec.Decode(ref context);
-            Assert.That(decodedBase, Is.Not.Null, "The decoded header should not be null.");
-            Assert.That(decodedBase, Is.InstanceOf<XdcSubnetBlockHeader>(), "The decoded header should be an instance of XdcSubnetBlockHeader.");
-
-            XdcSubnetBlockHeader decoded = (XdcSubnetBlockHeader)decodedBase!;
-
-            Assert.That(decoded, Is.EqualTo(original).UsingXdcComparer(compareHash: false));
+            AssertRoundTrip(codec, original);
         }
 
         [Test]
@@ -71,9 +65,49 @@ namespace Nethermind.Xdc.Test
             RlpReader context = new(encodedBytes);
             XdcSubnetBlockHeader unencoded = (XdcSubnetBlockHeader)decoder.Decode(ref context, RlpBehaviors.ForSealing)!;
 
-            Assert.That(unencoded.Validator, Is.Null, "ForSealing encoding should not contain Validator field.");
-            Assert.That(unencoded.NextValidators, Is.Null, "ForSealing encoding should not contain NextValidators field.");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(unencoded.Validator, Is.Null, "ForSealing encoding should not contain Validator field.");
+                Assert.That(unencoded.NextValidators, Is.Null, "ForSealing encoding should not contain NextValidators field.");
+            }
         }
 
+        [Test]
+        public void Encode_EmptySubnetCollections_DecodesToOriginalHeader()
+        {
+            XdcSubnetHeaderDecoder decoder = new();
+            XdcSubnetBlockHeaderBuilder builder = Build.A.XdcSubnetBlockHeader();
+            builder.WithValidators(Array.Empty<byte>());
+            builder.WithNextValidators(Array.Empty<byte>());
+            builder.WithPenalties(Array.Empty<byte>());
+
+            AssertRoundTrip(decoder, builder.TestObject);
+        }
+
+        [Test]
+        public void Encode_SubnetAddressCollections_DecodesToOriginalHeader()
+        {
+            XdcSubnetHeaderDecoder decoder = new();
+            Address[] validators = [Address.FromNumber(1), Address.FromNumber(2)];
+            Address[] nextValidators = [Address.FromNumber(3)];
+            Address[] penalties = [Address.FromNumber(4)];
+            XdcSubnetBlockHeaderBuilder builder = Build.A.XdcSubnetBlockHeader();
+            builder.WithValidators(validators);
+            builder.WithNextValidators(nextValidators);
+            builder.WithPenalties(penalties);
+
+            AssertRoundTrip(decoder, builder.TestObject);
+        }
+
+        private static void AssertRoundTrip(XdcSubnetHeaderDecoder codec, XdcSubnetBlockHeader original)
+        {
+            RlpReader context = new(codec.Encode(original));
+
+            BlockHeader? decodedBase = codec.Decode(ref context);
+            Assert.That(decodedBase, Is.InstanceOf<XdcSubnetBlockHeader>(), "The decoded header should be an instance of XdcSubnetBlockHeader.");
+
+            XdcSubnetBlockHeader decoded = (XdcSubnetBlockHeader)decodedBase!;
+            Assert.That(decoded, Is.EqualTo(original).UsingXdcComparer(compareHash: false));
+        }
     }
 }

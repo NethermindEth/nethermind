@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using Nethermind.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Nethermind.Kademlia;
 
@@ -23,12 +23,22 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
     IKademliaDistance<TKadKey> distance,
     INodeHealthTracker<TNode> nodeHealthTracker,
     KademliaConfig<TNode> config,
-    ILogManager? logManager = null) : ILookupAlgo<TNode, TKadKey>
+    ILoggerFactory loggerFactory) : ILookupAlgo<TNode, TKadKey>
     where TNode : notnull
     where TKadKey : notnull
 {
+    public LookupKNearestNeighbour(
+        IRoutingTable<TNode, TKadKey> routingTable,
+        INodeHashProvider<TNode, TKadKey> nodeHashProvider,
+        IKademliaDistance<TKadKey> distance,
+        INodeHealthTracker<TNode> nodeHealthTracker,
+        KademliaConfig<TNode> config)
+        : this(routingTable, nodeHashProvider, distance, nodeHealthTracker, config, NullLoggerFactory.Instance)
+    {
+    }
+
     private readonly TimeSpan _findNeighbourHardTimeout = config.LookupFindNeighbourHardTimeout;
-    private readonly ILogger _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<LookupKNearestNeighbour<TKey, TNode, TKadKey>>();
+    private readonly ILogger _logger = loggerFactory.CreateLogger<LookupKNearestNeighbour<TKey, TNode, TKadKey>>();
 
     public async Task<TNode[]> Lookup(
         TKadKey targetHash,
@@ -36,7 +46,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
         Func<TNode, CancellationToken, Task<TNode[]?>> findNeighbourOp,
         CancellationToken token
     )
-        => await LookupCore(targetHash, k, findNeighbourOp, null, token);
+        => await LookupCore(targetHash, k, findNeighbourOp, null, token, callerToken: token);
 
     public async IAsyncEnumerable<TNode> LookupNodes(
         TKadKey targetHash,
@@ -86,7 +96,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
             Exception? error = null;
             try
             {
-                _ = await LookupCore(targetHash, maxResults, findNeighbourOp, Publish, cts.Token);
+                _ = await LookupCore(targetHash, maxResults, findNeighbourOp, Publish, cts.Token, callerToken: token);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
@@ -124,19 +134,20 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
         int k,
         Func<TNode, CancellationToken, Task<TNode[]?>> findNeighbourOp,
         Func<TNode, bool>? publishNode,
-        CancellationToken token
+        CancellationToken token,
+        CancellationToken callerToken
     )
     {
-        if (_logger.IsDebug)
-        {
-            _logger.Debug($"Initiate lookup for hash {targetHash}");
-        }
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Initiate lookup for hash {targetHash}");
 
+        // `token` drives this lookup and is shadowed below by a linked source cancelled on normal
+        // completion — the drain after a worker finishes, and (via LookupNodes) on reaching maxResults.
+        // `callerToken` is the real caller/shutdown token, used to tell an expected teardown failure from
+        // a genuine one; it is never cancelled by normal completion.
         using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         token = cts.Token;
 
-        ConcurrentDictionary<TKadKey, TNode> queried = new();
-        ConcurrentDictionary<TKadKey, TNode> seen = new();
+        HashSet<TKadKey> seen = [];
 
         IComparer<TKadKey> comparer = Comparer<TKadKey>.Create((h1, h2) =>
             distance.Compare(h1, h2, targetHash));
@@ -160,7 +171,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
         foreach (TNode node in routingTable.GetKNearestNeighbour(targetHash))
         {
             TKadKey nodeHash = nodeHashProvider.GetHash(node);
-            if (!seen.TryAdd(nodeHash, node))
+            if (!seen.Add(nodeHash))
             {
                 continue;
             }
@@ -180,7 +191,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
             {
                 while (!Volatile.Read(ref finished))
                 {
-                    token.ThrowIfCancellationRequested();
+                    if (token.IsCancellationRequested) break;
                     if (!TryGetNodeToQuery(out TKadKey toQueryHash, out TNode toQueryNode))
                     {
                         if (queryingTask > 0)
@@ -191,7 +202,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
                         }
 
                         // No node to query and running query.
-                        if (_logger.IsTrace) _logger.Trace("Stopping lookup. No node to query.");
+                        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("Stopping lookup. No node to query.");
                         break;
                     }
 
@@ -199,11 +210,10 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
                     {
                         if (ShouldStopDueToNoBetterResult(out int round))
                         {
-                            if (_logger.IsTrace) _logger.Trace("Stopping lookup. No better result.");
+                            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace("Stopping lookup. No better result.");
                             break;
                         }
 
-                        queried.TryAdd(toQueryHash, toQueryNode);
                         TNode[]? neighbours = await WrappedFindNeighbourOp(toQueryNode);
                         if (neighbours is null) continue;
 
@@ -248,7 +258,15 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
             try
             {
                 // targetHash is implied in findNeighbourOp
-                TNode[]? ret = await findNeighbourOp(node, cts.Token);
+                Task<TNode[]?> request = findNeighbourOp(node, cts.Token);
+                await ((Task)request).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (request.IsCanceled && cts.IsCancellationRequested)
+                {
+                    if (!token.IsCancellationRequested) nodeHealthTracker.OnRequestFailed(node);
+                    return null;
+                }
+
+                TNode[]? ret = await request;
                 if (ret is null) return null;
 
                 nodeHealthTracker.OnIncomingMessageFrom(node);
@@ -260,23 +278,26 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
                 nodeHealthTracker.OnRequestFailed(node);
                 return null;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                throw;
+                return null;
             }
             catch (Exception e)
             {
                 nodeHealthTracker.OnRequestFailed(node);
-                // Transport failures (e.g. unreachable host) are expected during discovery, so log them quietly.
-                bool shouldWarn = e is not SocketException && e.InnerException is not SocketException;
-                if (shouldWarn)
+                // Expected-and-quiet: a failure after the caller's token is cancelled (teardown, in whatever
+                // shape DotNetty raises), or a transport failure (unreachable host, torn-down channel —
+                // ClosedChannelException derives from IOException). Anything else is a genuine fault and
+                // warrants a warning. Use the caller's token, not the internal one, which is also cancelled
+                // on the normal drain after the first worker returns and on reaching maxResults.
+                bool isExpectedFailure = callerToken.IsCancellationRequested
+                    || e is SocketException or IOException
+                    || e.InnerException is SocketException or IOException;
+                if (!isExpectedFailure)
                 {
-                    if (_logger.IsWarn) _logger.Warn($"Find neighbour op failed: {e}");
+                    if (_logger.IsEnabled(LogLevel.Warning)) _logger.LogWarning($"Find neighbour op failed: {e}");
                 }
-                else if (_logger.IsDebug)
-                {
-                    _logger.Debug($"Find neighbour op failed: {e.Message}");
-                }
+                else if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Find neighbour op failed: {e.Message}");
                 return null;
             }
         }
@@ -314,11 +335,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
                 {
                     TKadKey neighbourHash = nodeHashProvider.GetHash(neighbour);
 
-                    // Already queried, we ignore
-                    if (queried.ContainsKey(neighbourHash)) continue;
-
-                    // When seen already dont record
-                    if (!seen.TryAdd(neighbourHash, neighbour)) continue;
+                    if (!seen.Add(neighbourHash)) continue;
 
                     bestSeen.Enqueue((neighbourHash, neighbour), neighbourHash);
                     if (!TryPublish(neighbour))
@@ -372,7 +389,7 @@ public class LookupKNearestNeighbour<TKey, TNode, TKadKey>(
                     // Why not just _alpha?
                     // Because there could be currently running work that may increase closestNodeRound.
                     // So including this worker, assume no more
-                    if (_logger.IsTrace) _logger.Trace($"No more closer node. Round: {round}, closestNodeRound {closestNodeRound}");
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"No more closer node. Round: {round}, closestNodeRound {closestNodeRound}");
                     return true;
                 }
 

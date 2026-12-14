@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -28,10 +29,22 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private ReadOnlyBlockAccessList? _suggestedBlockAccessList;
     private BlockHeader? _suggestedBlockHeader;
     private IWorldState? _parentReader;
-    private Dictionary<ValueHash256, (uint Index, byte[] Code)>? _codeChangesByHash;
+    private static readonly ReadOnlyAccountChanges EmptyChanges = new(Address.Zero);
+    internal bool AllowUndeclaredFrameReads { private get; set; }
+    private WorldState? _parentWorldState;
+    private FrozenDictionary<ValueHash256, (uint Index, byte[] Code)>? _codeChangesByHash;
     private uint _blockAccessIndex = 0;
-    private EvmWord _readScratch;
-    private EvmWord _originalScratch;
+    private Address? _contextAccount;
+    private ReadOnlyAccountChanges? _contextChanges;
+    private readonly Dictionary<StorageCell, UInt256> _pureReadValues = [];
+    private StorageCell _lastPureRead;
+    private UInt256 _lastPureReadValue;
+    private bool _hasPureRead;
+    // A nonconsecutive hit enables the dictionary probe until the next miss.
+    private bool _reusePureReads;
+    private Address? _lastPureAccountAddress;
+    private Account? _lastPureAccount;
+    private BalReadCoverage? _readCoverage;
     private UInt256 _scratchBalance;
     private ValueHash256 _scratchCodeHash;
     private readonly TransientStorageProvider _transientStorageProvider = new(logManager);
@@ -41,10 +54,23 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     public void SetBlockAccessIndex(uint index) => _blockAccessIndex = index;
 
     public void Setup(Block suggestedBlock)
+        => Setup(suggestedBlock, null);
+
+    /// <summary>Sets up a BAL-backed execution slice with optional worker-owned storage-read coverage.</summary>
+    public void Setup(Block suggestedBlock, BalReadCoverage? readCoverage)
     {
+        _contextAccount = null;
+        _contextChanges = null;
+        _readCoverage = readCoverage;
         _suggestedBlockAccessList = suggestedBlock.BlockAccessList;
         _suggestedBlockHeader = suggestedBlock.Header;
-        _codeChangesByHash = BuildCodeChangesByHash();
+        _pureReadValues.ClearAndTrim();
+        _hasPureRead = false;
+        _reusePureReads = false;
+        _lastPureReadValue = default;
+        _lastPureAccountAddress = null;
+        _lastPureAccount = null;
+        _codeChangesByHash = _suggestedBlockAccessList?.GetCodeChangesByHash();
         _transientStorageProvider.Reset();
     }
 
@@ -56,120 +82,280 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         }
 
         _parentReader = parentReader;
+        _parentWorldState = parentReader as WorldState;
     }
 
     public void ClearParentReader()
     {
+        _readCoverage = null;
+        AllowUndeclaredFrameReads = false;
         _parentReader = null;
+        _parentWorldState = null;
         _suggestedBlockAccessList = null;
         _suggestedBlockHeader = null;
         _codeChangesByHash = null;
+        _contextAccount = null;
+        _contextChanges = null;
+        _pureReadValues.ClearAndTrim();
+        _hasPureRead = false;
+        _reusePureReads = false;
+        _lastPureReadValue = default;
+        _lastPureAccountAddress = null;
+        _lastPureAccount = null;
     }
 
-    public class InvalidBlockLevelAccessListException(BlockHeader block, string message) : InvalidBlockException(block, "InvalidBlockLevelAccessList: " + message);
+    public class InvalidBlockLevelAccessListException(BlockHeader block, string message) : InvalidBlockException(block, "InvalidBlockLevelAccessList: " + message)
+    {
+        internal bool UndeclaredAccess { get; init; }
+    }
 
     public override void AddToBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance) => oldBalance = GetBalance(address);
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A prior transaction that only touched an empty account records no indexed change in the suggested
+    /// BAL, so the EIP-161 deletion such a touch causes is invisible here: an empty parent account that an
+    /// earlier transaction already removed is reported as still existing. Distinguishing that from the
+    /// first touch of the same account is not possible from the BAL, which declares both identically, and
+    /// this arm favours the first touch. The result is only read by the EIP-161 RIPEMD-160 exception in
+    /// <c>VirtualMachine.RunPrecompile</c>, which credits a value-less call only to an account that is
+    /// present and empty. Here <see cref="AccountExists"/> means non-empty, so that exception never
+    /// reaches this method and the divergence has no effect.
+    /// </remarks>
     public override bool AddToBalanceAndCreateIfNotExists(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance)
     {
         oldBalance = GetBalance(address);
-        return !AccountExists(address);
+        if (AccountExists(address)) return false;
+
+        ReadOnlyAccountChanges changes = ResolveContext(address);
+        if (changes.TryGetLastBalanceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out _)
+            || changes.TryGetLastCodeChangeBefore(_blockAccessIndex, out _))
+        {
+            // EIP-161 removes an account left empty by a prior transaction.
+            return true;
+        }
+
+        // An unchanged empty parent account still physically exists, despite being logically dead.
+        return _parentWorldState is { } parent
+            ? ReadParentAccount(parent, address) is null
+            : !_parentReader!.AccountExists(address);
     }
 
-    public override ReadOnlySpan<byte> Get(in StorageCell storageCell)
+    public override void Get(in StorageCell storageCell, out UInt256 value)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(storageCell.Address);
+        if (TryGetCachedDeclaredRead(in storageCell, out value))
+        {
+            _readCoverage?.TryMark(in storageCell);
+            return;
+        }
+        GetStorageSlow(in storageCell, out value);
+    }
 
-        if (TryGetDeclaredSlotChanges(accountChanges, storageCell.Index, out ReadOnlySlotChanges? slotChanges))
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GetStorageSlow(in StorageCell storageCell, out UInt256 value)
+    {
+        if (_reusePureReads && TryReadRevisitedCell(in storageCell, out value))
+        {
+            _readCoverage?.TryMark(in storageCell);
+            return;
+        }
+        ReadOnlyAccountChanges accountChanges = ResolveContext(storageCell.Address);
+
+        if (accountChanges.TryGetDeclaredSlotChanges(storageCell.Index, out ReadOnlySlotChanges? slotChanges))
+        {
+            if (slotChanges is null) _readCoverage?.TryMark(storageCell);
+            if (slotChanges is not null && slotChanges.TryGetLastBefore(_blockAccessIndex, out StorageChange storageChange))
+            {
+                value = storageChange.Value;
+                return;
+            }
+
+            if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
+            _parentReader!.Get(in storageCell, out value);
+            return;
+        }
+
+        if (AllowUndeclaredFrameReads)
+        {
+            _parentReader!.Get(in storageCell, out value);
+            return;
+        }
+        throw MissingStorage(storageCell);
+    }
+
+    public override void GetOriginal(in StorageCell storageCell, out UInt256 value)
+    {
+        if (TryGetCachedDeclaredRead(in storageCell, out value)) return;
+        GetOriginalStorageSlow(in storageCell, out value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GetOriginalStorageSlow(in StorageCell storageCell, out UInt256 value)
+    {
+        if (_reusePureReads && TryReadRevisitedCell(in storageCell, out value)) return;
+        ReadOnlyAccountChanges accountChanges = ResolveContext(storageCell.Address);
+
+        if (accountChanges.TryGetDeclaredSlotChanges(storageCell.Index, out ReadOnlySlotChanges? slotChanges))
         {
             if (slotChanges is not null && slotChanges.TryGetLastBefore(_blockAccessIndex, out StorageChange storageChange))
             {
-                // Copy the BE bytes into per-instance scratch; span valid until the next Get on this instance.
-                _readScratch = storageChange.Value;
-                return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<EvmWord, byte>(ref _readScratch), 32)
-                    .WithoutLeadingZeros();
+                value = storageChange.Value;
+                return;
             }
 
-            return parentReader.Get(storageCell);
+            if (slotChanges is null && ReadDeclaredStorageSlow(in storageCell, out value)) return;
+            _parentReader!.GetOriginal(in storageCell, out value);
+            return;
         }
 
-        ThrowMissingStorage(storageCell);
-        return default;
-    }
-
-    public override ReadOnlySpan<byte> GetOriginal(in StorageCell storageCell)
-    {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(storageCell.Address);
-
-        if (TryGetDeclaredSlotChanges(accountChanges, storageCell.Index, out ReadOnlySlotChanges? slotChanges))
+        if (AllowUndeclaredFrameReads)
         {
-            if (slotChanges is not null && slotChanges.TryGetLastBefore(_blockAccessIndex, out StorageChange storageChange))
-            {
-                _originalScratch = storageChange.Value;
-                return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<EvmWord, byte>(ref _originalScratch), 32)
-                    .WithoutLeadingZeros();
-            }
-
-            return parentReader.GetOriginal(storageCell);
+            _parentReader!.GetOriginal(in storageCell, out value);
+            return;
         }
-
-        ThrowMissingStorage(storageCell);
-        return default;
+        throw MissingStorage(storageCell);
     }
+
+    /// <remarks>Writes do not reach this state, so its balance is the one at the start of the transaction.</remarks>
+    public override UInt256 GetOriginalBalance(Address address) => GetBalance(address);
 
     public override void IncrementNonce(Address address, ulong delta, out ulong oldNonce) => oldNonce = GetNonce(address);
+
+    /// <remarks>
+    /// Only read-only declarations against an immutable parent enter this cache; Setup and ClearParentReader invalidate it.
+    /// On a miss, the caller must overwrite the output through the slow path.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryGetCachedDeclaredRead(in StorageCell cell, out UInt256 value)
+    {
+        if (_hasPureRead && _lastPureRead.Index == cell.Index && _lastPureRead.Address == cell.Address)
+        {
+            value = _lastPureReadValue;
+            return true;
+        }
+        Unsafe.SkipInit(out value);
+        return false;
+    }
+
+    private bool TryReadRevisitedCell(in StorageCell cell, out UInt256 value)
+    {
+        if (_pureReadValues.TryGetValue(cell, out value))
+        {
+            _lastPureRead = cell;
+            _lastPureReadValue = value;
+            return true;
+        }
+
+        _reusePureReads = false;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ReadDeclaredStorageSlow(in StorageCell cell, out UInt256 value)
+    {
+        value = default;
+        if (_parentWorldState is not { } worldState) return false;
+        ref UInt256 cached = ref CollectionsMarshal.GetValueRefOrAddDefault(_pureReadValues, cell, out bool exists);
+        // The concrete parent reads its own caches and cannot resize this worker's dictionary.
+        if (exists) _reusePureReads = true;
+        else worldState.GetPureReadStorage(in cell, out cached);
+        value = cached;
+        _lastPureRead = cell;
+        _lastPureReadValue = value;
+        _hasPureRead = true;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Account? ReadParentAccount(WorldState parent, Address address)
+    {
+        if (ReferenceEquals(address, _lastPureAccountAddress)) return _lastPureAccount;
+        Account? account = parent.GetPureReadAccount(address);
+        _lastPureAccountAddress = address;
+        _lastPureAccount = account;
+        return account;
+    }
 
     public override void SetNonce(Address address, in ulong nonce) { }
 
     public override bool InsertCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec, bool isGenesis = false)
         => true;
 
-    public override void Set(in StorageCell storageCell, byte[] newValue) { }
+    public override void InsertTransientCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec) { }
+
+    public override bool AdoptCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec)
+        => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Reads can come from the current BAL slice even when the parent trie has no pending writes.</remarks>
+    public override bool MayHavePendingStorage(Address address) => true;
+
+    public override void Set(in StorageCell storageCell, in UInt256 newValue) { }
+
+    public override void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) { }
 
     public override ref readonly UInt256 GetBalance(Address address)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
+        ReadOnlyAccountChanges accountChanges = ResolveContext(address);
 
         if (accountChanges.TryGetLastBalanceChangeBefore(_blockAccessIndex, out BalanceChange balanceChange))
         {
             _scratchBalance = balanceChange.Value;
             return ref _scratchBalance;
         }
-        return ref parentReader.GetBalance(address);
+        if (_parentWorldState is { } worldState)
+        {
+            Account? account = ReadParentAccount(worldState, address);
+            _scratchBalance = account?.Balance ?? UInt256.Zero;
+            return ref _scratchBalance;
+        }
+        return ref _parentReader!.GetBalance(address);
     }
 
     public override ulong GetNonce(Address address)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
+        ReadOnlyAccountChanges accountChanges = ResolveContext(address);
 
         return accountChanges.TryGetLastNonceChangeBefore(_blockAccessIndex, out NonceChange nonceChange)
             ? nonceChange.Value
-            : parentReader.GetNonce(address);
+            : _parentWorldState is { } worldState
+                ? ReadParentAccount(worldState, address)?.Nonce ?? 0
+                : _parentReader!.GetNonce(address);
     }
 
     public override ref readonly ValueHash256 GetCodeHash(Address address)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
+        ReadOnlyAccountChanges accountChanges = ResolveContext(address);
 
         if (accountChanges.TryGetLastCodeChangeBefore(_blockAccessIndex, out CodeChange codeChange))
         {
             _scratchCodeHash = codeChange.CodeHash;
             return ref _scratchCodeHash;
         }
-        return ref parentReader.GetCodeHash(address);
+        if (_parentWorldState is { } worldState)
+        {
+            Account? account = ReadParentAccount(worldState, address);
+            _scratchCodeHash = account?.CodeHash.ValueHash256 ?? Keccak.OfAnEmptyString.ValueHash256;
+            return ref _scratchCodeHash;
+        }
+        return ref _parentReader!.GetCodeHash(address);
     }
 
-    public override byte[]? GetCode(Address address)
+    public override ReadOnlyMemory<byte> GetCode(Address address)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
+        ReadOnlyAccountChanges accountChanges = ResolveContext(address);
 
         return accountChanges.TryGetLastCodeChangeBefore(_blockAccessIndex, out CodeChange codeChange)
-            ? codeChange.Code
-            : parentReader.GetCode(address);
+            ? codeChange.IsAdopted ? GetAdoptedCode(codeChange.CodeHash) : codeChange.Code
+            : _parentWorldState is { } worldState
+                ? ReadParentAccount(worldState, address) is { } account ? worldState.GetCode(account.CodeHash.ValueHash256) : Array.Empty<byte>()
+                : _parentReader!.GetCode(address);
     }
 
-    public override byte[]? GetCode(in ValueHash256 codeHash)
-        => TryGetDeclaredCode(in codeHash, out byte[]? code) ? code : null;
+    /// <returns>Declared code, or <c>default</c> for code the block does not declare, so callers read by address.</returns>
+    public override ReadOnlyMemory<byte> GetCode(in ValueHash256 codeHash)
+        => TryGetDeclaredCode(in codeHash, out byte[]? code) ? code : default;
 
     public override void SubtractFromBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance) => oldBalance = GetBalance(address);
 
@@ -181,9 +367,18 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
 
     public override bool TryGetAccount(Address address, out AccountStruct account)
     {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
+        ReadOnlyAccountChanges accountChanges = ResolveContext(address);
 
-        bool exists = parentReader.TryGetAccount(address, out account);
+        bool exists;
+        if (_parentWorldState is { } worldState)
+        {
+            account = (ReadParentAccount(worldState, address) ?? Account.TotallyEmpty).ToStruct();
+            exists = !account.IsTotallyEmpty;
+        }
+        else
+        {
+            exists = _parentReader!.TryGetAccount(address, out account);
+        }
         ulong nonce = exists ? account.Nonce : 0;
         UInt256 balance = exists ? account.Balance : UInt256.Zero;
         ValueHash256 storageRoot = exists ? account.StorageRoot : Keccak.EmptyTreeHash.ValueHash256;
@@ -205,7 +400,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         if (accountChanges.TryGetLastCodeChangeBefore(_blockAccessIndex, out CodeChange codeChange))
         {
             codeHash = codeChange.CodeHash;
-            hasPriorChange |= codeChange.Code.Length != 0;
+            hasPriorChange |= codeChange.IsAdopted || codeChange.Code.Length != 0;
         }
 
         if (!exists && !hasPriorChange)
@@ -230,44 +425,60 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     }
 
     public override bool AccountExists(Address address)
-    {
-        (IWorldState parentReader, ReadOnlyAccountChanges accountChanges) = ResolveContext(address);
-
-        if (parentReader.AccountExists(address))
-        {
-            return true;
-        }
-
-        if (accountChanges.TryGetLastNonceChangeBefore(_blockAccessIndex, out _))
-        {
-            return true;
-        }
-
-        if (accountChanges.TryGetLastBalanceChangeBefore(_blockAccessIndex, out _))
-        {
-            return true;
-        }
-
-        return accountChanges.TryGetLastCodeChangeBefore(_blockAccessIndex, out CodeChange codeChange) &&
-               codeChange.Code.Length != 0;
-    }
+        // EIP-161 non-emptiness of the effective state at this index: reading only the parent would miss
+        // same-block deletions and wrongly refund EIP-8037 create-state gas on a later CREATE2 over the address.
+        // Derived types may override the individual getters; only the exact type may take the direct-array path.
+        => GetType() == typeof(BlockAccessListBasedWorldState)
+            ? HasAccountState(address)
+            : !GetBalance(address).IsZero || GetNonce(address) != 0 || IsContract(address);
 
     public override bool IsContract(Address address)
         => GetCodeHash(address) != Keccak.OfAnEmptyString;
 
-    public override bool IsStorageEmpty(Address address)
-    {
-        (IWorldState parentReader, _) = ResolveContext(address);
-        return parentReader.IsStorageEmpty(address);
-    }
-
     public override bool IsDeadAccount(Address address)
-        => !AccountExists(address) ||
+        // Same exact-type gate as AccountExists, for the same reason.
+        => GetType() == typeof(BlockAccessListBasedWorldState)
+            ? !HasAccountState(address)
+            : !AccountExists(address) ||
                 (GetBalance(address) == 0 &&
                 GetNonce(address) == 0 &&
                 GetCodeHash(address) == Keccak.OfAnEmptyString);
 
+    private bool HasAccountState(Address address)
+    {
+        ReadOnlyAccountChanges changes = ResolveContext(address);
+        if (changes.TryGetLastBalanceChangeBefore(_blockAccessIndex, out BalanceChange balance)
+            ? !balance.Value.IsZero
+            : _parentWorldState is { } balanceParent
+                ? !(ReadParentAccount(balanceParent, address)?.Balance ?? UInt256.Zero).IsZero
+                : !_parentReader!.GetBalance(address).IsZero)
+        {
+            return true;
+        }
+
+        if (changes.TryGetLastNonceChangeBefore(_blockAccessIndex, out NonceChange nonce)
+            ? nonce.Value != 0
+            : _parentWorldState is { } nonceParent
+                ? (ReadParentAccount(nonceParent, address)?.Nonce ?? 0) != 0
+                : _parentReader!.GetNonce(address) != 0)
+        {
+            return true;
+        }
+
+        return changes.TryGetLastCodeChangeBefore(_blockAccessIndex, out CodeChange code)
+            ? code.CodeHash != Keccak.OfAnEmptyString
+            : _parentWorldState is { } codeParent
+                ? (ReadParentAccount(codeParent, address)?.CodeHash.ValueHash256 ?? Keccak.OfAnEmptyString.ValueHash256) != Keccak.OfAnEmptyString
+                : _parentReader!.GetCodeHash(address) != Keccak.OfAnEmptyString;
+    }
+
     public override void ClearStorage(Address address) { }
+
+    public override bool TryGetStorageBeforeClear(in StorageCell storageCell, out UInt256 value)
+    {
+        value = default;
+        return false;
+    }
 
     // BAL-backed mutations do not own MPT changes; CommitTree still delegates to commit the parent tree.
     public override void Commit(IReleaseSpec releaseSpec, IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true) { }
@@ -281,23 +492,13 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     public override ArrayPoolList<AddressAsKey> GetAccountChanges()
     {
         CheckInitialized();
-
-        ReadOnlySpan<ReadOnlyAccountChanges> accounts = _suggestedBlockAccessList.AccountChanges.AsSpan();
-        ArrayPoolList<AddressAsKey> result = new(accounts.Length);
-        foreach (ReadOnlyAccountChanges accountChanges in accounts)
-        {
-            if (accountChanges.HasStateChanges)
-            {
-                result.Add(new AddressAsKey(accountChanges.Address));
-            }
-        }
-        return result;
+        return _suggestedBlockAccessList.GetStateChangedAddresses();
     }
 
-    public override ReadOnlySpan<byte> GetTransientState(in StorageCell storageCell)
-        => _transientStorageProvider.Get(in storageCell);
+    public override void GetTransientState(in StorageCell storageCell, out UInt256 value)
+        => _transientStorageProvider.Get(in storageCell, out value);
 
-    public override void SetTransientState(in StorageCell storageCell, byte[] newValue)
+    public override void SetTransientState(in StorageCell storageCell, in UInt256 newValue)
         => _transientStorageProvider.Set(in storageCell, newValue);
 
     public override void ResetTransient()
@@ -323,22 +524,67 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         return _parentReader;
     }
 
+    private BlockHeader SuggestedBlockHeader
+        => _suggestedBlockHeader ?? throw new InvalidOperationException($"{nameof(_suggestedBlockHeader)} was not initialized.");
+
     private ReadOnlyAccountChanges GetAccountChangesOrThrow(Address address)
     {
         Debug.Assert(_suggestedBlockAccessList is not null);
         ReadOnlyAccountChanges? accountChanges = _suggestedBlockAccessList.GetAccountChanges(address);
         if (accountChanges is null)
         {
-            ThrowMissingAccount(address);
+            if (AllowUndeclaredFrameReads) return EmptyChanges;
+            throw MissingAccount(address);
         }
 
         return accountChanges;
     }
 
-    private (IWorldState ParentReader, ReadOnlyAccountChanges AccountChanges) ResolveContext(Address address)
+    private ReadOnlyAccountChanges ResolveContext(Address address)
+    {
+        // A cached context has passed setup and parent validation. Setup and ClearParentReader invalidate it.
+        // Value equality on the 20 bytes, deliberately unlike ReadParentAccount's ReferenceEquals memo:
+        // distinct Address instances for the same account are common here and must hit.
+        if (address.Equals(_contextAccount))
+        {
+            return _contextChanges!;
+        }
+        return ResolveContextMiss(address);
+    }
+
+    private ReadOnlyAccountChanges ResolveContextMiss(Address address)
     {
         CheckInitialized();
-        return (GetParentReader(), GetAccountChangesOrThrow(address));
+        // Parent-reader wiring is validated first: its failure is a node-side bug (InvalidOperationException)
+        // and must not be masked by the undeclared-address InvalidBlockException.
+        GetParentReader();
+        ReadOnlyAccountChanges accountChanges = GetAccountChangesOrThrow(address);
+        _contextChanges = accountChanges;
+        _contextAccount = address;
+        return accountChanges;
+    }
+
+    /// <remarks>
+    /// EIP-8298: adopted bytecode is declared at a lower block access index or is in the pre-block state.
+    /// A hash found in neither is a malformed BAL, so it must surface as <see cref="InvalidBlockLevelAccessListException"/>
+    /// so the block is rejected as invalid, not as the code database's <see cref="InvalidOperationException"/>.
+    /// </remarks>
+    private ReadOnlyMemory<byte> GetAdoptedCode(in ValueHash256 codeHash)
+    {
+        if (TryGetDeclaredCode(in codeHash, out byte[]? code)) return code;
+
+        IWorldState parentReader = GetParentReader();
+        ReadOnlyMemory<byte> parentCode;
+        try
+        {
+            parentCode = parentReader.GetCode(in codeHash);
+        }
+        catch (InvalidOperationException)
+        {
+            parentCode = default;
+        }
+
+        return parentCode.IsNull() ? ThrowMissingAdoptedCode(in codeHash) : parentCode;
     }
 
     private bool TryGetDeclaredCode(in ValueHash256 codeHash, [NotNullWhen(true)] out byte[]? code)
@@ -355,52 +601,6 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         return false;
     }
 
-    private Dictionary<ValueHash256, (uint Index, byte[] Code)>? BuildCodeChangesByHash()
-    {
-        if (_suggestedBlockAccessList is null)
-        {
-            return null;
-        }
-
-        // Built once per block; entries are immutable across the block. TryGetCodeByHash filters
-        // by Index < _blockAccessIndex at lookup time so future-tx code stays invisible. The
-        // dictionary itself is only allocated when at least one account declares a code change,
-        // so most blocks (which rarely contain deployments) skip the per-block allocation.
-        Dictionary<ValueHash256, (uint Index, byte[] Code)>? codeChangesByHash = null;
-        foreach (ReadOnlyAccountChanges accountChanges in _suggestedBlockAccessList.AccountChanges)
-        {
-            ReadOnlySpan<CodeChange> codeChanges = accountChanges.CodeChanges;
-            if (codeChanges.Length == 0) continue;
-            codeChangesByHash ??= new(GenericEqualityComparer.GetOptimized<ValueHash256>());
-            foreach (CodeChange codeChange in codeChanges)
-            {
-                if (!codeChangesByHash.TryGetValue(codeChange.CodeHash, out (uint Index, byte[] Code) existing)
-                    || codeChange.Index < existing.Index)
-                {
-                    codeChangesByHash[codeChange.CodeHash] = (codeChange.Index, codeChange.Code);
-                }
-            }
-        }
-
-        return codeChangesByHash;
-    }
-
-    private static bool TryGetDeclaredSlotChanges(ReadOnlyAccountChanges accountChanges, UInt256 slot, out ReadOnlySlotChanges? slotChanges)
-    {
-        if (accountChanges.TryGetSlotChanges(slot, out slotChanges))
-        {
-            return true;
-        }
-
-        if (accountChanges.IsStorageRead(slot))
-        {
-            slotChanges = null;
-            return true;
-        }
-
-        return false;
-    }
-
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowNotInitialized(string fieldName)
         => throw new InvalidOperationException($"{fieldName} was not initialized.");
@@ -409,11 +609,13 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private static void ThrowParentReaderAlreadyAttached()
         => throw new InvalidOperationException($"{nameof(_parentReader)} is already attached.");
 
-    [DoesNotReturn, StackTraceHidden]
-    private void ThrowMissingAccount(Address address)
-        => throw new InvalidBlockLevelAccessListException(_suggestedBlockHeader!, $"Suggested block-level access list missing account changes for {address} at index {_blockAccessIndex}.");
+    private InvalidBlockLevelAccessListException MissingAccount(Address address)
+        => new(SuggestedBlockHeader, $"Suggested block-level access list missing account changes for {address} at index {_blockAccessIndex}.") { UndeclaredAccess = true };
 
     [DoesNotReturn, StackTraceHidden]
-    private void ThrowMissingStorage(in StorageCell storageCell)
-        => throw new InvalidBlockLevelAccessListException(_suggestedBlockHeader!, $"Storage access for {storageCell.Address} not in block access list at index {_blockAccessIndex}.");
+    private ReadOnlyMemory<byte> ThrowMissingAdoptedCode(in ValueHash256 codeHash)
+        => throw new InvalidBlockLevelAccessListException(SuggestedBlockHeader, $"Adopted code {codeHash} at index {_blockAccessIndex} is neither declared at a lower index nor in the parent state.");
+
+    private InvalidBlockLevelAccessListException MissingStorage(in StorageCell storageCell)
+        => new(SuggestedBlockHeader, $"Storage access for {storageCell.Address} not in block access list at index {_blockAccessIndex}.") { UndeclaredAccess = true };
 }

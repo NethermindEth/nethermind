@@ -5,11 +5,16 @@
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
+    <StartupObject Condition="'$(EnableZkEvm)' != 'true'">Nethermind.Core.Test.Threading.ParallelUnbalancedWorkTests</StartupObject>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NSubstitute" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.AuRa.Test" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Trie.PruningTrieStore\Nethermind.Trie.PruningTrieStore.csproj" />
     <ProjectReference Include="..\Nethermind.Blockchain\Nethermind.Blockchain.csproj" />
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
     <ProjectReference Include="..\Nethermind.Crypto\Nethermind.Crypto.csproj" />

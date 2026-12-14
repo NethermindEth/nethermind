@@ -26,7 +26,7 @@ public class XdcPool<T> where T : IXdcPoolItem
             if (!_items.TryGetValue(key, out Dictionary<Address, T> list))
             {
                 //128 should be enough to cover all master nodes and some extras
-                list = new Dictionary<Address, T>(128);
+                list = [with(128)];
                 _items[key] = list;
             }
             list.TryAdd(item.Signer, item);
@@ -46,6 +46,14 @@ public class XdcPool<T> where T : IXdcPoolItem
                 }
             }
         }
+    }
+
+    internal void RemoveRoundsOutsideRetention(ulong latestRound, ulong retainedRoundCount)
+    {
+        if (latestRound < retainedRoundCount)
+            return;
+
+        EndRound(latestRound - retainedRoundCount);
     }
 
     public IReadOnlyCollection<T> GetItemsByKey(T item)
@@ -75,14 +83,26 @@ public class XdcPool<T> where T : IXdcPoolItem
         }
     }
 
+    public IReadOnlyList<IReadOnlyCollection<T>> GetGroupsByRound(ulong round)
+    {
+        using McsLock.Disposable lockRelease = _lock.Acquire();
+        List<IReadOnlyCollection<T>> result = [];
+        foreach (KeyValuePair<(ulong Round, Hash256 Hash), Dictionary<Address, T>> pair in _items)
+        {
+            if (pair.Key.Round == round)
+                result.Add(pair.Value.Values.ToArray());
+        }
+        return result;
+    }
+
     public IDictionary<(ulong Round, Hash256 Hash), Dictionary<Address, T>> GetItems()
     {
         using McsLock.Disposable lockRelease = _lock.Acquire();
         {
-            Dictionary<(ulong Round, Hash256 Hash), Dictionary<Address, T>> snapshot = new(_items.Count);
+            Dictionary<(ulong Round, Hash256 Hash), Dictionary<Address, T>> snapshot = [with(_items.Count)];
             foreach (KeyValuePair<(ulong Round, Hash256 Hash), Dictionary<Address, T>> pair in _items)
             {
-                snapshot[pair.Key] = new Dictionary<Address, T>(pair.Value);
+                snapshot[pair.Key] = [with(pair.Value)];
             }
 
             return snapshot;

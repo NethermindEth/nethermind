@@ -1,31 +1,16 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Json;
 
 namespace Nethermind.JsonRpc.Data
 {
+    [GenerateJsonWriter]
     public class LogEntryForRpc
     {
-        public LogEntryForRpc()
-        {
-        }
-
-        public LogEntryForRpc(TxReceipt receipt, LogEntry logEntry, ulong blockTimestamp, int index)
-        {
-            Removed = false;
-            LogIndex = index;
-            TransactionIndex = receipt.Index;
-            TransactionHash = receipt.TxHash;
-            BlockHash = receipt.BlockHash;
-            BlockTimestamp = blockTimestamp;
-            BlockNumber = receipt.BlockNumber;
-            Address = logEntry.Address;
-            Data = logEntry.Data;
-            Topics = logEntry.Topics;
-        }
-
         public bool? Removed { get; set; }
         public long? LogIndex { get; set; }
         public long? TransactionIndex { get; set; }
@@ -33,6 +18,8 @@ namespace Nethermind.JsonRpc.Data
         public Hash256 BlockHash { get; set; }
         public ulong? BlockNumber { get; set; }
         public ulong? BlockTimestamp { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ulong? BlockTimestampMs { get; set; }
         public Address Address { get; set; }
         public byte[] Data { get; set; }
         public Hash256[] Topics { get; set; }

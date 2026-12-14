@@ -3,12 +3,14 @@
 
 #nullable enable
 
+using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Extensions;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using NUnit.Framework;
@@ -17,6 +19,8 @@ namespace Nethermind.Consensus.Test;
 
 public class BlockAccessListValidationIndexTests
 {
+    private static readonly BlockHeader Header = Build.A.BlockHeader.TestObject;
+
     private BlockAccessListValidationIndex.AddressIndex _addressIndex = null!;
 
     [SetUp]
@@ -30,14 +34,14 @@ public class BlockAccessListValidationIndexTests
 
         BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 3, out BlockAccessListValidationIndex suggestedIndex);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 0), Is.True);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.True);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 2), Is.True);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 3), Is.True);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 4), Is.True);
-        });
+        }
     }
 
     [Test]
@@ -51,6 +55,27 @@ public class BlockAccessListValidationIndexTests
             Account(TestItem.AddressB, nonce: new NonceChange(1, 2)));
 
         BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 1, out BlockAccessListValidationIndex suggestedIndex);
+
+        Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.True);
+    }
+
+    [Test]
+    public void ChangesEqual_sorts_generated_scalar_row_added_out_of_account_order()
+    {
+        ReadOnlyBlockAccessList suggested = Bal(
+            Account(TestItem.AddressA, balance: new BalanceChange(1, 1)),
+            Account(TestItem.AddressB, balance: new BalanceChange(1, 2)),
+            Account(TestItem.AddressC, balance: new BalanceChange(1, 3)));
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 1, _addressIndex);
+        using BlockAccessListValidationIndex generatedIndex = new(1, _addressIndex, suggestedIndex, suggested.TotalStorageReads, suggested.TotalStorageChangeEvents);
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+        foreach (int i in (ReadOnlySpan<int>)[0, 2, 1])
+        {
+            ReadOnlyAccountChanges account = suggested.AccountChanges.AsSpan()[i];
+            UInt256 value = account.BalanceChanges[0].Value;
+            slice.AddBalanceChange(account.Address, before: value + UInt256.One, after: value);
+        }
+        generatedIndex.Add(slice);
 
         Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.True);
     }
@@ -111,11 +136,11 @@ public class BlockAccessListValidationIndexTests
 
         BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 2, out BlockAccessListValidationIndex suggestedIndex);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.False);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 2), Is.True);
-        });
+        }
     }
 
     [TestCase(ValidationIndexMismatch.MissingBalance, 0u)]
@@ -135,6 +160,41 @@ public class BlockAccessListValidationIndexTests
     }
 
     [Test]
+    public void Build_rejects_change_past_post_execution_index([Values] ChangeKind kind, [Values] bool pastPostExecution)
+    {
+        const int txCount = 1;
+        uint index = txCount + (pastPostExecution ? 2u : 1u);
+        ReadOnlyBlockAccessList suggested = Bal(kind switch
+        {
+            ChangeKind.Balance => Account(TestItem.AddressA, balance: new BalanceChange(index, 1)),
+            ChangeKind.Nonce => Account(TestItem.AddressA, nonce: new NonceChange(index, 1)),
+            ChangeKind.Code => Account(TestItem.AddressA, code: new CodeChange(index, [1])),
+            _ => Account(TestItem.AddressA, storage: (1, new StorageChange(index, 1))),
+        });
+
+        Action build = () => BlockAccessListValidationIndex.Build(suggested, Header, txCount, _addressIndex).Dispose();
+
+        Assert.That(build, pastPostExecution
+            ? Throws.InstanceOf<InvalidBlockException>().With.Message.Contains("exceeds allowed range")
+            : Throws.Nothing);
+    }
+
+    // EIP-8298: a code change matches only in the same form, so adopted code recorded as bytecode is rejected.
+    [Test]
+    public void ChangesEqual_compares_code_change_form([Values] bool suggestedAdopted, [Values] bool generatedAdopted)
+    {
+        byte[] code = [1, 2, 3];
+        ReadOnlyBlockAccessList suggested = Bal(Account(TestItem.AddressC, code: CodeChangeOf(suggestedAdopted)));
+        ReadOnlyBlockAccessList generated = Bal(Account(TestItem.AddressC, code: CodeChangeOf(generatedAdopted)));
+
+        BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 3, out BlockAccessListValidationIndex suggestedIndex);
+
+        Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 2), Is.EqualTo(suggestedAdopted == generatedAdopted));
+
+        CodeChange CodeChangeOf(bool adopted) => adopted ? CodeChange.Adopted(2, ValueKeccak.Compute(code), code) : new CodeChange(2, code);
+    }
+
+    [Test]
     public void ChangesEqual_does_not_detect_surplus_read_only_account_in_generated()
     {
         // Read-only accounts produce no lane rows, so the column-index can't see a surplus
@@ -143,7 +203,7 @@ public class BlockAccessListValidationIndexTests
         ReadOnlyBlockAccessList suggested = Bal(
             Account(TestItem.AddressA, balance: new BalanceChange(1, 1)));
 
-        BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, txCount: 1, _addressIndex);
+        BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 1, _addressIndex);
         BlockAccessListValidationIndex generatedIndex = new(1, _addressIndex, suggestedIndex, suggested.TotalStorageReads, suggested.TotalStorageChangeEvents);
 
         // Generated slice: AddressA matches, AddressB has only a read.
@@ -168,12 +228,12 @@ public class BlockAccessListValidationIndexTests
 
         BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 1, out BlockAccessListValidationIndex suggestedIndex);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.True);
             Assert.That(suggestedIndex.HasAccount(TestItem.AddressA), Is.True);
             Assert.That(suggestedIndex.HasAccount(TestItem.AddressB), Is.False);
-        });
+        }
     }
 
     [Test]
@@ -184,11 +244,35 @@ public class BlockAccessListValidationIndexTests
 
         BlockAccessListValidationIndex generatedIndex = BuildPair(suggested, generated, txCount: 2, out BlockAccessListValidationIndex suggestedIndex);
 
-        Assert.Multiple(() =>
+        using (Assert.EnterMultipleScope())
         {
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 3), Is.True);
             Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 4), Is.False);
-        });
+        }
+    }
+
+    [Test]
+    public void Disabling_read_tracking_preserves_write_validation([Values] bool trackStorageReads, [Values] bool incorrectWrite)
+    {
+        ReadOnlyBlockAccessList suggested = Bal(Build.An.AccountChanges.WithAddress(TestItem.AddressA)
+            .WithStorageReads(1)
+            .WithStorageChanges(3, new StorageChange(1, 7u))
+            .WithStorageChanges(2, new StorageChange(1, 5u)).TestObject);
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, 1, _addressIndex);
+        using BlockAccessListValidationIndex generatedIndex = new(1, _addressIndex, suggestedIndex,
+            suggested.TotalStorageReads, suggested.TotalStorageChangeEvents, trackStorageReads);
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+        slice.AddStorageChange(TestItem.AddressA, 3, before: 0, after: incorrectWrite ? 8u : 7u);
+        slice.AddStorageChange(TestItem.AddressA, 2, before: 0, after: 5);
+        generatedIndex.Add(slice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(generatedIndex.ChangesEqual(suggestedIndex, 1), Is.EqualTo(!incorrectWrite));
+            Assert.That(generatedIndex.FindStructuralMismatch(suggested, out _, out _), Is.EqualTo(trackStorageReads
+                ? BlockAccessListValidationIndex.StructuralMismatchKind.StorageReadsCountMismatch
+                : BlockAccessListValidationIndex.StructuralMismatchKind.None));
+        }
     }
 
     private BlockAccessListValidationIndex BuildPair(
@@ -197,7 +281,7 @@ public class BlockAccessListValidationIndexTests
         int txCount,
         out BlockAccessListValidationIndex suggestedIndex)
     {
-        suggestedIndex = BlockAccessListValidationIndex.Build(suggested, txCount, _addressIndex);
+        suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount, _addressIndex);
         BlockAccessListValidationIndex generatedIndex = new(txCount, _addressIndex, suggestedIndex, suggested.TotalStorageReads, suggested.TotalStorageChangeEvents);
         // BlockAccessListValidationIndex.Add only accepts per-tx slices (one BlockAccessListAtIndex
         // per block-access index). Tests phrase the generated side as a full ReadOnlyBlockAccessList
@@ -208,14 +292,17 @@ public class BlockAccessListValidationIndexTests
             foreach (BalanceChange bc in acc.BalanceChanges)
                 GetSlice(slicesByIndex, bc.Index).AddBalanceChange(acc.Address, before: bc.Value + UInt256.One, after: bc.Value);
             foreach (NonceChange nc in acc.NonceChanges)
-                GetSlice(slicesByIndex, nc.Index).AddNonceChange(acc.Address, nc.Value);
+                GetSlice(slicesByIndex, nc.Index).AddNonceChange(acc.Address, 0, nc.Value);
             foreach (CodeChange cc in acc.CodeChanges)
-                GetSlice(slicesByIndex, cc.Index).AddCodeChange(acc.Address, before: [], after: cc.Code);
+            {
+                if (cc.IsAdopted) GetSlice(slicesByIndex, cc.Index).AddAdoptedCodeChange(acc.Address, before: Array.Empty<byte>(), after: cc.Code, cc.CodeHash);
+                else GetSlice(slicesByIndex, cc.Index).AddCodeChange(acc.Address, before: Array.Empty<byte>(), after: cc.Code);
+            }
             foreach (ReadOnlySlotChanges slot in acc.StorageChanges)
             {
                 foreach (StorageChange ch in slot.Changes)
                 {
-                    UInt256 value = ToUInt256(ch.Value);
+                    UInt256 value = ch.Value;
                     GetSlice(slicesByIndex, ch.Index).AddStorageChange(acc.Address, slot.Key, before: value + UInt256.One, after: value);
                 }
             }
@@ -232,11 +319,176 @@ public class BlockAccessListValidationIndexTests
             }
             return slice;
         }
+    }
 
-        static UInt256 ToUInt256(EvmWord beValue)
+    private const int ConcurrentTxCount = 256;
+
+    /// <summary>
+    /// Suggested BAL for <see cref="ConcurrentTxCount"/> self-transfers: tx i (row i + 1) changes sender i's balance and
+    /// nonce, and every tx pays the coinbase.
+    /// </summary>
+    private static (ReadOnlyBlockAccessList Bal, BlockAccessListAtIndex[] Slices) SelfTransferBlock()
+    {
+        Address coinbase = TestItem.AddressA;
+        List<ReadOnlyAccountChanges> accounts = [];
+        BalanceChange[] coinbaseChanges = new BalanceChange[ConcurrentTxCount];
+        BlockAccessListAtIndex[] slices = new BlockAccessListAtIndex[ConcurrentTxCount];
+        for (int i = 0; i < ConcurrentTxCount; i++)
         {
-            EvmWord leBytes = beValue.ByteSwap();
-            return Unsafe.As<EvmWord, UInt256>(ref leBytes);
+            uint row = (uint)(i + 1);
+            Address sender = new(Keccak.Compute(BitConverter.GetBytes(i)).Bytes[..20]);
+            accounts.Add(Account(sender, balance: new BalanceChange(row, (UInt256)(1000 - i)), nonce: new NonceChange(row, 1)));
+            coinbaseChanges[i] = new BalanceChange(row, (UInt256)(i + 1));
+
+            BlockAccessListAtIndex slice = new() { Index = row };
+            slice.AddBalanceChange(sender, before: 1001, after: (UInt256)(1000 - i));
+            slice.AddNonceChange(sender, before: 0, after: 1);
+            slice.AddBalanceChange(coinbase, before: (UInt256)i, after: (UInt256)(i + 1));
+            slices[i] = slice;
+        }
+
+        accounts.Add(Build.An.AccountChanges.WithAddress(coinbase).WithBalanceChanges(coinbaseChanges).TestObject);
+        accounts.Sort(static (a, b) => a.Address.CompareTo(b.Address));
+        return (Bal([.. accounts]), slices);
+    }
+
+    [Test]
+    public void TryAddConcurrent_from_many_threads_matches_serial_add()
+    {
+        (ReadOnlyBlockAccessList suggested, BlockAccessListAtIndex[] slices) = SelfTransferBlock();
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, ConcurrentTxCount, _addressIndex);
+        using BlockAccessListValidationIndex serial = new(ConcurrentTxCount, _addressIndex, suggestedIndex, 0, 0);
+        using BlockAccessListValidationIndex concurrent = new(ConcurrentTxCount, _addressIndex, suggestedIndex, 0, 0);
+
+        foreach (BlockAccessListAtIndex slice in slices) serial.Add(slice);
+
+        int[] order = new int[ConcurrentTxCount];
+        for (int i = 0; i < order.Length; i++) order[i] = i;
+        new Random(42).Shuffle(order);
+        bool[] accepted = new bool[ConcurrentTxCount];
+        System.Threading.Tasks.Parallel.For(0, order.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 16 },
+            k => accepted[order[k]] = concurrent.TryAddConcurrent(slices[order[k]]));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.All.True);
+            for (uint row = 1; row <= ConcurrentTxCount; row++)
+            {
+                Assert.That(serial.ChangesEqual(suggestedIndex, row), Is.True, $"serial row {row}");
+                Assert.That(concurrent.ChangesEqual(suggestedIndex, row), Is.True, $"concurrent row {row}");
+            }
+            Assert.That(concurrent.MarkedAccountCount, Is.EqualTo(serial.MarkedAccountCount));
+            Assert.That(concurrent.EnumerateMarkedOrdinals(), Is.EqualTo(serial.EnumerateMarkedOrdinals()));
+            Assert.That(concurrent.FindStructuralMismatch(suggested, out _, out _), Is.EqualTo(BlockAccessListValidationIndex.StructuralMismatchKind.None));
+        }
+    }
+
+    [Test]
+    public void TryAddConcurrent_refuses_undeclared_address_without_writing_and_serial_add_takes_it()
+    {
+        ReadOnlyBlockAccessList suggested = Bal(Account(TestItem.AddressA, balance: new BalanceChange(1, 5)));
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 1, _addressIndex);
+        using BlockAccessListValidationIndex generated = new(1, _addressIndex, suggestedIndex, 0, 0);
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+        slice.AddBalanceChange(TestItem.AddressA, before: 4, after: 5);
+        slice.AddBalanceChange(TestItem.AddressF, before: 1, after: 2);
+
+        bool accepted = generated.TryAddConcurrent(slice);
+        int markedAfterRefusal = generated.MarkedAccountCount;
+        generated.Add(slice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.False);
+            Assert.That(markedAfterRefusal, Is.Zero);
+            Assert.That(generated.HasAccount(TestItem.AddressF), Is.True);
+            Assert.That(suggestedIndex.HasAccount(TestItem.AddressF), Is.False);
+            Assert.That(generated.MarkedAccountCount, Is.EqualTo(2));
+            Assert.That(generated.EnumerateMarkedOrdinals(), Is.EqualTo(new[] { 0, 1 }));
+        }
+    }
+
+    [Test]
+    public void TryAddConcurrent_refuses_storage_slices()
+    {
+        ReadOnlyBlockAccessList suggested = Bal(Account(TestItem.AddressA, storage: (1, new StorageChange(1, 7))));
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 1, _addressIndex);
+        using BlockAccessListValidationIndex generated = new(1, _addressIndex, suggestedIndex, 0, 1);
+        BlockAccessListAtIndex slice = new() { Index = 1 };
+        slice.AddStorageChange(TestItem.AddressA, 1, before: 0, after: 7);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(generated.TryAddConcurrent(slice), Is.False);
+            Assert.That(generated.MarkedAccountCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void TryAddConcurrent_reports_lowest_overflow_index_and_address_whatever_the_arrival_order(
+        [Values(false, true)] bool rowOneArrivesFirst)
+    {
+        // Each row has one declared balance change and one change for the other row's account. The latter overflows,
+        // so the two rows exercise distinct overflow addresses while sharing the same generated index.
+        ReadOnlyBlockAccessList suggested = Bal(
+            Account(TestItem.AddressA, balance: new BalanceChange(1, 1)),
+            Account(TestItem.AddressB, balance: new BalanceChange(2, 2)));
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 2, _addressIndex);
+        using BlockAccessListValidationIndex generated = new(2, _addressIndex, suggestedIndex, 0, 0);
+        static BlockAccessListAtIndex Overflowing(uint row)
+        {
+            BlockAccessListAtIndex slice = new() { Index = row };
+            if (row == 1)
+            {
+                slice.AddBalanceChange(TestItem.AddressA, before: 0, after: 1);
+                slice.AddBalanceChange(TestItem.AddressB, before: 0, after: 9);
+            }
+            else
+            {
+                slice.AddBalanceChange(TestItem.AddressB, before: 0, after: 2);
+                slice.AddBalanceChange(TestItem.AddressA, before: 0, after: 9);
+            }
+            return slice;
+        }
+
+        if (rowOneArrivesFirst)
+        {
+            generated.TryAddConcurrent(Overflowing(1));
+            generated.TryAddConcurrent(Overflowing(2));
+        }
+        else
+        {
+            generated.TryAddConcurrent(Overflowing(2));
+            generated.TryAddConcurrent(Overflowing(1));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(generated.TryGetGeneratedOverflow(out Address address, out uint index), Is.True);
+            Assert.That(index, Is.EqualTo(1u));
+            Assert.That(address, Is.EqualTo(TestItem.AddressB));
+        }
+    }
+
+    [Test]
+    public void Account_bitmap_does_not_inherit_bits_from_a_previously_pooled_array()
+    {
+        // Leave the shared pool holding dirty arrays, as any earlier user of a ulong[] may.
+        ulong[][] dirty = new ulong[8][];
+        for (int i = 0; i < dirty.Length; i++)
+        {
+            dirty[i] = SafeArrayPool<ulong>.Shared.Rent(1);
+            dirty[i].AsSpan().Fill(ulong.MaxValue);
+        }
+        foreach (ulong[] array in dirty) SafeArrayPool<ulong>.Shared.Return(array);
+
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(
+            Bal(Account(TestItem.AddressA, balance: new BalanceChange(1, 5))), Header, txCount: 1, _addressIndex);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(suggestedIndex.MarkedAccountCount, Is.EqualTo(1));
+            Assert.That(suggestedIndex.EnumerateMarkedOrdinals(), Is.EqualTo(new[] { 0 }));
         }
     }
 
@@ -316,5 +568,13 @@ public class BlockAccessListValidationIndexTests
         IncorrectNonce,
         IncorrectCode,
         IncorrectStorage
+    }
+
+    public enum ChangeKind
+    {
+        Balance,
+        Nonce,
+        Code,
+        Storage
     }
 }

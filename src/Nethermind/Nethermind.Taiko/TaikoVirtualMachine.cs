@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
@@ -23,13 +23,12 @@ namespace Nethermind.Taiko;
 /// where <c>L1BlockHeight</c> is 0/null, or <c>eth_call</c> at a block with no stored origin) and
 /// the precompile must treat that as permissive.
 /// </summary>
-public class TaikoVirtualMachine<TGasPolicy>(
+public class TaikoVirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     IL1OriginStore l1OriginStore,
     ILogManager? logManager
-) : VirtualMachine<TGasPolicy>(blockHashProvider, specProvider, logManager)
-    where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager)
 {
     private readonly IL1OriginStore _l1OriginStore = l1OriginStore ?? throw new ArgumentNullException(nameof(l1OriginStore));
     private UInt256? _blockL1Origin;
@@ -44,17 +43,20 @@ public class TaikoVirtualMachine<TGasPolicy>(
             : null;
     }
 
+    protected override bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
+        base.CanExecutePrecompileCallDirectly(precompile, codeSource) && precompile is not IContextAwarePrecompile;
+
     protected override CallResult ExecutePrecompileCall(
-        VmState<TGasPolicy> state,
+        VmState<EthereumGasPolicy> state,
         IPrecompile precompile,
         ReadOnlyMemory<byte> callData,
         IReleaseSpec spec)
     {
         if (precompile is IContextAwarePrecompile contextAwarePrecompile)
         {
-            TGasPolicy gas = state.Gas;
+            EthereumGasPolicy gas = state.Gas;
             PrecompileExtras extras = new(
-                remainingGas: TGasPolicy.GetRemainingGas(in gas),
+                remainingGas: EthereumGasPolicy.GetRemainingGas(in gas),
                 l1Origin: _blockL1Origin);
 
             Result<(byte[] returnValue, ulong gasConsumed)> output;
@@ -62,13 +64,12 @@ public class TaikoVirtualMachine<TGasPolicy>(
             {
                 output = contextAwarePrecompile.Run(callData, spec, in extras);
             }
-            catch (Exception exception) when (exception is DllNotFoundException or { InnerException: DllNotFoundException })
+            catch (Exception exception) when (GetFatalLoadFailure(exception) is { } loadFailure)
             {
-                if (_logger.IsError) LogMissingDependency(precompile, (exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException)!);
-                Environment.Exit(ExitCodes.MissingPrecompile);
+                ExitOnMissingDependency(precompile, loadFailure);
                 throw; // Unreachable
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not (KzgSetupUnavailableException or OutOfMemoryException or { InnerException: OutOfMemoryException }))
             {
                 if (_logger.IsError) LogExecutionException(precompile, exception);
                 return new(default, precompileSuccess: false, shouldRevert: true);
@@ -77,7 +78,7 @@ public class TaikoVirtualMachine<TGasPolicy>(
             // Deduct dynamic gas (e.g. actual L1 consumption) regardless of success/failure.
             // On L1 OOG the user loses the full gas limit — matching standard EVM sub-call semantics.
             ulong gasConsumed = output.Data.gasConsumed;
-            if (gasConsumed > 0 && !TGasPolicy.UpdateGas(ref gas, gasConsumed))
+            if (gasConsumed > 0 && !EthereumGasPolicy.UpdateGas(ref gas, gasConsumed))
             {
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
@@ -93,7 +94,7 @@ public class TaikoVirtualMachine<TGasPolicy>(
                     exceptionType: EvmExceptionType.PrecompileFailure
                 )
                 {
-                    SubstateError = GetErrorString(precompile, output.Error)
+                    SubstateError = GetErrorString(output.Error)
                 };
             }
 
@@ -114,6 +115,6 @@ public sealed class TaikoEthereumVirtualMachine(
     ISpecProvider? specProvider,
     IL1OriginStore l1OriginStore,
     ILogManager? logManager
-) : TaikoVirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, l1OriginStore, logManager), IVirtualMachine
+) : TaikoVirtualMachine(blockHashProvider, specProvider, l1OriginStore, logManager), IVirtualMachine
 {
 }

@@ -23,8 +23,8 @@ public interface IBlobProofsBuilder
 
     byte[][] ComputeHashes(ShardBlobNetworkWrapper wrapper)
     {
-        byte[][] hashes = new byte[wrapper.Blobs.Length][];
-        for (int i = 0; i < wrapper.Blobs.Length; i++)
+        byte[][] hashes = new byte[wrapper.Commitments.Length][];
+        for (int i = 0; i < wrapper.Commitments.Length; i++)
         {
             hashes[i] = new byte[Eip4844Constants.BytesPerBlobVersionedHash];
             KzgPolynomialCommitments.TryComputeCommitmentHashV1(wrapper.Commitments[i], hashes[i]);
@@ -45,7 +45,7 @@ public interface IBlobProofsVerifier
     /// </remarks>
     public bool ValidateHashes(ShardBlobNetworkWrapper blobs, ReadOnlySpan<byte[]> blobVersionedHashes)
     {
-        if (blobs.Blobs.Length != blobVersionedHashes.Length)
+        if (blobs.Commitments.Length != blobVersionedHashes.Length)
         {
             return false;
         }
@@ -54,13 +54,14 @@ public interface IBlobProofsVerifier
 
         for (int i = 0; i < blobVersionedHashes.Length; i++)
         {
-            if (blobVersionedHashes[i].Length != Eip4844Constants.BytesPerBlobVersionedHash || blobVersionedHashes[i][0] != KzgPolynomialCommitments.KzgBlobHashVersionV1)
+            if (blobVersionedHashes[i] is not { Length: Eip4844Constants.BytesPerBlobVersionedHash } hashBytes
+                || hashBytes[0] != KzgPolynomialCommitments.KzgBlobHashVersionV1)
             {
                 return false;
             }
         }
 
-        for (int i = 0; i < blobs.Blobs.Length; i++)
+        for (int i = 0; i < blobs.Commitments.Length; i++)
         {
             if (!KzgPolynomialCommitments.TryComputeCommitmentHashV1(blobs.Commitments[i], hash) || !hash.SequenceEqual(blobVersionedHashes[i].AsSpan()))
             {

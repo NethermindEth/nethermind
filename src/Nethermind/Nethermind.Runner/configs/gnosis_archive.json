@@ -4,8 +4,7 @@
     "ChainSpecPath": "chainspec/gnosis.json",
     "GenesisHash": "0x4f1dd23188aab3a76b463e4af801b52b1248ef073c648cbdc4c9333d3da79756",
     "BaseDbPath": "nethermind_db/gnosis_archive",
-    "LogFileName": "gnosis_archive.log",
-    "MemoryHint": 1024000000
+    "LogFileName": "gnosis_archive.log"
   },
   "JsonRpc": {
     "Enabled": true,
@@ -36,6 +35,16 @@
     "SkipCheckingSstFileSizesOnDbOpen": true
   },
   "FlatDb": {
+    "Enabled": true,
+    "HistoryEnabled": true,
     "PersistenceWriteBufferFloor": 67108864
+  },
+  "Snapshot": {
+    "Enabled": false,
+    "Streaming": true,
+    "StreamingConnections": 8,
+    "DownloadUrl": "https://mainnet-archive-snapshot.nethermind.dev/gnosis/archive/gnosis-archive-flat-history-48054745.tar.zst",
+    "SnapshotFileName": "gnosis-archive-flat-history-48054745.tar.zst",
+    "Checksum": "0x2d9328c4be03cda21c837cb4f404e18d4dc3c5df387f1de33f763cf8e47e2071"
   }
 }

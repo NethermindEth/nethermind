@@ -1,11 +1,13 @@
-// SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Collections.Pooled;
-using Nethermind.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Nethermind.Kademlia;
 
@@ -27,84 +29,114 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private readonly int _k;
     private readonly TKadKey _currentNodeHash;
     private readonly IKademliaDistance<TKadKey> _distance;
+    private readonly Func<TNode, TNode, TNode>? _mergeOnRefresh;
     private readonly ILogger _logger;
 
     private readonly Lock _lock = new();
+    private bool _isMergingRefresh;
+
+    public KBucketTree(
+        KademliaConfig<TNode> config,
+        INodeHashProvider<TNode, TKadKey> nodeHashProvider,
+        IKademliaDistance<TKadKey> distance)
+        : this(config, nodeHashProvider, distance, NullLoggerFactory.Instance)
+    {
+    }
 
     public KBucketTree(
         KademliaConfig<TNode> config,
         INodeHashProvider<TNode, TKadKey> nodeHashProvider,
         IKademliaDistance<TKadKey> distance,
-        ILogManager? logManager = null)
+        ILoggerFactory loggerFactory)
     {
         _k = config.KSize;
         _b = config.Beta;
         _distance = distance;
         _currentNodeHash = nodeHashProvider.GetHash(config.CurrentNodeId);
+        _mergeOnRefresh = config.MergeOnRefresh;
         _root = new TreeNode(config.KSize, distance.Zero);
-        _logger = (logManager ?? NullLogManager.Instance).GetClassLogger<KBucketTree<TNode, TKadKey>>();
-        if (_logger.IsDebug)
-        {
-            _logger.Debug($"Initialized KBucketTree with k={_k}, currentNodeId={_currentNodeHash}");
-        }
+        _logger = loggerFactory.CreateLogger<KBucketTree<TNode, TKadKey>>();
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Initialized KBucketTree with k={_k}, currentNodeId={_currentNodeHash}");
     }
 
     public BucketAddResult TryAddOrRefresh(in TKadKey nodeHash, TNode node, out TNode? toRefresh)
     {
         BucketAddResult resp;
         bool fireAdded;
+        TNode nodeToStore = node;
         lock (_lock)
         {
-            if (_logger.IsDebug)
+            ThrowIfMergeReentered();
+            KBucket<TNode, TKadKey> bucket = GetBucketForHash(nodeHash);
+            if (_mergeOnRefresh is not null && bucket.TryGetStored(nodeHash, out TNode? previous))
             {
-                _logger.Debug($"Adding node {node} with XOR distance {_distance.CalculateLogDistance(_currentNodeHash, nodeHash)}");
-            }
-
-            TreeNode current = _root;
-            // As in, what would be the depth of the node assuming all branch on the traversal is populated.
-            int logDistance = _distance.MaxDistance - _distance.CalculateLogDistance(_currentNodeHash, nodeHash);
-            int depth = 0;
-            while (true)
-            {
-                if (current.IsLeaf)
+                _isMergingRefresh = true;
+                try
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Reached leaf node at depth {depth}");
-                    resp = current.Bucket.TryAddOrRefresh(nodeHash, node, out toRefresh);
-                    fireAdded = resp == BucketAddResult.Added;
-                    if (resp is BucketAddResult.Added or BucketAddResult.Refreshed)
-                    {
-                        if (_logger.IsDebug) _logger.Debug($"Successfully added/refreshed node {node} in bucket at depth {depth}");
-                        break;
-                    }
-
-                    if (resp == BucketAddResult.Full && ShouldSplit(depth, logDistance))
-                    {
-                        if (_logger.IsTrace) _logger.Trace($"Splitting bucket at depth {depth}");
-                        SplitBucket(depth, current);
-                        continue;
-                    }
-
-                    if (_logger.IsDebug) _logger.Debug($"Failed to add node {nodeHash} {node}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
-                    break;
+                    nodeToStore = _mergeOnRefresh(nodeToStore, previous);
                 }
-
-                bool goRight = _distance.GetBit(nodeHash, depth);
-                if (_logger.IsTrace) _logger.Trace($"Traversing {(goRight ? "right" : "left")} at depth {depth}");
-
-                current = goRight ? current.Right! : current.Left!;
-                depth++;
+                finally
+                {
+                    _isMergingRefresh = false;
+                }
             }
+
+            resp = TryAddOrRefreshLocked(nodeHash, nodeToStore, out toRefresh, out fireAdded);
         }
 
-        if (fireAdded) OnNodeAdded?.Invoke(this, node);
+        if (fireAdded) OnNodeAdded?.Invoke(this, nodeToStore);
         return resp;
     }
 
-    public TNode? GetByHash(TKadKey hash)
+    private BucketAddResult TryAddOrRefreshLocked(
+        in TKadKey nodeHash,
+        TNode node,
+        out TNode? toRefresh,
+        out bool fireAdded)
+    {
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Adding node {node} with XOR distance {_distance.CalculateLogDistance(_currentNodeHash, nodeHash)}");
+
+        TreeNode current = _root;
+        // As in, what would be the depth of the node assuming all branch on the traversal is populated.
+        int logDistance = _distance.MaxDistance - _distance.CalculateLogDistance(_currentNodeHash, nodeHash);
+        int depth = 0;
+        while (true)
+        {
+            if (current.IsLeaf)
+            {
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Reached leaf node at depth {depth}");
+                BucketAddResult resp = current.Bucket.TryAddOrRefresh(nodeHash, node, out toRefresh);
+                fireAdded = resp == BucketAddResult.Added;
+                if (resp is BucketAddResult.Added or BucketAddResult.Refreshed)
+                {
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Successfully added/refreshed node {node} in bucket at depth {depth}");
+                    return resp;
+                }
+
+                if (resp == BucketAddResult.Full && ShouldSplit(depth, logDistance))
+                {
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Splitting bucket at depth {depth}");
+                    SplitBucket(depth, current);
+                    continue;
+                }
+
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {node}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
+                return resp;
+            }
+
+            bool goRight = _distance.GetBit(nodeHash, depth);
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Traversing {(goRight ? "right" : "left")} at depth {depth}");
+
+            current = goRight ? current.Right! : current.Left!;
+            depth++;
+        }
+    }
+
+    public bool TryGet(in TKadKey hash, [MaybeNullWhen(false)] out TNode node)
     {
         lock (_lock)
         {
-            return GetBucketForHash(hash).GetByHash(hash);
+            return GetBucketForHash(hash).TryGetStored(hash, out node);
         }
     }
 
@@ -116,12 +148,12 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         {
             if (current.IsLeaf)
             {
-                if (_logger.IsTrace) _logger.Trace($"Reached leaf node at depth {depth}");
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Reached leaf node at depth {depth}");
                 return current.Bucket;
             }
 
             bool goRight = _distance.GetBit(nodeHash, depth);
-            if (_logger.IsTrace) _logger.Trace($"Traversing {(goRight ? "right" : "left")} at depth {depth}");
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Traversing {(goRight ? "right" : "left")} at depth {depth}");
 
             current = goRight ? current.Right! : current.Left!;
             depth++;
@@ -131,7 +163,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private bool ShouldSplit(int depth, int targetLogDistance)
     {
         bool shouldSplit = depth < _distance.MaxDistance && targetLogDistance + _b >= depth;
-        if (_logger.IsTrace) _logger.Trace($"ShouldSplit at depth {depth}: {shouldSplit}");
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"ShouldSplit at depth {depth}: {shouldSplit}");
         return shouldSplit;
     }
 
@@ -140,7 +172,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         node.Left = new TreeNode(_k, node.Prefix);
         node.Right = new TreeNode(_k, _distance.SetBit(node.Prefix, depth));
 
-        if (_logger.IsTrace) _logger.Trace($"Created children at depth {depth + 1}");
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Created children at depth {depth + 1}");
 
         // Iterate from oldest to newest so the new buckets preserve original LRU order.
         (TKadKey, TNode)[] items = node.Bucket.GetAllWithHash();
@@ -149,11 +181,11 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
             (TKadKey itemHash, TNode value) = items[i];
             TreeNode? targetNode = _distance.GetBit(itemHash, depth) ? node.Right : node.Left;
             targetNode.Bucket.TryAddOrRefresh(itemHash, value, out _);
-            if (_logger.IsTrace) _logger.Trace($"Moved item ({itemHash}, {value}) to {(_distance.GetBit(itemHash, depth) ? "right" : "left")} child");
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Moved item ({itemHash}, {value}) to {(_distance.GetBit(itemHash, depth) ? "right" : "left")} child");
         }
 
         node.Bucket.Clear();
-        if (_logger.IsDebug) _logger.Debug($"Finished splitting bucket. Left count: {node.Left.Bucket.Count}, Right count: {node.Right.Bucket.Count}");
+        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Finished splitting bucket. Left count: {node.Left.Bucket.Count}, Right count: {node.Right.Bucket.Count}");
     }
 
     public bool Remove(in TKadKey nodeHash)
@@ -162,7 +194,8 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         TNode? removedNode;
         lock (_lock)
         {
-            if (_logger.IsDebug) _logger.Debug($"Attempting to remove node {nodeHash}");
+            ThrowIfMergeReentered();
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Attempting to remove node {nodeHash}");
 
             KBucket<TNode, TKadKey> bucket = GetBucketForHash(nodeHash);
             removedNode = bucket.GetByHash(nodeHash);
@@ -173,24 +206,27 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
         return removed;
     }
 
+    private void ThrowIfMergeReentered()
+    {
+        if (_isMergingRefresh)
+        {
+            throw new InvalidOperationException("MergeOnRefresh must not mutate the routing table that invoked it.");
+        }
+    }
+
     public TNode[] GetAllAtDistance(int distance)
     {
         lock (_lock)
         {
-            if (_logger.IsDebug) _logger.Debug($"Getting all nodes at distance {distance}");
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Getting all nodes at distance {distance}");
             using PooledList<TNode> result = new(_k);
             (TKadKey Hash, TNode Node)[] bucketEntries = ArrayPool<(TKadKey Hash, TNode Node)>.Shared.Rent(_k);
-            try
-            {
-                GetAllAtDistanceRecursive(_root, 0, distance, result, bucketEntries);
-                if (_logger.IsDebug) _logger.Debug($"Found {result.Count} nodes at distance {distance}");
+            GetAllAtDistanceRecursive(_root, 0, distance, result, bucketEntries);
+            if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Found {result.Count} nodes at distance {distance}");
 
-                return result.Span.ToArray();
-            }
-            finally
-            {
-                ArrayPool<(TKadKey Hash, TNode Node)>.Shared.Return(bucketEntries, RuntimeHelpers.IsReferenceOrContainsReferences<(TKadKey Hash, TNode Node)>());
-            }
+            TNode[] nodes = result.Span.ToArray();
+            ArrayPool<(TKadKey Hash, TNode Node)>.Shared.Return(bucketEntries, RuntimeHelpers.IsReferenceOrContainsReferences<(TKadKey Hash, TNode Node)>());
+            return nodes;
         }
     }
 
@@ -396,7 +432,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
 
     private void LogTreeStatistics()
     {
-        if (!_logger.IsDebug) return;
+        if (!_logger.IsEnabled(LogLevel.Debug)) return;
 
         int totalNodes = 0;
         int totalBuckets = 0;
@@ -422,21 +458,21 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
 
         TraverseTree(_root, 0);
 
-        _logger.Debug($"Tree Statistics: Total Nodes: {totalNodes}, Total Buckets: {totalBuckets}, Max Depth: {maxDepth}, Total Items: {totalItems}, Average Items per Bucket: {(double)totalItems / totalBuckets:F2}");
+        _logger.LogDebug($"Tree Statistics: Total Nodes: {totalNodes}, Total Buckets: {totalBuckets}, Max Depth: {maxDepth}, Total Items: {totalItems}, Average Items per Bucket: {(double)totalItems / totalBuckets:F2}");
     }
 
     private void LogTreeStructure()
     {
-        if (!_logger.IsTrace) return;
+        if (!_logger.IsEnabled(LogLevel.Trace)) return;
 
         StringBuilder sb = new();
         LogTreeStructureRecursive(_root, "", true, 0, sb);
-        _logger.Trace($"Current Tree Structure:{Environment.NewLine}{sb}");
+        _logger.LogTrace($"Current Tree Structure:{Environment.NewLine}{sb}");
     }
 
     public void LogDebugInfo()
     {
-        if (!_logger.IsDebug) return;
+        if (!_logger.IsEnabled(LogLevel.Debug)) return;
 
         LogTreeStatistics();
         LogTreeStructure();
@@ -445,29 +481,28 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     public event EventHandler<TNode>? OnNodeAdded;
     public event EventHandler<TNode>? OnNodeRemoved;
 
-    public int Size
+    public RoutingTableOccupancy GetOccupancy()
     {
-        get
+        int nodeCount = 0;
+        int bucketCount = 0;
+        lock (_lock)
         {
-            int total = 0;
-            lock (_lock)
-            {
-                CountNodes(_root);
-            }
-
-            return total;
-
-            void CountNodes(TreeNode node)
-            {
-                if (node.IsLeaf)
-                {
-                    total += node.Bucket.Count;
-                    return;
-                }
-
-                CountNodes(node.Left!);
-                CountNodes(node.Right!);
-            }
+            CountOccupancy(_root, ref nodeCount, ref bucketCount);
         }
+
+        return new RoutingTableOccupancy(nodeCount, bucketCount * _k);
+    }
+
+    private static void CountOccupancy(TreeNode node, ref int nodeCount, ref int bucketCount)
+    {
+        if (node.IsLeaf)
+        {
+            nodeCount += node.Bucket.Count;
+            bucketCount++;
+            return;
+        }
+
+        CountOccupancy(node.Left!, ref nodeCount, ref bucketCount);
+        CountOccupancy(node.Right!, ref nodeCount, ref bucketCount);
     }
 }

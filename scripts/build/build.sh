@@ -13,7 +13,7 @@ echo "Building Nethermind"
 
 dotnet restore --locked-mode
 
-for rid in "linux-arm64" "linux-x64" "osx-arm64" "osx-x64" "win-x64"; do
+for rid in "linux-arm64" "linux-x64" "osx-arm64" "osx-x64" "win-arm64" "win-x64"; do
   echo "  Publishing for $rid"
 
   dotnet publish -c $build_config -r $rid -o $output_path/$rid --no-restore --sc \
@@ -30,5 +30,8 @@ done
 
 mkdir $output_path/ref
 cp ../artifacts/obj/**/$build_config/refint/*.dll $output_path/ref
+
+# Archives record file times, so pin them to the commit time to keep the packages reproducible
+[[ -n "$SOURCE_DATE_EPOCH" ]] && find $output_path -exec touch -h -d @$SOURCE_DATE_EPOCH {} +
 
 echo "Build completed"

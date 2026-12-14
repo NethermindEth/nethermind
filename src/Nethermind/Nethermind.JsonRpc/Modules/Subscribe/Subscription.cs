@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Nethermind.Logging;
@@ -12,10 +15,19 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
     {
         protected ILogger _logger;
 
-        protected Subscription(IJsonRpcDuplexClient jsonRpcDuplexClient)
+        /// <param name="jsonRpcDuplexClient">The client notifications are sent to.</param>
+        /// <param name="maxQueuedMessages">Queued sends after which a lagging client is disconnected.</param>
+        protected Subscription(IJsonRpcDuplexClient jsonRpcDuplexClient, int maxQueuedMessages)
         {
-            Id = string.Concat("0x", Guid.NewGuid().ToString("N"));
+            Span<byte> id = stackalloc byte[16];
+            RandomNumberGenerator.Fill(id);
+            // A non-zero top nibble keeps the id a uint quantity, which has no leading zeros, at a fixed length.
+            id[0] |= 0x10;
+            Id = string.Concat("0x", Convert.ToHexStringLower(id));
             JsonRpcDuplexClient = jsonRpcDuplexClient;
+            _maxQueuedMessages = maxQueuedMessages;
+            _connectionQueue = ConnectionQueues.GetValue(jsonRpcDuplexClient, static _ => new ConnectionQueue());
+            SendChannel = Channel.CreateBounded<QueuedSend>(new BoundedChannelOptions(maxQueuedMessages) { SingleReader = true });
             ProcessMessages();
         }
 
@@ -30,14 +42,39 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         /// </remarks>
         internal static ResultWrapper<string>? ValidateArgs(string? args) =>
             args is { Length: > JsonRpcLimits.MaxJsonStringArgLength }
-                ? ResultWrapper<string>.Fail("Invalid params", ErrorCodes.InvalidParams,
-                    $"subscription args string length {args.Length} exceeds maximum allowed length of {JsonRpcLimits.MaxJsonStringArgLength}")
+                ? ResultWrapper<string>.Fail($"subscription args string length {args.Length} exceeds maximum allowed length of {JsonRpcLimits.MaxJsonStringArgLength}", ErrorCodes.InvalidParams)
                 : null;
 
         public string Id { get; }
         public abstract string Type { get; }
         public IJsonRpcDuplexClient JsonRpcDuplexClient { get; }
-        private Channel<Func<Task>> SendChannel { get; } = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
+
+        /// <summary>
+        /// Queue limit for subscriptions that send once per block (a new head, a block's logs): 30 minutes of 2 s blocks.
+        /// </summary>
+        /// <remarks>
+        /// Blocks canonicalised in one burst (a sync batch, a deep rewind) are queued at once, so a burst of more
+        /// blocks than this disconnects the client regardless of its speed.
+        /// </remarks>
+        internal const int MaxQueuedBlocks = 1_000;
+
+        /// <summary>
+        /// Queue limit for subscriptions that send once per transaction or p2p message: about 30 s of a busy mempool.
+        /// </summary>
+        internal const int MaxQueuedEvents = 10_000;
+
+        internal const int MaxQueuedPerConnection = 2 * MaxQueuedEvents;
+
+        private static readonly ConditionalWeakTable<IJsonRpcDuplexClient, ConnectionQueue> ConnectionQueues = [];
+
+        private readonly ConnectionQueue _connectionQueue;
+
+        private readonly int _maxQueuedMessages;
+        private volatile bool _overflowed;
+
+        private static readonly Func<Func<Task>, Task> InvokeAction = static action => action();
+
+        private Channel<QueuedSend> SendChannel { get; }
 
         public virtual void Dispose() => SendChannel.Writer.TryComplete();
 
@@ -63,7 +100,51 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
                     MethodName = methodName
                 }, default);
 
-        protected void ScheduleAction(Func<Task> action) => SendChannel.Writer.TryWrite(action);
+        /// <remarks>
+        /// A client that falls the queue limit's worth of sends behind is disconnected rather than buffered
+        /// without limit, and its backlog is dropped.
+        /// </remarks>
+        protected void ScheduleAction(Func<Task> action) => ScheduleAction(InvokeAction, action);
+
+        /// <summary>
+        /// Queues <paramref name="send"/> to be invoked with <paramref name="state"/> in order with the other queued sends.
+        /// </summary>
+        /// <remarks>
+        /// A delegate cached by the subscription plus the event's payload as <paramref name="state"/> queues an event
+        /// without allocating a closure, and keeps alive only that payload until it is sent.
+        /// </remarks>
+        protected void ScheduleAction<TState>(Func<TState, Task> send, TState state) where TState : class?
+        {
+            if (SendChannel.Writer.TryWrite(new QueuedSend(send, state, TypedSend<TState>.Invoke)))
+            {
+                if (Interlocked.Increment(ref _connectionQueue.Count) > MaxQueuedPerConnection)
+                {
+                    Disconnect($"Client fell {MaxQueuedPerConnection} sends behind across its subscriptions and is disconnected.");
+                }
+
+                return;
+            }
+
+            // TryComplete fails once disposed, so only an overflow gets past it.
+            if (!SendChannel.Writer.TryComplete()) return;
+
+            Disconnect($"Client fell {_maxQueuedMessages} sends behind and is disconnected.");
+        }
+
+        /// <summary>Queues <paramref name="send"/> with its state and argument in subscription send order.</summary>
+        protected void ScheduleAction<TState>(Func<TState, long, Task> send, TState state, long argument) where TState : class? =>
+            ScheduleAction(() => send(state, argument));
+
+        private void Disconnect(string reason)
+        {
+            _overflowed = true;
+            SendChannel.Writer.TryComplete();
+            if (Interlocked.Exchange(ref _connectionQueue.Disconnected, 1) == 1) return;
+
+            if (_logger.IsWarn) _logger.Warn($"{GetErrorMsg()} {reason}");
+            // Off the caller's thread, which may be block processing.
+            _ = Task.Run(JsonRpcDuplexClient.Dispose);
+        }
 
         protected string GetErrorMsg() => $"{Type} subscription with ID {Id} failed.";
 
@@ -75,11 +156,14 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             {
                 while (await SendChannel.Reader.WaitToReadAsync())
                 {
-                    while (SendChannel.Reader.TryRead(out Func<Task> action))
+                    while (SendChannel.Reader.TryRead(out QueuedSend queued))
                     {
+                        Interlocked.Decrement(ref _connectionQueue.Count);
+                        if (_overflowed) continue;
+
                         try
                         {
-                            await action();
+                            await queued.Invoke(queued.Send, queued.State);
                         }
                         catch (Exception e)
                         {
@@ -92,6 +176,23 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             {
                 if (_logger.IsError) _logger.Error($"{GetErrorMsg()} {nameof(ProcessMessages)} encountered an exception.", e);
             }
+        }
+
+        private sealed class ConnectionQueue
+        {
+            public int Count;
+            public int Disconnected;
+        }
+
+        /// <remarks>
+        /// One channel holds sends of every state type. Each entry carries the matching
+        /// <see cref="TypedSend{TState}.Invoke"/> to restore its delegate and state when read.
+        /// </remarks>
+        private readonly record struct QueuedSend(Delegate Send, object? State, Func<Delegate, object?, Task> Invoke);
+
+        private static class TypedSend<TState> where TState : class?
+        {
+            public static readonly Func<Delegate, object?, Task> Invoke = static (send, state) => ((Func<TState, Task>)send)((TState)state);
         }
     }
 }

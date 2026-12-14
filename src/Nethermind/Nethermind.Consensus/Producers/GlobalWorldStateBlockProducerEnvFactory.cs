@@ -25,12 +25,16 @@ namespace Nethermind.Consensus.Producers
 
         protected virtual ContainerBuilder ConfigureBuilder(ContainerBuilder builder) => builder
             .AddScoped(txSourceFactory.Create())
-            .AddScoped(BlockchainProcessor.Options.Default)
-            .AddScoped<ITransactionProcessorAdapter, BuildUpTransactionProcessorAdapter>()
+            .AddScoped<TransactionProcessorAdapterFactory>(CreateBuildUpAdapter)
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockProductionTransactionsExecutor>()
             .AddDecorator<IWithdrawalProcessor, BlockProductionWithdrawalProcessor>()
-            .AddDecorator<IBlockchainProcessor, OneTimeChainProcessor>()
+            .AddScoped<IBlockchainProcessor, MainStateBlockBuildingChainProcessor>()
+            .AddDecorator<IBlockchainProcessor, TracingProducedBlockProcessor>()
+            .AddDecorator<IBlockchainProcessor, BlockBuildingTrackingProcessor>()
             .AddScoped<IBlockProducerEnv, BlockProducerEnv>();
+
+        private static ITransactionProcessorAdapter CreateBuildUpAdapter(ITransactionProcessor transactionProcessor)
+            => new BuildUpTransactionProcessorAdapter(transactionProcessor);
 
         protected virtual IWorldStateScopeProvider CreateWorldState() => worldStateManager.GlobalWorldState;
 
@@ -50,7 +54,7 @@ namespace Nethermind.Consensus.Producers
         private ILifetimeScope BeginScope(out IBlockProducerEnv blockProducerEnv)
         {
             IWorldStateScopeProvider worldState = CreateWorldState();
-            ILifetimeScope scope = rootLifetime.BeginLifetimeScope(builder => ConfigureBuilder(builder).AddScoped(worldState));
+            ILifetimeScope scope = rootLifetime.BeginLifetimeScope(builder => ConfigureBuilder(builder).AddSingleton(worldState, takeOwnership: worldState is PayloadFinalizationScopeProvider));
             blockProducerEnv = scope.Resolve<IBlockProducerEnv>();
             return scope;
         }

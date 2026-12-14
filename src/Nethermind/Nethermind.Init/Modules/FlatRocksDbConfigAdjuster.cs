@@ -24,7 +24,7 @@ internal class FlatRocksDbConfigAdjuster(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<FlatRocksDbConfigAdjuster>();
 
-    public IRocksDbConfig GetForDatabase(string databaseName, string? columnName)
+    public IRocksDbConfig GetForDatabase(string? databaseName, string? columnName)
     {
         IRocksDbConfig config = rocksDbConfigFactory.GetForDatabase(databaseName, columnName);
         if (databaseName == nameof(DbNames.Flat))
@@ -60,6 +60,11 @@ internal class FlatRocksDbConfigAdjuster(
             }
 
             config = new AdjustedRocksdbConfig(config, additionalConfig, config.WriteBufferSize.GetValueOrDefault(), cacheHandle);
+        }
+
+        if (databaseName == nameof(DbNames.FlatHistory) && flatDbConfig.HistoryRetention == HistoryRetentionMode.Rolling)
+        {
+            config = new AdjustedRocksdbConfig(config, "", config.WriteBufferSize.GetValueOrDefault(), compactOnDeletions: true);
         }
 
         return config;

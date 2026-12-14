@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Crypto;
 using Nethermind.Network.Enr;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Discovery.Discv5.Serializers;
@@ -11,8 +12,11 @@ namespace Nethermind.Network.Discovery.Discv5.Serializers;
 internal static class NodeRecordListSerializer
 {
     private const int MaxNodeRecordsPerMessage = 16;
+    private static readonly NodeRecordSigner Signer = new(new Ecdsa());
 
-    public static int GetLength(IReadOnlyList<NodeRecord> records)
+    public static int GetLength(IReadOnlyList<NodeRecord> records) => Rlp.LengthOfSequence(GetContentLength(records));
+
+    private static int GetContentLength(IReadOnlyList<NodeRecord> records)
     {
         int contentLength = 0;
         for (int i = 0; i < records.Count; i++)
@@ -20,47 +24,41 @@ internal static class NodeRecordListSerializer
             contentLength += records[i].GetRlpLengthWithSignature();
         }
 
-        return Rlp.LengthOfSequence(contentLength);
+        return contentLength;
     }
 
-    public static void Encode<TWriter>(ref TWriter writer, IReadOnlyList<NodeRecord> records)
-        where TWriter : struct, IRlpWriteBackend, allows ref struct
+    public static void Encode(ref RlpWriter writer, IReadOnlyList<NodeRecord> records)
     {
-        int contentLength = 0;
-        for (int i = 0; i < records.Count; i++)
-        {
-            contentLength += records[i].GetRlpLengthWithSignature();
-        }
-
-        writer.StartSequence(contentLength);
+        RlpSequence sequence = writer.StartSequence(GetContentLength(records));
         for (int i = 0; i < records.Count; i++)
         {
             records[i].Encode(ref writer);
         }
+
+        writer.EndSequence(sequence);
     }
 
-    public static NodeRecord[] Decode(ref RlpReader ctx, IEcdsa ecdsa)
+    public static NodeRecord[] Decode(ref RlpReader reader)
     {
-        int checkPosition = ctx.ReadSequenceLength() + ctx.Position;
-        int count = ctx.PeekNumberOfItemsRemaining(checkPosition);
+        RlpReader ctx = reader.EnterSequence(out int itemLength);
+        int count = ctx.CountItems();
         if (count > MaxNodeRecordsPerMessage)
         {
-            throw new RlpException($"discv5 node record count {count} exceeds {MaxNodeRecordsPerMessage}.");
+            throw new RlpReaderException($"discv5 node record count {count} exceeds {MaxNodeRecordsPerMessage}.");
         }
 
         NodeRecord[] records = new NodeRecord[count];
         int recordCount = 0;
         for (int i = 0; i < count; i++)
         {
-            ReadOnlySpan<byte> record = ctx.PeekNextItem();
-            ctx.SkipItem();
-            if (TryDecodeNodeRecord(record, ecdsa, out NodeRecord? nodeRecord))
+            ReadOnlySpan<byte> record = ctx.ReadEncodedItem();
+            if (TryDecodeNodeRecord(record, out NodeRecord? nodeRecord))
             {
                 records[recordCount++] = nodeRecord;
             }
         }
 
-        ctx.Check(checkPosition);
+        reader.ExitSequence(ctx, itemLength);
         if (recordCount != count)
         {
             Array.Resize(ref records, recordCount);
@@ -69,11 +67,22 @@ internal static class NodeRecordListSerializer
         return records;
     }
 
-    private static bool TryDecodeNodeRecord(ReadOnlySpan<byte> record, IEcdsa ecdsa, [NotNullWhen(true)] out NodeRecord? nodeRecord)
+    private static bool TryDecodeNodeRecord(ReadOnlySpan<byte> record, [NotNullWhen(true)] out NodeRecord? nodeRecord)
     {
+        if (record.IsEmpty || record[0] < 0xc0 || record.Length > 300)
+        {
+            nodeRecord = null;
+            return false;
+        }
+
         try
         {
-            nodeRecord = NodeRecord.FromBytes(record, ecdsa);
+            RlpReader reader = new(record);
+            if (!Signer.TryDeserialize(ref reader, out nodeRecord) || reader.HasNext || !Signer.Verify(nodeRecord))
+            {
+                nodeRecord = null;
+                return false;
+            }
             return true;
         }
         catch (Exception e) when (IsMalformedNodeRecordException(e))
@@ -84,5 +93,5 @@ internal static class NodeRecordListSerializer
     }
 
     private static bool IsMalformedNodeRecordException(Exception exception)
-        => exception is RlpException or ArgumentException or InvalidOperationException or FormatException;
+        => exception is RlpReaderException or ArgumentException or InvalidOperationException or FormatException;
 }

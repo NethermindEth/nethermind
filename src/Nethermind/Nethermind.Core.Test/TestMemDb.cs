@@ -106,11 +106,11 @@ public class TestMemDb : MemDb, ITunableDb, ISortedKeyValueStore
             return max;
         }
     }
-    public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive)
+    public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None)
     {
-        ArrayPoolList<(byte[], byte[]?)> sortedValue = new(1);
+        ArrayPoolList<(byte[], byte[]?)> sortedValue = [with(1)];
 
-        foreach (KeyValuePair<byte[], byte[]?> keyValuePair in GetAll())
+        foreach (KeyValuePair<byte[], byte[]> keyValuePair in GetAll())
         {
             if (Bytes.BytesComparer.Compare(keyValuePair.Key, firstKeyInclusive) < 0)
             {
@@ -128,7 +128,7 @@ public class TestMemDb : MemDb, ITunableDb, ISortedKeyValueStore
         return new FakeSortedView(sortedValue);
     }
 
-    private class FakeSortedView(ArrayPoolList<(byte[], byte[]?)> list) : ISortedView
+    private class FakeSortedView(ArrayPoolList<(byte[], byte[]?)> list) : IBackwardSeekableSortedView
     {
         private int idx = -1;
 
@@ -152,6 +152,33 @@ public class TestMemDb : MemDb, ITunableDb, ISortedKeyValueStore
             // All keys are less than value - position at last element (largest key <= value)
             idx = list.Count - 1;
             return true;
+        }
+
+        public bool SeekTo(ReadOnlySpan<byte> key)
+        {
+            idx = 0;
+            while (idx < list.Count && Bytes.BytesComparer.Compare(list[idx].Item1, key) < 0)
+            {
+                idx++;
+            }
+
+            return idx < list.Count;
+        }
+
+        public bool SeekBefore(ReadOnlySpan<byte> key)
+        {
+            int found = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (Bytes.BytesComparer.Compare(list[i].Item1, key) > 0)
+                {
+                    break;
+                }
+                found = i;
+            }
+
+            idx = found;
+            return idx >= 0;
         }
 
         public bool MoveNext()

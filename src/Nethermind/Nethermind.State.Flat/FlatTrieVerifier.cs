@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers.Binary;
-using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.State.Flat.Collections;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.ScopeProvider;
 using Nethermind.Trie;
@@ -19,18 +23,29 @@ namespace Nethermind.State.Flat;
 /// <summary>
 /// Verifier for flat DB against trie state.
 /// - Hashed mode: Single-pass co-iteration (flat and trie share same sort order)
-/// - Preimage mode: Two-pass verification using PatriciaTree.Get() directly
+/// - Preimage mode: Flat re-sorted by hash on disk, then co-iterated like hashed mode
 /// </summary>
 public class FlatTrieVerifier
 {
-    private const int StorageChannelCapacity = 1;
+    // Deep enough that account partitions keep enqueuing while workers are stuck on large contracts.
+    private const int StorageChannelCapacity = 1024;
     private const int FlatKeyLength = 20;
     private const int PartitionCount = 8;
+    private const int AccountSpoolBufferBytes = 64 * 1024 * 1024;
+    private const long AccountSpoolLogInterval = 10_000_000;
+    private const int VerifiedCodeHashCacheCapacity = 8 * 1024;
 
     private readonly IFlatDbManager? _flatDbManager;
     private readonly IPersistence? _persistence;
+    private readonly IDb? _codeDb;
     private readonly ILogManager _logManager;
     private readonly ILogger _logger;
+    private readonly string _scratchDirectory;
+    private readonly Lock _verificationLock = new();
+    private ClockCache<ValueHash256, int>? _verifiedCodeHashes;
+    private bool _verifyCode;
+
+    private readonly int _storageWorkerCount = Math.Max(1, Environment.ProcessorCount - 1);
 
     private long _accountCount;
     private long _slotCount;
@@ -38,13 +53,35 @@ public class FlatTrieVerifier
     private long _mismatchedSlot;
     private long _missingInFlat;
     private long _missingInTrie;
+    private long _hashMismatches;
+    private long _missingTrieNodes;
+    private long _missingCode;
+    private int _busyStorageWorkers;
+    private int _offloadedPartitions;
 
-    public FlatTrieVerifier(IFlatDbManager flatDbManager, IPersistence persistence, ILogManager logManager)
+    /// <summary>Creates a verifier without a code database, preserving the diagnostic-only verification path.</summary>
+    /// <param name="scratchDirectory">Where preimage mode spools flat state while re-sorting it by hash.</param>
+    public FlatTrieVerifier(IFlatDbManager flatDbManager, IPersistence persistence, ILogManager logManager, string scratchDirectory)
+        : this(flatDbManager, persistence, logManager, scratchDirectory, null)
+    {
+    }
+
+    /// <summary>Creates a verifier with the bytecode database used by state-sync verification.</summary>
+    /// <param name="scratchDirectory">Where preimage mode spools flat state while re-sorting it by hash.</param>
+    /// <param name="codeDb">Contract bytecode keyed by its Keccak hash.</param>
+    public FlatTrieVerifier(
+        IFlatDbManager flatDbManager,
+        IPersistence persistence,
+        ILogManager logManager,
+        string scratchDirectory,
+        IDb? codeDb)
     {
         _flatDbManager = flatDbManager;
         _persistence = persistence;
+        _codeDb = codeDb;
         _logManager = logManager;
         _logger = logManager.GetClassLogger<FlatTrieVerifier>();
+        _scratchDirectory = scratchDirectory;
     }
 
     // Internal constructor for testing
@@ -52,7 +89,11 @@ public class FlatTrieVerifier
     {
         _logManager = logManager;
         _logger = logManager.GetClassLogger<FlatTrieVerifier>();
+        _scratchDirectory = Path.GetTempPath();
     }
+
+    /// <summary>Preimage storage slots of one account sorted in memory before spilling to disk.</summary>
+    internal int PreimageSlotsInMemory { get; init; } = 1_000_000;
 
     public VerificationStats Stats => new(
         Interlocked.Read(ref _accountCount),
@@ -60,10 +101,13 @@ public class FlatTrieVerifier
         Interlocked.Read(ref _mismatchedAccount),
         Interlocked.Read(ref _mismatchedSlot),
         Interlocked.Read(ref _missingInFlat),
-        Interlocked.Read(ref _missingInTrie));
+        Interlocked.Read(ref _missingInTrie),
+        Interlocked.Read(ref _hashMismatches),
+        Interlocked.Read(ref _missingTrieNodes));
 
     public bool Verify(BlockHeader stateAtBlock, CancellationToken cancellationToken)
     {
+        using Lock.Scope _ = _verificationLock.EnterScope();
         ArgumentNullException.ThrowIfNull(_persistence);
         ArgumentNullException.ThrowIfNull(_flatDbManager);
 
@@ -75,18 +119,67 @@ public class FlatTrieVerifier
             stateId = reader.CurrentState;
         }
 
-        using ReadOnlySnapshotBundle bundle = _flatDbManager.GatherReadOnlySnapshotBundle(stateId);
+        // FullScan on the bundle only: trie nodes are read through its persistence reader. `reader` just
+        // serves metadata and range iterators, which never take the readahead path, so it stays flagless
+        // on the shared cached reader. The run therefore pins two snapshots: that one and the bundle's.
+        using ReadOnlySnapshotBundle bundle = _flatDbManager.GatherReadOnlySnapshotBundle(stateId, ReaderFlags.FullScan);
         ReadOnlyStateTrieStoreAdapter trieStore = new(bundle);
 
-        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken);
+        return VerifyCore(reader, trieStore, stateId.StateRoot.ToCommitment(), cancellationToken, verifyCode: false);
+    }
+
+    /// <summary>Verifies the trie physically written by sync against the requested state root.</summary>
+    /// <remarks>
+    /// Sync leaves its state pointer unchanged until finalization, so the public verification entry point cannot be used
+    /// here: it intentionally falls back to the current persisted state for the admin command. A non-empty requested root
+    /// must be present at the persisted root path and hash to that root. The empty root is valid without a root node, or
+    /// with a node hashing to the empty root, but still runs the full flat-versus-trie sweep so orphaned flat entries are
+    /// rejected.
+    /// </remarks>
+    internal bool VerifySyncedState(BlockHeader stateAtBlock, CancellationToken cancellationToken)
+    {
+        using Lock.Scope _ = _verificationLock.EnterScope();
+        ArgumentNullException.ThrowIfNull(_persistence);
+
+        ResetCounters(verifyCode: false);
+        if (stateAtBlock.StateRoot is not { } stateRoot) return false;
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync);
+        if (!PersistedRootMatches(reader, stateRoot)) return false;
+
+        using IPersistence.IPersistenceReader trieReader = _persistence.CreateReader(ReaderFlags.Sync | ReaderFlags.FullScan);
+        return VerifyCore(reader, new PersistenceReaderTrieStore(trieReader, null), stateRoot, cancellationToken, verifyCode: true);
+    }
+
+    /// <summary>Whether the physically stored state trie is compatible with <paramref name="stateRoot"/>.</summary>
+    /// <remarks>An empty state is valid with no root node, or with a root node whose RLP hashes to the empty root.</remarks>
+    private static bool PersistedRootMatches(IPersistence.IPersistenceReader reader, Hash256 stateRoot)
+    {
+        ValueHash256 rootHash = default;
+        bool rootPresent = reader.TryLoadStateRlp(TreePath.Empty, ReadFlags.None, static (rlp, result) => result[0] = ValueKeccak.Compute(rlp), new Span<ValueHash256>(ref rootHash));
+        return !rootPresent ? stateRoot == Keccak.EmptyTreeHash : rootHash == stateRoot.ValueHash256;
     }
 
     // Internal method for testing with direct components
-    internal void Verify(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken) => VerifyCore(reader, trieStore, stateRoot, cancellationToken);
-
-    private bool VerifyCore(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken)
+    internal bool Verify(IPersistence.IPersistenceReader reader, IScopedTrieStore trieStore, Hash256 stateRoot, CancellationToken cancellationToken)
     {
-        HashVerifyingTrieStore verifyingTrieStore = new(trieStore, null, _logger);
+        using Lock.Scope _ = _verificationLock.EnterScope();
+        return VerifyCore(reader, trieStore, stateRoot, cancellationToken, verifyCode: false);
+    }
+
+    private bool VerifyCore(
+        IPersistence.IPersistenceReader reader,
+        IScopedTrieStore trieStore,
+        Hash256 stateRoot,
+        CancellationToken cancellationToken,
+        bool verifyCode)
+    {
+        ResetCounters(verifyCode);
+
+        using CancellationTokenSource verificationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        CancellationToken verificationToken = verificationCancellation.Token;
+
+        HashVerifyingTrieStore verifyingTrieStore = new(trieStore, null, this);
         VisitorProgressTracker progressTracker = new("Verify flat", _logManager, printNodes: false);
 
         Channel<StorageVerificationJob> channel = Channel.CreateBounded<StorageVerificationJob>(
@@ -95,55 +188,113 @@ public class FlatTrieVerifier
                 FullMode = BoundedChannelFullMode.Wait
             });
 
-        int workerCount = Math.Max(1, Environment.ProcessorCount - 1);
-        Task[] workers = new Task[workerCount];
-        for (int i = 0; i < workerCount; i++)
+        Exception? workerFailure = null;
+        Task[] workers = new Task[_storageWorkerCount];
+        for (int i = 0; i < _storageWorkerCount; i++)
         {
-            workers[i] = Task.Run(() => ProcessStorageQueue(channel.Reader, reader, verifyingTrieStore, cancellationToken));
+            workers[i] = Task.Run(
+                () => RunStorageWorker(
+                    channel.Reader,
+                    channel.Writer,
+                    reader,
+                    verifyingTrieStore,
+                    verificationToken,
+                    verificationCancellation,
+                    failure => Interlocked.CompareExchange(ref workerFailure, failure, null)),
+                CancellationToken.None);
         }
 
+        Exception? failure = null;
         try
         {
             if (reader.IsPreimageMode)
             {
-                VerifyPreimageMode(reader, verifyingTrieStore, stateRoot, channel.Writer, progressTracker, cancellationToken);
+                VerifyPreimageMode(reader, verifyingTrieStore, stateRoot, channel.Writer, progressTracker, verificationToken);
             }
             else
             {
-                VerifyHashedMode(reader, verifyingTrieStore, stateRoot, channel.Writer, progressTracker, cancellationToken);
+                VerifyHashedMode(reader, verifyingTrieStore, stateRoot, channel.Writer, progressTracker, verificationToken);
             }
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
         }
         finally
         {
-            channel.Writer.Complete();
-
-            while (!Task.WaitAll(workers, TimeSpan.FromSeconds(30)))
+            channel.Writer.TryComplete(failure);
+            if (failure is not null || cancellationToken.IsCancellationRequested)
             {
-                if (_logger.IsInfo) _logger.Info($"Waiting for storage verification workers... {Stats}");
+                verificationCancellation.Cancel();
+            }
+
+            try
+            {
+                Task.WhenAll(workers).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                failure = workerFailure is { } originalWorkerFailure && (failure is null || IsCoordinatedShutdown(failure))
+                    ? originalWorkerFailure
+                    : failure ?? ex;
             }
 
             progressTracker.Finish();
         }
 
-        if (verifyingTrieStore.HashMismatchCount > 0)
+        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
+
+        VerificationStats stats = Stats;
+        if (stats.HashMismatches > 0)
         {
-            if (_logger.IsError) _logger.Error($"Hash verification found {verifyingTrieStore.HashMismatchCount} mismatches");
+            if (_logger.IsError) _logger.Error($"Hash verification found {stats.HashMismatches} mismatches: stored trie nodes do not hash to the references of their parents");
         }
 
-        bool isOk = Stats.MismatchedAccount == 0 && Stats.MismatchedSlot == 0 &&
-                    Stats.MissingInFlat == 0 && Stats.MissingInTrie == 0 &&
-                    verifyingTrieStore.HashMismatchCount == 0;
+        bool isOk = stats.MismatchedAccount == 0 && stats.MismatchedSlot == 0 &&
+                    stats.MissingInFlat == 0 && stats.MissingInTrie == 0 &&
+                    stats.HashMismatches == 0 && stats.MissingTrieNodes == 0 &&
+                    Volatile.Read(ref _missingCode) == 0;
 
         if (!isOk)
         {
             if (_logger.IsWarn) _logger.Warn(
-                $"Verification failed: {Stats.MismatchedAccount} mismatched accounts, {Stats.MismatchedSlot} mismatched slots, " +
-                $"{Stats.MissingInFlat} missing in flat, {Stats.MissingInTrie} missing in trie");
+                $"Verification failed: {stats.MismatchedAccount} mismatched accounts, {stats.MismatchedSlot} mismatched slots, " +
+                $"{stats.MissingInFlat} missing in flat, {stats.MissingInTrie} missing in trie, " +
+                $"{stats.HashMismatches} trie node hash mismatches, {stats.MissingTrieNodes} missing trie nodes, " +
+                $"{Volatile.Read(ref _missingCode)} missing or mismatched code entries");
         }
 
         if (_logger.IsInfo) _logger.Info($"Verification complete. {Stats}");
 
         return isOk;
+    }
+
+    /// <summary>
+    /// Starts a run's result counters from zero. When successive runs and all their workers do not overlap, the result
+    /// and the final <see cref="Stats"/> describe the current run only.
+    /// </summary>
+    /// <remarks>
+    /// The node keeps one verifier, and its callers run verifications one at a time, so a retry after a failed
+    /// verification must not inherit the failed run's counts. Producers, storage workers, and offloaded partitions
+    /// are all joined before a run returns, so no task from an earlier run can update a later run's counters. The
+    /// storage-worker and offload counters are left alone: their owning task balances each reservation.
+    /// </remarks>
+    private void ResetCounters(bool verifyCode)
+    {
+        Interlocked.Exchange(ref _accountCount, 0);
+        Interlocked.Exchange(ref _slotCount, 0);
+        Interlocked.Exchange(ref _mismatchedAccount, 0);
+        Interlocked.Exchange(ref _mismatchedSlot, 0);
+        Interlocked.Exchange(ref _missingInFlat, 0);
+        Interlocked.Exchange(ref _missingInTrie, 0);
+        Interlocked.Exchange(ref _hashMismatches, 0);
+        Interlocked.Exchange(ref _missingTrieNodes, 0);
+        Interlocked.Exchange(ref _missingCode, 0);
+        _verifyCode = verifyCode;
+        if (verifyCode)
+        {
+            (_verifiedCodeHashes ??= new ClockCache<ValueHash256, int>(VerifiedCodeHashCacheCapacity)).Clear();
+        }
     }
 
     /// <summary>
@@ -187,7 +338,7 @@ public class FlatTrieVerifier
             int partition = i;
             partitionTasks[i] = Task.Run(() => VerifyHashedModePartition(partition, reader, trieStore, stateRoot, storageWriter, progressTracker, cancellationToken), cancellationToken);
         }
-        Task.WaitAll(partitionTasks, cancellationToken);
+        Task.WhenAll(partitionTasks).GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -205,7 +356,9 @@ public class FlatTrieVerifier
         (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
 
         using IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(startKey, endKey);
-        TrieLeafIterator trieIter = new(trieStore, stateRoot, LogTrieNodeException, startKey, endKey);
+        // Trie node keys are path-ordered, so this forward scan benefits from iterator readahead.
+        TrieNodeResolverWithReadFlags readAheadTrieStore = new(trieStore, ReadFlags.HintReadAhead);
+        TrieLeafIterator trieIter = new(readAheadTrieStore, stateRoot, LogTrieNodeException, startKey, endKey);
 
         bool hasFlat = flatIter.MoveNext();
         bool hasTrie = trieIter.MoveNext();
@@ -258,11 +411,14 @@ public class FlatTrieVerifier
     }
 
     /// <summary>
-    /// Preimage mode: Two-pass verification using PatriciaTree.Get() directly for RLP lookup.
-    /// Pass 1: Iterate flat sequentially (can't partition by hash since flat uses raw addresses), lookup each in trie
-    /// Pass 2: Iterate trie partitions in parallel, check against seen set - detects entries missing in flat
-    /// Note: Flat iteration is not parallelized because addresses don't partition by hash.
+    /// Preimage mode: re-sorts the flat accounts by address hash, then co-iterates them with the trie leaves.
     /// </summary>
+    /// <remarks>
+    /// Flat keys preimage accounts by raw address, so its order is unrelated to the trie's. Phase 1 reads only flat,
+    /// spooling (address hash → address, account) into one <see cref="SortedSpool"/> under the scratch directory.
+    /// Phase 2 walks the spool and the trie in the same order, so the trie is read sequentially instead of by one
+    /// root-to-leaf lookup per account, and accounts missing on either side fall out of the merge.
+    /// </remarks>
     private void VerifyPreimageMode(
         IPersistence.IPersistenceReader reader,
         IScopedTrieStore trieStore,
@@ -271,94 +427,128 @@ public class FlatTrieVerifier
         VisitorProgressTracker progressTracker,
         CancellationToken cancellationToken)
     {
-        // PatriciaTree for direct RLP lookup (thread-safe for reads)
-        PatriciaTree? tree = stateRoot != Keccak.EmptyTreeHash ? new(trieStore, _logManager) : null;
+        string spoolDirectory = Path.Combine(_scratchDirectory, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(spoolDirectory);
+        try
+        {
+            using SortedSpool accounts = new(spoolDirectory, AccountSpoolBufferBytes, writerCount: 1, _logManager, cancellationToken)
+            {
+                FinalMerge = () => { if (_logger.IsInfo) _logger.Info("Merging sorted flat accounts..."); }
+            };
+            SpoolPreimageAccounts(reader, accounts, cancellationToken);
 
-        // Thread-safe set of verified trie paths to avoid double-counting in pass 2
-        ConcurrentDictionary<ulong, byte> verifiedTriePaths = new();
+            using SortedSpool.Cursor flatAccounts = accounts.Read();
+            VerifySpooledPreimageAccounts(flatAccounts, trieStore, stateRoot, storageWriter, progressTracker, cancellationToken);
+        }
+        finally
+        {
+            Directory.Delete(spoolDirectory, recursive: true);
+        }
+    }
 
-        TreePath progressPath = TreePath.Empty;
-
-        // Pass 1: Flat -> Trie (sequential - can't partition raw addresses by hash)
+    /// <summary>
+    /// Phase 1 of preimage mode: spools every flat account keyed by its address hash, without reading the trie.
+    /// </summary>
+    /// <remarks>
+    /// The account iterator's upper bound is exclusive, so the all-0xFF address, which holds a balance on mainnet, is
+    /// read with a point lookup instead.
+    /// </remarks>
+    private void SpoolPreimageAccounts(IPersistence.IPersistenceReader reader, SortedSpool accounts, CancellationToken cancellationToken)
+    {
+        using SortedSpool.Writer writer = accounts.CreateWriter();
+        long spooled = 0;
         using (IPersistence.IFlatIterator flatIter = reader.CreateAccountIterator(ValueKeccak.Zero, ValueKeccak.MaxValue))
         {
             while (flatIter.MoveNext())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Interlocked.Increment(ref _accountCount);
-
-                // In preimage mode, flat key contains raw address bytes
-                ValueHash256 flatKey = flatIter.CurrentKey;
-                Hash256 trieHash = Keccak.Compute(flatKey.Bytes[..20]);
-                ulong hashKey = BinaryPrimitives.ReadUInt64LittleEndian(trieHash.Bytes);
-
-                // Direct RLP lookup using PatriciaTree.Get()
-                ReadOnlySpan<byte> trieAccountRlp = tree is not null ? tree.Get(trieHash.Bytes, stateRoot) : [];
-
-                if (trieAccountRlp.IsEmpty)
-                {
-                    Interlocked.Increment(ref _missingInTrie);
-                    if (_logger.IsWarn) _logger.Warn($"Account in flat not found in trie. Address: {new Address(flatKey.Bytes[..20])}");
-                    DiagnoseTriePath(trieStore, stateRoot, flatKey);
-                    continue;
-                }
-
-                verifiedTriePaths.TryAdd(hashKey, 0);
-                TreePath triePath = TreePath.FromPath(trieHash.Bytes);
-                if (triePath.Truncate(VisitorProgressTracker.Level3Depth) != progressPath)
-                {
-                    progressPath = triePath.Truncate(VisitorProgressTracker.Level3Depth);
-                    progressTracker.OnNodeVisited(progressPath, isStorage: false);
-                }
-
-                VerifyAccountMatchPreimageWithRlp(flatIter.CurrentValue, trieAccountRlp, flatKey, trieHash.ValueHash256, storageWriter, cancellationToken);
+                SpoolPreimageAccount(writer, flatIter.CurrentKey, flatIter.CurrentValue);
+                if (++spooled % AccountSpoolLogInterval == 0 && _logger.IsInfo) _logger.Info($"Sorting flat accounts: {spooled:N0} read");
             }
         }
 
-        // Pass 2: Trie -> Flat (parallelized across partitions - trie uses hashes which partition evenly)
-        Task[] pass2Tasks = new Task[PartitionCount];
-        for (int i = 0; i < PartitionCount; i++)
+        Address lastAddress = new("0xffffffffffffffffffffffffffffffffffffffff");
+        if (reader.GetAccount(lastAddress) is { } lastAccount)
         {
-            int partition = i;
-            pass2Tasks[i] = Task.Run(() =>
-                VerifyPreimageModePass2Partition(partition, trieStore, stateRoot, progressTracker, verifiedTriePaths, cancellationToken),
-                cancellationToken);
+            ValueHash256 lastAddressKey = ValueKeccak.Zero;
+            lastAddress.Bytes.CopyTo(lastAddressKey.BytesAsSpan);
+            using ArrayPoolSpan<byte> lastAccountRlp = AccountDecoder.Slim.EncodeToArrayPoolSpan(lastAccount);
+            SpoolPreimageAccount(writer, lastAddressKey, lastAccountRlp);
         }
-        Task.WaitAll(pass2Tasks, cancellationToken);
+    }
+
+    private static void SpoolPreimageAccount(SortedSpool.Writer writer, in ValueHash256 flatKey, ReadOnlySpan<byte> accountRlp)
+    {
+        // In preimage mode, flat key contains raw address bytes
+        ReadOnlySpan<byte> address = flatKey.Bytes[..FlatKeyLength];
+        ValueHash256 addressHash = ValueKeccak.Compute(address);
+        Span<byte> record = stackalloc byte[byte.MaxValue];
+        address.CopyTo(record);
+        accountRlp.CopyTo(record[FlatKeyLength..]);
+        writer.Add(addressHash.Bytes, record[..(FlatKeyLength + accountRlp.Length)]);
     }
 
     /// <summary>
-    /// Pass 2 of preimage mode verification for a single partition.
+    /// Phase 2 of preimage mode: co-iterates the spooled accounts with the trie leaves, both in address hash order.
     /// </summary>
-    private void VerifyPreimageModePass2Partition(
-        int partition,
+    private void VerifySpooledPreimageAccounts(
+        SortedSpool.Cursor flatAccounts,
         IScopedTrieStore trieStore,
         Hash256 stateRoot,
+        ChannelWriter<StorageVerificationJob> storageWriter,
         VisitorProgressTracker progressTracker,
-        ConcurrentDictionary<ulong, byte> verifiedTriePaths,
         CancellationToken cancellationToken)
     {
-        (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
+        // Trie node keys are path-ordered, so this forward scan benefits from iterator readahead.
+        TrieNodeResolverWithReadFlags readAheadTrieStore = new(trieStore, ReadFlags.HintReadAhead);
+        TrieLeafIterator trieIter = new(readAheadTrieStore, stateRoot, LogTrieNodeException);
+
+        bool hasFlat = flatAccounts.MoveNext();
+        bool hasTrie = trieIter.MoveNext();
+
         TreePath progressPath = TreePath.Empty;
 
-        TrieLeafIterator trieIter = new(trieStore, stateRoot, LogTrieNodeException, startKey, endKey);
-        while (trieIter.MoveNext())
+        while (hasFlat || hasTrie)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            ulong triePathKey = BinaryPrimitives.ReadUInt64LittleEndian(trieIter.CurrentPath.Path.Bytes);
+            ValueHash256 addressHash = hasFlat ? new ValueHash256(flatAccounts.Key) : default;
+            int cmp = CompareStorageKeys(addressHash, hasTrie ? trieIter.CurrentPath : default, hasFlat, hasTrie);
 
-            if (verifiedTriePaths.ContainsKey(triePathKey))
-                continue;
-
-            Interlocked.Increment(ref _accountCount);
-            Interlocked.Increment(ref _missingInFlat);
-            if (trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth) != progressPath)
+            if (cmp == 0)
             {
-                progressPath = trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth);
-                progressTracker.OnNodeVisited(progressPath, isStorage: false);
+                Interlocked.Increment(ref _accountCount);
+                if (trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth) != progressPath)
+                {
+                    progressPath = trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth);
+                    progressTracker.OnNodeVisited(progressPath, isStorage: false);
+                }
+                ValueHash256 flatKey = ValueKeccak.Zero;
+                flatAccounts.Value[..FlatKeyLength].CopyTo(flatKey.BytesAsSpan);
+                VerifyAccountMatch(flatAccounts.Value[FlatKeyLength..], trieIter.CurrentLeaf!, flatKey, trieIter.CurrentPath, isPreimageMode: true, trieStore, storageWriter, cancellationToken);
+                hasFlat = flatAccounts.MoveNext();
+                hasTrie = trieIter.MoveNext();
             }
-            if (_logger.IsWarn) _logger.Warn($"Account in trie not found in flat. TriePath: {trieIter.CurrentPath}");
+            else if (cmp < 0 || !hasTrie)
+            {
+                Interlocked.Increment(ref _accountCount);
+                Interlocked.Increment(ref _missingInTrie);
+                if (_logger.IsWarn) _logger.Warn($"Account in flat not found in trie. Address: {new Address(flatAccounts.Value[..FlatKeyLength])}");
+                DiagnoseTriePath(trieStore, stateRoot, addressHash);
+                hasFlat = flatAccounts.MoveNext();
+            }
+            else
+            {
+                Interlocked.Increment(ref _accountCount);
+                Interlocked.Increment(ref _missingInFlat);
+                if (trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth) != progressPath)
+                {
+                    progressPath = trieIter.CurrentPath.Truncate(VisitorProgressTracker.Level3Depth);
+                    progressTracker.OnNodeVisited(progressPath, isStorage: false);
+                }
+                if (_logger.IsWarn) _logger.Warn($"Account in trie not found in flat. TriePath: {trieIter.CurrentPath}");
+                hasTrie = trieIter.MoveNext();
+            }
         }
     }
 
@@ -384,10 +574,10 @@ public class FlatTrieVerifier
         ReadOnlySpan<byte> trieAccountRlp = trieLeaf.Value.AsSpan();
 
         RlpReader flatReader = new(flatAccountRlp);
-        Account? flatAccount = AccountDecoder.Slim.Decode(ref flatReader);
+        Account? flatAccount = AccountDecoder.Slim.Decode(ref flatReader, RlpBehaviors.TrustedInput);
 
         RlpReader trieReader = new(trieAccountRlp);
-        Account? trieAccount = AccountDecoder.Instance.Decode(ref trieReader);
+        Account? trieAccount = AccountDecoder.Instance.Decode(ref trieReader, RlpBehaviors.TrustedInput);
 
         if (flatAccount != trieAccount)
         {
@@ -397,38 +587,61 @@ public class FlatTrieVerifier
 
         if (trieAccount is not null)
         {
+            VerifyCode(trieAccount, cancellationToken);
             Hash256 fullPath = triePath.Path.ToCommitment();
             StorageVerificationJob job = new(flatKey, fullPath, trieAccount.StorageRoot, isPreimageMode);
             storageWriter.WriteAsync(job, cancellationToken).AsTask().Wait(cancellationToken);
         }
     }
 
-    private void VerifyAccountMatchPreimageWithRlp(
-        ReadOnlySpan<byte> flatAccountRlp,
-        ReadOnlySpan<byte> trieAccountRlp,
-        in ValueHash256 flatKey,
-        in ValueHash256 trieHash,
-        ChannelWriter<StorageVerificationJob> storageWriter,
-        CancellationToken cancellationToken)
+    private void VerifyCode(Account account, CancellationToken cancellationToken)
     {
-        RlpReader flatReader = new(flatAccountRlp);
-        Account? flatAccount = AccountDecoder.Slim.Decode(ref flatReader);
+        if (!_verifyCode || !account.HasCode) return;
 
-        RlpReader trieReader = new(trieAccountRlp);
-        Account? trieAccount = AccountDecoder.Instance.Decode(ref trieReader);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        if (flatAccount != trieAccount)
+        ValueHash256 codeHash = account.CodeHash.ValueHash256;
+        if (_verifiedCodeHashes is { } verifiedCodeHashes && verifiedCodeHashes.TryGet(codeHash, out _)) return;
+
+        if (_codeDb is null)
         {
-            Interlocked.Increment(ref _mismatchedAccount);
-            if (_logger.IsWarn) _logger.Warn($"Mismatched account. Hash: {trieHash}. Flat: {flatAccount}, Trie: {trieAccount}");
+            Interlocked.Increment(ref _missingCode);
+            if (_logger.IsWarn) _logger.Warn($"Code verification failed. Code database is unavailable. Expected: {codeHash}");
+            return;
         }
 
-        if (trieAccount is not null)
+        bool codeMissing;
+        int codeLength = 0;
+        ValueHash256 actualCodeHash = default;
+        Span<byte> code = _codeDb.GetSpan(codeHash.Bytes);
+        try
         {
-            Hash256 fullPath = trieHash.ToCommitment();
-            StorageVerificationJob job = new(flatKey, fullPath, trieAccount.StorageRoot, true);
-            storageWriter.WriteAsync(job, cancellationToken).AsTask().Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            codeMissing = code.IsNull();
+            if (!codeMissing)
+            {
+                codeLength = code.Length;
+                actualCodeHash = ValueKeccak.Compute(code);
+            }
         }
+        finally
+        {
+            _codeDb.DangerousReleaseMemory(code);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (codeMissing || actualCodeHash != codeHash)
+        {
+            Interlocked.Increment(ref _missingCode);
+            if (_logger.IsWarn)
+            {
+                string actual = codeMissing ? "missing" : actualCodeHash.ToString();
+                _logger.Warn($"Code verification failed. Expected: {codeHash}, Actual: {actual}");
+            }
+            return;
+        }
+
+        _verifiedCodeHashes!.Set(codeHash, codeLength);
     }
 
     private async Task ProcessStorageQueue(
@@ -439,16 +652,54 @@ public class FlatTrieVerifier
     {
         await foreach (StorageVerificationJob job in channelReader.ReadAllAsync(cancellationToken))
         {
-            if (job.IsPreimageMode)
+            Interlocked.Increment(ref _busyStorageWorkers);
+            try
             {
-                VerifyStoragePreimage(job, reader, trieStore, cancellationToken);
+                if (job.IsPreimageMode)
+                {
+                    VerifyStoragePreimage(job, reader, trieStore, cancellationToken);
+                }
+                else
+                {
+                    VerifyStorageHashed(job, reader, trieStore, cancellationToken);
+                }
             }
-            else
+            finally
             {
-                VerifyStorageHashed(job, reader, trieStore, cancellationToken);
+                Interlocked.Decrement(ref _busyStorageWorkers);
             }
         }
     }
+
+    private async Task RunStorageWorker(
+        ChannelReader<StorageVerificationJob> channelReader,
+        ChannelWriter<StorageVerificationJob> channelWriter,
+        IPersistence.IPersistenceReader reader,
+        IScopedTrieStore trieStore,
+        CancellationToken cancellationToken,
+        CancellationTokenSource verificationCancellation,
+        Action<Exception> recordFailure)
+    {
+        try
+        {
+            await ProcessStorageQueue(channelReader, reader, trieStore, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!IsCoordinatedShutdown(ex))
+            {
+                recordFailure(ex);
+                channelWriter.TryComplete(ex);
+                verificationCancellation.Cancel();
+            }
+
+            throw;
+        }
+    }
+
+    private static bool IsCoordinatedShutdown(Exception exception) =>
+        exception is OperationCanceledException or ChannelClosedException ||
+        exception is AggregateException aggregate && aggregate.InnerExceptions.All(IsCoordinatedShutdown);
 
     private void VerifyEmptyStorage(StorageVerificationJob job, IPersistence.IPersistenceReader reader)
     {
@@ -476,11 +727,174 @@ public class FlatTrieVerifier
             return;
         }
 
-        using IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(job.FlatAccountKey, ValueKeccak.Zero, ValueKeccak.MaxValue);
-        IScopedTrieStore storageTrieStore = (IScopedTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
-        TrieLeafIterator trieIter = new(storageTrieStore, job.StorageRoot, LogTrieNodeException);
+        HashVerifyingTrieStore storageTrieStore = (HashVerifyingTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
 
-        bool hasFlat = flatIter.MoveNext();
+        // A single whale contract otherwise pins one worker for the whole channel drain.
+        if (ShouldSplitStorage(storageTrieStore, job.StorageRoot))
+        {
+            VerifyStorageHashedPartitioned(job, reader, storageTrieStore, cancellationToken);
+        }
+        else
+        {
+            VerifyStorageHashedRange(job, reader, storageTrieStore, ValueKeccak.Zero, ValueKeccak.MaxValue, endExclusive: false, cancellationToken);
+        }
+
+    }
+
+    /// <summary>
+    /// Verifies a large storage trie partition by partition, offloading partitions to spare threads
+    /// only while other storage workers are idle.
+    /// </summary>
+    /// <remarks>
+    /// Deciding per partition rather than once per job lets a whale dequeued while every worker is busy
+    /// run sequentially, then fan out the moment other workers go idle — the single-worker tail this
+    /// targets. The offload cap is checked at reservation time only, so concurrency can transiently
+    /// exceed the pool size by at most the partition count. Like the account partitions, the ranges
+    /// exclude a slot hashed to exactly 0xFF…FF (probability 2⁻²⁵⁶).
+    /// </remarks>
+    private void VerifyStorageHashedPartitioned(
+        StorageVerificationJob job,
+        IPersistence.IPersistenceReader reader,
+        IScopedTrieStore storageTrieStore,
+        CancellationToken cancellationToken)
+    {
+        Task[]? offloaded = null;
+        int offloadedCount = 0;
+        bool loopCompleted = false;
+        try
+        {
+            for (int partition = 0; partition < PartitionCount; partition++)
+            {
+                (ValueHash256 startKey, ValueHash256 endKey) = GetPartitionBounds(partition);
+                if (TryReserveOffloadSlot())
+                {
+                    offloaded ??= new Task[PartitionCount];
+                    // No token on Task.Run: a task canceled before it starts would skip the
+                    // finally and leak the offload slot.
+                    offloaded[offloadedCount++] = Task.Run(() =>
+                    {
+                        try
+                        {
+                            VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive: true, cancellationToken);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref _offloadedPartitions);
+                        }
+                    }, CancellationToken.None);
+                }
+                else
+                {
+                    VerifyStorageHashedRange(job, reader, storageTrieStore, startKey, endKey, endExclusive: true, cancellationToken);
+                }
+            }
+
+            loopCompleted = true;
+        }
+        finally
+        {
+            // Offloaded partitions share this job's reader and stats — never let them outlive this frame.
+            if (offloaded is not null)
+            {
+                try
+                {
+                    Task.WaitAll(offloaded.AsSpan(0, offloadedCount));
+                }
+                catch (Exception ex) when (!loopCompleted)
+                {
+                    // An inline partition is already unwinding — keep it as the root cause. On
+                    // cancellation both sides throw alike, so logging would only add shutdown noise.
+                    if (!cancellationToken.IsCancellationRequested && _logger.IsWarn)
+                        _logger.Warn($"Offloaded storage partition failed: {ex}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reserves one partition-offload slot if some storage workers are currently idle.
+    /// </summary>
+    private bool TryReserveOffloadSlot()
+    {
+        if (Interlocked.Increment(ref _offloadedPartitions) + Volatile.Read(ref _busyStorageWorkers) > _storageWorkerCount)
+        {
+            Interlocked.Decrement(ref _offloadedPartitions);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Decides whether a storage trie is large enough to verify partitioned.
+    /// </summary>
+    /// <remarks>
+    /// Storage leaves at these depths never inline (their HP-encoded key alone is 32 bytes of RLP), so
+    /// one full branch level means merely ~50+ slots; two full levels (all 256 depth-2 prefixes
+    /// occupied) imply thousands, enough that the partitioning overhead is noise. Purely a size
+    /// heuristic — splitting is range-based and correct regardless of the root shape.
+    /// </remarks>
+    internal static bool ShouldSplitStorage(IScopedTrieStore storageTrieStore, Hash256 storageRoot)
+    {
+        TreePath rootPath = TreePath.Empty;
+        if (!TryResolveBranch(storageTrieStore, rootPath, storageRoot, out TrieNode root)) return false;
+
+        for (int i = 0; i < 16; i++)
+        {
+            // A null child hash means the child is either absent or inlined — both imply a small subtree.
+            if (root.GetChildHash(i) is not Hash256 childHash) return false;
+            if (!TryResolveBranch(storageTrieStore, rootPath.Append(i), childHash, out TrieNode child)) return false;
+
+            for (int j = 0; j < 16; j++)
+            {
+                if (child.GetChildHash(j) is null) return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryResolveBranch(IScopedTrieStore store, in TreePath path, Hash256 hash, out TrieNode node)
+    {
+        node = store.FindCachedOrUnknown(path, hash);
+        try
+        {
+            node.ResolveNode(store, path);
+        }
+        catch (TrieNodeException)
+        {
+            // Benign to swallow: the co-iteration resolves the same node again and reports through LogTrieNodeException.
+            return false;
+        }
+
+        return node.IsBranch;
+    }
+
+    /// <summary>
+    /// Verifies one slot-key range of a storage trie by co-iterating flat and trie leaves.
+    /// </summary>
+    /// <remarks>
+    /// The flat iterator's end bound is inclusive while <see cref="TrieLeafIterator"/>'s is exclusive;
+    /// <paramref name="endExclusive"/> drops the flat entry equal to <paramref name="endKey"/> so
+    /// partitioned calls cover disjoint [start, end) ranges on both sides.
+    /// </remarks>
+    private void VerifyStorageHashedRange(
+        in StorageVerificationJob job,
+        IPersistence.IPersistenceReader reader,
+        IScopedTrieStore storageTrieStore,
+        in ValueHash256 startKey,
+        in ValueHash256 endKey,
+        bool endExclusive,
+        CancellationToken cancellationToken)
+    {
+        using IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(job.FlatAccountKey, startKey, endKey);
+        // Partitioned (whale) scans are long enough for iterator readahead to win; small tries stay on
+        // point gets since readahead iterator seeks skip the bloom filter.
+        TrieLeafIterator trieIter = endExclusive
+            ? new(new TrieNodeResolverWithReadFlags(storageTrieStore, ReadFlags.HintReadAhead), job.StorageRoot, LogTrieNodeException, startKey, endKey)
+            : new(storageTrieStore, job.StorageRoot, LogTrieNodeException);
+
+        bool hasFlat = MoveNextFlat(flatIter, endExclusive, endKey);
         bool hasTrie = trieIter.MoveNext();
 
         while (hasFlat || hasTrie)
@@ -497,7 +911,7 @@ public class FlatTrieVerifier
             {
                 Interlocked.Increment(ref _slotCount);
                 VerifySlotMatch(flatIter.CurrentValue, trieIter.CurrentLeaf!, job.FlatAccountKey, flatIter.CurrentKey);
-                hasFlat = flatIter.MoveNext();
+                hasFlat = MoveNextFlat(flatIter, endExclusive, endKey);
                 hasTrie = trieIter.MoveNext();
             }
             else if (cmp < 0 || !hasTrie)
@@ -509,7 +923,7 @@ public class FlatTrieVerifier
                     if (_logger.IsWarn) _logger.Warn($"Storage slot in flat not in trie. Account: {job.FlatAccountKey}, Slot: {flatIter.CurrentKey}");
                     DiagnoseTriePath(storageTrieStore, job.StorageRoot, flatIter.CurrentKey);
                 }
-                hasFlat = flatIter.MoveNext();
+                hasFlat = MoveNextFlat(flatIter, endExclusive, endKey);
             }
             else
             {
@@ -521,6 +935,17 @@ public class FlatTrieVerifier
         }
     }
 
+    private static bool MoveNextFlat(IPersistence.IFlatIterator flatIter, bool endExclusive, in ValueHash256 endKey) =>
+        flatIter.MoveNext() && (!endExclusive || flatIter.CurrentKey < endKey);
+
+    /// <summary>
+    /// Verifies a preimage-keyed storage by co-iterating its flat slots, re-sorted by slot hash, with the trie leaves.
+    /// </summary>
+    /// <remarks>
+    /// Flat keys preimage storage by raw slot, so its order is unrelated to the trie's; <see cref="HashSortedSlotPool"/>
+    /// re-sorts it within bounded memory. A slot only in the pool is missing in trie and is reported by slot; a leaf
+    /// only in the trie is missing in flat and is reported by its slot hash.
+    /// </remarks>
     private void VerifyStoragePreimage(
         StorageVerificationJob job,
         IPersistence.IPersistenceReader reader,
@@ -534,57 +959,61 @@ public class FlatTrieVerifier
             return;
         }
 
-        IScopedTrieStore storageTrieStore = (IScopedTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
-        PatriciaTree storageTree = new(storageTrieStore, _logManager);
+        HashVerifyingTrieStore storageTrieStore = (HashVerifyingTrieStore)trieStore.GetStorageTrieNodeResolver(job.TrieAccountPath);
 
-        HashSet<ulong> verifiedSlots = [];
-
-        // Pass 1: Flat -> Trie
+        using HashSortedSlotPool flatSlots = new(_scratchDirectory, _logManager, cancellationToken) { MaxInMemoryEntries = PreimageSlotsInMemory };
         using (IPersistence.IFlatIterator flatIter = reader.CreateStorageIterator(job.FlatAccountKey, ValueKeccak.Zero, ValueKeccak.MaxValue))
         {
             while (flatIter.MoveNext())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Interlocked.Increment(ref _slotCount);
-
-                // In preimage mode, flat key is raw slot bytes (big-endian UInt256)
-                ValueHash256 flatSlotKey = flatIter.CurrentKey;
-                Hash256 slotHash = Keccak.Compute(flatSlotKey.Bytes);
-                ulong hashKey = BinaryPrimitives.ReadUInt64LittleEndian(slotHash.Bytes);
-
-                // Direct RLP lookup using PatriciaTree.Get()
-                ReadOnlySpan<byte> trieValueRlp = storageTree.Get(slotHash.Bytes, job.StorageRoot);
-
-                if (trieValueRlp.IsEmpty)
-                {
-                    if (!IsZeroValue(flatIter.CurrentValue))
-                    {
-                        Interlocked.Increment(ref _missingInTrie);
-                        if (_logger.IsWarn) _logger.Warn($"Storage slot in flat not in trie. Account: {job.FlatAccountKey}, Slot: {flatSlotKey}");
-                    }
-                    continue;
-                }
-
-                verifiedSlots.Add(hashKey);
-                VerifySlotMatchPreimageWithRlp(flatIter.CurrentValue, trieValueRlp, job.FlatAccountKey, flatSlotKey);
+                flatSlots.Add(flatIter.CurrentKey, flatIter.CurrentValue);
             }
         }
+        flatSlots.CompleteAdding();
 
-        // Pass 2: Trie -> Flat (check for entries in trie not in flat)
         TrieLeafIterator trieIter = new(storageTrieStore, job.StorageRoot, LogTrieNodeException);
-        while (trieIter.MoveNext())
+
+        bool hasFlat = flatSlots.MoveNext();
+        bool hasTrie = trieIter.MoveNext();
+
+        while (hasFlat || hasTrie)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            ulong triePathKey = BinaryPrimitives.ReadUInt64LittleEndian(trieIter.CurrentPath.Path.Bytes);
+            int cmp = CompareStorageKeys(
+                hasFlat ? flatSlots.SlotHash : default,
+                hasTrie ? trieIter.CurrentPath : default,
+                hasFlat,
+                hasTrie);
 
-            if (verifiedSlots.Contains(triePathKey))
-                continue;
-
-            Interlocked.Increment(ref _slotCount);
-            Interlocked.Increment(ref _missingInFlat);
-            if (_logger.IsWarn) _logger.Warn($"Storage slot in trie not in flat. Account: {job.FlatAccountKey}, TriePath: {trieIter.CurrentPath}");
+            if (cmp == 0)
+            {
+                Interlocked.Increment(ref _slotCount);
+                VerifySlotMatch(flatSlots.Value, trieIter.CurrentLeaf!, job.FlatAccountKey, flatSlots.Slot);
+                hasFlat = flatSlots.MoveNext();
+                hasTrie = trieIter.MoveNext();
+            }
+            else if (cmp < 0 || !hasTrie)
+            {
+                Interlocked.Increment(ref _slotCount);
+                if (!IsZeroValue(flatSlots.Value))
+                {
+                    Interlocked.Increment(ref _missingInTrie);
+                    if (_logger.IsWarn) _logger.Warn($"Storage slot in flat not in trie. Account: {job.FlatAccountKey}, Slot: {flatSlots.Slot}");
+                    DiagnoseTriePath(storageTrieStore, job.StorageRoot, flatSlots.SlotHash);
+                }
+                hasFlat = flatSlots.MoveNext();
+            }
+            else
+            {
+                Interlocked.Increment(ref _slotCount);
+                Interlocked.Increment(ref _missingInFlat);
+                if (_logger.IsWarn) _logger.Warn($"Storage slot in trie not in flat. Account: {job.FlatAccountKey}, TriePath: {trieIter.CurrentPath}");
+                hasTrie = trieIter.MoveNext();
+            }
         }
+
     }
 
     private static int CompareStorageKeys(in ValueHash256 flatKey, in TreePath triePath, bool hasFlat, bool hasTrie) =>
@@ -608,23 +1037,7 @@ public class FlatTrieVerifier
         }
 
         RlpReader ctx = new(trieValue);
-        byte[] decodedTrieValue = ctx.DecodeByteArray();
-
-        ReadOnlySpan<byte> flatTrimmed = flatValue.WithoutLeadingZeros();
-        ReadOnlySpan<byte> trieTrimmed = decodedTrieValue.AsSpan().WithoutLeadingZeros();
-
-        if (!Bytes.AreEqual(flatTrimmed, trieTrimmed))
-        {
-            Interlocked.Increment(ref _mismatchedSlot);
-            if (_logger.IsWarn) _logger.Warn($"Mismatched slot. Account: {accountKey}, Slot: {slotKey}. Flat: {flatTrimmed.ToHexString()}, Trie: {trieTrimmed.ToHexString()}");
-        }
-    }
-
-    private void VerifySlotMatchPreimageWithRlp(ReadOnlySpan<byte> flatValue, ReadOnlySpan<byte> trieValueRlp, in ValueHash256 accountKey, in ValueHash256 slotKey)
-    {
-        // Decode RLP to get the actual value
-        RlpReader reader = new(trieValueRlp);
-        byte[] decodedTrieValue = reader.DecodeByteArray();
+        byte[] decodedTrieValue = ctx.DecodeByteArray<OffFlag>();
 
         ReadOnlySpan<byte> flatTrimmed = flatValue.WithoutLeadingZeros();
         ReadOnlySpan<byte> trieTrimmed = decodedTrieValue.AsSpan().WithoutLeadingZeros();
@@ -639,8 +1052,11 @@ public class FlatTrieVerifier
     private static bool IsZeroValue(ReadOnlySpan<byte> value) =>
         value.IsEmpty || value.WithoutLeadingZeros().IsEmpty;
 
-    private void LogTrieNodeException(TrieNodeException ex) =>
-        _logger.Warn($"TrieLeafIterator encountered exception: {ex.Message}");
+    private void LogTrieNodeException(TrieNodeException ex)
+    {
+        Interlocked.Increment(ref _missingTrieNodes);
+        if (_logger.IsWarn) _logger.Warn($"TrieLeafIterator encountered exception: {ex.Message}");
+    }
 
     /// <summary>
     /// Diagnostic traversal when flat entry exists but trie lookup fails.
@@ -827,23 +1243,57 @@ public class FlatTrieVerifier
         long MismatchedAccount,
         long MismatchedSlot,
         long MissingInFlat,
-        long MissingInTrie)
+        long MissingInTrie,
+        long HashMismatches,
+        long MissingTrieNodes)
     {
         public override string ToString() =>
             $"Accounts={AccountCount}, Slots={SlotCount}, MismatchedAccounts={MismatchedAccount}, " +
-            $"MismatchedSlots={MismatchedSlot}, MissingInFlat={MissingInFlat}, MissingInTrie={MissingInTrie}";
+            $"MismatchedSlots={MismatchedSlot}, MissingInFlat={MissingInFlat}, MissingInTrie={MissingInTrie}, " +
+            $"HashMismatches={HashMismatches}, MissingTrieNodes={MissingTrieNodes}";
     }
 
     /// <summary>
-    /// Wrapper around IScopedTrieStore that verifies hashes of loaded RLP data.
+    /// Read-only trie store over the trie nodes held by a persistence reader.
     /// </summary>
-    private sealed class HashVerifyingTrieStore(IScopedTrieStore inner, Hash256? address, ILogger logger) : IScopedTrieStore
+    private sealed class PersistenceReaderTrieStore(IPersistence.IPersistenceReader reader, Hash256? address) : AbstractMinimalTrieStore
     {
-        private long _hashMismatchCount;
+        public override TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => new(NodeType.Unknown, hash);
 
-        public long HashMismatchCount => Interlocked.Read(ref _hashMismatchCount);
+        public override byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
+        {
+            byte[]? rlp = null;
+            _ = address is null
+                ? reader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp))
+                : reader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            return rlp;
+        }
 
-        public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => inner.FindCachedOrUnknown(path, hash);
+        public override ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? storageAddress) =>
+            storageAddress is null ? this : new PersistenceReaderTrieStore(reader, storageAddress);
+    }
+
+    /// <summary>
+    /// Wrapper around IScopedTrieStore that verifies every node it serves hashes to the reference it was requested by,
+    /// counting mismatches of the account trie and of every storage trie into the owning verifier's stats.
+    /// </summary>
+    /// <remarks>
+    /// A path-keyed store returns whatever node sits at a path, so a node left behind by an older state is served for
+    /// a newer parent's reference unless rehashed here. Counted per load, not per distinct node — re-descents
+    /// re-verify and re-count the same corrupt node.
+    /// </remarks>
+    private sealed class HashVerifyingTrieStore(IScopedTrieStore inner, Hash256? address, FlatTrieVerifier owner) : IScopedTrieStore
+    {
+        public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash)
+        {
+            TrieNode node = inner.FindCachedOrUnknown(path, hash);
+            // Cached and snapshot nodes are served by path without a load, so their own hash is the only check.
+            if (node.Keccak is { } keccak && keccak != hash)
+            {
+                RecordMismatch(hash, keccak.ValueHash256, path);
+            }
+            return node;
+        }
 
         public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None)
         {
@@ -867,27 +1317,28 @@ public class FlatTrieVerifier
 
         private void VerifyHash(byte[] rlp, Hash256 expectedHash, in TreePath path)
         {
-            Hash256 computed = Keccak.Compute(rlp);
-            if (computed != expectedHash)
+            ValueHash256 computed = ValueKeccak.Compute(rlp);
+            if (computed != expectedHash.ValueHash256)
             {
-                Interlocked.Increment(ref _hashMismatchCount);
-                if (address is null)
-                {
-                    if (logger.IsError) logger.Error(
-                        $"Hash mismatch at path {path}: expected {expectedHash.ToShortString()}, computed {computed.ToShortString()}");
-                }
-                else
-                {
-                    if (logger.IsError) logger.Error(
-                        $"Hash mismatch at path {address}:{path}: expected {expectedHash.ToShortString()}, computed {computed.ToShortString()}");
-                }
+                RecordMismatch(expectedHash, computed, path);
+            }
+        }
+
+        private void RecordMismatch(Hash256 expectedHash, in ValueHash256 actualHash, in TreePath path)
+        {
+            Interlocked.Increment(ref owner._hashMismatches);
+            if (owner._logger.IsError)
+            {
+                owner._logger.Error(address is null
+                    ? $"Hash mismatch at path {path}: expected {expectedHash.ToShortString()}, computed {actualHash.ToShortString()}"
+                    : $"Hash mismatch at path {address}:{path}: expected {expectedHash.ToShortString()}, computed {actualHash.ToShortString()}");
             }
         }
 
         public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) =>
             address is null
                 ? this
-                : new HashVerifyingTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(address), address, logger);
+                : new HashVerifyingTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(address), address, owner);
 
         public INodeStorage.KeyScheme Scheme => inner.Scheme;
 

@@ -40,11 +40,11 @@ public class CliqueTests
     {
         // Import blocks
         _blockTree = Build.A.BlockTree().TestObject;
-        Block block1 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block1Rlp)));
-        Block block2 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block2Rlp)));
-        Block block3 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block3Rlp)));
-        Block block4 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block4Rlp)));
-        Block block5 = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(Block5Rlp)));
+        Block block1 = Rlp.Decode<Block>(Bytes.FromHexString(Block1Rlp));
+        Block block2 = Rlp.Decode<Block>(Bytes.FromHexString(Block2Rlp));
+        Block block3 = Rlp.Decode<Block>(Bytes.FromHexString(Block3Rlp));
+        Block block4 = Rlp.Decode<Block>(Bytes.FromHexString(Block4Rlp));
+        Block block5 = Rlp.Decode<Block>(Bytes.FromHexString(Block5Rlp));
         Block genesisBlock = GetGenesis();
         // Add blocks
         MineBlock(_blockTree, genesisBlock);
@@ -65,18 +65,17 @@ public class CliqueTests
         _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
     }
 
-    [TestCase(Block1Rlp)]
-    [TestCase(Block2Rlp)]
-    [TestCase(Block3Rlp)]
-    [TestCase(Block4Rlp)]
-    [TestCase(Block5Rlp)]
-    public void Test_real_block(string blockRlp)
+    [Test]
+    public void Test_real_block([Values(Block1Rlp, Block2Rlp, Block3Rlp, Block4Rlp, Block5Rlp)] string blockRlp)
     {
-        Block block = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(blockRlp)));
+        Block block = Rlp.Decode<Block>(Bytes.FromHexString(blockRlp));
         bool validHeader = _sealValidator.ValidateParams(_blockTree.FindHeader(block.ParentHash, BlockTreeLookupOptions.None), block.Header);
         bool validSeal = _sealValidator.ValidateSeal(block.Header, true);
-        Assert.That(validHeader, Is.True);
-        Assert.That(validSeal, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validHeader, Is.True);
+            Assert.That(validSeal, Is.True);
+        }
     }
 
     [TestCase(Block4Rlp)]
@@ -85,11 +84,14 @@ public class CliqueTests
         CliqueConfig config = new() { Epoch = 4 };
         _clique = new CliqueSealer(NullSigner.Instance, config, _snapshotManager, LimboLogs.Instance);
         _sealValidator = new CliqueSealValidator(config, _snapshotManager, LimboLogs.Instance);
-        Block block = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(blockRlp)));
+        Block block = Rlp.Decode<Block>(Bytes.FromHexString(blockRlp));
         bool validHeader = _sealValidator.ValidateParams(_blockTree.FindHeader(block.ParentHash, BlockTreeLookupOptions.None), block.Header);
         bool validSeal = _sealValidator.ValidateSeal(block.Header, true);
-        Assert.That(validHeader, Is.False);
-        Assert.That(validSeal, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(validHeader, Is.False);
+            Assert.That(validSeal, Is.True);
+        }
     }
 
     [TestCase(Block4Rlp)]
@@ -102,7 +104,7 @@ public class CliqueTests
         signer.TrySign(Arg.Any<BlockHeader>(), out Arg.Any<Signature>())
             .Returns(call => { call[1] = new Signature(new byte[65]); return true; });
         CliqueSealer sut = new(signer, new CliqueConfig(), _snapshotManager, LimboLogs.Instance);
-        Block block = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(blockRlp)));
+        Block block = Rlp.Decode<Block>(Bytes.FromHexString(blockRlp));
 
         await sut.SealBlock(block, System.Threading.CancellationToken.None);
 
@@ -118,7 +120,7 @@ public class CliqueTests
         signer.TrySign(in Arg.Any<ValueHash256>(), out Arg.Any<Signature>())
             .Returns(call => { call[1] = new Signature(new byte[65]); return true; });
         CliqueSealer sut = new(signer, new CliqueConfig(), _snapshotManager, LimboLogs.Instance);
-        Block block = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(blockRlp)));
+        Block block = Rlp.Decode<Block>(Bytes.FromHexString(blockRlp));
 
         await sut.SealBlock(block, System.Threading.CancellationToken.None);
 
@@ -135,8 +137,14 @@ public class CliqueTests
         ulong gasLimit = 4700000;
         ulong timestamp = 1492009146UL;
         byte[] extraData = Bytes.FromHexString("52657370656374206d7920617574686f7269746168207e452e436172746d616e42eb768f2244c8811c63729a21a3569731535f067ffc57839b00206d1ad20c69a1981b489f772031b279182d99e65703f0076e4812653aab85fca0f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000");
-        BlockHeader header = new(parentHash, unclesHash, beneficiary, difficulty, number, gasLimit, timestamp, extraData);
-        header.Bloom = Bloom.Empty;
+        BlockHeader header = new(parentHash, unclesHash, beneficiary, difficulty, number, gasLimit, timestamp, extraData)
+        {
+            Bloom = Bloom.Empty,
+            StateRoot = Keccak.EmptyTreeHash,
+            TxRoot = Keccak.EmptyTreeHash,
+            ReceiptsRoot = Keccak.EmptyTreeHash,
+            MixHash = Keccak.Zero
+        };
         Block genesis = new(header);
         genesis.Header.Hash = new Hash256("0x6341fd3daf94b748c72ced5a5b26028f2474f5f00d824504e4fa37a75767e177");
 

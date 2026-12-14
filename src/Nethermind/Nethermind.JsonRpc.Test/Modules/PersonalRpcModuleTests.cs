@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Security;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.JsonRpc.Modules.Personal;
@@ -42,6 +46,31 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public async Task Personal_list_accounts_reports_wallet_failure()
+        {
+            const string failureMessage = "Wallet account enumeration failed.";
+            InvalidOperationException exception = new(failureMessage);
+            IWallet wallet = Substitute.For<IWallet>();
+            wallet.GetAccounts().Returns(_ => throw exception);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+            IPersonalRpcModule rpcModule = new PersonalRpcModule(
+                _ecdsa,
+                wallet,
+                _keyStore,
+                new OneLoggerLogManager(new ILogger(logger)));
+
+            string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_listAccounts");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(serialized, Does.Contain("\"error\""));
+                Assert.That(serialized, Does.Not.Contain(failureMessage));
+                logger.Received(1).Error("Error while getting key addresses from wallet.", exception);
+            }
+        }
+
+        [Test]
         public async Task Personal_import_raw_key()
         {
             Address expectedAddress = new("707Fc13C0eB628c074f7ff514Ae21ACaeE0ec072");
@@ -61,8 +90,20 @@ namespace Nethermind.JsonRpc.Test.Modules
             IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
             string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_newAccount", passphrase);
             Address[] accountsNow = _wallet.GetAccounts();
-            Assert.That(accountsNow.Length, Is.EqualTo(accountsBefore + 1), "length");
-            Assert.That(serialized, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{accountsNow.Last()}\",\"id\":67}}"));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(accountsNow.Length, Is.EqualTo(accountsBefore + 1), "length");
+                Assert.That(serialized, Is.EqualTo($"{{\"jsonrpc\":\"2.0\",\"result\":\"{accountsNow.Last()}\",\"id\":67}}"));
+            }
+        }
+
+        [Test]
+        public async Task Personal_send_transaction_is_not_available()
+        {
+            IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
+            JsonElement transaction = JsonSerializer.Deserialize<JsonElement>("{}");
+            string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_sendTransaction", transaction, "testPass");
+            Assert.That(serialized, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32601,"message":"the method personal_sendTransaction does not exist/is not available"},"id":67}"""));
         }
 
         [Test]
@@ -76,8 +117,11 @@ namespace Nethermind.JsonRpc.Test.Modules
             IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
 
             string signed = await RpcTest.TestSerializedRequest(rpcModule, "personal_sign", "0xdeadbeef", address.ToString(), passphrase);
-            Assert.That(signed, Does.Contain("\"result\""));
-            Assert.That(_wallet.IsUnlocked(address), Is.False, "passphrase sign must not persistently unlock the account");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(signed, Does.Contain("\"result\""));
+                Assert.That(_wallet.IsUnlocked(address), Is.False, "passphrase sign must not persistently unlock the account");
+            }
 
             string withoutPassphrase = await RpcTest.TestSerializedRequest(rpcModule, "personal_sign", "0xdeadbeef", address.ToString());
             Assert.That(withoutPassphrase, Does.Contain("\"error\""));
@@ -92,7 +136,7 @@ namespace Nethermind.JsonRpc.Test.Modules
 
             IKeyStore keyStore = Substitute.For<IKeyStore>();
             keyStore.GetKey(address, Arg.Any<SecureString>())
-                .Returns<(PrivateKey, Result)>(ci => ci.Arg<SecureString>().Unsecure() == correctPassphrase
+                .Returns<(PrivateKey?, Result)>(ci => ci.Arg<SecureString>().Unsecure() == correctPassphrase
                     ? (new PrivateKey(privateKeyHex), Result.Success)
                     : (null!, Result.Fail("authentication failed")));
 
@@ -100,8 +144,11 @@ namespace Nethermind.JsonRpc.Test.Modules
             IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, wallet, keyStore);
 
             string signed = await RpcTest.TestSerializedRequest(rpcModule, "personal_sign", "0xdeadbeef", address.ToString(), correctPassphrase);
-            Assert.That(signed, Does.Contain("\"result\""));
-            Assert.That(wallet.IsUnlocked(address), Is.False, "passphrase sign must not unlock the keystore account");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(signed, Does.Contain("\"result\""));
+                Assert.That(wallet.IsUnlocked(address), Is.False, "passphrase sign must not unlock the keystore account");
+            }
 
             string wrongPassphrase = await RpcTest.TestSerializedRequest(rpcModule, "personal_sign", "0xdeadbeef", address.ToString(), "wrong");
             Assert.That(wrongPassphrase, Does.Contain("\"error\""));
@@ -136,6 +183,40 @@ namespace Nethermind.JsonRpc.Test.Modules
             string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_ecRecover", "0xdeadbeaf", signature);
             Assert.That(serialized, Does.Contain("\"error\""));
             Assert.That(serialized, Does.Contain("Invalid signature length"));
+        }
+
+        [Test]
+        public async Task Personal_ecRecover_rejects_invalid_recovery_byte([Values("00", "01", "1a", "1d")] string recoveryByte)
+        {
+            IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
+            string signature = "0xa3f20717a250c2b0b729b7e5becbff67fdaef7e0699da4de7ca5895b02a170a12d887fd3b17bfdce3481f10bea41f45ba9f709d39ce8325427b57afcfc994cee" + recoveryByte;
+            string serialized = await RpcTest.TestSerializedRequest(rpcModule, "personal_ecRecover", "0xdeadbeaf", signature);
+            Assert.That(serialized, Does.Contain("\"code\":-32602"));
+            Assert.That(serialized, Does.Contain("Invalid signature recovery byte"));
+        }
+
+        [Test]
+        public async Task Personal_ecRecover_recovers_the_signer_of_personal_sign()
+        {
+            const string passphrase = "testPass";
+            Address address = _wallet.NewAccount(passphrase.Secure());
+            IPersonalRpcModule rpcModule = new PersonalRpcModule(_ecdsa, _wallet, _keyStore);
+            HashSet<byte> recoveryBytes = [];
+
+            for (int i = 0; i < 32 && recoveryBytes.Count < 2; i++)
+            {
+                string message = $"0x{i:x2}";
+                string signed = await RpcTest.TestSerializedRequest(rpcModule, "personal_sign", message, address.ToString(), passphrase);
+                using JsonDocument signedDocument = JsonDocument.Parse(signed);
+                string signature = signedDocument.RootElement.GetProperty("result").GetString()!;
+                recoveryBytes.Add(Bytes.FromHexString(signature)[^1]);
+
+                string recovered = await RpcTest.TestSerializedRequest(rpcModule, "personal_ecRecover", message, signature);
+                using JsonDocument recoveredDocument = JsonDocument.Parse(recovered);
+                Assert.That(new Address(recoveredDocument.RootElement.GetProperty("result").GetString()!), Is.EqualTo(address));
+            }
+
+            Assert.That(recoveryBytes, Is.EquivalentTo(new byte[] { Signature.VOffset, Signature.VOffset + 1 }));
         }
     }
 }

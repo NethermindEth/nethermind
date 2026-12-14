@@ -7,7 +7,7 @@ using Nethermind.Core.Threading;
 namespace Nethermind.State.Flat;
 
 /// <summary>
-/// AI generated single producer multiple consumer ring buffer. If called by multiple producers, it will hang.
+/// Single producer, multiple consumer ring buffer. If called by multiple producers, it will hang.
 /// See <see cref="MpmcRingBuffer{T}"/> for multiple producer variant.
 /// The selection of <see cref="T"/> is important. It should be ideally a struct of size no more than 64 bytes
 /// or 32 bytes if possible.
@@ -50,8 +50,8 @@ public sealed class SpmcRingBuffer<T>
 
     public SpmcRingBuffer(int capacityPowerOfTwo)
     {
-        if (capacityPowerOfTwo <= 0 || (capacityPowerOfTwo & (capacityPowerOfTwo - 1)) != 0)
-            throw new ArgumentException("Capacity must be power of two.");
+        if (capacityPowerOfTwo < 2 || (capacityPowerOfTwo & (capacityPowerOfTwo - 1)) != 0)
+            throw new ArgumentException("Capacity must be a power of two and at least 2.", nameof(capacityPowerOfTwo));
 
         _capacity = capacityPowerOfTwo;
         _mask = capacityPowerOfTwo - 1;

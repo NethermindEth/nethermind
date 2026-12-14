@@ -21,7 +21,8 @@ internal class XdcSealValidator(
     ISpecProvider specProvider) : ISealValidator
 {
     private readonly EthereumEcdsa _ethereumEcdsa = new(0); //Ignore chainId since we don't sign transactions here
-    private readonly XdcHeaderDecoder _headerDecoder = new();
+
+    protected virtual RlpDecoder<BlockHeader> HeaderDecoder { get; } = new XdcHeaderDecoder();
 
     protected IMasternodesCalculator MasternodesCalculator { get; } = masternodesCalculator;
     protected ISpecProvider SpecProvider { get; } = specProvider;
@@ -141,10 +142,12 @@ internal class XdcSealValidator(
                  || xdcHeader.Validator[64] >= 4)
                 return false;
 
-            KeccakRlpWriter writer = new();
-            _headerDecoder.Encode(ref writer, xdcHeader, RlpBehaviors.ForSealing);
-            ValueHash256 hash = writer.GetValueHash();
-            Address signer = _ethereumEcdsa.RecoverAddress(new Signature(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]), in hash);
+            Signature signature = new(xdcHeader.Validator.AsSpan(0, 64), xdcHeader.Validator[64]);
+            if (!signature.HasLowS())
+                return false;
+
+            ValueHash256 hash = HeaderDecoder.ComputeValueHash(xdcHeader, RlpBehaviors.ForSealing);
+            Address signer = _ethereumEcdsa.RecoverAddress(signature, in hash);
 
             header.Author = signer;
         }

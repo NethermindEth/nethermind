@@ -97,8 +97,11 @@ internal class PenaltyTests
         XdcBlockHeader headerBeforeThirdEpochSwitch = (XdcBlockHeader)chain.BlockTree.FindHeader(spec.SwitchBlock + epoch * 3 - 1UL)!;
         XdcBlockHeader headerAfterSecondEpochSwitch = (XdcBlockHeader)chain.BlockTree.FindHeader(spec.SwitchBlock + epoch * 2 + 1UL)!;
 
-        Assert.That(penaltyHandler.GetPenalties(headerBeforeThirdEpochSwitch), Has.Length.EqualTo(1));
-        Assert.That(penaltyHandler.GetPenalties(headerAfterSecondEpochSwitch), Has.Length.EqualTo(1));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(penaltyHandler.GetPenalties(headerBeforeThirdEpochSwitch), Has.Length.EqualTo(1));
+            Assert.That(penaltyHandler.GetPenalties(headerAfterSecondEpochSwitch), Has.Length.EqualTo(1));
+        }
     }
 
     [Test]
@@ -228,8 +231,8 @@ internal class PenaltyTests
         xdcSpec.MergeSignRange.Returns((ulong)MergeSignRange);
         xdcSpec.IsTipUpgradePenaltyEnabled.Returns(true);
         xdcSpec.LimitPenaltyEpoch.Returns((ulong)limitPenaltyEpoch);
-        xdcSpec.MinimumSigningTx.Returns(2);
-        xdcSpec.MinimumMinerBlockPerEpoch.Returns(1);
+        xdcSpec.MinimumSigningTx.Returns(2UL);
+        xdcSpec.MinimumMinerBlockPerEpoch.Returns(1UL);
 
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);

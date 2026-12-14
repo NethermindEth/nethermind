@@ -6,25 +6,13 @@ using Nethermind.Stats.Model;
 
 namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 
-/// <summary>
-/// Provides standardized discv5 TopDisc advertisement and lookup operations for arbitrary 32-byte topics.
-/// </summary>
+/// <summary>Advertises and discovers services by their 32-byte TopDisc identifiers.</summary>
+/// <remarks>Stopping the discovery app cancels outstanding operations.</remarks>
 public interface ITopicDiscoveryService
 {
-    /// <summary>
-    /// Runs one advertisement placement cycle for <paramref name="topic"/>.
-    /// </summary>
-    /// <param name="topic">The 32-byte service or topic identifier to advertise.</param>
-    /// <param name="token">Cancellation token for network registration requests.</param>
-    /// <returns>The number of active and pending registrar placements after the cycle.</returns>
-    Task<TopicDiscoveryAdvertisementResult> AdvertiseAsync(Hash256 topic, CancellationToken token);
+    /// <summary>Maintains registrations for the topic until cancellation.</summary>
+    Task AdvertiseAsync(Hash256 topic, CancellationToken token);
 
-    /// <summary>
-    /// Searches TopDisc registrars for advertisers of <paramref name="topic"/>.
-    /// </summary>
-    /// <param name="topic">The 32-byte service or topic identifier to search for.</param>
-    /// <param name="targetAdvertiserCount">The desired number of distinct advertisers to return.</param>
-    /// <param name="token">Cancellation token for network lookup requests.</param>
-    /// <returns>Distinct advertiser nodes returned by queried registrars.</returns>
-    Task<Node[]> DiscoverAsync(Hash256 topic, int targetAdvertiserCount, CancellationToken token);
+    /// <summary>Streams distinct advertisers across lookup passes until the caller stops reading.</summary>
+    IAsyncEnumerable<Node> DiscoverAsync(Hash256 topic, CancellationToken token);
 }

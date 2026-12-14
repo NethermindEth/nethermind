@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Config;
+using Nethermind.Network.Enr;
 
 namespace Nethermind.Network.Discovery;
 
@@ -43,7 +44,7 @@ public class DiscoveryConfig : IDiscoveryConfig
 
     public float DropFullBucketNodeProbability { get; set; } = 0.05f;
 
-    public int MaxOutgoingMessagePerSecond { get; set; } = 100;
+    public int MaxOutgoingMessagePerSecond { get; set; } = 500;
 
     public NetworkNode[] Bootnodes { get; set; } = [];
 
@@ -56,8 +57,13 @@ public class DiscoveryConfig : IDiscoveryConfig
     public int ConcurrentDiscoveryJob { get; set; } = 10;
 }
 
-internal static class DiscoveryConfigExtensions
+public static class DiscoveryConfigExtensions
 {
+    /// <summary>Whether to serve and advertise TopDisc on the configured discovery protocols.</summary>
     public static bool IsTopicDiscoveryEnabled(this IDiscoveryConfig discoveryConfig)
         => discoveryConfig.EnableTopicDiscovery && (discoveryConfig.DiscoveryVersion & DiscoveryVersion.V5) != 0;
+
+    /// <summary>Returns the local ENR capabilities of the enabled discovery protocols.</summary>
+    public static EnrContentEntry[] GetAdditionalEnrEntries(this IDiscoveryConfig config)
+        => config.IsTopicDiscoveryEnabled() ? [TopicDiscoveryEntry.Current] : [];
 }

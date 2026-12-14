@@ -9,7 +9,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Tracing;
 
-public class CompositeBlockTracer : IBlockTracer, ITracerBag
+public class CompositeBlockTracer : IBlockTracer, ITxDiscardAwareTracer
 {
     private readonly List<IBlockTracer> _childTracers = [];
     private IBlockTracer? _parallelSafeTracerCache;
@@ -18,6 +18,14 @@ public class CompositeBlockTracer : IBlockTracer, ITracerBag
     private int _version;
 
     public bool IsTracingRewards { get; private set; }
+
+    public void DiscardLastTx()
+    {
+        foreach (IBlockTracer childTracer in _childTracers)
+        {
+            if (childTracer is ITxDiscardAwareTracer discardAware) discardAware.DiscardLastTx();
+        }
+    }
 
     public void EndTxTrace()
     {
@@ -89,19 +97,34 @@ public class CompositeBlockTracer : IBlockTracer, ITracerBag
 
     public void Add(IBlockTracer tracer)
     {
-        _childTracers.Add(tracer);
-        IsTracingRewards |= tracer.IsTracingRewards;
+        AddCore(tracer);
         _version++;
     }
 
-    public void AddRange(params IBlockTracer[] tracers)
+    public void AddRange(IBlockTracer[] tracers) => AddRange(tracers.AsSpan());
+
+    public void AddRange(params ReadOnlySpan<IBlockTracer> tracers)
     {
-        _childTracers.AddRange(tracers);
-        for (int i = 0; i < tracers.Length; i++)
+        foreach (IBlockTracer tracer in tracers)
         {
-            IsTracingRewards |= tracers[i].IsTracingRewards;
+            AddCore(tracer);
         }
         _version++;
+    }
+
+    public void AddRange(IEnumerable<IBlockTracer> tracers)
+    {
+        foreach (IBlockTracer tracer in tracers)
+        {
+            AddCore(tracer);
+        }
+        _version++;
+    }
+
+    private void AddCore(IBlockTracer tracer)
+    {
+        _childTracers.Add(tracer);
+        IsTracingRewards |= tracer.IsTracingRewards;
     }
 
     public void Remove(IBlockTracer tracer)

@@ -3,16 +3,16 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Buffers.Binary;
-using System.Numerics;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using Collections.Pooled;
+using FastEnumUtility;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Kademlia;
+using Nethermind.Network.Discovery.Kademlia;
 using Nethermind.Network.Discovery.Discv5.Kademlia.Handlers;
 using Nethermind.Network.Discovery.Discv5.Messages;
 using Nethermind.Network.Discovery.Discv5.Packets;
@@ -25,69 +25,50 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 /// <summary>
 /// Maps discv5 FINDNODE distance requests onto the protocol-specific Kademlia table.
 /// </summary>
-public sealed class KademliaAdapter(
+public sealed partial class KademliaAdapter(
     Lazy<IKademlia<PublicKey, Node>> kademlia, // Cyclic dependency: Kademlia uses this adapter as its message sender.
-    NettyDiscoveryV5Handler discoveryHandler,
+    IRoutingTable<Node, ValueHash256> routingTable, // Direct hash lookup also works before a packet's public key is authenticated.
+    DiscoveryV5Transport transport,
     PacketCodec packetCodec,
     INodeRecordProvider nodeRecordProvider,
     IDiscoveryConfig discoveryConfig,
+    KademliaConfig<Node> kademliaConfig,
     ICryptoRandom cryptoRandom,
-    IKademliaDistance<Hash256> distance,
-    IDiscv5RecordFilter recordFilter,
-    ILogManager logManager) : IKademliaAdapter
+    IKademliaDistance<ValueHash256> distance,
+    Lazy<INodeHealthTracker<Node>> healthTracker,
+    TimeProvider timeProvider,
+    ILogManager logManager,
+    NetworkListenerState listenerState) : KademliaAdapterBase("discv5", logManager.GetClassLogger<KademliaAdapter>(), listenerState), IKademliaAdapter
 {
     private const int MaxFindNodeRecords = 16;
     private const int MaxEnrsPerNodesMessage = 3;
-    private const int MaxTopicAdvertisements = 1_000;
-    private const int MaxTopicAdvertisementsPerResponse = 10;
-    private const int MaxEnrsPerTopicNodesMessage = 3;
-    private const int MaxTopicAuxiliaryRecords = 10;
-    private const int MaxTopicServiceNodes = 4_096;
-    private const int TopicRegistrationOccupancyExponent = 10;
-    private const int TopicRegistrationTicketVersion = 1;
-    private const int TopicRegistrationTicketBodyLength = 1 + Hash256.Size + Hash256.Size + Hash256.Size + sizeof(long) + sizeof(long);
-    private const int TopicRegistrationTicketMacLength = 32;
-    private const int TopicRegistrationTicketLength = TopicRegistrationTicketBodyLength + TopicRegistrationTicketMacLength;
-    private const int TopicRegistrationTicketKeyLength = 32;
     private const int MaxSessions = 4_096;
     private const int MaxSentChallenges = 4_096;
     private const int MaxPendingRequests = 4_096;
     private const int MaxResponseHandlers = 1_024;
-    private const int MaxKnownRecords = 16_384;
     private const int MaxEndpointChecks = 4_096;
     private const int PacketWorkerCount = 4;
     private const long SentChallengeTtlMilliseconds = 60_000;
     private const long EndpointCheckTtlMilliseconds = 60_000;
-    private const long TopicAdvertisementLifetimeMilliseconds = 15 * 60 * 1_000;
-    private const double TopicRegistrationSafetyConstant = 0.0000001d;
-    private const long TopicRegistrationRetryWaitMilliseconds = 1_000;
-    private const long TopicRegistrationTicketValidityMilliseconds = 2 * TopicAdvertisementLifetimeMilliseconds;
-    private const long TopicServiceNodeLifetimeMilliseconds = 30 * 60 * 1_000;
     private static readonly TimeSpan ChallengeRateLimitWindow = TimeSpan.FromMilliseconds(100);
     private const int ChallengeRateLimitBurstPerIp = 16;
     private const int ChallengeRateLimitFilterSize = 8_192;
 
     private readonly TimeSpan _pingTimeout = TimeSpan.FromMilliseconds(discoveryConfig.PingTimeout);
     private readonly TimeSpan _findNodeTimeout = TimeSpan.FromMilliseconds(discoveryConfig.SendNodeTimeout);
-    private readonly TimeSpan _topicQueryTimeout = TimeSpan.FromMilliseconds(discoveryConfig.SendNodeTimeout);
-    private readonly IKademliaDistance<Hash256> _distance = distance;
-    private readonly ILogger _logger = logManager.GetClassLogger<KademliaAdapter>();
+    private readonly IKademliaDistance<ValueHash256> _distance = distance;
+    private readonly ValueHash256 _currentNodeHash = kademliaConfig.CurrentNodeId.Id.Hash.ValueHash256;
     private readonly DisposingLruCache<SessionKey, Session> _sessions = new(MaxSessions, "discv5 sessions");
     private readonly LruCache<ChallengeKey, SentChallenge> _sentChallenges = new(MaxSentChallenges, "discv5 sent challenges");
     private readonly Queue<SentChallengeExpiry> _sentChallengeExpiries = new();
     private readonly Lock _sentChallengeExpiriesLock = new();
     private long _lastSentChallengeTrimMilliseconds;
     private readonly LruCache<PendingNonceKey, PendingRequest> _pendingByNonce = new(MaxPendingRequests, "discv5 pending requests");
+    private readonly Dictionary<SessionKey, TaskCompletionSource> _handshakes = [];
+    private readonly Lock _handshakesLock = new();
     private readonly LruCache<ResponseKey, IResponseHandler> _responseHandlers = new(MaxResponseHandlers, "discv5 response handlers");
-    private readonly LruCache<ValueHash256, NodeRecord> _knownRecords = new(MaxKnownRecords, "discv5 known records");
-    private readonly Lock _knownRecordsLock = new();
     private readonly LruCache<SessionKey, long> _endpointChecks = new(MaxEndpointChecks, "discv5 endpoint checks");
     private readonly AddressBurstLimiter _challengeRateLimiter = new(ChallengeRateLimitBurstPerIp, ChallengeRateLimitFilterSize, ChallengeRateLimitWindow);
-    private readonly Dictionary<Hash256, List<TopicAdvertisement>> _topicAdvertisements = [];
-    private readonly Lock _topicAdvertisementsLock = new();
-    private readonly Dictionary<Hash256, List<TopicServiceNode>> _topicServiceTables = [];
-    private readonly Lock _topicServiceTablesLock = new();
-    private readonly byte[] _topicRegistrationTicketKey = CreateTopicRegistrationTicketKey(cryptoRandom);
 
     /// <inheritdoc/>
     public Node[] GetNodesAtDistances(IEnumerable<int> distances, Node? excluding = null)
@@ -128,170 +109,73 @@ public sealed class KademliaAdapter(
     /// <inheritdoc/>
     public async Task<bool> Ping(Node receiver, CancellationToken token)
     {
-        RegisterKnownRecord(receiver);
         ReserveEndpointCheck(receiver);
         using PingMsg ping = new(CreateRequestId(), (await nodeRecordProvider.GetCurrentAsync(token)).EnrSequence);
         PongResponseHandler responseHandler = new(receiver);
 
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 PING {ping.RequestId} to {receiver:s}.");
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide}.");
         if (!await SendRequest(receiver, ping, responseHandler, _pingTimeout, token))
         {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 PING {ping.RequestId} to {receiver:s} timed out.");
+            token.ThrowIfCancellationRequested();
+            if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide} timed out.");
             return false;
         }
 
-        if (_logger.IsTrace) _logger.Trace($"Discv5 PING {ping.RequestId} to {receiver:s} succeeded.");
-        kademlia.Value.AddOrRefresh(receiver);
+        if (Logger.IsTrace) Logger.Trace($"Discv5 PING {ping.RequestId} to {receiver.ToString("s"):hide} succeeded.");
+        AddOrRefreshLiveNode(receiver);
+        await RefreshRemoteRecordIfNewer(receiver, responseHandler.EnrSequence, token);
         return true;
     }
 
     /// <inheritdoc/>
     public async Task<Node[]?> FindNeighbours(Node receiver, PublicKey target, CancellationToken token)
     {
-        RegisterKnownRecord(receiver);
         Distances distances = GetLookupDistances(receiver, target);
         using FindNodeMsg findNode = new(CreateRequestId(), distances);
-        using NodesResponseHandler responseHandler = new(receiver, distances, _distance, recordFilter);
+        using NodesResponseHandler responseHandler = new(receiver, distances, _distance, LocalIp);
 
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 FINDNODE {findNode.RequestId} to {receiver:s}, distances: {FormatDistances(distances)}.");
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide}, distances: {FormatDistances(distances)}.");
         if (!await SendRequest(receiver, findNode, responseHandler, _findNodeTimeout, token))
         {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver:s} timed out.");
+            token.ThrowIfCancellationRequested();
+            if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide} timed out.");
             return null;
         }
 
         Node[] nodes = responseHandler.GetNodes();
         for (int i = 0; i < nodes.Length; i++)
         {
-            kademlia.Value.AddOrRefresh(nodes[i]);
+            AddOrRefreshRemoteNode(nodes[i]);
         }
 
-        if (_logger.IsTrace) _logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver:s} returned {nodes.Length} nodes.");
+        if (Logger.IsTrace) Logger.Trace($"Discv5 FINDNODE {findNode.RequestId} to {receiver.ToString("s"):hide} returned {nodes.Length} nodes.");
         return nodes;
-    }
-
-    /// <inheritdoc/>
-    public async Task<Node[]?> FindTopicNodes(Node receiver, Hash256 topic, IEnumerable<int> distances, CancellationToken token)
-    {
-        ArgumentNullException.ThrowIfNull(receiver);
-        ArgumentNullException.ThrowIfNull(topic);
-        ArgumentNullException.ThrowIfNull(distances);
-
-        Distances topicDistances = CreateTopicDistances(distances);
-        RegisterKnownRecord(receiver);
-        if (!HasSupportedTopicDiscovery(receiver))
-        {
-            topicDistances.Dispose();
-            if (_logger.IsTrace) _logger.Trace($"Skipping discv5 TOPICQUERY to {receiver:s}; receiver does not advertise topic discovery support.");
-            return null;
-        }
-
-        using TopicQueryMsg topicQuery = new(CreateRequestId(), topic, topicDistances);
-        using TopicQueryResponseHandler responseHandler = new(receiver, topic, topicQuery.Distances, _distance, recordFilter);
-
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 TOPICQUERY {topicQuery.RequestId} to {receiver:s}, topic: {topic}, distances: {FormatDistances(topicQuery.Distances)}.");
-        if (!await SendRequest(receiver, topicQuery, responseHandler, _topicQueryTimeout, token, MessageType.Nodes))
-        {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 TOPICQUERY {topicQuery.RequestId} to {receiver:s} timed out.");
-            return null;
-        }
-
-        Node[] advertisers = responseHandler.GetAdvertisers();
-        Node[] auxiliaryNodes = responseHandler.GetAuxiliaryNodes();
-        AddTopicServiceNodes(topic, auxiliaryNodes);
-
-        if (_logger.IsTrace) _logger.Trace($"Discv5 TOPICQUERY {topicQuery.RequestId} to {receiver:s} returned {advertisers.Length} advertisers and {auxiliaryNodes.Length} auxiliary nodes.");
-        return advertisers;
-    }
-
-    /// <inheritdoc/>
-    public Node[] GetTopicServiceNodes(Hash256 topic)
-    {
-        ArgumentNullException.ThrowIfNull(topic);
-
-        TopicServiceNode[] serviceNodes = GetTopicServiceNodeEntries(topic);
-        if (serviceNodes.Length == 0)
-        {
-            return [];
-        }
-
-        using ArrayPoolListRef<Node> result = new(serviceNodes.Length);
-        for (int i = 0; i < serviceNodes.Length; i++)
-        {
-            NodeRecord record = serviceNodes[i].Record;
-            if (Node.TryFromDiscoveryEnr(record, out Node? node))
-            {
-                node.Enr = record.EnrString;
-                result.Add(node);
-            }
-        }
-
-        return result.Count == 0 ? [] : result.ToArray();
-    }
-
-    /// <inheritdoc/>
-    public async Task<TopicRegistrationResult?> RegisterTopic(Node registrar, Hash256 topic, IEnumerable<int> distances, ReadOnlyMemory<byte> ticket, CancellationToken token)
-    {
-        ArgumentNullException.ThrowIfNull(registrar);
-        ArgumentNullException.ThrowIfNull(topic);
-        ArgumentNullException.ThrowIfNull(distances);
-
-        Distances topicDistances = CreateTopicDistances(distances);
-        RegisterKnownRecord(registrar);
-        if (!HasSupportedTopicDiscovery(registrar))
-        {
-            topicDistances.Dispose();
-            if (_logger.IsTrace) _logger.Trace($"Skipping discv5 REGTOPIC to {registrar:s}; registrar does not advertise topic discovery support.");
-            return null;
-        }
-
-        NodeRecord record = await nodeRecordProvider.GetCurrentAsync(token);
-        using RegTopicMsg regTopic = new(CreateRequestId(), topic, record, ticket, topicDistances);
-        using RegTopicResponseHandler responseHandler = new(registrar, topic, regTopic.Distances, _distance, recordFilter);
-
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 REGTOPIC {regTopic.RequestId} to {registrar:s}, topic: {topic}, distances: {FormatDistances(regTopic.Distances)}.");
-        bool completed = await SendRequest(registrar, regTopic, responseHandler, _topicQueryTimeout, token, MessageType.Nodes);
-        if (!completed && !responseHandler.TryGetResult(out _))
-        {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 REGTOPIC {regTopic.RequestId} to {registrar:s} timed out.");
-            return null;
-        }
-
-        TopicRegistrationResult? result = completed ? responseHandler.GetResult() : responseHandler.GetResultOrDefault();
-        if (result is null)
-        {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 REGTOPIC {regTopic.RequestId} to {registrar:s} completed without REGCONFIRMATION.");
-            return null;
-        }
-
-        Node[] auxiliaryNodes = result.IsAdmitted
-            ? (completed ? responseHandler.GetAuxiliaryNodes() : responseHandler.GetAuxiliaryNodesOrEmpty())
-            : [];
-        if (auxiliaryNodes.Length != 0)
-        {
-            AddTopicServiceNodes(topic, auxiliaryNodes);
-        }
-
-        if (_logger.IsTrace) _logger.Trace($"Discv5 REGTOPIC {regTopic.RequestId} to {registrar:s} returned {(result.IsAdmitted ? "admission" : "ticket")} and {auxiliaryNodes.Length} auxiliary nodes.");
-        return result;
     }
 
     public async Task RunAsync(CancellationToken token)
     {
-        Task[] workers = new Task[PacketWorkerCount];
-        for (int i = 0; i < workers.Length; i++)
+        if (_registrar is not null) kademlia.Value.OnNodeRemoved += RemoveAdvertisements;
+        try
         {
-            workers[i] = RunPacketWorkerAsync(token);
-        }
+            Task[] workers = new Task[PacketWorkerCount];
+            for (int i = 0; i < workers.Length; i++)
+            {
+                workers[i] = RunPacketWorkerAsync(token);
+            }
 
-        await Task.WhenAll(workers);
+            await Task.WhenAll(workers);
+        }
+        finally
+        {
+            if (_registrar is not null) kademlia.Value.OnNodeRemoved -= RemoveAdvertisements;
+        }
     }
 
     private async Task RunPacketWorkerAsync(CancellationToken token)
     {
         try
         {
-            await foreach (PooledUdpReceiveResult result in discoveryHandler.ReadMessagesAsync(token))
+            await foreach (PooledUdpReceiveResult result in transport.ReadMessagesAsync(token))
             {
                 try
                 {
@@ -303,7 +187,7 @@ public sealed class KademliaAdapter(
                 }
                 catch (Exception e)
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Error handling discv5 packet from {result.RemoteEndPoint}: {e}");
+                    if (Logger.IsTrace) Logger.Trace($"Error handling discv5 packet from {result.RemoteEndPoint:hide}: {e:hide}");
                 }
                 finally
                 {
@@ -316,7 +200,7 @@ public sealed class KademliaAdapter(
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error("Error in discv5 packet loop", e);
+            if (Logger.IsError) Logger.Error("Error in discv5 packet loop", e);
         }
     }
 
@@ -324,65 +208,82 @@ public sealed class KademliaAdapter(
     public ValueTask DisposeAsync()
     {
         _sessions.Clear();
+        _registrar?.Dispose();
         return ValueTask.CompletedTask;
     }
-
-    private async Task<bool> SendRequest<TResponse>(
-        Node receiver,
-        Discv5Message request,
-        IResponseHandler<TResponse> responseHandler,
-        TimeSpan timeout,
-        CancellationToken token)
-        where TResponse : Discv5Message
-        => await SendRequest(receiver, request, responseHandler, timeout, token, null);
 
     private async Task<bool> SendRequest(
         Node receiver,
         Discv5Message request,
         IResponseHandler responseHandler,
         TimeSpan timeout,
-        CancellationToken token,
-        MessageType? secondaryResponseType)
+        CancellationToken token)
     {
-        ResponseKey responseKey = new(receiver.Id.Hash.ValueHash256, request.RequestId, responseHandler.MessageType);
-        ResponseKey? secondaryResponseKey = secondaryResponseType is null
-            ? null
-            : new ResponseKey(receiver.Id.Hash.ValueHash256, request.RequestId, secondaryResponseType.Value);
-        _responseHandlers.Set(responseKey, responseHandler);
-        if (secondaryResponseKey is { } secondaryKey)
-        {
-            _responseHandlers.Set(secondaryKey, responseHandler);
-        }
-
+        if (token.IsCancellationRequested) return false;
+        SessionKey key = new(receiver.Id.Hash.ValueHash256, receiver.DiscoveryAddress);
+        ResponseKey responseKey = new(key.NodeId, request.RequestId);
         using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeoutCts.CancelAfter(timeout);
-
+        TopicResponseHandler? topic = responseHandler as TopicResponseHandler;
+        TaskCompletionSource? handshake = null;
         PendingNonceKey? pendingNonceKey = null;
         try
         {
+            timeoutCts.CancelAfter(timeout);
+            // Concurrent cold requests receive the same WHOAREYOU, which names only the first nonce.
+            while (_registrar is not null && !TryGetSession(key, out _))
+            {
+                Task pending;
+                lock (_handshakesLock)
+                {
+                    if (!_handshakes.TryGetValue(key, out TaskCompletionSource? existing))
+                    {
+                        _handshakes.Add(key, handshake = new(TaskCreationOptions.RunContinuationsAsynchronously));
+                        break;
+                    }
+                    pending = existing.Task;
+                }
+                await pending.WaitAsync(timeoutCts.Token);
+                timeoutCts.CancelAfter(timeout);
+            }
+
+            topic?.Start(timeoutCts);
+            _responseHandlers.Set(responseKey, responseHandler);
             pendingNonceKey = await SendMessage(receiver, request, timeoutCts.Token);
-            await responseHandler.Task.WaitAsync(timeoutCts.Token);
+            Task response = responseHandler.Task.WaitAsync(timeoutCts.Token);
+            await response.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (response.IsCanceled && timeoutCts.IsCancellationRequested)
+            {
+                if (!token.IsCancellationRequested && Logger.IsTrace) TraceRequestTimeout(receiver, request, timeout);
+                return false;
+            }
+
+            await response;
             return true;
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 request {request.MessageType} {request.RequestId} to {receiver:s} timed out after {timeout}.");
+            if (!token.IsCancellationRequested && Logger.IsTrace) TraceRequestTimeout(receiver, request, timeout);
             return false;
         }
         finally
         {
             _responseHandlers.TryRemove(responseKey, out _);
-            if (secondaryResponseKey is { } cleanupSecondaryKey)
+            topic?.Stop();
+            if (handshake is not null)
             {
-                _responseHandlers.TryRemove(cleanupSecondaryKey, out _);
+                lock (_handshakesLock) _handshakes.Remove(key);
+                handshake.TrySetResult();
             }
-
             if (pendingNonceKey is not null)
             {
                 _pendingByNonce.TryRemove(pendingNonceKey.Value, out _);
             }
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TraceRequestTimeout(Node receiver, Discv5Message request, TimeSpan timeout)
+        => Logger.Trace($"Discv5 request {request.MessageType} {request.RequestId} to {receiver.ToString("s"):hide} timed out after {timeout}.");
 
     private async Task<PendingNonceKey?> SendMessage(Node receiver, Discv5Message message, CancellationToken token)
     {
@@ -402,7 +303,7 @@ public sealed class KademliaAdapter(
         out PendingNonceKey pendingNonceKey,
         [NotNullWhen(true)] out byte[]? packet)
     {
-        SessionKey sessionKey = new(receiver.Id.Hash.ValueHash256, receiver.Address);
+        SessionKey sessionKey = new(receiver.Id.Hash.ValueHash256, receiver.DiscoveryAddress);
         if (TryGetSession(sessionKey, out Session? session))
         {
             Span<byte> writeKey = stackalloc byte[Session.KeySize];
@@ -410,7 +311,7 @@ public sealed class KademliaAdapter(
             {
                 Span<byte> sessionNonce = stackalloc byte[PacketCodec.NonceSize];
                 session.WriteNextNonce(cryptoRandom, sessionNonce);
-                pendingNonceKey = new PendingNonceKey(receiver.Address, NonceKey.From(sessionNonce));
+                pendingNonceKey = new PendingNonceKey(receiver.DiscoveryAddress, NonceKey.From(sessionNonce));
                 packet = packetCodec.EncodeOrdinary(receiver.Id, writeKey, message, sessionNonce);
                 return true;
             }
@@ -428,7 +329,7 @@ public sealed class KademliaAdapter(
         cryptoRandom.GenerateRandomBytes(nonce);
         Span<byte> encryptionKey = stackalloc byte[Session.KeySize];
         cryptoRandom.GenerateRandomBytes(encryptionKey);
-        PendingNonceKey pendingNonceKey = new(receiver.Address, NonceKey.From(nonce));
+        PendingNonceKey pendingNonceKey = new(receiver.DiscoveryAddress, NonceKey.From(nonce));
         initialPacket = packetCodec.EncodeOrdinary(receiver.Id, encryptionKey, message, nonce);
         return pendingNonceKey;
     }
@@ -444,8 +345,9 @@ public sealed class KademliaAdapter(
         _pendingByNonce.Set(pendingNonceKey, new PendingRequest(receiver, message));
         try
         {
-            if (_logger.IsTrace) _logger.Trace($"Sending discv5 ordinary {message.MessageType} {message.RequestId} to {receiver:s} {(hasSession ? "with existing session" : "without session")}, bytes: {packet.Length}.");
-            await discoveryHandler.SendAsync(packet, receiver.Address, token);
+            if (Logger.IsTrace) Logger.Trace($"Sending discv5 ordinary {message.MessageType} {message.RequestId} to {receiver.ToString("s"):hide} {(hasSession ? "with existing session" : "without session")}, bytes: {packet.Length}.");
+            await transport.SendAsync(packet, receiver.DiscoveryAddress, token);
+            RecordSent(message);
             return pendingNonceKey;
         }
         catch
@@ -462,14 +364,15 @@ public sealed class KademliaAdapter(
             return;
         }
 
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 response {message.MessageType} {message.RequestId} to {receiver:s}, bytes: {packet.Length}.");
-        await discoveryHandler.SendAsync(packet, receiver.Address, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 response {message.MessageType} {message.RequestId} to {receiver.ToString("s"):hide}, bytes: {packet.Length}.");
+        await transport.SendAsync(packet, receiver.DiscoveryAddress, token);
+        RecordSent(message);
     }
 
     [SkipLocalsInit]
     private bool TryEncodeResponse(Node receiver, Discv5Message message, [NotNullWhen(true)] out byte[]? packet)
     {
-        SessionKey sessionKey = new(receiver.Id.Hash.ValueHash256, receiver.Address);
+        SessionKey sessionKey = new(receiver.Id.Hash.ValueHash256, receiver.DiscoveryAddress);
         if (!TryGetSession(sessionKey, out Session? session))
         {
             packet = null;
@@ -493,13 +396,13 @@ public sealed class KademliaAdapter(
     {
         if (!packetCodec.TryDecode(udpPacket.Buffer, out Packet packet))
         {
-            if (_logger.IsTrace) _logger.Trace($"Dropping undecodable discv5 packet from {udpPacket.RemoteEndPoint}, bytes: {udpPacket.Buffer.Length}.");
+            if (Logger.IsTrace) Logger.Trace($"Dropping undecodable discv5 packet from {udpPacket.RemoteEndPoint:hide}, bytes: {udpPacket.Buffer.Length}.");
             return;
         }
 
         using (packet)
         {
-            if (_logger.IsTrace) _logger.Trace($"Received discv5 {packet.Flag} packet from {udpPacket.RemoteEndPoint}, bytes: {udpPacket.Buffer.Length}.");
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 {packet.Flag} packet from {udpPacket.RemoteEndPoint:hide}, bytes: {udpPacket.Buffer.Length}.");
             try
             {
                 switch (packet.Flag)
@@ -520,7 +423,7 @@ public sealed class KademliaAdapter(
             }
             catch (Exception e)
             {
-                if (_logger.IsDebug) _logger.Debug($"Error handling discv5 packet from {udpPacket.RemoteEndPoint}: {e}");
+                if (Logger.IsDebug) Logger.Debug($"Error handling discv5 packet from {udpPacket.RemoteEndPoint:hide}: {e:hide}");
             }
         }
     }
@@ -530,7 +433,7 @@ public sealed class KademliaAdapter(
         PendingNonceKey pendingNonceKey = new(endpoint, NonceKey.From(packet.Nonce.Span));
         if (!_pendingByNonce.TryRemove(pendingNonceKey, out PendingRequest? pendingRequest))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 WHOAREYOU from {endpoint}; no pending request for nonce.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 WHOAREYOU from {endpoint:hide}; no pending request for nonce.");
             return;
         }
 
@@ -539,35 +442,42 @@ public sealed class KademliaAdapter(
         ulong requestedEnrSequence;
         using (Challenge challenge = packetCodec.DecodeWhoAreYou(in packet))
         {
+            if (pendingRequest.Message is RegTopicMsg or TopicQueryMsg &&
+                _responseHandlers.TryGet(new(pendingRequest.Receiver.Id.Hash.ValueHash256, pendingRequest.Message.RequestId), out IResponseHandler? handler) &&
+                handler is TopicResponseHandler topic)
+            {
+                topic.OnChallenge();
+            }
             NodeRecord currentNodeRecord = await nodeRecordProvider.GetCurrentAsync(token);
             handshakePacket = packetCodec.EncodeHandshake(pendingRequest.Receiver.Id, challenge, pendingRequest.Message, currentNodeRecord, out session);
             requestedEnrSequence = challenge.EnrSequence;
         }
 
         SetSession(new SessionKey(pendingRequest.Receiver.Id.Hash.ValueHash256, endpoint), session);
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 HANDSHAKE for {pendingRequest.Message.MessageType} {pendingRequest.Message.RequestId} to {endpoint}, bytes: {handshakePacket.Length}, requested ENR seq: {requestedEnrSequence}.");
-        await discoveryHandler.SendAsync(handshakePacket, endpoint, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 HANDSHAKE for {pendingRequest.Message.MessageType} {pendingRequest.Message.RequestId} to {endpoint:hide}, bytes: {handshakePacket.Length}, requested ENR seq: {requestedEnrSequence}.");
+        await transport.SendAsync(handshakePacket, endpoint, token);
+        RecordSent("Handshake");
     }
 
     private async Task HandleOrdinary(IPEndPoint endpoint, Packet packet, CancellationToken token)
     {
         if (!PacketCodec.TryGetSourceNodeId(in packet, out ValueHash256 nodeId))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 ordinary packet from {endpoint}; source node id missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 ordinary packet from {endpoint:hide}; source node id missing.");
             return;
         }
 
         SessionKey sessionKey = new(nodeId, endpoint);
         if (!TryDecryptOrdinaryMessage(in packet, sessionKey, out Session? session, out Discv5Message? message))
         {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 ordinary packet from {endpoint} could not be decrypted with an existing session; sending WHOAREYOU.");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 ordinary packet from {endpoint:hide} could not be decrypted with an existing session; sending WHOAREYOU.");
             await SendWhoAreYou(endpoint, packet, nodeId, token);
             return;
         }
 
         try
         {
-            if (_logger.IsTrace) _logger.Trace($"Received discv5 message {message.MessageType} {message.RequestId} from {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 message {message.MessageType} {message.RequestId} from {endpoint:hide}.");
             await HandleMessage(session.RemotePublicKey, endpoint, message, token);
         }
         finally
@@ -582,7 +492,7 @@ public sealed class KademliaAdapter(
         Span<byte> readKey = stackalloc byte[Session.KeySize];
         if (TryGetSession(sessionKey, out session) &&
             session.TryCopyReadKey(readKey) &&
-            packetCodec.TryDecryptMessage(in packet, readKey, out Discv5Message decodedMessage))
+            PacketCodec.TryDecryptMessage(in packet, readKey, out Discv5Message decodedMessage))
         {
             message = decodedMessage;
             return true;
@@ -596,27 +506,28 @@ public sealed class KademliaAdapter(
     {
         if (!PacketCodec.TryGetSourceNodeId(in packet, out ValueHash256 nodeId))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; source node id missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; source node id missing.");
             return;
         }
 
         ChallengeKey challengeKey = new(nodeId, endpoint);
         if (!_sentChallenges.TryRemove(challengeKey, out SentChallenge sentChallenge))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; matching challenge missing.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; matching challenge missing.");
             return;
         }
 
         if (IsExpired(sentChallenge, Environment.TickCount64))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 handshake packet from {endpoint}; matching challenge expired.");
+            if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake packet from {endpoint:hide}; matching challenge expired.");
             return;
         }
 
-        TryGetKnownRecord(nodeId, out NodeRecord? knownRecord);
+        TryGetKnownNode(nodeId, out Node? knownNode);
+        NodeRecord? knownRecord = knownNode?.Enr is { Signature: not null } signedRecord ? signedRecord : null;
         if (!PacketCodec.TryDecode(sentChallenge.Packet, nodeId.Bytes, out Packet challengePacket))
         {
-            if (_logger.IsTrace) _logger.Trace($"Unable to decode matching discv5 WHOAREYOU challenge for {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Unable to decode matching discv5 WHOAREYOU challenge for {endpoint:hide}.");
             return;
         }
 
@@ -628,12 +539,12 @@ public sealed class KademliaAdapter(
         {
             if (!packetCodec.TryDecryptHandshake(in packet, challenge, knownRecord, out session, out message, out nodeRecord))
             {
-                if (_logger.IsTrace) _logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint}.");
+                if (Logger.IsTrace) Logger.Trace($"Unable to decrypt discv5 handshake packet from {endpoint:hide}.");
                 return;
             }
         }
 
-        await HandleHandshakeMessage(endpoint, nodeId, session, message, nodeRecord, knownRecord, token);
+        await HandleHandshakeMessage(endpoint, nodeId, session, message, nodeRecord, token);
     }
 
     private async Task SendWhoAreYou(IPEndPoint endpoint, Packet requestPacket, ValueHash256 nodeId, CancellationToken token)
@@ -642,23 +553,42 @@ public sealed class KademliaAdapter(
         long now = Environment.TickCount64;
         if (_sentChallenges.TryGet(challengeKey, out SentChallenge existingChallenge) && !IsExpired(existingChallenge, now))
         {
-            if (_logger.IsTrace) _logger.Trace($"Resending discv5 WHOAREYOU challenge to {endpoint}.");
-            await discoveryHandler.SendAsync(existingChallenge.Packet, endpoint, token);
+            if (Logger.IsTrace) Logger.Trace($"Resending discv5 WHOAREYOU challenge to {endpoint:hide}.");
+            await transport.SendAsync(existingChallenge.Packet, endpoint, token);
+            RecordSent("WhoAreYou");
             return;
         }
 
         if (!TryAcceptChallenge(endpoint))
         {
-            if (_logger.IsDebug) _logger.Debug($"Rate limiting discv5 WHOAREYOU challenge to {endpoint}.");
+            if (Logger.IsTrace) Logger.Trace($"Rate limiting discv5 WHOAREYOU challenge to {endpoint:hide}.");
             return;
         }
 
-        ulong enrSequence = TryGetKnownRecord(nodeId, out NodeRecord? record) ? record.EnrSequence : 0UL;
+        ulong enrSequence = GetChallengeEnrSequence(nodeId, endpoint);
         byte[] packet = packetCodec.EncodeWhoAreYou(nodeId.Bytes, requestPacket.Nonce.Span, enrSequence);
         SetSentChallenge(challengeKey, packet);
-        if (_logger.IsTrace) _logger.Trace($"Sending discv5 WHOAREYOU challenge to {endpoint}, known ENR seq: {enrSequence}, bytes: {packet.Length}.");
-        await discoveryHandler.SendAsync(packet, endpoint, token);
+        if (Logger.IsTrace) Logger.Trace($"Sending discv5 WHOAREYOU challenge to {endpoint:hide}, known ENR seq: {enrSequence}, bytes: {packet.Length}.");
+        await transport.SendAsync(packet, endpoint, token);
+        RecordSent("WhoAreYou");
     }
+
+    internal ulong GetChallengeEnrSequence(ValueHash256 nodeId, IPEndPoint endpoint)
+    {
+        if (!TryGetKnownNode(nodeId, out Node? knownNode) ||
+            knownNode.Enr is not { Signature: not null } record ||
+            !knownNode.IsVerifiedEnr(record))
+        {
+            return 0UL;
+        }
+
+        return HasDiscoveryEndpoint(record, endpoint) ? knownNode.HighestObservedEnrSequence : 0UL;
+    }
+
+    private static void RecordSent(Discv5Message message) => RecordSent(FastEnum.GetName(message.MessageType)!);
+
+    private static void RecordSent(string messageType)
+        => Metrics.DiscoveryMessagesSentByProtocol.Increment(new DiscoveryMessageKey("discv5", messageType));
 
     private async Task HandleHandshakeMessage(
         IPEndPoint endpoint,
@@ -666,32 +596,40 @@ public sealed class KademliaAdapter(
         Session session,
         Discv5Message message,
         NodeRecord? nodeRecord,
-        NodeRecord? knownRecord,
         CancellationToken token)
     {
         bool sessionStored = false;
         try
         {
-            NodeRecord? messageRecord = knownRecord;
+            NodeRecord? messageRecord = null;
+            ulong observedEnrSequence = 0;
             if (nodeRecord is not null)
             {
                 if (!HasExpectedNodeId(nodeRecord, nodeId))
                 {
-                    if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 handshake ENR from {endpoint}; ENR node id does not match packet source.");
+                    if (Logger.IsTrace) Logger.Trace($"Ignoring discv5 handshake ENR from {endpoint:hide}; ENR node id does not match packet source.");
                     return;
                 }
 
-                if (IsAcceptableNodeRecord(nodeRecord, nodeId, endpoint.Address.IsLoopbackOrPrivateOrLinkLocal, recordFilter))
+                // PacketCodec verified the ENR signature and handshake identity. Preserve its
+                // sequence even when this listener cannot use the record's endpoint or the record
+                // does not advertise the packet source.
+                observedEnrSequence = nodeRecord.EnrSequence;
+                if (TryGetAcceptableNode(
+                    nodeRecord,
+                    endpoint.Address.IsLoopbackOrPrivateOrLinkLocal,
+                    LocalIp,
+                    endpoint,
+                    out _))
                 {
-                    TrySetKnownRecord(nodeId, nodeRecord, out NodeRecord currentRecord);
-                    messageRecord = currentRecord;
+                    messageRecord = nodeRecord;
                 }
             }
 
             SetSession(new SessionKey(nodeId, endpoint), session);
             sessionStored = true;
-            if (_logger.IsTrace) _logger.Trace($"Received discv5 handshake message {message.MessageType} {message.RequestId} from {endpoint}, ENR included: {nodeRecord is not null}.");
-            await HandleMessage(session.RemotePublicKey, endpoint, message, token, messageRecord);
+            if (Logger.IsTrace) Logger.Trace($"Received discv5 handshake message {message.MessageType} {message.RequestId} from {endpoint:hide}, ENR included: {nodeRecord is not null}.");
+            await HandleMessage(session.RemotePublicKey, endpoint, message, token, messageRecord, observedEnrSequence);
         }
         finally
         {
@@ -704,21 +642,45 @@ public sealed class KademliaAdapter(
         }
     }
 
-    private async Task HandleMessage(PublicKey remotePublicKey, IPEndPoint endpoint, Discv5Message message, CancellationToken token, NodeRecord? nodeRecord = null)
+    private async Task HandleMessage(
+        PublicKey remotePublicKey,
+        IPEndPoint endpoint,
+        Discv5Message message,
+        CancellationToken token,
+        NodeRecord? nodeRecord = null,
+        ulong observedEnrSequence = 0)
     {
         ValueHash256 remoteNodeId = remotePublicKey.Hash.ValueHash256;
-        Node remoteNode = new(remotePublicKey, endpoint)
+        Node remoteNode = Node.FromDiscoveryEndpoint(remotePublicKey, endpoint);
+        if (routingTable.TryGet(remoteNodeId, out Node? knownNode))
         {
-            Enr = GetKnownEnr(remoteNodeId, nodeRecord)
-        };
-        if (HandleResponse(remoteNodeId, message))
+            // Routing refreshes replace Node objects. Sharing this identity's ENR state keeps
+            // concurrent packet workers and an awaiting record refresh on one atomic cache.
+            remoteNode.MergeEnrStateFrom(knownNode);
+        }
+
+        if (observedEnrSequence > remoteNode.HighestObservedEnrSequence)
         {
-            if (_logger.IsTrace) _logger.Trace($"Handled discv5 response {message.MessageType} {message.RequestId} from {endpoint}.");
-            kademlia.Value.AddOrRefresh(remoteNode);
+            // Keep verified sequence state on an existing routing entry even for request messages
+            // that intentionally do not admit a new node to the table.
+            remoteNode.ObserveEnrSequence(observedEnrSequence);
+        }
+
+        if (nodeRecord is { Signature: not null } verifiedHandshakeRecord)
+        {
+            remoteNode.SetVerifiedEnr(verifiedHandshakeRecord);
+        }
+
+        ResponseKey responseKey = new(remoteNodeId, message.RequestId);
+        if (_responseHandlers.TryGet(responseKey, out IResponseHandler? handler) && handler.Handle(message))
+        {
+            if (Logger.IsTrace) Logger.Trace($"Handled discv5 response {message.MessageType} {message.RequestId} from {endpoint:hide}.");
+            // Auxiliary fragments alone do not prove a successful TopDisc exchange.
+            if (handler is not TopicResponseHandler) AddOrRefreshRemoteNode(remoteNode);
             return;
         }
 
-        if (_logger.IsTrace) _logger.Trace($"Handling discv5 request {message.MessageType} {message.RequestId} from {endpoint}.");
+        if (Logger.IsTrace) Logger.Trace($"Handling discv5 request {message.MessageType} {message.RequestId} from {endpoint:hide}.");
         switch (message)
         {
             case PingMsg ping:
@@ -727,23 +689,21 @@ public sealed class KademliaAdapter(
                     await SendResponse(remoteNode, pong, token);
                 }
 
-                kademlia.Value.AddOrRefresh(remoteNode);
-                if (!string.IsNullOrEmpty(remoteNode.Enr))
+                AddOrRefreshRemoteNode(remoteNode);
+                StartRemoteRecordRefresh(remoteNode, ping.EnrSequence, token);
+                if (remoteNode.Enr is not null)
                 {
                     StartEndpointCheck(remoteNode, token);
                 }
                 break;
             case FindNodeMsg findNode:
                 await HandleFindNode(remoteNode, findNode, token);
-                kademlia.Value.AddOrRefresh(remoteNode);
                 break;
-            case TopicQueryMsg topicQuery:
-                await HandleTopicQuery(remoteNode, topicQuery, token);
-                kademlia.Value.AddOrRefresh(remoteNode);
+            case RegTopicMsg registration when _registrar is not null:
+                await HandleRegistration(remoteNode, registration, _registrar, token);
                 break;
-            case RegTopicMsg regTopic:
-                await HandleRegTopic(remoteNode, regTopic, token);
-                kademlia.Value.AddOrRefresh(remoteNode);
+            case TopicQueryMsg query when _registrar is not null:
+                await HandleTopicQuery(remoteNode, query, _registrar, token);
                 break;
             case TalkReqMsg talkReq:
                 using (TalkRespMsg talkResp = new(talkReq.RequestId, ReadOnlyMemory<byte>.Empty))
@@ -755,85 +715,94 @@ public sealed class KademliaAdapter(
         }
     }
 
-    private async Task HandleTopicQuery(Node remoteNode, TopicQueryMsg topicQuery, CancellationToken token)
+    private void StartRemoteRecordRefresh(Node node, ulong advertisedSequence, CancellationToken token)
+        => _ = RunRemoteRecordRefresh(node, advertisedSequence, token);
+
+    private async Task RunRemoteRecordRefresh(Node node, ulong advertisedSequence, CancellationToken token)
     {
-        NodeRecord selfRecord = await nodeRecordProvider.GetCurrentAsync(token);
-        NodeRecord[] advertiserRecords = GetTopicAdvertisementRecords(topicQuery.Topic, remoteNode);
-        NodeRecord[] auxiliaryRecords = GetTopicAuxiliaryRecords(topicQuery.Topic, topicQuery.Distances, remoteNode, selfRecord);
-        int topicNodesMessages = Math.Max(1, GetMessageCount(advertiserRecords.Length, MaxEnrsPerTopicNodesMessage));
-        int total = topicNodesMessages + GetMessageCount(auxiliaryRecords.Length, MaxEnrsPerNodesMessage);
-
-        if (advertiserRecords.Length == 0)
+        try
         {
-            using TopicNodesMsg emptyResponse = new(topicQuery.RequestId, total, []);
-            await SendResponse(remoteNode, emptyResponse, token);
+            await RefreshRemoteRecordIfNewer(node, advertisedSequence, token);
         }
-        else
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            for (int i = 0; i < advertiserRecords.Length; i += MaxEnrsPerTopicNodesMessage)
-            {
-                int count = Math.Min(MaxEnrsPerTopicNodesMessage, advertiserRecords.Length - i);
-                ArraySegment<NodeRecord> chunk = new(advertiserRecords, i, count);
-                using TopicNodesMsg topicNodes = new(topicQuery.RequestId, total, chunk);
-                await SendResponse(remoteNode, topicNodes, token);
-            }
         }
-
-        await SendNodesMessages(remoteNode, topicQuery.RequestId, total, auxiliaryRecords, token);
     }
 
-    private async Task HandleRegTopic(Node remoteNode, RegTopicMsg regTopic, CancellationToken token)
+    protected override async ValueTask<NodeRecord?> RequestRemoteRecord(Node node, ulong requestedSequence, CancellationToken token)
     {
-        if (!HasExpectedNodeId(regTopic.Record, remoteNode.Id.Hash) ||
-            !HasSupportedTopicDiscovery(regTopic.Record) ||
-            !IsAcceptableTopicAdvertiserRecord(regTopic.Record, remoteNode.Id.Hash, remoteNode.Address.Address.IsLoopbackOrPrivateOrLinkLocal, recordFilter))
+        using FindNodeMsg findNode = new(CreateRequestId(), new Distances([0]));
+        using SelfRecordResponseHandler responseHandler = new(node, requestedSequence);
+        if (!await SendRequest(node, findNode, responseHandler, _findNodeTimeout, token))
         {
-            if (_logger.IsTrace) _logger.Trace($"Ignoring discv5 REGTOPIC {regTopic.RequestId} from {remoteNode:s}; advertised ENR is not acceptable.");
-            using RegConfirmationMsg retryConfirmation = new(regTopic.RequestId, 1, CreateTopicRegistrationTicket(regTopic.Topic, remoteNode.Id.Hash, regTopic.Record, Environment.TickCount64), TopicRegistrationRetryWaitMilliseconds);
-            await SendResponse(remoteNode, retryConfirmation, token);
+            return null;
+        }
+
+        return responseHandler.GetRecord();
+    }
+
+    protected override bool TryCreateNodeFromEnr(Node currentNode, NodeRecord record, [NotNullWhen(true)] out Node? refreshedNode)
+        => TryGetAcceptableNode(
+            record,
+            currentNode.DiscoveryAddress.Address.IsLoopbackOrPrivateOrLinkLocal,
+            LocalIp,
+            currentNode.DiscoveryAddress,
+            out refreshedNode);
+
+    protected override void AddOrRefreshRemoteNode(Node node)
+        => kademlia.Value.AddOrRefresh(node);
+
+    private void AddOrRefreshLiveNode(Node node)
+    {
+        IKademlia<PublicKey, Node> table = kademlia.Value;
+        AddOrRefreshRemoteNode(node);
+        if (node.ValidatedProtocol != true)
+        {
             return;
         }
 
-        long now = Environment.TickCount64;
-        TopicRegistrationDecision decision = ProcessTopicRegistration(regTopic.Topic, remoteNode.Id.Hash, regTopic.Record, regTopic.Ticket, now);
-        NodeRecord[] auxiliaryRecords = [];
-        int total = 1;
-        if (decision.IsAdmitted)
+        // A node that is not admitted belongs to a full bucket, and the K nearest neighbours of its id are exactly
+        // that bucket. Evict only from it: each removal promotes a replacement, which may be another unvalidated node.
+        // The node is not in the replacement cache when that cache was full, so add it again after each removal, and
+        // repeat until the endpoint-validated node is admitted.
+        while (true)
         {
-            NodeRecord selfRecord = await nodeRecordProvider.GetCurrentAsync(token);
-            auxiliaryRecords = GetTopicAuxiliaryRecords(regTopic.Topic, regTopic.Distances, remoteNode, selfRecord);
-            total += GetMessageCount(auxiliaryRecords.Length, MaxEnrsPerNodesMessage);
-        }
+            Node[] bucket = table.GetKNeighbour(node.Id);
+            if (ContainsNode(bucket, node) || !TryRemoveStaleNonStaticNode(table, bucket))
+            {
+                break;
+            }
 
-        ReadOnlyMemory<byte> ticket = decision.IsAdmitted ? ReadOnlyMemory<byte>.Empty : CreateTopicRegistrationTicket(regTopic.Topic, remoteNode.Id.Hash, regTopic.Record, decision.TicketCreatedAtMilliseconds);
-        if (!decision.IsAdmitted && _logger.IsTrace) _logger.Trace($"Deferring discv5 REGTOPIC {regTopic.RequestId} from {remoteNode:s} for {decision.WaitTimeMilliseconds}ms.");
-
-        using RegConfirmationMsg regConfirmation = new(regTopic.RequestId, decision.IsAdmitted ? total : 1, ticket, decision.WaitTimeMilliseconds);
-        await SendResponse(remoteNode, regConfirmation, token);
-        if (decision.IsAdmitted)
-        {
-            await SendNodesMessages(remoteNode, regTopic.RequestId, total, auxiliaryRecords, token);
+            AddOrRefreshRemoteNode(node);
         }
     }
 
-    private async Task SendNodesMessages(Node receiver, RequestId requestId, int total, NodeRecord[] records, CancellationToken token)
+    private static bool TryRemoveStaleNonStaticNode(IKademlia<PublicKey, Node> table, Node[] nodes)
     {
-        for (int i = 0; i < records.Length; i += MaxEnrsPerNodesMessage)
+        for (int i = nodes.Length - 1; i >= 0; i--)
         {
-            int count = Math.Min(MaxEnrsPerNodesMessage, records.Length - i);
-            ArraySegment<NodeRecord> chunk = new(records, i, count);
-            using NodesMsg nodes = new(requestId, total, chunk);
-            await SendResponse(receiver, nodes, token);
+            Node candidate = nodes[i];
+            if (!candidate.IsStatic && candidate.ValidatedProtocol != true)
+            {
+                table.Remove(candidate);
+                return true;
+            }
         }
+
+        return false;
     }
 
-    private string? GetKnownEnr(ValueHash256 nodeId, NodeRecord? nodeRecord)
-        => nodeRecord?.EnrString ?? (_knownRecords.TryGet(nodeId, out NodeRecord? knownRecord) ? knownRecord.EnrString : null);
-
-    private bool HandleResponse(ValueHash256 nodeId, Discv5Message message)
+    private static bool ContainsNode(Node[] nodes, Node node)
     {
-        ResponseKey responseKey = new(nodeId, message.RequestId, message.MessageType);
-        return _responseHandlers.TryGet(responseKey, out IResponseHandler? handler) && handler.Handle(message);
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            if (nodes[i].Id.Equals(node.Id))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task HandleFindNode(Node remoteNode, FindNodeMsg findNode, CancellationToken token)
@@ -847,12 +816,18 @@ public sealed class KademliaAdapter(
             return;
         }
 
-        int total = (records.Length + MaxEnrsPerNodesMessage - 1) / MaxEnrsPerNodesMessage;
+        await SendNodes(remoteNode, findNode.RequestId, records, PacketCount(records), token);
+    }
+
+    private static int PacketCount(NodeRecord[] records) => (records.Length + MaxEnrsPerNodesMessage - 1) / MaxEnrsPerNodesMessage;
+
+    private async Task SendNodes(Node remoteNode, RequestId requestId, NodeRecord[] records, int total, CancellationToken token)
+    {
         for (int i = 0; i < records.Length; i += MaxEnrsPerNodesMessage)
         {
             int count = Math.Min(MaxEnrsPerNodesMessage, records.Length - i);
             ArraySegment<NodeRecord> chunk = new(records, i, count);
-            using NodesMsg nodes = new(findNode.RequestId, total, chunk);
+            using NodesMsg nodes = new(requestId, total, chunk);
             await SendResponse(remoteNode, nodes, token);
         }
     }
@@ -863,7 +838,7 @@ public sealed class KademliaAdapter(
         ArrayPoolListRef<NodeRecord> result = new(MaxFindNodeRecords);
         try
         {
-            bool allowNonRoutableRelays = requester.Address.Address.IsLoopbackOrPrivateOrLinkLocal;
+            bool allowNonRoutableRelays = requester.DiscoveryAddress.Address.IsLoopbackOrPrivateOrLinkLocal;
             bool includedSelf = false;
             for (int i = 0; i < distances.Count && result.Count < MaxFindNodeRecords; i++)
             {
@@ -904,11 +879,28 @@ public sealed class KademliaAdapter(
     {
         Node[] nodes = kademlia.Value.GetAllAtDistance(distance);
         Hash256 requesterHash = requester.IdHash;
+        AddFindNodeRecords(nodes, requesterHash, allowNonRoutableRelays, seen, ref result, onlyValidated: true);
+        AddFindNodeRecords(nodes, requesterHash, allowNonRoutableRelays, seen, ref result, onlyValidated: false);
+    }
+
+    private void AddFindNodeRecords(
+        Node[] nodes,
+        Hash256 requesterHash,
+        bool allowNonRoutableRelays,
+        PooledSet<Hash256> seen,
+        ref ArrayPoolListRef<NodeRecord> result,
+        bool onlyValidated)
+    {
         for (int i = 0; i < nodes.Length && result.Count < MaxFindNodeRecords; i++)
         {
             Node node = nodes[i];
 
-            if (node.IdHash.Equals(requesterHash) || string.IsNullOrEmpty(node.Enr) || !seen.Add(node.Id.Hash))
+            if ((node.ValidatedProtocol == true) != onlyValidated)
+            {
+                continue;
+            }
+
+            if (node.IdHash.Equals(requesterHash) || node.Enr is not { Signature: not null } || !seen.Add(node.Id.Hash))
             {
                 continue;
             }
@@ -921,589 +913,20 @@ public sealed class KademliaAdapter(
         }
     }
 
-    private NodeRecord? GetFindNodeRecord(Node node, bool allowNonRoutableRelays)
+    internal static NodeRecord? GetFindNodeRecord(Node node, bool allowNonRoutableRelays)
     {
-        if (TryGetKnownRecord(node.Id.Hash, out NodeRecord? knownRecord))
-        {
-            return IsAcceptableNodeRecord(knownRecord, node.Id.Hash, allowNonRoutableRelays, recordFilter) ? knownRecord : null;
-        }
-
-        try
-        {
-            NodeRecord record = NodeRecord.FromEnrString(node.Enr);
-            return IsAcceptableNodeRecord(record, node.Id.Hash, allowNonRoutableRelays, recordFilter) ? record : null;
-        }
-        catch (Exception e)
-        {
-            if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 FINDNODE ENR for {node}: {e}");
-            return null;
-        }
-    }
-
-    private TopicRegistrationDecision ProcessTopicRegistration(Hash256 topic, ValueHash256 nodeId, NodeRecord record, ReadOnlySpan<byte> ticket, long now)
-    {
-        lock (_topicAdvertisementsLock)
-        {
-            RemoveExpiredTopicAdvertisements(now);
-            if (TryRefreshTopicAdvertisement(topic, nodeId, record, now))
-            {
-                return new TopicRegistrationDecision(true, TopicAdvertisementLifetimeMilliseconds, now);
-            }
-
-            bool hasValidTicket = TryReadTopicRegistrationTicket(ticket, topic, nodeId, record, now, out long ticketCreatedAtMilliseconds);
-            long nextTicketCreatedAtMilliseconds = hasValidTicket ? ticketCreatedAtMilliseconds : now;
-            long waitedMilliseconds = hasValidTicket ? Math.Max(0, now - ticketCreatedAtMilliseconds) : 0;
-            long requiredWaitMilliseconds = CalculateTopicRegistrationWaitMilliseconds(topic, record);
-            long remainingWaitMilliseconds = Math.Max(0, requiredWaitMilliseconds - waitedMilliseconds);
-            if (hasValidTicket &&
-                remainingWaitMilliseconds == 0 &&
-                AddTopicAdvertisement(topic, nodeId, record, allowEviction: true, now))
-            {
-                return new TopicRegistrationDecision(true, TopicAdvertisementLifetimeMilliseconds, nextTicketCreatedAtMilliseconds);
-            }
-
-            long retryWaitMilliseconds = Math.Min(
-                TopicAdvertisementLifetimeMilliseconds,
-                Math.Max(remainingWaitMilliseconds, TopicRegistrationRetryWaitMilliseconds));
-            return new TopicRegistrationDecision(false, retryWaitMilliseconds, nextTicketCreatedAtMilliseconds);
-        }
-    }
-
-    private bool TryRefreshTopicAdvertisement(Hash256 topic, ValueHash256 nodeId, NodeRecord record, long now)
-    {
-        if (!_topicAdvertisements.TryGetValue(topic, out List<TopicAdvertisement>? advertisements))
-        {
-            return false;
-        }
-
-        long expiresAt = now + TopicAdvertisementLifetimeMilliseconds;
-        for (int i = 0; i < advertisements.Count; i++)
-        {
-            if (advertisements[i].NodeId == nodeId)
-            {
-                advertisements[i] = new TopicAdvertisement(nodeId, record, expiresAt);
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private bool AddTopicAdvertisement(Hash256 topic, ValueHash256 nodeId, NodeRecord record, bool allowEviction, long now)
-    {
-        long expiresAt = now + TopicAdvertisementLifetimeMilliseconds;
-        if (!_topicAdvertisements.TryGetValue(topic, out List<TopicAdvertisement>? advertisements))
-        {
-            if (GetTopicAdvertisementCount() >= MaxTopicAdvertisements)
-            {
-                if (!allowEviction || !RemoveOldestTopicAdvertisement())
-                {
-                    return false;
-                }
-            }
-
-            advertisements = [];
-            _topicAdvertisements.Add(topic, advertisements);
-        }
-
-        if (GetTopicAdvertisementCount() >= MaxTopicAdvertisements)
-        {
-            if (!allowEviction || !RemoveOldestTopicAdvertisement())
-            {
-                return false;
-            }
-
-            _topicAdvertisements.TryAdd(topic, advertisements);
-        }
-
-        advertisements.Add(new TopicAdvertisement(nodeId, record, expiresAt));
-        return true;
-    }
-
-    private long CalculateTopicRegistrationWaitMilliseconds(Hash256 topic, NodeRecord record)
-    {
-        int advertisementCount = GetTopicAdvertisementCount();
-        if (advertisementCount >= MaxTopicAdvertisements)
-        {
-            return TopicAdvertisementLifetimeMilliseconds;
-        }
-
-        double occupancyRatio = (double)advertisementCount / MaxTopicAdvertisements;
-        double occupancyFactor = 1d / Math.Pow(1d - occupancyRatio, TopicRegistrationOccupancyExponent);
-        double serviceShare = advertisementCount == 0 || !_topicAdvertisements.TryGetValue(topic, out List<TopicAdvertisement>? sameTopicAdvertisements)
-            ? 0d
-            : (double)sameTopicAdvertisements.Count / advertisementCount;
-        double ipSimilarityScore = CalculateIpSimilarityScore(record, advertisementCount);
-        double waitMilliseconds = TopicAdvertisementLifetimeMilliseconds * occupancyFactor * (serviceShare + ipSimilarityScore + TopicRegistrationSafetyConstant);
-        if (!double.IsFinite(waitMilliseconds))
-        {
-            return TopicAdvertisementLifetimeMilliseconds;
-        }
-
-        return Math.Clamp((long)Math.Ceiling(waitMilliseconds), 1, TopicAdvertisementLifetimeMilliseconds);
-    }
-
-    private double CalculateIpSimilarityScore(NodeRecord record, int advertisementCount)
-    {
-        if (advertisementCount == 0 ||
-            !TryGetDiscoveryAddress(record, out IPAddress? address))
-        {
-            return 0d;
-        }
-
-        int bitCount = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32;
-        Span<byte> addressBytes = stackalloc byte[16];
-        if (!address.TryWriteBytes(addressBytes, out int addressLength))
-        {
-            return 0d;
-        }
-
-        double score = 0d;
-        int comparableAddresses = 0;
-        Span<byte> existingBytes = stackalloc byte[16];
-        foreach (List<TopicAdvertisement> advertisements in _topicAdvertisements.Values)
-        {
-            for (int i = 0; i < advertisements.Count; i++)
-            {
-                if (!TryGetDiscoveryAddress(advertisements[i].Record, out IPAddress? existingAddress) ||
-                    existingAddress.AddressFamily != address.AddressFamily)
-                {
-                    continue;
-                }
-
-                if (!existingAddress.TryWriteBytes(existingBytes, out int existingLength) ||
-                    existingLength != addressLength)
-                {
-                    continue;
-                }
-
-                comparableAddresses++;
-                score += (double)CountCommonPrefixBits(addressBytes[..addressLength], existingBytes[..existingLength]) / bitCount;
-            }
-        }
-
-        return comparableAddresses == 0 ? 0d : Math.Min(score / comparableAddresses, 1d);
-    }
-
-    private static bool TryGetDiscoveryAddress(NodeRecord record, [NotNullWhen(true)] out IPAddress? address)
-    {
-        address = record.GetObj<IPAddress>(EnrContentKey.Ip) ?? record.GetObj<IPAddress>(EnrContentKey.Ip6);
-        return address is not null;
-    }
-
-    private static int CountCommonPrefixBits(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
-    {
-        int length = Math.Min(left.Length, right.Length);
-        int commonBits = 0;
-        for (int i = 0; i < length; i++)
-        {
-            int diff = left[i] ^ right[i];
-            if (diff == 0)
-            {
-                commonBits += 8;
-                continue;
-            }
-
-            return commonBits + BitOperations.LeadingZeroCount((uint)diff) - 24;
-        }
-
-        return commonBits;
-    }
-
-    private bool RemoveOldestTopicAdvertisement()
-    {
-        Hash256? oldestTopic = null;
-        int oldestIndex = -1;
-        long oldestExpiresAt = long.MaxValue;
-        foreach ((Hash256 topic, List<TopicAdvertisement> advertisements) in _topicAdvertisements)
-        {
-            for (int i = 0; i < advertisements.Count; i++)
-            {
-                if (advertisements[i].ExpiresAtMilliseconds < oldestExpiresAt)
-                {
-                    oldestTopic = topic;
-                    oldestIndex = i;
-                    oldestExpiresAt = advertisements[i].ExpiresAtMilliseconds;
-                }
-            }
-        }
-
-        if (oldestTopic is not { } topicToRemove || oldestIndex < 0)
-        {
-            return false;
-        }
-
-        List<TopicAdvertisement> advertisementsToRemove = _topicAdvertisements[topicToRemove];
-        advertisementsToRemove.RemoveAt(oldestIndex);
-        if (advertisementsToRemove.Count == 0)
-        {
-            _topicAdvertisements.Remove(topicToRemove);
-        }
-
-        return true;
-    }
-
-    private NodeRecord[] GetTopicAdvertisementRecords(Hash256 topic, Node requester)
-    {
-        lock (_topicAdvertisementsLock)
-        {
-            RemoveExpiredTopicAdvertisements(Environment.TickCount64);
-            if (!_topicAdvertisements.TryGetValue(topic, out List<TopicAdvertisement>? advertisements) || advertisements.Count == 0)
-            {
-                return [];
-            }
-
-            bool allowNonRoutableRelays = requester.Address.Address.IsLoopbackOrPrivateOrLinkLocal;
-            ArrayPoolListRef<NodeRecord> result = new(MaxTopicAdvertisementsPerResponse);
-            try
-            {
-                int eligibleCount = 0;
-                for (int i = 0; i < advertisements.Count; i++)
-                {
-                    TopicAdvertisement advertisement = advertisements[i];
-                    if (IsAcceptableTopicAdvertiserRecord(advertisement.Record, advertisement.NodeId, allowNonRoutableRelays, recordFilter))
-                    {
-                        eligibleCount++;
-                        if (result.Count < MaxTopicAdvertisementsPerResponse)
-                        {
-                            result.Add(advertisement.Record);
-                            continue;
-                        }
-
-                        int replacementIndex = cryptoRandom.NextInt(eligibleCount);
-                        if (replacementIndex < MaxTopicAdvertisementsPerResponse)
-                        {
-                            result[replacementIndex] = advertisement.Record;
-                        }
-                    }
-                }
-
-                return result.Count == 0 ? [] : result.ToArray();
-            }
-            finally
-            {
-                result.Dispose();
-            }
-        }
-    }
-
-    private NodeRecord[] GetTopicAuxiliaryRecords(Hash256 topic, Distances distances, Node requester, NodeRecord selfRecord)
-    {
-        if (distances.Count == 0)
-        {
-            return [];
-        }
-
-        Span<bool> requestedDistances = stackalloc bool[_distance.MaxDistance + 1];
-        int requestedDistanceCount = 0;
-        for (int i = 0; i < distances.Count; i++)
-        {
-            int distance = distances[i];
-            if (distance <= 0 || distance > _distance.MaxDistance || requestedDistances[distance])
-            {
-                continue;
-            }
-
-            requestedDistances[distance] = true;
-            requestedDistanceCount++;
-        }
-
-        if (requestedDistanceCount == 0)
-        {
-            return [];
-        }
-
-        NodeRecord?[] recordsByDistance = new NodeRecord?[_distance.MaxDistance + 1];
-        int[] candidateCountsByDistance = new int[_distance.MaxDistance + 1];
-        using PooledSet<Hash256> seen = new(MaxTopicAuxiliaryRecords);
-        bool allowNonRoutableRelays = requester.Address.Address.IsLoopbackOrPrivateOrLinkLocal;
-        int selectedDistanceCount = 0;
-
-        TrySelectTopicAuxiliaryRecord(selfRecord, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
-
-        TopicServiceNode[] serviceNodes = GetTopicServiceNodeEntries(topic);
-        for (int i = 0; i < serviceNodes.Length; i++)
-        {
-            TrySelectTopicAuxiliaryRecord(serviceNodes[i].Record, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
-        }
-
-        foreach (Node node in kademlia.Value.IterateNodes())
-        {
-            NodeRecord? record = GetFindNodeRecord(node, allowNonRoutableRelays);
-            if (record is not null)
-            {
-                TrySelectTopicAuxiliaryRecord(record, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
-            }
-        }
-
-        if (selectedDistanceCount == 0)
-        {
-            return [];
-        }
-
-        ArrayPoolListRef<NodeRecord> result = new(Math.Min(MaxTopicAuxiliaryRecords, selectedDistanceCount));
-        try
-        {
-            for (int i = 1; i < recordsByDistance.Length && result.Count < MaxTopicAuxiliaryRecords; i++)
-            {
-                if (recordsByDistance[i] is { } record)
-                {
-                    result.Add(record);
-                }
-            }
-
-            return result.Count == 0 ? [] : result.ToArray();
-        }
-        finally
-        {
-            result.Dispose();
-        }
-    }
-
-    private bool TrySelectTopicAuxiliaryRecord(
-        NodeRecord record,
-        Hash256 topic,
-        ReadOnlySpan<bool> requestedDistances,
-        Hash256 requesterHash,
-        bool allowNonRoutableRelays,
-        PooledSet<Hash256> seen,
-        NodeRecord?[] recordsByDistance,
-        int[] candidateCountsByDistance,
-        ref int selectedDistanceCount)
-    {
-        if (!HasSupportedTopicDiscovery(record) ||
-            recordFilter.Excludes(record) ||
-            !Node.TryFromDiscoveryEnr(record, out Node? node) ||
-            node.Id.Hash == requesterHash ||
-            !DiscoveryV5App.IsDiscoveryAddressAcceptable(node.Address.Address, allowNonRoutableRelays) ||
-            !seen.Add(node.Id.Hash))
-        {
-            return false;
-        }
-
-        int distance = _distance.CalculateLogDistance(topic, node.Id.Hash);
-        if (distance <= 0 ||
-            distance >= requestedDistances.Length ||
-            !requestedDistances[distance])
-        {
-            return false;
-        }
-
-        int candidateCount = ++candidateCountsByDistance[distance];
-        if (recordsByDistance[distance] is null)
-        {
-            selectedDistanceCount++;
-            recordsByDistance[distance] = record;
-            return true;
-        }
-
-        if (cryptoRandom.NextInt(candidateCount) == 0)
-        {
-            recordsByDistance[distance] = record;
-        }
-
-        return true;
-    }
-
-    private void AddTopicServiceNodes(Hash256 topic, Node[] nodes)
-    {
-        if (nodes.Length == 0)
-        {
-            return;
-        }
-
-        long now = Environment.TickCount64;
-        long expiresAt = now + TopicServiceNodeLifetimeMilliseconds;
-        lock (_topicServiceTablesLock)
-        {
-            RemoveExpiredTopicServiceNodes(now);
-            if (!_topicServiceTables.TryGetValue(topic, out List<TopicServiceNode>? serviceNodes))
-            {
-                serviceNodes = [];
-                _topicServiceTables.Add(topic, serviceNodes);
-            }
-
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                Node node = nodes[i];
-                if (string.IsNullOrEmpty(node.Enr))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    NodeRecord record = NodeRecord.FromEnrString(node.Enr);
-                    if (!HasSupportedTopicDiscovery(record) ||
-                        !IsAcceptableNodeRecord(record, node.Id.Hash, node.Address.Address.IsLoopbackOrPrivateOrLinkLocal, recordFilter))
-                    {
-                        continue;
-                    }
-
-                    AddTopicServiceNode(topic, serviceNodes, node.Id.Hash, record, expiresAt);
-                }
-                catch (Exception e)
-                {
-                    if (_logger.IsTrace) _logger.Trace($"Unable to parse discv5 topic auxiliary ENR for {node}: {e}");
-                }
-            }
-        }
-    }
-
-    private void AddTopicServiceNode(Hash256 topic, List<TopicServiceNode> serviceNodes, ValueHash256 nodeId, NodeRecord record, long expiresAt)
-    {
-        for (int i = 0; i < serviceNodes.Count; i++)
-        {
-            if (serviceNodes[i].NodeId == nodeId)
-            {
-                serviceNodes[i] = new TopicServiceNode(nodeId, record, expiresAt);
-                return;
-            }
-        }
-
-        if (GetTopicServiceNodeCount() >= MaxTopicServiceNodes)
-        {
-            RemoveOldestTopicServiceNode();
-            _topicServiceTables.TryAdd(topic, serviceNodes);
-        }
-
-        serviceNodes.Add(new TopicServiceNode(nodeId, record, expiresAt));
-    }
-
-    private TopicServiceNode[] GetTopicServiceNodeEntries(Hash256 topic)
-    {
-        lock (_topicServiceTablesLock)
-        {
-            RemoveExpiredTopicServiceNodes(Environment.TickCount64);
-            return _topicServiceTables.TryGetValue(topic, out List<TopicServiceNode>? serviceNodes) && serviceNodes.Count != 0
-                ? serviceNodes.ToArray()
-                : [];
-        }
-    }
-
-    private int GetTopicServiceNodeCount()
-    {
-        int count = 0;
-        foreach (List<TopicServiceNode> serviceNodes in _topicServiceTables.Values)
-        {
-            count += serviceNodes.Count;
-        }
-
-        return count;
-    }
-
-    private void RemoveExpiredTopicServiceNodes(long now)
-    {
-        foreach (Hash256 topic in _topicServiceTables.Keys.ToArray())
-        {
-            List<TopicServiceNode> serviceNodes = _topicServiceTables[topic];
-            for (int i = serviceNodes.Count - 1; i >= 0; i--)
-            {
-                if (serviceNodes[i].ExpiresAtMilliseconds - now <= 0)
-                {
-                    serviceNodes.RemoveAt(i);
-                }
-            }
-
-            if (serviceNodes.Count == 0)
-            {
-                _topicServiceTables.Remove(topic);
-            }
-        }
-    }
-
-    private void RemoveOldestTopicServiceNode()
-    {
-        Hash256? oldestTopic = null;
-        int oldestIndex = -1;
-        long oldestExpiresAt = long.MaxValue;
-        foreach ((Hash256 topic, List<TopicServiceNode> serviceNodes) in _topicServiceTables)
-        {
-            for (int i = 0; i < serviceNodes.Count; i++)
-            {
-                if (serviceNodes[i].ExpiresAtMilliseconds < oldestExpiresAt)
-                {
-                    oldestTopic = topic;
-                    oldestIndex = i;
-                    oldestExpiresAt = serviceNodes[i].ExpiresAtMilliseconds;
-                }
-            }
-        }
-
-        if (oldestTopic is { } topicToRemove && oldestIndex >= 0)
-        {
-            List<TopicServiceNode> serviceNodes = _topicServiceTables[topicToRemove];
-            serviceNodes.RemoveAt(oldestIndex);
-            if (serviceNodes.Count == 0)
-            {
-                _topicServiceTables.Remove(topicToRemove);
-            }
-        }
-    }
-
-    private int GetTopicAdvertisementCount()
-    {
-        int count = 0;
-        foreach (List<TopicAdvertisement> advertisements in _topicAdvertisements.Values)
-        {
-            count += advertisements.Count;
-        }
-
-        return count;
-    }
-
-    private void RemoveExpiredTopicAdvertisements(long now)
-    {
-        foreach (Hash256 topic in _topicAdvertisements.Keys.ToArray())
-        {
-            List<TopicAdvertisement> advertisements = _topicAdvertisements[topic];
-            for (int i = advertisements.Count - 1; i >= 0; i--)
-            {
-                if (advertisements[i].ExpiresAtMilliseconds - now <= 0)
-                {
-                    advertisements.RemoveAt(i);
-                }
-            }
-
-            if (advertisements.Count == 0)
-            {
-                _topicAdvertisements.Remove(topic);
-            }
-        }
-    }
-
-    private void RegisterKnownRecord(Node node)
-    {
-        if (string.IsNullOrEmpty(node.Enr))
-        {
-            return;
-        }
-
-        ValueHash256 nodeId = node.Id.Hash.ValueHash256;
-        if (TryGetKnownRecord(nodeId, out NodeRecord? knownRecord) &&
-            knownRecord.EnrString == node.Enr)
-        {
-            return;
-        }
-
-        try
-        {
-            NodeRecord record = NodeRecord.FromEnrString(node.Enr);
-            if (IsAcceptableNodeRecord(record, node.Id.Hash, node.Address.Address.IsLoopbackOrPrivateOrLinkLocal, recordFilter))
-            {
-                TrySetKnownRecord(node.Id.Hash, record, out _);
-            }
-        }
-        catch (Exception e)
-        {
-            if (_logger.IsTrace) _logger.Trace($"Unable to parse known discv5 ENR for {node}: {e}");
-        }
+        NodeRecord? record = node.Enr;
+        return record is not null &&
+               record.EnrSequence >= node.HighestObservedEnrSequence &&
+               IsAcceptableNodeRecord(record, node.Id.Hash, allowNonRoutableRelays)
+            ? record
+            : null;
     }
 
     [SkipLocalsInit]
     internal Distances GetLookupDistances(Node receiver, PublicKey target)
     {
-        int distance = _distance.CalculateLogDistance(receiver.Id.Hash, target.Hash);
+        int distance = _distance.CalculateLogDistance(receiver.Id.Hash.ValueHash256, target.Hash.ValueHash256);
 
         Span<int> distances = stackalloc int[3];
         distances[0] = distance;
@@ -1522,37 +945,8 @@ public sealed class KademliaAdapter(
     }
 
     [SkipLocalsInit]
-    private Distances CreateTopicDistances(IEnumerable<int> distances)
-    {
-        Span<int> validatedDistances = stackalloc int[Distances.MaxCount];
-        int count = 0;
-
-        foreach (int distance in distances)
-        {
-            if (distance <= 0 || distance > _distance.MaxDistance)
-            {
-                throw new ArgumentOutOfRangeException(nameof(distances), distance, $"Topic distance must be between 1 and {_distance.MaxDistance}.");
-            }
-
-            if (count >= Distances.MaxCount)
-            {
-                throw new ArgumentOutOfRangeException(nameof(distances), count + 1, $"Topic distance count must be between 0 and {Distances.MaxCount}.");
-            }
-
-            validatedDistances[count++] = distance;
-        }
-
-        return new Distances(validatedDistances[..count]);
-    }
-
-    [SkipLocalsInit]
     private static string FormatDistances(Distances distances)
     {
-        if (distances.Count > 3)
-        {
-            return string.Join(",", distances);
-        }
-
         Span<char> chars = stackalloc char[16];
         int position = 0;
         for (int i = 0; i < distances.Count; i++)
@@ -1592,44 +986,113 @@ public sealed class KademliaAdapter(
     private void SetSession(SessionKey sessionKey, Session session)
         => _sessions.Set(sessionKey, session);
 
-    private bool TryGetKnownRecord(ValueHash256 nodeId, [NotNullWhen(true)] out NodeRecord? record) => _knownRecords.TryGet(nodeId, out record);
+    internal bool TryGetKnownNode(ValueHash256 nodeId, [NotNullWhen(true)] out Node? knownNode)
+        => routingTable.TryGet(nodeId, out knownNode);
 
-    internal bool TrySetKnownRecord(ValueHash256 nodeId, NodeRecord record, out NodeRecord currentRecord)
+    internal static bool IsAcceptableNodeRecord(NodeRecord record, ValueHash256 expectedNodeId, bool allowNonRoutable)
+        => TryGetAcceptableDiscoveryEndpoint(record, allowNonRoutable, listenerAddress: null, preferredEndpoint: null, out _) &&
+            HasExpectedNodeId(record, expectedNodeId);
+
+    internal static bool TryGetAcceptableNode(
+        NodeRecord record,
+        bool allowNonRoutable,
+        IPAddress localIp,
+        [NotNullWhen(true)] out Node? node)
+        => TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, preferredEndpoint: null, out node);
+
+    /// <summary>
+    /// Creates a node from a record received from <paramref name="sourceEndpoint"/>, only when the record advertises that endpoint.
+    /// </summary>
+    /// <remarks>
+    /// A signed record proves the node identity, not the endpoint. A record from a handshake or an ENR refresh must
+    /// advertise the endpoint that sent it, so that the peer cannot bind its identity to another address. The node is
+    /// created only in the source's address family, so it has the source's normalized IP address bytes and UDP port; the
+    /// IPv6 scope ID is not compared. When the source address itself is not acceptable, such as a special-use address,
+    /// the record's endpoint in the other address family was never verified and is not used.
+    /// </remarks>
+    internal static bool TryGetAcceptableNode(
+        NodeRecord record,
+        bool allowNonRoutable,
+        IPAddress localIp,
+        IPEndPoint sourceEndpoint,
+        [NotNullWhen(true)] out Node? node)
     {
-        lock (_knownRecordsLock)
+        if (!HasDiscoveryEndpoint(record, sourceEndpoint) ||
+            !TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, sourceEndpoint, out node) ||
+            DiscoveryAddressSupport.GetFamily(node.DiscoveryAddress.Address) != DiscoveryAddressSupport.GetFamily(sourceEndpoint.Address))
         {
-            if (_knownRecords.TryGet(nodeId, out NodeRecord? knownRecord) && knownRecord.EnrSequence >= record.EnrSequence)
-            {
-                currentRecord = knownRecord;
-                return false;
-            }
-
-            _knownRecords.Set(nodeId, record);
-            currentRecord = record;
-            return true;
+            node = null;
+            return false;
         }
+
+        return true;
     }
 
-    internal static bool IsAcceptableNodeRecord(NodeRecord record, ValueHash256 expectedNodeId, bool allowNonRoutable, IDiscv5RecordFilter recordFilter)
-        => !recordFilter.Excludes(record) &&
-            Node.TryFromDiscoveryEnr(record, out Node? node) &&
-            node.Id.Hash == expectedNodeId &&
-            DiscoveryV5App.IsDiscoveryAddressAcceptable(node.Address.Address, allowNonRoutable);
+    private static bool TryGetAcceptableNodeCore(
+        NodeRecord record,
+        bool allowNonRoutable,
+        IPAddress localIp,
+        IPEndPoint? preferredEndpoint,
+        [NotNullWhen(true)] out Node? node)
+    {
+        node = null;
+        if (!TryGetAcceptableDiscoveryEndpoint(record, allowNonRoutable, localIp, preferredEndpoint, out IPEndPoint? discoveryEndpoint))
+        {
+            return false;
+        }
 
-    private static bool IsAcceptableTopicAdvertiserRecord(NodeRecord record, ValueHash256 expectedNodeId, bool allowNonRoutable, IDiscv5RecordFilter recordFilter)
-        => !recordFilter.Excludes(record) &&
-            Node.TryFromEnr(record, out Node? node) &&
-            node.Id.Hash == expectedNodeId &&
-            DiscoveryV5App.IsDiscoveryAddressAcceptable(node.Address.Address, allowNonRoutable);
+        PublicKey? key = record.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)?.Decompress();
+        if (key is null)
+        {
+            return false;
+        }
 
-    internal static bool HasExpectedNodeId(NodeRecord record, ValueHash256 expectedNodeId)
-        => record.GetObj<CompressedPublicKey>(EnrContentKey.SecP256k1)?.Decompress().Hash == expectedNodeId;
+        node = Node.FromDiscoveryEnr(record, key, discoveryEndpoint);
+        return true;
+    }
 
-    internal static bool HasSupportedTopicDiscovery(NodeRecord record)
-        => record.GetValue<int>(EnrContentKey.TopicDiscovery) == TopicDiscoveryEntry.SupportedVersion;
+    internal static bool TryGetAcceptableDiscoveryEndpoint(
+        NodeRecord record,
+        bool allowNonRoutable,
+        IPAddress? listenerAddress,
+        IPEndPoint? preferredEndpoint,
+        [NotNullWhen(true)] out IPEndPoint? endpoint)
+    {
+        Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
+        int count;
+        if (listenerAddress is null)
+        {
+            addressFamilies[0] = AddressFamily.InterNetwork;
+            addressFamilies[1] = AddressFamily.InterNetworkV6;
+            count = 2;
+        }
+        else
+        {
+            count = DiscoveryAddressSupport.GetSupportedFamilies(listenerAddress, preferredEndpoint, addressFamilies);
+        }
 
-    private bool HasSupportedTopicDiscovery(Node node)
-        => TryGetKnownRecord(node.Id.Hash, out NodeRecord? record) && HasSupportedTopicDiscovery(record);
+        for (int i = 0; i < count; i++)
+        {
+            if (record.TryGetDiscoveryEndpoint(addressFamilies[i], out endpoint) &&
+                DiscoveryV5App.IsDiscoveryAddressAcceptable(endpoint.Address, allowNonRoutable))
+            {
+                return true;
+            }
+        }
+
+        endpoint = null;
+        return false;
+    }
+
+    internal static bool HasDiscoveryEndpoint(NodeRecord record, IPEndPoint endpoint)
+    {
+        IPAddress endpointAddress = endpoint.Address;
+        AddressFamily family = DiscoveryAddressSupport.GetFamily(endpointAddress);
+        IPAddress normalizedAddress = endpointAddress.NormalizeMappedIPv4();
+        return record.TryGetDiscoveryEndpoint(family, out IPEndPoint? discoveryEndpoint) &&
+               HasSameAddressBytes(discoveryEndpoint.Address, normalizedAddress) &&
+               discoveryEndpoint.Port == endpoint.Port;
+    }
 
     private void SetSentChallenge(ChallengeKey challengeKey, byte[] packet)
     {
@@ -1674,69 +1137,6 @@ public sealed class KademliaAdapter(
     private static bool IsExpired(SentChallenge challenge, long now)
         => now - challenge.CreatedAtMilliseconds > SentChallengeTtlMilliseconds;
 
-    private static int GetMessageCount(int recordCount, int maxRecordsPerMessage)
-        => recordCount == 0 ? 0 : (recordCount + maxRecordsPerMessage - 1) / maxRecordsPerMessage;
-
-    private static byte[] CreateTopicRegistrationTicketKey(ICryptoRandom random)
-    {
-        byte[] key = new byte[TopicRegistrationTicketKeyLength];
-        random.GenerateRandomBytes(key);
-        return key;
-    }
-
-    private byte[] CreateTopicRegistrationTicket(Hash256 topic, ValueHash256 nodeId, NodeRecord record, long now)
-    {
-        byte[] ticket = new byte[TopicRegistrationTicketLength];
-        Span<byte> ticketSpan = ticket;
-        ticketSpan[0] = TopicRegistrationTicketVersion;
-        topic.Bytes.CopyTo(ticketSpan[1..]);
-        nodeId.Bytes.CopyTo(ticketSpan[(1 + Hash256.Size)..]);
-        ValueHash256 recordHash = Keccak.Compute(record.ToRlpBytes());
-        recordHash.Bytes.CopyTo(ticketSpan[(1 + Hash256.Size + Hash256.Size)..]);
-        BinaryPrimitives.WriteInt64BigEndian(ticketSpan[(1 + Hash256.Size + Hash256.Size + Hash256.Size)..], now);
-        BinaryPrimitives.WriteInt64BigEndian(ticketSpan[(1 + Hash256.Size + Hash256.Size + Hash256.Size + sizeof(long))..], now + TopicRegistrationTicketValidityMilliseconds);
-
-        if (!HMACSHA256.TryHashData(_topicRegistrationTicketKey, ticketSpan[..TopicRegistrationTicketBodyLength], ticketSpan[TopicRegistrationTicketBodyLength..], out int bytesWritten) ||
-            bytesWritten != TopicRegistrationTicketMacLength)
-        {
-            throw new CryptographicException("Unable to create discv5 topic registration ticket.");
-        }
-
-        return ticket;
-    }
-
-    private bool TryReadTopicRegistrationTicket(ReadOnlySpan<byte> ticket, Hash256 topic, ValueHash256 nodeId, NodeRecord record, long now, out long createdAtMilliseconds)
-    {
-        createdAtMilliseconds = 0;
-        ValueHash256 recordHash = Keccak.Compute(record.ToRlpBytes());
-        if (ticket.Length != TopicRegistrationTicketLength ||
-            ticket[0] != TopicRegistrationTicketVersion ||
-            !ticket.Slice(1, Hash256.Size).SequenceEqual(topic.Bytes) ||
-            !ticket.Slice(1 + Hash256.Size, Hash256.Size).SequenceEqual(nodeId.Bytes) ||
-            !ticket.Slice(1 + Hash256.Size + Hash256.Size, Hash256.Size).SequenceEqual(recordHash.Bytes))
-        {
-            return false;
-        }
-
-        Span<byte> expectedMac = stackalloc byte[TopicRegistrationTicketMacLength];
-        if (!HMACSHA256.TryHashData(_topicRegistrationTicketKey, ticket[..TopicRegistrationTicketBodyLength], expectedMac, out int bytesWritten) ||
-            bytesWritten != TopicRegistrationTicketMacLength ||
-            !CryptographicOperations.FixedTimeEquals(expectedMac, ticket[TopicRegistrationTicketBodyLength..]))
-        {
-            return false;
-        }
-
-        long ticketCreatedAtMilliseconds = BinaryPrimitives.ReadInt64BigEndian(ticket.Slice(1 + Hash256.Size + Hash256.Size + Hash256.Size, sizeof(long)));
-        long expiresAtMilliseconds = BinaryPrimitives.ReadInt64BigEndian(ticket.Slice(1 + Hash256.Size + Hash256.Size + Hash256.Size + sizeof(long), sizeof(long)));
-        if (ticketCreatedAtMilliseconds > now || now > expiresAtMilliseconds)
-        {
-            return false;
-        }
-
-        createdAtMilliseconds = ticketCreatedAtMilliseconds;
-        return true;
-    }
-
     internal bool TryAcceptChallenge(IPEndPoint endpoint)
         => _challengeRateLimiter.TryAccept(endpoint.Address);
 
@@ -1761,16 +1161,16 @@ public sealed class KademliaAdapter(
         }
         catch (Exception e)
         {
-            if (_logger.IsTrace) _logger.Trace($"Discv5 endpoint check failed for {remoteNode}: {e}");
+            if (Logger.IsTrace) Logger.Trace($"Discv5 endpoint check failed for {remoteNode:hide}: {e:hide}");
         }
     }
 
     private void ReserveEndpointCheck(Node remoteNode)
-        => _endpointChecks.Set(new SessionKey(remoteNode.Id.Hash.ValueHash256, remoteNode.Address), Environment.TickCount64);
+        => _endpointChecks.Set(new SessionKey(remoteNode.Id.Hash.ValueHash256, remoteNode.DiscoveryAddress), Environment.TickCount64);
 
     private bool TryReserveEndpointCheck(Node remoteNode)
     {
-        SessionKey sessionKey = new(remoteNode.Id.Hash.ValueHash256, remoteNode.Address);
+        SessionKey sessionKey = new(remoteNode.Id.Hash.ValueHash256, remoteNode.DiscoveryAddress);
         long now = Environment.TickCount64;
         if (_endpointChecks.TryGet(sessionKey, out long startedAt) &&
             now - startedAt <= EndpointCheckTtlMilliseconds)
@@ -1781,10 +1181,4 @@ public sealed class KademliaAdapter(
         _endpointChecks.Set(sessionKey, now);
         return true;
     }
-
-    private readonly record struct TopicAdvertisement(ValueHash256 NodeId, NodeRecord Record, long ExpiresAtMilliseconds);
-
-    private readonly record struct TopicServiceNode(ValueHash256 NodeId, NodeRecord Record, long ExpiresAtMilliseconds);
-
-    private readonly record struct TopicRegistrationDecision(bool IsAdmitted, long WaitTimeMilliseconds, long TicketCreatedAtMilliseconds);
 }

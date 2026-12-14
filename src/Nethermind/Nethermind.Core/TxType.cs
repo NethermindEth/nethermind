@@ -10,7 +10,6 @@ namespace Nethermind.Core
         EIP1559 = 2,
         Blob = 3,
         SetCode = 4,
-
-        DepositTx = 0x7E,
+        FrameTx = 6,
     }
 }

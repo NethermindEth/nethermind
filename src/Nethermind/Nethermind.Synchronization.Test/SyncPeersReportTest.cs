@@ -9,7 +9,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats;
@@ -144,14 +143,19 @@ namespace Nethermind.Synchronization.Test
 
             string expectedResult =
                 "== Header ==" + Environment.NewLine +
-                "===[Active ][Sleep  ][Peer(ProtocolVersion/Head/Host:Port/Direction)][Transfer Speeds (L/H/B/R/N/S)      ][Client Info (Name/Version/Operating System/Language)     ]" + Environment.NewLine +
-                "--------------------------------------------------------------------------------------------------------------------------------------------------------------" + Environment.NewLine +
-                "   [HBRNS  ][       ][Peer|eth99|    9999|      127.0.0.1: 3030| Out][     |     |     |     |     |     ][]" + Environment.NewLine +
-                "   [       ][HBRNS  ][Peer|eth99|    9999|      127.0.0.1: 3030|  In][     |     |     |     |     |     ][]";
+                "===[Active  ][Sleep   ][Peer(ProtocolVersion/Head/Host:Port/Direction)][Transfer Speeds (L/H/B/R/N/S)      ][Client Info (Name/Version/Operating System/Language)     ]" + Environment.NewLine +
+                "-----------------------------------------------------------------------------------------------------------------------------------------------------------------------" + Environment.NewLine +
+                "   [HBRNS A ][        ][Peer|eth99|    9999|      127.0.0.1: 3030| Out][     |     |     |     |     |     ][]" + Environment.NewLine +
+                "   [        ][HBRNS A ][Peer|eth99|    9999|      127.0.0.1: 3030|  In][     |     |     |     |     |     ][]";
 
             SyncPeersReport report = new(syncPeerPool, Substitute.For<INodeStatsManager>(), NoErrorLimboLogs.Instance);
             string reportStr = report.MakeReportForPeers(peers, "== Header ==");
-            Assert.That(reportStr, Is.EqualTo(expectedResult));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reportStr, Is.EqualTo(expectedResult));
+                Assert.That(report.MakeSummaryReportForPeers(peers, "== Header =="),
+                    Does.Match(@"Active: .*1 Block Access Lists \| Sleeping: .*1 Block Access Lists$"));
+            }
         }
 
         private class StubSyncPeer : SyncPeerProtocolHandlerBase
@@ -175,8 +179,6 @@ namespace Nethermind.Synchronization.Test
             public override string ProtocolCode { get; } = default!;
             public override int MessageIdSpaceSize { get; } = default;
             protected override TimeSpan InitTimeout { get; } = default;
-            public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = static delegate { };
-            public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = static delegate { };
             public override void Init() =>
                 throw new NotImplementedException();
             protected override bool HandleMessageCore(ZeroPacket message) =>

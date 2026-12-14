@@ -55,13 +55,6 @@ public abstract class NamedReleaseSpec : ReleaseSpec
     /// <inheritdoc cref="EngineApiNewPayloadVersion"/>
     public int? EngineApiPayloadBodiesByRangeVersion { get; set; }
 
-    /// <summary>
-    /// URL <c>{fork}</c> segment for the SSZ-REST Engine API surface — the lowercase fork class name
-    /// (e.g. <c>"paris"</c>). Whether the segment is actually routable is decided by the engine-API
-    /// layer's supported-fork set, not here.
-    /// </summary>
-    public string? EngineApiUrlSegment => Name?.ToLowerInvariant();
-
     protected NamedReleaseSpec(NamedReleaseSpec? parent)
     {
         Parent = parent;
@@ -92,11 +85,8 @@ public abstract class NamedReleaseSpec : ReleaseSpec
 /// Generic base that adds a per-fork-type singleton <see cref="Instance"/>.
 /// Concrete forks inherit as: <c>class Cancun() : NamedReleaseSpec&lt;Cancun&gt;(Shanghai.Instance)</c>.
 /// </summary>
-public abstract class NamedReleaseSpec<TSelf>(NamedReleaseSpec? parent) : NamedReleaseSpec(parent)
-    where TSelf : NamedReleaseSpec<TSelf>, new()
-{
-    public static NamedReleaseSpec Instance { get; } = new TSelf();
-}
+public abstract partial class NamedReleaseSpec<TSelf>(NamedReleaseSpec? parent) : NamedReleaseSpec(parent)
+    where TSelf : NamedReleaseSpec<TSelf>, new();
 
 public static class NamedReleaseSpecExtensions
 {

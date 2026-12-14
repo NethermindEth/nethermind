@@ -15,6 +15,19 @@ namespace Nethermind.Consensus.Transactions
 
         public bool SupportsBlobs { get; }
 
+        internal TxPoolTxSource? StandardPoolWithoutInclusionList
+        {
+            get
+            {
+                if (GetType() != typeof(CompositeTxSource) || _transactionSources is not [.., TxPoolTxSource pool]) return null;
+                for (int i = 0; i < _transactionSources.Count - 1; i++)
+                {
+                    if (_transactionSources[i].GetType() != typeof(InclusionListTxSource)) return null;
+                }
+                return pool;
+            }
+        }
+
         public CompositeTxSource(params ITxSource[] transactionSources)
         {
             _transactionSources = transactionSources?.ToList() ?? throw new ArgumentNullException(nameof(transactionSources));
@@ -25,12 +38,12 @@ namespace Nethermind.Consensus.Transactions
 
         public void First(ITxSource txSource) => _transactionSources.Insert(0, txSource);
 
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
         {
             for (int i = 0; i < _transactionSources.Count; i++)
             {
-                IEnumerable<Transaction> transactions = _transactionSources[i].GetTransactions(parent, gasLimit, payloadAttributes, filterSource);
-                foreach (Transaction tx in transactions)
+                IEnumerable<MempoolTransaction> transactions = _transactionSources[i].GetTransactions(parent, targetBlock, gasLimit, payloadAttributes, filterSource);
+                foreach (MempoolTransaction tx in transactions)
                 {
                     yield return tx;
                 }

@@ -4,12 +4,16 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Messages;
 using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Processing;
@@ -46,10 +50,10 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private bool _generatedStorageWritesSorted = true;
     // First (row, lane) where Add overflowed: row capacity is sized to the suggested side,
     // so an overflow is itself a structural mismatch — HasAt would otherwise drop it.
-    private Address? _generatedOverflowAddress;
-    private uint _generatedOverflowIndex;
+    // One immutable object, so the validator never pairs an address with another object's index.
+    private GeneratedOverflow? _generatedOverflow;
 
-    public BlockAccessListValidationIndex(int txCount, AddressIndex addressIndex, BlockAccessListValidationIndex suggested, int storageReadsCapacity, int storageWritesCapacity)
+    public BlockAccessListValidationIndex(int txCount, AddressIndex addressIndex, BlockAccessListValidationIndex suggested, int storageReadsCapacity, int storageWritesCapacity, bool trackStorageReads = true)
     {
         _addressIndex = addressIndex;
         _lastIndex = GetLastIndex(txCount);
@@ -59,12 +63,18 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes = new LaneStore(suggested._lanes);
         // Slack covers per-tx duplication before dedup on reads, and invalid wire BALs that push
         // generated past suggested before lane overflow trips.
-        _generatedStorageReads = new(WithSlack(storageReadsCapacity));
-        _generatedStorageWrites = new(WithSlack(storageWritesCapacity));
-        // Start with an empty bitmap; MarkAccount grows it through the pool on first use, so
-        // blocks that never call MarkAccount don't rent anything.
+        _generatedStorageReads = trackStorageReads ? new(WithSlack(storageReadsCapacity)) : null;
+        _generatedStorageWrites = trackStorageReads ? new(WithSlack(storageWritesCapacity)) : null;
         _hasAccountWords = [];
+        ShareSuggestedAccounts(addressIndex);
     }
+
+    partial void ShareSuggestedAccounts(AddressIndex addressIndex);
+
+    partial void ReturnExtraAccountWords();
+
+    /// <summary>Account bits of a generated index for ordinals that <see cref="_hasAccountWords"/> does not hold.</summary>
+    private partial ulong[] ExtraAccountWords { get; }
 
     /// <summary>Capacity hint plus headroom so the lists don't immediately resize on the first
     /// over-count slot.</summary>
@@ -83,7 +93,12 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _hasAccountWords = hasAccountWords;
     }
 
-    public static BlockAccessListValidationIndex Build(ReadOnlyBlockAccessList blockAccessList, int txCount, AddressIndex addressIndex)
+    /// <summary>Builds the immutable index of a suggested block access list.</summary>
+    /// <exception cref="InvalidBlockException">
+    /// A change has a block access index past <c>txCount + 1</c>. A list reattached from the store skipped the
+    /// pre-execution bounds check, and execution never reads such a change, so it is rejected here before it is applied.
+    /// </exception>
+    public static BlockAccessListValidationIndex Build(ReadOnlyBlockAccessList blockAccessList, BlockHeader header, int txCount, AddressIndex addressIndex)
     {
         uint lastIndex = GetLastIndex(txCount);
         int rowCount = checked((int)lastIndex + 1);
@@ -94,7 +109,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         using ArrayPoolListRef<int> counters = new(rowCount * 4, rowCount * 4);
         LaneSpans counts = PartitionInQuarters(counters.AsSpan(), rowCount);
 
-        Count(accounts, counts, lastIndex);
+        Count(accounts, counts, lastIndex, header);
 
         LaneStore lanes = default;
         ulong[]? hasAccountWords = null;
@@ -102,7 +117,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         {
             lanes = new LaneStore(counts);
             int wordCount = WordCount(accounts.Length);
-            hasAccountWords = wordCount == 0 ? [] : PooledArrays.RentCleared<ulong>(wordCount);
+            hasAccountWords = wordCount == 0 ? [] : RentBitmap(wordCount);
             lanes.FillFromAccounts(accounts, addressIndex, lastIndex, hasAccountWords);
             lanes.SortAllRows();
             return new(addressIndex, lastIndex, lanes, hasAccountWords);
@@ -130,7 +145,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         foreach (AccountChangesAtIndex accountChanges in slice.AccountChanges)
         {
             int accountOrdinal = _addressIndex.GetOrAdd(accountChanges.Address);
-            MarkAccount(ref _hasAccountWords, accountOrdinal);
+            MarkAccount(accountOrdinal);
 
             if (accountChanges.BalanceChange is { } balance)
             {
@@ -146,21 +161,21 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
 
             if (accountChanges.CodeChange is { } code)
             {
-                if (TryGetRow(code.Index, _lastIndex, out int row)) RecordIfOverflow(_lanes.TryAddCode(row, accountOrdinal, code.CodeHash), code.Index, accountChanges.Address);
+                if (TryGetRow(code.Index, _lastIndex, out int row)) RecordIfOverflow(_lanes.TryAddCode(row, accountOrdinal, in code), code.Index, accountChanges.Address);
                 else _hasOutOfRangeChange = true;
             }
 
-            List<(int, UInt256)> writes = _generatedStorageWrites!;
-            int writesCountBefore = writes.Count;
+            List<(int, UInt256)>? writes = _generatedStorageWrites;
+            int writesCountBefore = writes?.Count ?? 0;
             foreach (KeyValuePair<UInt256, StorageChange> kv in accountChanges.StorageChanges)
             {
                 if (TryGetRow(kv.Value.Index, _lastIndex, out int row)) RecordIfOverflow(_lanes.TryAddStorage(row, accountOrdinal, kv.Key, kv.Value.Value), kv.Value.Index, accountChanges.Address);
                 else _hasOutOfRangeChange = true;
-                writes.Add((accountOrdinal, kv.Key));
+                writes?.Add((accountOrdinal, kv.Key));
             }
-            if (writes.Count != writesCountBefore) _generatedStorageWritesSorted = false;
+            if (writes is not null && writes.Count != writesCountBefore) _generatedStorageWritesSorted = false;
 
-            if (accountChanges.StorageReads.Count > 0)
+            if (_generatedStorageReads is not null && accountChanges.StorageReads.Count > 0)
             {
                 List<(int, UInt256)> reads = _generatedStorageReads!;
                 foreach (UInt256 read in accountChanges.StorageReads) reads.Add((accountOrdinal, read));
@@ -171,13 +186,6 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes.SortTouchedRows();
     }
 
-    private void RecordIfOverflow(bool added, uint index, Address address)
-    {
-        if (added || _generatedOverflowAddress is not null) return;
-        _generatedOverflowAddress = address;
-        _generatedOverflowIndex = index;
-    }
-
     /// <summary>
     /// If a lane Add overflowed during a prior <see cref="Add(BlockAccessListAtIndex)"/> call,
     /// returns the offending (address, index) pair. Overflow means generated produced a change
@@ -186,15 +194,21 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     /// </summary>
     public bool TryGetGeneratedOverflow(out Address address, out uint index)
     {
-        if (_generatedOverflowAddress is null)
+        if (Volatile.Read(ref _generatedOverflow) is not { } overflow)
         {
             address = default!;
             index = 0;
             return false;
         }
-        address = _generatedOverflowAddress;
-        index = _generatedOverflowIndex;
+        address = overflow.Address;
+        index = overflow.Index;
         return true;
+    }
+
+    private sealed class GeneratedOverflow(Address address, uint index)
+    {
+        public Address Address { get; } = address;
+        public uint Index { get; } = index;
     }
 
     public bool HasAccount(Address address) =>
@@ -211,6 +225,8 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         {
             int count = 0;
             ReadOnlySpan<ulong> words = _hasAccountWords;
+            for (int i = 0; i < words.Length; i++) count += BitOperations.PopCount(words[i]);
+            words = ExtraAccountWords;
             for (int i = 0; i < words.Length; i++) count += BitOperations.PopCount(words[i]);
             return count;
         }
@@ -252,8 +268,11 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         // runs line up with suggested.AccountChanges' address-sorted iteration. Reads/writes
         // walk in lockstep per account, dropping reads whose slot also has a write — mirroring
         // GeneratedBlockAccessList.Merge's read→write promotion.
-        SortAndDedupFlat(_generatedStorageReads, ref _generatedStorageReadsSorted);
-        SortAndDedupFlat(_generatedStorageWrites, ref _generatedStorageWritesSorted);
+        if (_generatedStorageReads is not null)
+        {
+            SortAndDedupFlat(_generatedStorageReads, ref _generatedStorageReadsSorted);
+            SortAndDedupFlat(_generatedStorageWrites, ref _generatedStorageWritesSorted);
+        }
         ReadOnlySpan<(int Ordinal, UInt256 Slot)> reads = _generatedStorageReads is null
             ? default
             : CollectionsMarshal.AsSpan(_generatedStorageReads);
@@ -271,6 +290,8 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
                 mismatchAddress = suggestedAccount.Address;
                 return StructuralMismatchKind.MissingInGenerated;
             }
+
+            if (_generatedStorageReads is null) continue;
 
             // suggested.AccountChanges is address-sorted and Build() assigns ordinals in that
             // iteration order, so ordinals here are monotonically increasing — the reads/writes
@@ -399,54 +420,71 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     /// </summary>
     public IEnumerable<int> EnumerateMarkedOrdinals()
     {
-        for (int wordIdx = 0; wordIdx < _hasAccountWords.Length; wordIdx++)
+        // Extra ordinals are all at or above the shared ones, so the shared words first keeps the order ascending.
+        for (int pass = 0; pass < 2; pass++)
         {
-            ulong word = _hasAccountWords[wordIdx];
-            while (word != 0)
+            ulong[] words = pass == 0 ? _hasAccountWords : ExtraAccountWords;
+            for (int wordIdx = 0; wordIdx < words.Length; wordIdx++)
             {
-                int bitOffset = BitOperations.TrailingZeroCount(word);
-                yield return (wordIdx << WordShift) + bitOffset;
-                word &= word - 1;
+                ulong word = words[wordIdx];
+                while (word != 0)
+                {
+                    int bitOffset = BitOperations.TrailingZeroCount(word);
+                    yield return (wordIdx << WordShift) + bitOffset;
+                    word &= word - 1;
+                }
             }
         }
     }
 
     public bool HasAccount(int ordinal) => HasAccountOrdinal(ordinal);
 
-    private static void Count(ReadOnlySpan<ReadOnlyAccountChanges> accounts, LaneSpans counts, uint lastIndex)
+    private static void Count(ReadOnlySpan<ReadOnlyAccountChanges> accounts, LaneSpans counts, uint lastIndex, BlockHeader header)
     {
         foreach (ReadOnlyAccountChanges accountChanges in accounts)
         {
-            Count(accountChanges.BalanceChanges, counts.Balance, lastIndex);
-            Count(accountChanges.NonceChanges, counts.Nonce, lastIndex);
-            Count(accountChanges.CodeChanges, counts.Code, lastIndex);
+            Count(accountChanges.BalanceChanges, counts.Balance, lastIndex, header);
+            Count(accountChanges.NonceChanges, counts.Nonce, lastIndex, header);
+            Count(accountChanges.CodeChanges, counts.Code, lastIndex, header);
 
             foreach (ReadOnlySlotChanges slotChanges in accountChanges.StorageChanges)
             {
-                Count(slotChanges.Changes, counts.Storage, lastIndex);
+                Count(slotChanges.Changes, counts.Storage, lastIndex, header);
             }
         }
     }
 
-    private static void Count<TChange>(ReadOnlySpan<TChange> changes, Span<int> counts, uint lastIndex)
+    private static void Count<TChange>(ReadOnlySpan<TChange> changes, Span<int> counts, uint lastIndex, BlockHeader header)
         where TChange : struct, IIndexedChange
     {
         for (int i = 0; i < changes.Length; i++)
         {
-            if (TryGetRow(changes[i].Index, lastIndex, out int row))
+            if (!TryGetRow(changes[i].Index, lastIndex, out int row))
             {
-                counts[row]++;
+                ThrowIndexOutOfRange(header, changes[i].Index, lastIndex);
             }
+
+            counts[row]++;
         }
     }
 
-    private bool HasAccountOrdinal(int accountOrdinal) => TestBit(_hasAccountWords, accountOrdinal);
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowIndexOutOfRange(BlockHeader header, uint index, uint lastIndex) =>
+        throw new InvalidBlockException(header, BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, lastIndex));
 
-    private static void MarkAccount(ref ulong[] words, int accountOrdinal)
+    /// <summary>
+    /// Rents an account bitmap with every word cleared.
+    /// </summary>
+    /// <remarks>
+    /// The pool may hand back a longer array than requested, and the bitmap is scanned over its whole length
+    /// (<see cref="MarkedAccountCount"/>, <see cref="EnumerateMarkedOrdinals"/>), so words past
+    /// <paramref name="wordCount"/> must not keep bits from the array's previous use.
+    /// </remarks>
+    private static ulong[] RentBitmap(int wordCount)
     {
-        int word = accountOrdinal >> WordShift;
-        if ((uint)word >= (uint)words.Length) PooledArrays.Grow(ref words, word + 1);
-        words[word] |= 1UL << (accountOrdinal & BitMask);
+        ulong[] words = PooledArrays.Rent<ulong>(wordCount);
+        words.AsSpan().Clear();
+        return words;
     }
 
     private const int WordShift = 6;
@@ -476,28 +514,25 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private static uint GetLastIndex(int txCount) =>
         checked((uint)txCount + 1);
 
-    internal sealed class AddressIndex
+    internal sealed partial class AddressIndex
     {
-        private readonly Dictionary<AddressAsKey, int> _ordinals = new(AddressAsKey.EqualityComparer);
+        private readonly Dictionary<AddressAsKey, int> _ordinals = [with(AddressAsKey.EqualityComparer)];
         // Reverse lookup for slow-path diagnostics that need to translate an ordinal back to an
         // Address (e.g. "incorrect changes for {addr} at index N"). Appended in GetOrAdd.
         private readonly List<Address> _addresses = [];
 
-        public int Count => _ordinals.Count;
+        public int Count => _addresses.Count;
 
-        public int GetOrAdd(Address address)
+        private int GetOrAdd(Dictionary<AddressAsKey, int> ordinals, Address address)
         {
-            ref int ordinal = ref CollectionsMarshal.GetValueRefOrAddDefault(_ordinals, address, out bool exists);
+            ref int ordinal = ref CollectionsMarshal.GetValueRefOrAddDefault(ordinals, address, out bool exists);
             if (!exists)
             {
-                ordinal = _ordinals.Count - 1;
+                ordinal = _addresses.Count;
                 _addresses.Add(address);
             }
             return ordinal;
         }
-
-        public bool TryGet(Address address, out int ordinal) =>
-            _ordinals.TryGetValue(address, out ordinal);
 
         public Address GetAddress(int ordinal) => _addresses[ordinal];
     }
@@ -509,5 +544,6 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes.Dispose();
         if (_hasAccountWords.Length > 0) PooledArrays.Return(_hasAccountWords);
         _hasAccountWords = [];
+        ReturnExtraAccountWords();
     }
 }

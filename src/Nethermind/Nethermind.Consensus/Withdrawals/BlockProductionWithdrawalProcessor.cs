@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -15,13 +16,15 @@ public class BlockProductionWithdrawalProcessor(IWithdrawalProcessor processor) 
 
     public void ProcessWithdrawals(Block block, IReleaseSpec spec)
     {
-        _processor.ProcessWithdrawals(block, spec);
-
+        // Set before the wrapped processor runs so a processor that derives the root itself
+        // (OP Isthmus uses the L2ToL1MessagePasser storage root) is not overwritten.
         if (spec.WithdrawalsEnabled)
         {
-            block.Header.WithdrawalsRoot = block.Withdrawals is null || block.Withdrawals.Length == 0
-                ? Keccak.EmptyTreeHash
-                : new WithdrawalTrie(block.Withdrawals!).RootHash;
+            block.Header.WithdrawalsRoot = block.Withdrawals is not { Length: > 0 } withdrawals ? Keccak.EmptyTreeHash :
+                block is BlockToProduce { PreparedWithdrawalsRoot: { } prepared } && prepared.Matches(withdrawals)
+                    ? new Hash256(prepared.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
         }
+
+        _processor.ProcessWithdrawals(block, spec);
     }
 }

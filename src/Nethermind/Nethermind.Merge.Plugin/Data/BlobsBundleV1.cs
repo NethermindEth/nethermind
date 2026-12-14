@@ -3,6 +3,7 @@
 
 using System;
 using System.Text.Json.Serialization;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Serialization.Json;
 
@@ -28,9 +29,10 @@ public class BlobsBundleV1
         Proofs = new byte[blobsCount][];
         int blockIndex = 0;
 
-        foreach (Transaction? tx in block.Transactions)
+        foreach (MempoolTransaction tx in block.GetMempoolTransactions())
         {
-            if (!tx.SupportsBlobs)
+            // Match the type-agnostic GetBlobCount sizing above, or a type-6 leaves null bundle entries.
+            if (!tx.CarriesBlobs)
             {
                 continue;
             }
@@ -46,7 +48,7 @@ public class BlobsBundleV1
             {
                 Commitments[blockIndex] = wrapper.Commitments[txIndex];
                 Blobs[blockIndex] = wrapper.Blobs[txIndex];
-                Proofs[blockIndex] = wrapper.Proofs[txIndex];
+                Proofs[blockIndex] = wrapper.GetProofs(txIndex).ToArray();
             }
         }
     }

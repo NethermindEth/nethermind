@@ -8,6 +8,7 @@ using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using Nethermind.Xdc.Contracts;
 using System;
+using System.Collections.Generic;
 
 namespace Nethermind.Xdc;
 
@@ -30,15 +31,21 @@ public class XdcStateSyncSnapshotManager(
     private readonly ISnapshotManager _snapshotManager = snapshotManager;
     private readonly IMasternodeVotingContract _masternodeVotingContract = masternodeVotingContract;
 
-    public XdcBlockHeader[] GetGapBlocks(XdcBlockHeader pivotHeader)
+    public XdcBlockHeader[]? GetGapBlocks(XdcBlockHeader pivotHeader)
     {
         IXdcReleaseSpec spec = _specProvider.GetXdcSpec(pivotHeader);
 
-        XdcBlockHeader epochSwitchHeader = pivotHeader;
+        if (FindEpochSwitchAtOrBelow(pivotHeader) is not XdcBlockHeader epochSwitchHeader)
+            return null;
 
-        while (!_epochSwitchManager.IsEpochSwitchAtBlock(epochSwitchHeader))
+        // The first checkpoint after the pivot rewards the epoch before the pivot's, so it needs that epoch's snapshot too.
+        if (epochSwitchHeader.Number > 0)
         {
-            epochSwitchHeader = (XdcBlockHeader)_blockTree.FindHeader(epochSwitchHeader.ParentHash);
+            if (_blockTree.FindHeader(epochSwitchHeader.ParentHash) is not XdcBlockHeader parentHeader
+                || FindEpochSwitchAtOrBelow(parentHeader) is not XdcBlockHeader previousEpochSwitchHeader)
+                return null;
+
+            epochSwitchHeader = previousEpochSwitchHeader;
         }
 
         ulong gapBlockNum = Math.Max(
@@ -46,34 +53,40 @@ public class XdcStateSyncSnapshotManager(
             spec.EpochLength
          ) - spec.Gap;
 
-        if (gapBlockNum + spec.Gap == spec.SwitchBlock)
+        List<XdcBlockHeader> gapBlockHeaders = [];
+
+        for (; gapBlockNum <= pivotHeader.Number; gapBlockNum += spec.EpochLength)
         {
-            XdcBlockHeader checkpointHeader = (XdcBlockHeader)_blockTree.FindHeader(spec.SwitchBlock);
-            XdcBlockHeader gapBlockHeader = (XdcBlockHeader)_blockTree.FindHeader(gapBlockNum);
-            if (checkpointHeader is null || gapBlockHeader is null)
-                throw new InvalidOperationException($"Switch block {spec.SwitchBlock} or gap block {gapBlockNum} not found in block tree");
+            if (_blockTree.FindHeader(gapBlockNum) is not XdcBlockHeader gapBlockHeader)
+                return null;
 
-            Snapshot snapshot = new(gapBlockHeader.Number, gapBlockHeader.Hash, checkpointHeader.ExtraData.ParseV1Masternodes());
-            _snapshotManager.StoreSnapshot(snapshot);
+            // The V2 switch gap's snapshot holds the V1 checkpoint's masternodes, not candidates read from state.
+            if (gapBlockNum + spec.Gap == spec.SwitchBlock)
+            {
+                if (_blockTree.FindHeader(spec.SwitchBlock) is not XdcBlockHeader checkpointHeader)
+                    return null;
 
-            gapBlockNum += spec.EpochLength;
+                _snapshotManager.StoreSnapshot(new Snapshot(gapBlockHeader.Number, gapBlockHeader.Hash, checkpointHeader.ExtraData.ParseV1Masternodes()));
+                continue;
+            }
+
+            gapBlockHeaders.Add(gapBlockHeader);
         }
 
-        if (gapBlockNum > pivotHeader.Number)
+        return [.. gapBlockHeaders];
+    }
+
+    private XdcBlockHeader? FindEpochSwitchAtOrBelow(XdcBlockHeader header)
+    {
+        while (header.Number > 0 && !_epochSwitchManager.IsEpochSwitchAtBlock(header))
         {
-            return [];
+            if (_blockTree.FindHeader(header.ParentHash) is not XdcBlockHeader parentHeader)
+                return null;
+
+            header = parentHeader;
         }
 
-        int count = (int)((pivotHeader.Number - gapBlockNum) / spec.EpochLength) + 1;
-        XdcBlockHeader[] gapBlockHeaders = new XdcBlockHeader[count];
-
-        for (int i = 0; i < count; i++)
-        {
-            gapBlockHeaders[i] = (XdcBlockHeader)_blockTree.FindHeader(gapBlockNum);
-            gapBlockNum += spec.EpochLength;
-        }
-
-        return gapBlockHeaders;
+        return header;
     }
 
 

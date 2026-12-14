@@ -1,52 +1,53 @@
-// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac.Features.AttributeFilters;
-using DotNetty.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Network.Discovery.Discv4.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Discovery.Discv4.Serializers;
 
-public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivateKey.NodeKey)] IPrivateKeyGenerator nodeKey, INodeIdResolver nodeIdResolver) : DiscoveryMsgSerializerBase(ecdsa, nodeKey, nodeIdResolver), IZeroInnerMessageSerializer<PongMsg>
+public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivateKey.NodeKey)] IPrivateKeyGenerator nodeKey, INodeIdResolver nodeIdResolver) : DiscoveryMsgSerializerBase(ecdsa, nodeKey, nodeIdResolver), IMessageSerializer<PongMsg>
 {
-    public void Serialize(IByteBuffer byteBuffer, PongMsg msg)
+    public int Serialize(Span<byte> destination, PongMsg msg)
     {
         if (msg.FarAddress is null)
         {
             throw new NetworkingException($"Sending discovery message without {nameof(msg.FarAddress)} set.", NetworkExceptionType.Discovery);
         }
 
-        (int totalLength, int contentLength, int farAddressLength) = GetLength(msg);
+        (_, int contentLength, int farAddressLength) = GetDataLength(msg);
 
-        byteBuffer.MarkIndex();
-        PrepareBufferForSerialization(byteBuffer, totalLength, (byte)msg.MsgType);
-        ByteBufferRlpWriter writer = new(byteBuffer);
-        writer.StartSequence(contentLength);
+        RlpWriter writer = StartPacket(destination, (byte)msg.MsgType);
+        RlpSequence sequence = writer.StartSequence(contentLength);
         Encode(ref writer, msg.FarAddress, farAddressLength);
         ValueHash256? pingMdc = msg.PingMdc;
         writer.Encode(in pingMdc);
         writer.Encode(msg.ExpirationTime);
+        if (msg.EnrSequence.HasValue)
+        {
+            writer.Encode(msg.EnrSequence.Value);
+        }
 
-        byteBuffer.ResetIndex();
-
-        AddSignatureAndMdc(byteBuffer, totalLength + 1);
+        writer.EndSequence(sequence);
+        return CompletePacket(destination, in writer, out _);
     }
 
-    public PongMsg Deserialize(IByteBuffer msgBytes)
+    public PongMsg Deserialize(ReadOnlySpan<byte> msgBytes)
     {
-        (PublicKey farPublicKey, _, IByteBuffer data) = PrepareForDeserialization(msgBytes);
+        (PublicKey farPublicKey, _) = PrepareForDeserialization(msgBytes, out ReadOnlySpan<byte> data);
 
-        RlpReader ctx = new(data.AsSpan());
+        RlpReader ctx = new RlpReader(data).EnterSequence(out _);
 
-        ctx.ReadSequenceLength();
-        ctx.ReadSequenceLength();
+        RlpReader address = ctx.EnterSequence(out int addressLength);
 
-        ctx.DecodeByteArraySpan(IpAddressRlpLimit);
-        ctx.DecodeInt(); // UDP port (we ignore and take it from Netty)
-        ctx.DecodeInt(); // TCP port
+        address.DecodeByteArraySpan(IpAddressRlpLimit);
+        address.DecodeInt(); // UDP port (we ignore and take it from Netty)
+        address.DecodeInt(); // TCP port
+        ctx.ExitSequence(address, addressLength);
         ReadOnlySpan<byte> token = ctx.DecodeByteArraySpan(RlpLimit.L32);
         if (token.Length != Hash256.Size)
         {
@@ -55,18 +56,24 @@ public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivate
 
         long expirationTime = ctx.DecodeLong();
 
-        data.SetReaderIndex(data.ReaderIndex + ctx.Position);
-        PongMsg msg = new(farPublicKey, expirationTime, new ValueHash256(token));
+        ulong? enrSequence = null;
+        if (ctx.HasNext && IsNextEnrSequence(ctx))
+        {
+            enrSequence = ctx.DecodeULong();
+        }
+
+        while (ctx.HasNext)
+        {
+            ctx.SkipItem();
+        }
+
+        PongMsg msg = new(farPublicKey, expirationTime, new ValueHash256(token), enrSequence);
         return msg;
     }
 
-    public int GetLength(PongMsg message, out int contentLength)
-    {
-        (int totalLength, contentLength, int _) = GetLength(message);
-        return totalLength;
-    }
+    public int GetLength(PongMsg message) => GetPacketLength(GetDataLength(message).totalLength);
 
-    private static (int totalLength, int contentLength, int farAddressLength) GetLength(PongMsg message)
+    private static (int totalLength, int contentLength, int farAddressLength) GetDataLength(PongMsg message)
     {
         if (message.FarAddress is null)
         {
@@ -79,6 +86,10 @@ public sealed class PongMsgSerializer(IEcdsa ecdsa, [KeyFilter(IProtectedPrivate
         ValueHash256? pingMdc = message.PingMdc;
         contentLength += Rlp.LengthOf(in pingMdc);
         contentLength += Rlp.LengthOf(message.ExpirationTime);
+        if (message.EnrSequence.HasValue)
+        {
+            contentLength += Rlp.LengthOf(message.EnrSequence.Value);
+        }
 
         return (Rlp.LengthOfSequence(contentLength), contentLength, farAddressLength);
     }

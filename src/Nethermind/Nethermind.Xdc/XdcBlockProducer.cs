@@ -60,7 +60,7 @@ internal class XdcBlockProducer(
 
         //TODO maybe some sanity checks here for round and hash
 
-        byte[] extra = [XdcConstants.ConsensusVersion, .. _extraConsensusDataDecoder.Encode(new ExtraFieldsV2(currentRound, highestCert)).Bytes];
+        byte[] extra = [XdcConstants.ConsensusVersion, .. _extraConsensusDataDecoder.Encode(new ExtraFieldsV2(currentRound, highestCert))];
 
         Address blockAuthor = sealer.Address;
         ulong gasLimit = GasLimitCalculator.GetGasLimit(parent);
@@ -102,9 +102,9 @@ internal class XdcBlockProducer(
     {
         BlockHeader header = PrepareBlockHeader(parent, payloadAttributes);
 
-        IEnumerable<Transaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
-            Array.Empty<Transaction>() :
-            TxSource.GetTransactions(parent, header.GasLimit, payloadAttributes, filterSource: false);
+        IEnumerable<MempoolTransaction> transactions = (flags & IBlockProducer.Flags.EmptyBlock) != 0 ?
+            Array.Empty<MempoolTransaction>() :
+            TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: false);
 
         return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals);
     }

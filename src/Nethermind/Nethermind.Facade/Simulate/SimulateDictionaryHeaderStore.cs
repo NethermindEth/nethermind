@@ -5,8 +5,10 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Facade.Simulate;
 
@@ -16,8 +18,11 @@ namespace Nethermind.Facade.Simulate;
 ///  - Improve performance to get faster local caching without re-encoding of data in Simulate blocks
 /// </summary>
 /// <param name="readonlyBaseHeaderStore"></param>
-public class SimulateDictionaryHeaderStore(IHeaderStore readonlyBaseHeaderStore) : IHeaderStore
+public class SimulateDictionaryHeaderStore(IHeaderStore readonlyBaseHeaderStore) : IHeaderStore, IClearableCache, IStackIndependentBlockhashLookup
 {
+    bool IStackIndependentBlockhashLookup.IsStackIndependent =>
+        GetType() == typeof(SimulateDictionaryHeaderStore) && IStackIndependentBlockhashLookup.Declares(readonlyBaseHeaderStore);
+
     private readonly Dictionary<Hash256AsKey, BlockHeader> _headerDict = [];
     private readonly Dictionary<Hash256AsKey, ulong> _blockNumberDict = [];
 
@@ -70,7 +75,7 @@ public class SimulateDictionaryHeaderStore(IHeaderStore readonlyBaseHeaderStore)
         BlockHeader? cursor = Get(endBlockHash, shouldCache: false, blockNumber: endBlockNumber);
         if (cursor is null) return ArrayPoolList<BlockHeader>.Empty();
 
-        ArrayPoolList<BlockHeader> result = new(count) { cursor };
+        ArrayPoolList<BlockHeader> result = [with(count), cursor];
         while (result.Count < count && cursor.ParentHash is not null && cursor.Number > 0)
         {
             cursor = Get(cursor.ParentHash, shouldCache: false, blockNumber: cursor.Number - 1);
@@ -83,4 +88,10 @@ public class SimulateDictionaryHeaderStore(IHeaderStore readonlyBaseHeaderStore)
     }
 
     public BlockHeader? Get(Hash256 blockHash, ulong? blockNumber = null) => Get(blockHash, true, blockNumber);
+
+    void IClearableCache.ClearCache()
+    {
+        _headerDict.Clear();
+        _blockNumberDict.Clear();
+    }
 }

@@ -1,7 +1,8 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
 using Nethermind.Logging;
+using Nethermind.Network.Contract.Messages;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
@@ -91,14 +93,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         [Test]
         public void Metadata_correct()
         {
-            Assert.That(_handler.ProtocolCode, Is.EqualTo("eth"));
-            Assert.That(_handler.Name, Is.EqualTo("eth65"));
-            Assert.That(_handler.ProtocolVersion, Is.EqualTo(65));
-            Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(17));
-            Assert.That(_handler.IncludeInTxPool, Is.True);
-            Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
-            Assert.That(_handler.HeadHash, Is.Null);
-            Assert.That(_handler.HeadNumber, Is.EqualTo(0));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(_handler.ProtocolCode, Is.EqualTo("eth"));
+                Assert.That(_handler.Name, Is.EqualTo("eth65"));
+                Assert.That(_handler.ProtocolVersion, Is.EqualTo(65));
+                Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(17));
+                Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
+                Assert.That(_handler.HeadHash, Is.Null);
+                Assert.That(_handler.HeadNumber, Is.EqualTo(0));
+            }
         }
 
         [TestCase(1)]
@@ -141,42 +145,102 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
         [Test]
         public async Task should_send_requested_PooledTransactions_up_to_MaxPacketSize()
         {
-            Transaction tx = Build.A.Transaction.WithData(new byte[1024]).SignedAndResolved().TestObject;
+            MempoolTransaction tx = Build.A.Transaction.WithData(new byte[1024]).SignedAndResolved().MempoolTestObject;
             int sizeOfOneTx = tx.GetLength();
             int numberOfTxsInOneMsg = TransactionsMessage.MaxPacketSize / sizeOfOneTx;
-            _transactionPool.TryGetPendingTransaction(Arg.Any<Hash256>(), out Arg.Any<Transaction>())
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
                 .Returns(x =>
                 {
                     x[1] = tx;
                     return true;
                 });
-            using GetPooledTransactionsMessage request = new(TestItem.Keccaks.ToPooledList());
+            using GetPooledTransactionsMessage request = new(TestItem.Keccaks.Select(static h => h.ValueHash256).ToArray().ToPooledList());
             using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
             Assert.That(response.Transactions.Count, Is.EqualTo(numberOfTxsInOneMsg));
         }
 
-        [TestCase(0)]
-        [TestCase(1)]
-        [TestCase(2)]
-        [TestCase(32)]
-        [TestCase(4096)]
-        [TestCase(100000)]
-        [TestCase(102400)]
-        [TestCase(222222)]
-        public async Task should_send_single_requested_PooledTransaction_even_if_exceed_MaxPacketSize(int dataSize)
+        [Test]
+        public async Task should_send_single_requested_PooledTransaction_even_if_exceed_MaxPacketSize([Values(0, 1, 2, 32, 4096, 100000, 102400, 222222)] int dataSize)
         {
-            Transaction tx = Build.A.Transaction.WithData(new byte[dataSize]).SignedAndResolved().TestObject;
+            MempoolTransaction tx = Build.A.Transaction.WithData(new byte[dataSize]).SignedAndResolved().MempoolTestObject;
             int sizeOfOneTx = tx.GetLength();
-            int numberOfTxsInOneMsg = Math.Max(TransactionsMessage.MaxPacketSize / sizeOfOneTx, 1);
-            _transactionPool.TryGetPendingTransaction(Arg.Any<Hash256>(), out Arg.Any<Transaction>())
+            int numberOfTxsInOneMsg = Math.Min(Math.Max(TransactionsMessage.MaxPacketSize / sizeOfOneTx, 1), 256);
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
                 .Returns(x =>
                 {
                     x[1] = tx;
                     return true;
                 });
-            using GetPooledTransactionsMessage request = new(new Hash256[2048].ToPooledList());
+            Hash256[] hashes = GenerateHashes(2048);
+            using GetPooledTransactionsMessage request = new(hashes.Select(static h => h.ValueHash256).ToArray().ToPooledList());
             using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
             Assert.That(response.Transactions.Count, Is.EqualTo(numberOfTxsInOneMsg));
+        }
+
+        [Test]
+        public async Task should_serve_at_most_256_unique_pooled_transaction_hashes_per_request()
+        {
+            MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(x =>
+                {
+                    x[1] = tx;
+                    return true;
+                });
+
+            Hash256[] uniqueHashes = GenerateHashes(300);
+            Hash256[] hashes = new Hash256[uniqueHashes.Length * 2];
+            for (int i = 0; i < uniqueHashes.Length; i++)
+            {
+                hashes[i * 2] = uniqueHashes[i];
+                hashes[i * 2 + 1] = uniqueHashes[i];
+            }
+
+            using GetPooledTransactionsMessage request = new(hashes.Select(static h => h.ValueHash256).ToArray().ToPooledList());
+
+            using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+
+            Assert.That(response.Transactions.Count, Is.EqualTo(256));
+            _transactionPool.Received(256).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
+        }
+
+        [Test]
+        public async Task should_not_retain_response_hashes_between_requests([Values] bool cancelFirst)
+        {
+            MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(x => { x[1] = tx; return true; });
+            using GetPooledTransactionsMessage request = new(new[] { TestItem.KeccakA, TestItem.KeccakA }.Select(static h => h.ValueHash256).ToArray().ToPooledList());
+            using (PooledTransactionsMessage first = await _handler.FulfillPooledTransactionsRequest(
+                request, new CancellationToken(cancelFirst)))
+            {
+                Assert.That(first.Transactions.Count, Is.EqualTo(cancelFirst ? 0 : 1));
+            }
+
+            using PooledTransactionsMessage second = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+            Assert.That(second.Transactions.Count, Is.EqualTo(1));
+            Assert.That(second.Transactions[0].Transaction, Is.SameAs(tx.Transaction));
+        }
+
+        [Test]
+        public async Task should_find_first_available_transaction_after_soft_request_limit()
+        {
+            Hash256[] hashes = GenerateHashes(257);
+            MempoolTransaction tx = Build.A.Transaction.SignedAndResolved().MempoolTestObject;
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(x =>
+                {
+                    bool found = x.ArgAt<ValueHash256>(0) == hashes[^1];
+                    x[1] = found ? tx : null;
+                    return found;
+                });
+
+            using GetPooledTransactionsMessage request = new(hashes.Select(static h => h.ValueHash256).ToArray().ToPooledList());
+            using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+
+            Assert.That(response.Transactions, Has.Count.EqualTo(1));
+            Assert.That(response.Transactions[0].Transaction, Is.SameAs(tx.Transaction));
+            _transactionPool.Received(257).TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>());
         }
 
         [Test]
@@ -189,13 +253,52 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             HandleZeroMessage(msg, Eth65MessageCode.NewPooledTransactionHashes);
 
             _session.Received(canGossipTransactions ? 1 : 0).DeliverMessage(Arg.Any<GetPooledTransactionsMessage>());
+            Assert.That(_handler.RequestedPooledTransactionHashes, Is.EqualTo(canGossipTransactions ? 2 : 0));
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : MessageBase
+        [Test]
+        public void should_page_batched_retry_request_hashes_inside_handler()
+        {
+            const int txCount = 300;
+            ValueHash256[] txHashes = GenerateValueHashes(txCount);
+            _transactionPool.ClearReceivedCalls();
+
+            _handler.HandleMessages(txHashes);
+
+            _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.Hashes.Count == 256));
+            _session.Received(1).DeliverMessage(Arg.Is<GetPooledTransactionsMessage>(m => m.Hashes.Count == txCount - 256));
+            _transactionPool.DidNotReceive().NotifyAboutTx(
+                Arg.Any<ValueHash256>(),
+                Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
+        }
+
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
         {
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
             getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
+            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
+        }
+
+        private static ValueHash256[] GenerateValueHashes(int count)
+        {
+            ValueHash256[] txHashes = new ValueHash256[count];
+            for (int i = 0; i < txHashes.Length; i++)
+            {
+                txHashes[i] = new Hash256(i.ToString("X64"));
+            }
+
+            return txHashes;
+        }
+
+        private static Hash256[] GenerateHashes(int count)
+        {
+            Hash256[] hashes = new Hash256[count];
+            for (int i = 0; i < hashes.Length; i++)
+            {
+                hashes[i] = new Hash256(i.ToString("X64"));
+            }
+
+            return hashes;
         }
 
         private void HandleIncomingStatusMessage()
@@ -204,7 +307,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
 
             using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
             statusPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
         }
     }
 }
