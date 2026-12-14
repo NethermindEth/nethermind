@@ -173,7 +173,7 @@ public static class BlobGasCalculator
                 return true;
             }
 
-            remainderSum += remainder;
+            _ = AddOverflowExact(remainderSum, remainder, out remainderSum);
 
             // The next term is floor((denominator * quotient + remainder) * num / (denominator * i)).
             UInt256 divisor = denominator * i;
@@ -185,7 +185,7 @@ public static class BlobGasCalculator
                 return true;
             }
 
-            UInt256 rest = low * num + carry;
+            _ = AddOverflowExact(low * num, carry, out UInt256 rest);
             if (AddOverflowExact(nextQuotient, rest / divisor, out nextQuotient))
             {
                 return true;
