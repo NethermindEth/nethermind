@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Autofac.Builder;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing;
@@ -53,7 +54,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             .AddSingleton<IResourcePool>(Substitute.For<IResourcePool>());
         if (xdc) builder.AddModule(new XdcModule());
 
-        using IContainer container = builder.Build();
+        using IContainer container = builder.Build(ContainerBuildOptions.IgnoreStartableComponents);
         StateId stateId = new(1, TestItem.KeccakA);
         container.Resolve<FlatSyncState>().Publish(stateId, Substitute.For<IPersistence.IPersistenceReader>());
 
