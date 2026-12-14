@@ -125,14 +125,17 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             // A connection processes its requests concurrently, so its first two subscriptions can race to create the
             // client's entry: only the caller whose entry was stored hooks Closed, and the other joins the stored entry.
             ClientSubscriptions created = new();
-            ClientSubscriptions clientSubscriptions = _subscriptionsByJsonRpcClient.GetOrAdd(client.Id, created);
-            if (ReferenceEquals(clientSubscriptions, created))
+            // The entry is locked before it is stored, so a removal that takes it waits until Closed is hooked.
+            lock (created)
             {
+                ClientSubscriptions clientSubscriptions = _subscriptionsByJsonRpcClient.GetOrAdd(client.Id, created);
+                if (!ReferenceEquals(clientSubscriptions, created)) return clientSubscriptions;
+
                 client.Closed += OnJsonRpcDuplexClientClosed;
-                if (_logger.IsTrace) _logger.Trace($"Created subscriptions of client {client.Id}.");
             }
 
-            return clientSubscriptions;
+            if (_logger.IsTrace) _logger.Trace($"Created subscriptions of client {client.Id}.");
+            return created;
         }
 
         private bool TryRemoveFromDictionary(string subscriptionId, out Subscription? subscription)
@@ -144,17 +147,12 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private void RemoveSubscriptionsOfClosedClient(IJsonRpcDuplexClient client, Subscription? subscription)
         {
-            client.Closed -= OnJsonRpcDuplexClientClosed;
             RemoveClientSubscriptions(client);
             if (subscription is not null && TryRemoveFromDictionary(subscription.Id, out _)) subscription.Dispose();
         }
 
-        private void OnJsonRpcDuplexClientClosed(object? sender, EventArgs e)
-        {
-            IJsonRpcDuplexClient jsonRpcDuplexClient = (IJsonRpcDuplexClient)sender;
-            RemoveClientSubscriptions(jsonRpcDuplexClient!);
-            jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
-        }
+        private void OnJsonRpcDuplexClientClosed(object? sender, EventArgs e) =>
+            RemoveClientSubscriptions((IJsonRpcDuplexClient)sender!);
 
         public bool RemoveSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient, string subscriptionId)
         {
@@ -200,6 +198,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             string clientId = jsonRpcDuplexClient.Id;
             if (_subscriptionsByJsonRpcClient.TryRemove(clientId, out ClientSubscriptions? clientSubscriptions))
             {
+                lock (clientSubscriptions)
+                {
+                    jsonRpcDuplexClient.Closed -= OnJsonRpcDuplexClientClosed;
+                }
+
                 DisposeAndRemoveFromDictionary(clientSubscriptions);
                 if (_logger.IsTrace) _logger.Trace($"Client {clientId} removed from dictionary _subscriptionsByJsonRpcClient.");
             }

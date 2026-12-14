@@ -777,15 +777,15 @@ public sealed class BeaconDiscovery(
             throw;
         }
 
+        _cryptoRandom = cryptoRandom;
+        _nodeKey = nodeKey;
+        _discv5Services = discv5Services;
         lock (_enrLock)
         {
             _localEnr = localEnr;
             if (!_localAttnets.IsEmpty) PublishLocalAttnets();
         }
 
-        _cryptoRandom = cryptoRandom;
-        _nodeKey = nodeKey;
-        _discv5Services = discv5Services;
         _adapter = discv5Services.Resolve<IKademliaAdapter>();
         _kademlia = discv5Services.Resolve<IKademlia<PublicKey, Node>>();
         _nodeSource = discv5Services.Resolve<IKademliaNodeSource>();

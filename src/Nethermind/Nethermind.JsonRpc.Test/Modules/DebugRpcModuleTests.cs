@@ -1046,6 +1046,64 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Call_history_contract_under_a_number_override_matches_eth_call(
+        [Values("eth_call", "debug_traceCall")] string mode,
+        [Values(1, 10)] int offset)
+    {
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false }));
+        await chain.AddBlock();
+        await chain.AddBlock();
+        Block head = await chain.AddBlock();
+        // Query the slot EIP-2935 would write under the overridden number: (overriddenNumber - 1).
+        UInt256 queried = (UInt256)(head.Number + (ulong)offset - 1);
+        object call = new
+        {
+            from = TestItem.AddressA.ToString(),
+            to = Eip2935Constants.BlockHashHistoryAddress.ToString(),
+            gas = "0x186a0",
+            input = queried.ToBigEndian().ToHexString(true)
+        };
+        object blockOverrides = new { number = $"0x{head.Number + (ulong)offset:x}" };
+
+        string response = mode == "eth_call"
+            ? await RpcTest.TestSerializedRequest(chain.EthRpcModule, "eth_call", call, "latest", new { }, blockOverrides)
+            : await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+                new { tracer = "callTracer", blockOverrides });
+
+        byte[] actual = mode == "eth_call"
+            ? Bytes.FromHexString(JToken.Parse(response)["result"]!.Value<string>()!)
+            : Bytes.FromHexString((string)JToken.Parse(response)["result"]!["output"]!);
+        Assert.That(actual, Is.EqualTo(new byte[32]), response);
+    }
+
+    /// <summary>
+    /// Number overrides clear ParentHash to skip EIP-2935. EIP-8253's fork-block check must tolerate that null
+    /// instead of throwing through HeaderStore.Get (#16673).
+    /// </summary>
+    [Test]
+    public async Task TraceCall_with_number_override_does_not_throw_under_eip8253()
+    {
+        OverridableReleaseSpec pragueWith8253 = new(Prague.Instance)
+        {
+            IsEip8253Enabled = true,
+            Eip8253Accounts = [TestItem.AddressA]
+        };
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(pragueWith8253) { AllowTestChainOverride = false }));
+        await chain.AddBlock();
+        Block head = await chain.AddBlock();
+        object call = new { from = TestItem.AddressB.ToString(), to = TestItem.AddressC.ToString(), gas = "0x5208" };
+        object blockOverrides = new { number = $"0x{head.Number + 1:x}" };
+
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest",
+            new { tracer = "callTracer", blockOverrides });
+
+        JToken json = JToken.Parse(response);
+        Assert.That(json["error"], Is.Null, response);
+    }
+
     private sealed class CountingExecutionRequestsProcessor(IExecutionRequestsProcessor inner, Action onProcess) : IExecutionRequestsProcessor
     {
         public void ProcessExecutionRequests(Block block, IWorldState state, TxReceipt[] receipts, IReleaseSpec spec)
@@ -1279,9 +1337,44 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    /// <remarks>
+    /// <c>debug_traceCallMany</c> counts <c>limit</c> in bytes.
+    /// </remarks>
     [TestCaseSource(nameof(OpcodeLoggerLimitCases))]
-    public async Task Debug_traceCall_opcode_logger_limit(
+    public async Task Debug_traceCallMany_opcode_logger_limit(
         string code, bool disableStack, bool enableMemory, long limit, int expectedCount, bool streamMode)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        Dictionary<string, object> stateOverrides = new()
+        {
+            [TestItem.AddressC.ToString()] = new { code = "0x" + code, state = new Dictionary<string, string>() },
+            ["0x0000000000000000000000000000000000009012"] = new { code = "0x602a60005260206000f3" }
+        };
+        object[] bundles = [new { transactions = new[] { new { to = TestItem.AddressC.ToString(), gas = "0x186a0" } } }];
+        string unlimitedResponse = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            bundles, "latest", new { streamMode, disableStack, enableMemory, enableReturnData = true, stateOverrides });
+        string limitedResponse = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            bundles, "latest", new { streamMode, disableStack, enableMemory, enableReturnData = true, limit = JsonSerializer.SerializeToElement(limit), stateOverrides });
+
+        JToken expected = JToken.Parse(unlimitedResponse)["result"]![0]![0]!;
+        JArray entries = (JArray)expected["structLogs"]!;
+        while (entries.Count > expectedCount)
+            entries.RemoveAt(entries.Count - 1);
+
+        JToken actual = JToken.Parse(limitedResponse);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual["error"], Is.Null, limitedResponse);
+            Assert.That(JToken.DeepEquals(actual["result"]?[0]?[0], expected), Is.True, limitedResponse);
+        }
+    }
+
+    /// <remarks>As in <c>debug_traceTransaction</c> and <c>debug_traceBlock*</c>, <c>limit</c> counts opcode steps, also in a child frame.</remarks>
+    [Test]
+    public async Task Debug_traceCall_opcode_logger_limit_counts_steps(
+        [Values("602a60005260206000f3", "602a60005260206000fd", "6000600060006000600073000000000000000000000000000000000000901261c350f15060206000f3")] string code,
+        [Values(0L, 1L, 3L, 9L, 2147483648L)] long limit,
+        [Values] bool streamMode)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
         Dictionary<string, object> stateOverrides = new()
@@ -1291,12 +1384,13 @@ public partial class DebugRpcModuleTests
         };
         object call = new { to = TestItem.AddressC.ToString(), gas = "0x186a0" };
         string unlimitedResponse = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
-            call, "latest", new { streamMode, disableStack, enableMemory, enableReturnData = true, stateOverrides });
+            call, "latest", new { streamMode, enableMemory = true, enableReturnData = true, stateOverrides });
         string limitedResponse = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
-            call, "latest", new { streamMode, disableStack, enableMemory, enableReturnData = true, limit = JsonSerializer.SerializeToElement(limit), stateOverrides });
+            call, "latest", new { streamMode, enableMemory = true, enableReturnData = true, limit = JsonSerializer.SerializeToElement(limit), stateOverrides });
 
         JToken expected = JToken.Parse(unlimitedResponse)["result"]!;
         JArray entries = (JArray)expected["structLogs"]!;
+        long expectedCount = limit == 0 ? entries.Count : limit;
         while (entries.Count > expectedCount)
             entries.RemoveAt(entries.Count - 1);
 
@@ -1314,8 +1408,7 @@ public partial class DebugRpcModuleTests
 
     [TestCase(false, 0L, 4)]
     [TestCase(false, long.MaxValue, 4)]
-    [TestCase(false, 224L, 1)]
-    [TestCase(false, -1L, 0)]
+    [TestCase(false, 2L, 2)]
     [TestCase(true, 0L, 6)]
     public async Task Debug_traceCall_buffered_opcode_logs_are_capped_by_config(bool streamMode, long limit, int expectedCount)
     {
@@ -1349,7 +1442,8 @@ public partial class DebugRpcModuleTests
 
     [TestCase("null", null)]
     [TestCase("1", 1)]
-    [TestCase("-9223372036854775808", 0)]
+    [TestCase("-1", -32602)]
+    [TestCase("-9223372036854775808", -32602)]
     [TestCase("9223372036854775807", null)]
     [TestCase("\"1\"", -32602)]
     [TestCase("\"0x1\"", -32602)]
@@ -1371,6 +1465,24 @@ public partial class DebugRpcModuleTests
             Assert.That((int?)result["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
         else
             Assert.That((JArray?)result["result"]?["structLogs"], Has.Count.EqualTo(expected ?? 6), response);
+    }
+
+    [Test]
+    public async Task Negative_opcode_logger_limit_is_rejected_by_the_step_limit_methods(
+        [Values("debug_traceCall", "debug_traceTransaction", "debug_traceBlock", "debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values(null, "")] string? tracer)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object options = new { tracer, limit = -1 };
+        object[] parameters = method switch
+        {
+            "debug_traceCall" => [new { to = TestItem.AddressC.ToString(), gas = "0x186a0" }, "latest", options],
+            "debug_traceBlock" => ["0xc0", options],
+            "debug_traceBlockByNumber" => ["latest", options],
+            _ => [TestItem.KeccakA, options]
+        };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, method, parameters);
+        Assert.That((int?)JToken.Parse(response)["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
     [TestCase("6000600060006000600073000000000000000000000000000000000000beef6000f1", 23000UL, "out of gas: out of gas")]
@@ -1401,7 +1513,7 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_named_tracer_ignores_opcode_logger_limit([Values(-1, 1)] long limit)
+    public async Task Debug_traceCall_named_tracer_ignores_opcode_logger_limit([Values(-1, 0, 1)] long limit)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
         Dictionary<string, object> stateOverrides = new()

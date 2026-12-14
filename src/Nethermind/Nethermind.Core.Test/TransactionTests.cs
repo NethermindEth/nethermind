@@ -218,20 +218,28 @@ public class TransactionTests
     }
 
     [Test]
-    public void CopyTo_WithFrameFields_CopiesFrames()
+    public void Copies_keep_independent_frame_fields_after_pool_return([Values] bool shallow)
     {
         Transaction source = new()
         {
             Type = TxType.FrameTx,
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 50_000, 0, default)],
         };
-        Transaction destination = new();
-
-        source.CopyTo(destination);
+        source.NonceKeys = [1];
+        source.FrameCalldataStats = (2, 3);
+        Transaction destination = shallow ? source.ShallowCopy() : new();
+        if (!shallow) source.CopyTo(destination);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(destination.Frames, Is.SameAs(source.Frames), nameof(Transaction.Frames));
+            destination.Frames = null;
+            Assert.That(source.Frames, Is.Not.Null);
+            Assert.That(new Transaction.PoolPolicy().Return(source), Is.True);
+            Assert.That(source.NonceKeys, Is.Null);
+            Assert.That(source.FrameCalldataStats, Is.EqualTo((0, 0)));
+            Assert.That(destination.NonceKeys, Is.Not.Null);
+            Assert.That(destination.FrameCalldataStats, Is.EqualTo((2, 3)));
         }
     }
 
