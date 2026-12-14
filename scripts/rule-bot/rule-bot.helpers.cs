@@ -388,15 +388,19 @@ static partial class RuleBot
         }
         Save(Path.Combine(data, "comments.json"), new CommentFile(since, comments.OrderBy(item => item.Key).Select(item => item.Value).ToList()));
         Save(Path.Combine(data, "prs.json"), prs);
-        var writers = new HashSet<string>(StringComparer.Ordinal);
-        for (var writerPage = 1; ; writerPage++)
-        {
-            var batch = Parse<List<ApiUser>>(await Api([$"repos/{Repo}/collaborators?affiliation=all&permission=push&per_page={Page}&page={writerPage}"], token));
-            writers.UnionWith(batch.Select(user => user.Login ?? ""));
-            if (batch.Count < Page) break;
-        }
         var trusted = new SortedSet<string>(apps, StringComparer.Ordinal);
-        trusted.UnionWith(comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(writers.Contains));
+        foreach (var login in comments.Values.Select(c => c.Author).Concat(prs.Values.Select(pr => pr.Author)).Where(login => login != "ghost" && !IsBot(login) && !apps.Contains(login)).Distinct().Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                if ((await Api([$"repos/{Repo}/collaborators/{login}/permission", "--jq", ".permission"], token)).Trim() is "admin" or "write") trusted.Add(login);
+            }
+            catch (BotExit)
+            {
+                Console.Error.WriteLine($"collect: no permission for {login}, not trusted");
+            }
+        }
+        if (trusted.Count == apps.Count && comments.Count > 0) throw new BotExit(1, "collect: no repo writer found among the authors, check the token can read collaborator permissions");
         Save(Path.Combine(data, "trusted.json"), trusted);
         Console.WriteLine($"collect: {comments.Count} inline review comments since {since}, {page} REST pages, {numbers.Count} PRs with a matching comment in {queries} GraphQL queries, {Math.Round(started.Elapsed.TotalSeconds, MidpointRounding.ToEven):0}s");
     }
