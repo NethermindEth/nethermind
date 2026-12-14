@@ -76,6 +76,8 @@ public sealed class BuildBlockInfoSkipList(
                 });
             }
 
+            // Connects the chunks: an entry whose skip length is above ChunkLength spans more than its chunk, so the
+            // chunks left it. Only a chunk's last block has one, and its entry sums the entries the chunks stored.
             for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
             {
                 cancellationToken.ThrowIfCancellationRequested();
