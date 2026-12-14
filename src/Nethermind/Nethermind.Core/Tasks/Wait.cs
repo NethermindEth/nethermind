@@ -31,9 +31,8 @@ public static class Wait
         HashSet<Task<T>> taskSet = [.. tasks];
         try
         {
-            while (taskSet.Count != 0)
+            await foreach (Task<T> resolved in Task.WhenEach(taskSet))
             {
-                Task<T> resolved = await Task.WhenAny<T>(taskSet);
                 T result = await resolved;
 
                 // Kept in the set until forwarded, so a throwing `cond` still discards this result.

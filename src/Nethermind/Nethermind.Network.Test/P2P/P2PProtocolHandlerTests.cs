@@ -19,6 +19,7 @@ using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -53,13 +54,23 @@ namespace Nethermind.Network.Test.P2P
         private readonly Node node = new(TestItem.PublicKeyA, "127.0.0.1", 30303);
         private INodeStatsManager _nodeStatsManager;
 
-        private Packet CreatePacket<T>(T message) where T : P2PMessage => new(new ZeroPacket(_serializer.ZeroSerialize(message))
+        private Packet CreatePacket<T>(T message) where T : P2PMessage => new(new NettyBufferPacket(_serializer.ZeroSerialize(message))
         {
             Protocol = message.Protocol,
             PacketType = (byte)message.PacketType,
         });
 
         private const int ListenPort = 8003;
+
+        private List<(string ProtocolCode, int Version)> RecordSubprotocolRequests(P2PProtocolHandler handler)
+        {
+            List<(string ProtocolCode, int Version)> requested = [];
+            IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+            registrar.When(r => r.OnSubprotocolRequested(_session, handler, Arg.Any<string>(), Arg.Any<int>()))
+                .Do(call => requested.Add((call.ArgAt<string>(2), call.ArgAt<int>(3))));
+            handler.Init(registrar);
+            return requested;
+        }
 
         private P2PProtocolHandler CreateSession(ILogManager? logManager = null)
         {
@@ -116,20 +127,44 @@ namespace Nethermind.Network.Test.P2P
                 NodeId = TestItem.PublicKeyB,
             };
 
-            using DisposableByteBuffer data = _serializer.ZeroSerialize(message).AsDisposable();
-            // to account for adaptive packet type
-            data.ReadByte();
-
-            Packet packet = new(data.ReadAllBytesAsArray())
-            {
-                Protocol = message.Protocol,
-                PacketType = (byte)message.PacketType,
-            };
-
-            p2PProtocolHandler.HandleMessage(packet);
+            p2PProtocolHandler.HandleMessage(CreateP2PPacket(message));
 
             Assert.That(_nodeStatsManager.GetOrAdd(node).FailedCompatibilityValidation, Is.Not.Null);
             _session.Received(1).InitiateDisconnect(DisconnectReason.NoCapabilityMatched, Arg.Any<string>());
+        }
+
+        [TestCase(DisconnectReason.IdentitySameAsSelf, (byte)5, true)]
+        [TestCase(DisconnectReason.IdentitySameAsSelf, (byte)4, false)]
+        [TestCase(DisconnectReason.UnexpectedIdentity, (byte)5, true)]
+        [TestCase(DisconnectReason.UnexpectedIdentity, (byte)4, false)]
+        [TestCase(DisconnectReason.NoCapabilityMatched, (byte)5, true)]
+        [TestCase(DisconnectReason.NoCapabilityMatched, (byte)4, false)]
+        public void Enables_snappy_for_v5_hello_before_rejecting_it(DisconnectReason reason, byte p2pVersion, bool snappy)
+        {
+            P2PProtocolHandler p2PProtocolHandler = CreateSession();
+            bool snappyEnabled = false;
+            List<(DisconnectReason Reason, bool SnappyEnabled)> disconnects = [];
+            _session.When(static session => session.EnableSnappy()).Do(_ => snappyEnabled = true);
+            _session.When(static session => session.InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>()))
+                .Do(call => disconnects.Add((call.Arg<DisconnectReason>(), snappyEnabled)));
+
+            using HelloMessage message = new()
+            {
+                Capabilities = new ArrayPoolList<Capability>(1) { new(Protocol.Eth, 68) },
+                NodeId = reason switch
+                {
+                    DisconnectReason.IdentitySameAsSelf => TestItem.PublicKeyA,
+                    DisconnectReason.UnexpectedIdentity => TestItem.PublicKeyC,
+                    _ => TestItem.PublicKeyB,
+                },
+                ClientId = "Nethermind/v1.0",
+                ListenPort = 30303,
+                P2PVersion = p2pVersion,
+            };
+
+            p2PProtocolHandler.HandleMessage(CreateP2PPacket(message));
+
+            Assert.That(disconnects, Is.EqualTo(new[] { (reason, snappy) }));
         }
 
         [Test]
@@ -141,8 +176,10 @@ namespace Nethermind.Network.Test.P2P
         }
 
         [Test]
-        public void Received_disconnect_is_logged_at_trace([Values] bool maskSensitiveData, [Values] bool knownReason)
+        public void Received_disconnect_is_logged_at_trace([Values] bool maskSensitiveData,
+            [Values(EthDisconnectReason.BreachOfProtocol, EthDisconnectReason.Other, (EthDisconnectReason)255)] EthDisconnectReason reason)
         {
+            bool knownReason = reason != (EthDisconnectReason)255;
             bool previous = SensitiveLogMasking.Enabled;
             SensitiveLogMasking.Enabled = maskSensitiveData;
             try
@@ -150,7 +187,7 @@ namespace Nethermind.Network.Test.P2P
                 _session.RemotePort.Returns(31417);
                 TestLogger logger = new() { IsDebug = false };
                 P2PProtocolHandler p2PProtocolHandler = CreateSession(new OneLoggerLogManager(new(logger)));
-                using DisconnectMessage message = new(knownReason ? EthDisconnectReason.BreachOfProtocol : (EthDisconnectReason)255);
+                using DisconnectMessage message = new(reason);
 
                 p2PProtocolHandler.HandleMessage(CreateP2PPacket(message));
 
@@ -165,6 +202,58 @@ namespace Nethermind.Network.Test.P2P
             {
                 SensitiveLogMasking.Enabled = previous;
             }
+        }
+
+        [Test]
+        public void Malformed_disconnect_closes_the_peer_without_escaping_to_the_pipeline(
+            [Values("820102", "c2", "c280", "c281", "c18180", "f838")] string hex)
+        {
+            TestLogger logger = new() { IsDebug = false };
+            P2PProtocolHandler handler = CreateSession(new OneLoggerLogManager(new(logger)));
+            Packet packet = new(Convert.FromHexString(hex))
+            {
+                Protocol = Protocol.P2P,
+                PacketType = P2PMessageCode.Disconnect,
+            };
+
+            handler.HandleMessage(packet);
+
+            _session.Received(1).MarkDisconnected(EthDisconnectReason.Other.ToDisconnectReason(), DisconnectType.Remote, "message");
+            _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+            Assert.That(logger.LogList, Has.Some.Contains("Failed to deserialize message DisconnectMessage"));
+        }
+
+        [TestCase("c3820100", 256)]
+        [TestCase("c3820101", 257)]
+        [TestCase("c584ffffff00", -256)]
+        public void Unknown_disconnect_reason_does_not_wrap_to_a_known_reason(string hex, int reason)
+        {
+            TestLogger logger = new() { IsDebug = false };
+            P2PProtocolHandler handler = CreateSession(new OneLoggerLogManager(new(logger)));
+            Packet packet = new(Convert.FromHexString(hex))
+            {
+                Protocol = Protocol.P2P,
+                PacketType = P2PMessageCode.Disconnect,
+            };
+
+            handler.HandleMessage(packet);
+
+            _session.Received(1).MarkDisconnected(EthDisconnectReason.Other.ToDisconnectReason(), DisconnectType.Remote, "message");
+            Assert.That(logger.LogList, Has.Some.Contains($"unknown disconnect reason ({reason})"));
+        }
+
+        [Test]
+        public void Internal_disconnect_decoder_failure_is_not_treated_as_a_remote_disconnect()
+        {
+            _serializer = Substitute.For<IMessageSerializationService>();
+            _serializer.Deserialize<DisconnectMessage>(Arg.Any<ZeroPacket>())
+                .Returns(_ => throw new InvalidOperationException("decoder failure"));
+            P2PProtocolHandler handler = CreateSession();
+            Packet packet = new([]) { Protocol = Protocol.P2P, PacketType = P2PMessageCode.Disconnect };
+
+            Assert.That(() => handler.HandleMessage(packet), Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("decoder failure"));
+
+            _session.DidNotReceive().MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>());
         }
 
         [Test]
@@ -335,8 +424,7 @@ namespace Nethermind.Network.Test.P2P
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
-            List<ProtocolEventArgs> requestedProtocols = [];
-            p2PProtocolHandler.SubprotocolRequested += (_, args) => requestedProtocols.Add(args);
+            List<(string ProtocolCode, int Version)> requestedProtocols = RecordSubprotocolRequests(p2PProtocolHandler);
 
             using HelloMessage message = new()
             {
@@ -407,17 +495,16 @@ namespace Nethermind.Network.Test.P2P
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
             Capability capability = new(Protocol.Eth, 68);
-            int requestedCount = 0;
 
             p2PProtocolHandler.AddSupportedCapability(capability);
-            p2PProtocolHandler.SubprotocolRequested += (_, _) => requestedCount++;
+            List<(string ProtocolCode, int Version)> requestedProtocols = RecordSubprotocolRequests(p2PProtocolHandler);
 
             p2PProtocolHandler.HandleMessage(CreateP2PPacket(new AddCapabilityMessage(capability)));
             p2PProtocolHandler.HandleMessage(CreateP2PPacket(new AddCapabilityMessage(capability)));
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(requestedCount, Is.EqualTo(1));
+                Assert.That(requestedProtocols, Has.Exactly(1).Items);
                 Assert.That(p2PProtocolHandler.AgreedCapabilities.Count(c => c.Equals(capability)), Is.EqualTo(1));
             }
         }
@@ -426,14 +513,13 @@ namespace Nethermind.Network.Test.P2P
         public void Hello_starts_highest_agreed_eth_version_only()
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
-            List<ProtocolEventArgs> requestedProtocols = [];
 
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 69));
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 70));
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 71));
 
-            p2PProtocolHandler.SubprotocolRequested += (_, args) => requestedProtocols.Add(args);
+            List<(string ProtocolCode, int Version)> requestedProtocols = RecordSubprotocolRequests(p2PProtocolHandler);
 
             using HelloMessage message = new()
             {
@@ -462,8 +548,7 @@ namespace Nethermind.Network.Test.P2P
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
-            List<ProtocolEventArgs> requestedProtocols = [];
-            p2PProtocolHandler.SubprotocolRequested += (_, args) => requestedProtocols.Add(args);
+            List<(string ProtocolCode, int Version)> requestedProtocols = RecordSubprotocolRequests(p2PProtocolHandler);
 
             using HelloMessage firstHello = CreateHello();
             using HelloMessage secondHello = CreateHello();
@@ -489,14 +574,16 @@ namespace Nethermind.Network.Test.P2P
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
 
             bool throwOnNextNotification = true;
-            p2PProtocolHandler.ProtocolInitialized += (_, _) =>
+            IProtocolRegistrar registrar = Substitute.For<IProtocolRegistrar>();
+            registrar.When(r => r.OnProtocolInitialized(_session, p2PProtocolHandler, Arg.Any<ProtocolInitializedEventArgs>())).Do(_ =>
             {
                 if (throwOnNextNotification)
                 {
                     throwOnNextNotification = false;
                     throw new InvalidOperationException("simulated failure while handling the first Hello");
                 }
-            };
+            });
+            p2PProtocolHandler.Init(registrar);
 
             using HelloMessage firstHello = CreateHello();
             using HelloMessage secondHello = CreateHello();
@@ -537,8 +624,7 @@ namespace Nethermind.Network.Test.P2P
         {
             P2PProtocolHandler p2PProtocolHandler = CreateSession();
             p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
-            List<ProtocolEventArgs> requestedProtocols = [];
-            p2PProtocolHandler.SubprotocolRequested += (_, args) => requestedProtocols.Add(args);
+            List<(string ProtocolCode, int Version)> requestedProtocols = RecordSubprotocolRequests(p2PProtocolHandler);
 
             Packet malformedFirstHello = new(CreateMalformedHelloData())
             {
@@ -547,7 +633,7 @@ namespace Nethermind.Network.Test.P2P
             };
             using HelloMessage secondHello = CreateHello();
 
-            Assert.Catch<RlpException>(() => p2PProtocolHandler.HandleMessage(malformedFirstHello));
+            Assert.Catch<RlpReaderException>(() => p2PProtocolHandler.HandleMessage(malformedFirstHello));
             Assert.DoesNotThrow(() => p2PProtocolHandler.HandleMessage(CreateP2PPacket(secondHello)));
 
             using (Assert.EnterMultipleScope())
@@ -573,9 +659,37 @@ namespace Nethermind.Network.Test.P2P
             _session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, Arg.Any<string>());
         }
 
+        [TestCase(P2PMessageCode.Hello, 100, false, null)]
+        [TestCase(P2PMessageCode.Hello, 100, true, DisconnectReason.BreachOfProtocol)]
+        [TestCase(P2PMessageCode.Ping, 2048, true, null)]
+        [TestCase(P2PMessageCode.Ping, 2049, true, DisconnectReason.MessageLimitsBreached)]
+        [TestCase(P2PMessageCode.AddCapability, 100, true, null)]
+        [TestCase(0x05, 1, true, DisconnectReason.BreachOfProtocol)]
+        [TestCase(0x0F, 1, true, DisconnectReason.BreachOfProtocol)]
+        public void Rejects_a_message_by_id_and_size_alone(int packetType, int size, bool afterHello, DisconnectReason? reason)
+        {
+            P2PProtocolHandler p2PProtocolHandler = CreateSession();
+            p2PProtocolHandler.AddSupportedCapability(new Capability(Protocol.Eth, 68));
+            if (afterHello)
+            {
+                using HelloMessage hello = CreateHello();
+                p2PProtocolHandler.HandleMessage(CreateP2PPacket(hello));
+                _session.ClearReceivedCalls();
+            }
+
+            bool rejected = p2PProtocolHandler.TryRejectMessage(packetType, size);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rejected, Is.EqualTo(reason is not null));
+                if (reason is null) _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default);
+                else _session.Received(1).InitiateDisconnect(reason.Value, Arg.Any<string>());
+            }
+        }
+
         /// <summary>
         /// Creates a Packet from a P2P message by stripping the adaptive type byte,
-        /// matching what the real network path produces for P2PProtocolHandler.HandleMessage(Packet).
+        /// matching what the real network path produces for P2PProtocolHandler.HandleMessage(ZeroPacket).
         /// </summary>
         private Packet CreateP2PPacket<T>(T message) where T : P2PMessage
         {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -237,7 +238,53 @@ public class McpToolInputTests
             Assert.That(cursor.IsAt(Keccak.Compute("reorged")), Is.False);
             Assert.That(McpLogCursor.TryDecode(new string(edited), out _, out _), Is.False);
             Assert.That(McpLogCursor.TryDecode(encoded + "A", out _, out _), Is.False);
+            Assert.That(McpLogCursor.TryDecode("!!!", out _, out _), Is.False);
             Assert.That(McpLogCursor.TryDecode("", out _, out _), Is.False);
+        }
+    }
+
+    [Test]
+    public void Activity_cursor_round_trips_and_rejects_malformed_input()
+    {
+        byte[] filterHash = new byte[32];
+        for (int i = 0; i < filterHash.Length; i++) filterHash[i] = (byte)(i * 31 + 7);
+        Hash256 anchor = Keccak.Compute("anchor");
+        McpActivityCursor original = new()
+        {
+            From = 10,
+            RequestedFrom = 10,
+            To = 100,
+            ScanFrom = 50,
+            ScanTo = 100,
+            Window = 50,
+            FilterHash = filterHash,
+            Positions = [new(50, 0, 10), new(51, 1, 10), new(52, 2, 10), new(53, 3, 10)],
+        };
+
+        string encoded = original.Encode(anchor);
+        int dot = encoded.IndexOf('.');
+        string sigPart = encoded[(dot + 1)..];
+        byte[] notJson = "not-json"u8.ToArray();
+        string badJsonCursor = Convert.ToBase64String(notJson) + "." +
+            new McpLogCursor(100, 0, 100, SHA256.HashData(notJson), anchor.BytesToArray()).Encode();
+        char[] tampered = encoded.ToCharArray();
+        tampered[4] = tampered[4] == 'A' ? 'B' : 'A';
+
+        bool decoded = McpActivityCursor.TryDecode(encoded, out McpActivityCursor? roundTripped, out McpLogCursor signature);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded, Is.True);
+            Assert.That(roundTripped, Is.Not.Null);
+            Assert.That(roundTripped?.To, Is.EqualTo(100UL));
+            Assert.That(roundTripped?.FilterHash, Is.EqualTo(filterHash));
+            Assert.That(signature.IsAt(anchor), Is.True);
+            Assert.That(McpActivityCursor.TryDecode("!!!." + sigPart, out _, out _), Is.False);
+            Assert.That(McpActivityCursor.TryDecode("abc." + sigPart, out _, out _), Is.False);
+            Assert.That(McpActivityCursor.TryDecode(new string(tampered), out _, out _), Is.False);
+            Assert.That(McpActivityCursor.TryDecode(badJsonCursor, out _, out _), Is.False);
+            Assert.That(McpActivityCursor.TryDecode("." + sigPart, out _, out _), Is.False);
+            Assert.That(McpActivityCursor.TryDecode(new string('A', 4097), out _, out _), Is.False);
         }
     }
 

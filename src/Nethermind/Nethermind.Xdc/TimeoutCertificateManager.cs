@@ -274,9 +274,9 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
             return false;
         }
 
-        if (timeout.Signature is null || !timeout.Signature.HasLowS())
+        if (timeout.Signature is null || !timeout.Signature.IsCanonical())
         {
-            if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: missing or malleable signature.");
+            if (_logger.IsDebug) _logger.Debug($"Rejected timeout for round {timeout.Round}: missing or non-canonical signature.");
             return false;
         }
 
@@ -339,9 +339,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
     internal static ValueHash256 ComputeTimeoutMsgHash(ulong round, ulong gap)
     {
         Timeout timeout = new(round, null, gap);
-        KeccakRlpWriter writer = new();
-        _timeoutDecoder.Encode(ref writer, timeout, RlpBehaviors.ForSealing);
-        return writer.GetValueHash();
+        return _timeoutDecoder.ComputeValueHash(timeout, RlpBehaviors.ForSealing);
     }
 
     public long GetTimeoutsCount(Timeout timeout) => _timeouts.GetCount(timeout);

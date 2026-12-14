@@ -47,4 +47,13 @@ await Cases.Test("concurrent deletion and leftover registration diagnostics", as
     Cases.True(fixture.Transcript.Contains("was already being deleted and is now gone", StringComparison.Ordinal), "concurrent deletion diagnostic");
     Cases.True(fixture.Transcript.Contains("removing leftover runner registration 42", StringComparison.Ordinal), "registration cleanup diagnostic");
 });
+foreach (var (runAttempt, expected) in new[] { ("", "2"), ("1", "1") })
+    await Cases.Test($"teardown retried in attempt 2 targets the instance of attempt '{runAttempt}'", async () =>
+    {
+        using var fixture = new LifecycleFixture { IsDestroy = true, InstanceZone = "europe-west1-b" };
+        fixture.Environment["GITHUB_RUN_ATTEMPT"] = "2";
+        fixture.Environment["RUN_ATTEMPT"] = runAttempt;
+        Cases.Equal(0, await fixture.Execute());
+        Cases.Equal(Gcp.InstanceName(fixture.Environment["RUNNER_LABEL"], expected), fixture.Outputs["instance_name"]);
+    });
 Cases.Finish();

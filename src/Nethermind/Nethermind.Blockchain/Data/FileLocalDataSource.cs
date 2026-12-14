@@ -30,8 +30,7 @@ namespace Nethermind.Blockchain.Data
         private volatile DataSnapshot _data = new(default);
         private Timer? _timer;
         private readonly int _interval;
-        private DateTime _lastChange = DateTime.MinValue;
-        private bool _hasLoadedFile;
+        private byte[]? _loadedContent;
         private int _isLoading;
         public string? FilePath { get; private set; }
 
@@ -57,26 +56,20 @@ namespace Nethermind.Blockchain.Data
         private void SetupWatcher(string filePath)
         {
             _data = new DataSnapshot(DefaultValue);
-            IFileInfo? fileInfo = null;
             try
             {
-                fileInfo = _fileSystem.FileInfo.New(filePath);
+                _fileSystem.FileInfo.New(filePath);
             }
-            catch (ArgumentException) { }
-            catch (PathTooLongException) { }
-            catch (NotSupportedException) { }
-
-            if (fileInfo is null)
+            catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
             {
                 // file name is not valid
-                if (_logger.IsError) _logger.Error($"Invalid file path to watch: {filePath:hide}.");
+                if (_logger.IsError) _logger.Error($"Invalid file path to watch: {filePath:hide}.", SensitiveLogMasking.Enabled ? null : e);
+                return;
             }
-            else
-            {
-                // file name is valid
-                FilePath = filePath;
-                if (_logger.IsInfo) _logger.Info($"Watching file for changes: {filePath:hide}.");
-            }
+
+            // file name is valid
+            FilePath = filePath;
+            if (_logger.IsInfo) _logger.Info($"Watching file for changes: {filePath:hide}.");
         }
 
         // Started only once the initial load has run, so polling cannot race it.
@@ -143,8 +136,8 @@ namespace Nethermind.Blockchain.Data
         private void LoadFileCore()
         {
             // The reload timer does not serialise its callbacks. Overlapping loads could publish
-            // the content of one and the write time of the other, pairing stale content with a
-            // matching timestamp, which then reads as current. Skip instead of queueing: the file
+            // the data of one and the content of the other, pairing stale data with the current
+            // content, which then reads as unchanged. Skip instead of queueing: the file
             // is polled again on the next tick anyway.
             if (Interlocked.CompareExchange(ref _isLoading, 1, 0) != 0) return;
 
@@ -153,26 +146,24 @@ namespace Nethermind.Blockchain.Data
             {
                 if (_fileSystem.File.Exists(FilePath))
                 {
-                    // Read in UTC: distinct instants can share a local representation during a DST
-                    // fold. Compare for inequality, not order: an atomic replace, as from a restore
-                    // that preserves timestamps, can carry an older write time. Two writes within
-                    // the file system's timestamp granularity are indistinguishable either way.
-                    DateTime lastWriteTime = _fileSystem.File.GetLastWriteTimeUtc(FilePath);
-                    if (!_hasLoadedFile || lastWriteTime != _lastChange)
+                    // Compare the content, not the write time: writes within the file system's
+                    // timestamp granularity, one scheduler tick on Linux before 6.13, share a write
+                    // time, and an atomic replace, as from a restore that preserves timestamps, can
+                    // carry an older one.
+                    byte[] content = _fileSystem.File.ReadAllBytes(FilePath);
+                    if (_loadedContent is null || !content.AsSpan().SequenceEqual(_loadedContent))
                     {
-                        if (_logger.IsTrace) _logger.Trace($"Trying to load local data from file: {FilePath:hide} with write time {lastWriteTime:O}; previous write time {_lastChange:O}.");
-                        using Stream file = _fileSystem.File.OpenRead(FilePath);
-                        _data = new DataSnapshot(_jsonSerializer.Deserialize<T>(file));
+                        if (_logger.IsTrace) _logger.Trace($"Trying to load local data from file: {FilePath:hide}.");
+                        using MemoryStream stream = new(content, writable: false);
+                        _data = new DataSnapshot(_jsonSerializer.Deserialize<T>(stream));
                         if (_logger.IsDebug) _logger.Debug($"Loaded and deserialized {typeof(T)} from {FilePath:hide}.");
-                        _hasLoadedFile = true;
-                        _lastChange = lastWriteTime;
+                        _loadedContent = content;
                         changed = true;
                     }
                 }
-                else if (_hasLoadedFile)
+                else if (_loadedContent is not null)
                 {
-                    // _lastChange is left alone: the flag makes the next file load whatever it holds.
-                    _hasLoadedFile = false;
+                    _loadedContent = null;
                     _data = new DataSnapshot(DefaultValue);
                     changed = true;
                 }

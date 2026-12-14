@@ -23,9 +23,16 @@ namespace Nethermind.Evm.TransactionProcessing;
 /// EVM call, applying APPROVE effects, enforcing the payer gate and producing per-frame receipts.</summary>
 public abstract partial class TransactionProcessorBase<TGasPolicy>
 {
+    // Wraps the world state the processor was built with, which never changes, so one wrapper serves every
+    // transaction a pooled RPC processor runs.
+    private TracedAccessWorldState? _assertDiffRecorder;
+
     /// <summary>EIP-7906: starts the slice the assertion opcodes read, for a transaction with ASSERT frames on a
     /// path that is not already recording one. Returns the recorder so the caller can stop it.</summary>
     /// <remarks>Recording starts before the transaction touches state, so the prestate is its own baseline.
+    /// Block processing records every transaction into its block access list, and that slice is reused. Elsewhere
+    /// <see cref="WorldState"/> is swapped for a recorder over it until the transaction ends, so every write must
+    /// go through the property, including the code repository's, which take the world state as a parameter.
     /// The EIP-7928 condition mirrors block processing in both directions: without it, simulation could
     /// succeed on a chain whose blocks halt.</remarks>
     private IBlockAccessListSource? BeginAssertFrameDiffRecording(Transaction tx, ExecutionOptions opts, IReleaseSpec spec)
@@ -35,7 +42,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             || !spec.BlockLevelAccessListsEnabled
             || opts.HasFlag(ExecutionOptions.FrameValidationPrefixOnly)
             || tx.Frames is not { } frames
-            || WorldState is not IBlockAccessListSource { GeneratedBlockAccessList: null } recorder)
+            || WorldState is IBlockAccessListSource { GeneratedBlockAccessList: not null })
         {
             return null;
         }
@@ -44,7 +51,15 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             if (frame.Mode == FrameMode.Assert)
             {
+                if (WorldState is IBlockAccessListSource idleRecorder)
+                {
+                    idleRecorder.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+                    return idleRecorder;
+                }
+
+                TracedAccessWorldState recorder = _assertDiffRecorder ??= new(WorldState, parallel: false);
                 recorder.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+                WorldState = recorder;
                 return recorder;
             }
         }
@@ -149,7 +164,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         ValueHash256? sigHash = null;
         // EIP-7928: a tx that never takes the P256 branch never accesses the precompile, so no BAL entry.
         IPrecompile? p256Precompile = _codeInfoRepository.GetPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress, spec);
-        if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures, skipVerification: SkipSenderChecks))
+        // An overridable repository can resolve another verifier at that address, whose results stay local to this run.
+        if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures, skipVerification: SkipSenderChecks, cacheP256: !_isCodeOverridable))
         {
             WorldState.Restore(txSnapshot);
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(signatureError!);
@@ -754,7 +770,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             // As the main path does, so an unused P256 branch records no account access (EIP-7928).
             IPrecompile? p256Precompile = _codeInfoRepository.GetPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress, spec);
-            if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures: false, skipVerification: false))
+            if (!FrameTxSignatureValidator.Validate(tx, ref sigHash, Ecdsa, p256Precompile, spec, out string? signatureError, allowEmptySignatures: false, skipVerification: false, cacheP256: !_isCodeOverridable))
             {
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail(signatureError!);
             }
@@ -814,7 +830,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // is therefore uniform across contract code, delegated code and the default code. Precompiles are
         // checked explicitly because EIP-2929 pre-warms them without the shared tracker holding them.
         ulong entryExecution = spec.UseHotAndColdStorage
-            ? (accessTracker.IsCold(resolvedTarget) && !spec.IsPrecompile(resolvedTarget)
+            ? (accessTracker.IsCold(resolvedTarget) && !accessTracker.IsPrewarmedPrecompile(resolvedTarget, spec)
                 ? TGasPolicy.GetColdAccountAccessCost(spec)
                 : Eip8038Constants.WarmAccess)
             : 0;
@@ -872,7 +888,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             // resolve_delegated_code_address: the target counts as accessed by now, so a self-designation is warm.
             if (spec.UseHotAndColdStorage)
             {
-                ulong delegationAccess = delegation != resolvedTarget && accessTracker.IsCold(delegation) && !spec.IsPrecompile(delegation)
+                ulong delegationAccess = delegation != resolvedTarget && accessTracker.IsCold(delegation) && !accessTracker.IsPrewarmedPrecompile(delegation, spec)
                     ? TGasPolicy.GetColdAccountAccessCost(spec)
                     : Eip8038Constants.WarmAccess;
                 if (!TGasPolicy.TryConsume(ref frameGas, delegationAccess))
@@ -887,7 +903,14 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             codeInfo = _codeInfoRepository.GetDelegatedCodeInfo(delegation, spec);
         }
 
+        if (delegation is null && codeInfo.IsEmpty && TTracing.IsActive)
+        {
+            (tracer as IFrameTxReceiptTracer)?.ReportFrameCodelessTarget();
+        }
+
         ReadOnlyMemory<byte> inputData = frame.Data;
+        // A guest whose memory is swizzled takes call input laid out the same way (see EvmPooledMemory.LoadInputAfterGas).
+        if (EvmPooledMemory.IsSwizzled && !inputData.IsEmpty) inputData = SwizzledMemory.FromNatural(inputData.Span);
 
         // VmState.Dispose releases its environment only below the top level, so this one is caller-owned;
         // declared before the VmState so it returns to the pool after it.
@@ -924,6 +947,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             in snapshot,
             isStatic: isStatic);
 
+        state.MarkTopLevelStackEphemeral(VirtualMachine);
         // Selected explicitly: the parameterless ExecuteTransaction overload hard-codes OffFlag.
         // DispatchFlags folds the tracing arm out of the zkEVM guest, which compiles no tracing dispatch.
         TransactionSubstate substate = !DispatchFlags.Tracing(isTracingInstructions)

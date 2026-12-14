@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -49,7 +50,6 @@ public sealed class ReceiptTxHashesMigration(
     internal static readonly TimeSpan ProgressInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ProcessingPause = TimeSpan.FromMilliseconds(200);
     internal static readonly Hash256 NextBlockKey = Keccak.Compute("ReceiptTxHashesMigrationNextBlock");
-    private const ulong Completed = 0;
 
     private readonly ILogger _logger = logManager.GetClassLogger<ReceiptTxHashesMigration>();
     private readonly ProgressLogger _progress = new("Receipt hashes", logManager, timestamper);
@@ -108,9 +108,16 @@ public sealed class ReceiptTxHashesMigration(
 
     private async Task Migrate(CancellationToken cancellationToken)
     {
-        ulong next = ReadNextBlock() ?? blockTree.Head?.Number ?? Completed;
+        ulong next = ReadNextBlock() ?? blockTree.Head?.Number ?? 0;
+        // Until the pruner loads its pointers, the lowest block reads as at least the configured ancient barrier. Blocks below it
+        // can still hold receipts, and a position saved below it would read as done.
+        BlockHeader? oldest = historyPruner.OldestBlockHeader;
         ulong lowest = GetLowestBlock();
-        if (next < lowest) return;
+        if (next < lowest)
+        {
+            if (oldest is null && _logger.IsDebug) _logger.Debug($"Receipt hashes: the history pruner has not loaded its pointers; blocks from #{next} down wait for a later start.");
+            return;
+        }
 
         if (_logger.IsInfo) _logger.Info($"Adding transaction hashes to stored receipts, blocks {lowest} to {next}.");
 
@@ -152,15 +159,10 @@ public sealed class ReceiptTxHashesMigration(
         if (next < lowest) _progress.TargetValue = _progress.CurrentValue;
         _progress.MarkEnd();
         _progress.LogProgress();
-        if (next < lowest)
-        {
-            WriteNextBlock(Completed);
-            if (_logger.IsInfo) _logger.Info($"Transaction hashes added to stored receipts of {rewritten} blocks, {bytesAdded} bytes added.");
-        }
-        else
-        {
-            WriteNextBlock(next);
-        }
+        // A position below the lowest block reads as done. It is kept rather than a fixed marker: until the pruner loads its
+        // pointers the lowest block can still be the barrier, and a later start continues from here once it drops.
+        WriteNextBlock(next);
+        if (next < lowest && _logger.IsInfo) _logger.Info($"Transaction hashes added to stored receipts of {rewritten} blocks, {bytesAdded} bytes added.");
     }
 
     private ulong GetLowestBlock()
@@ -190,33 +192,60 @@ public sealed class ReceiptTxHashesMigration(
     }
 
     /// <returns>The bytes the value grew by, or -1 when it was not rewritten.</returns>
+    /// <remarks>
+    /// Receipts of a full block are larger than 85 KB, so a copy of them goes to the large object heap. The pass reads
+    /// them as a borrowed database value and builds the new value in a pooled buffer: a copy per block causes gen2
+    /// collections that pause the threads that serve RPC.
+    /// </remarks>
     private int MigrateBlock(ulong number, Hash256 blockHash)
     {
-        byte[] key = new byte[40];
+        Span<byte> key = stackalloc byte[40];
         KeyValueStoreExtensions.GetBlockNumPrefixedKey(number, blockHash, key);
-        byte[]? receipts = _receipts.Get(key);
-        if (receipts is null || !ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return -1;
+        int added = -1;
+        _receipts.TryGet(key, ReadFlags.HintCacheMiss,
+            static (receipts, block) => block.Migration.Rewrite(receipts, block),
+            new BlockRewrite(this, number, blockHash, key, ref added));
+        return added;
+    }
 
-        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(number, blockHash);
-        if (recoveryBlock is null) return -1;
+    private void Rewrite(ReadOnlySpan<byte> receipts, BlockRewrite rewrite)
+    {
+        if (!ReceiptArrayStorageDecoder.IsCompactEncodingWithoutTxHashes(receipts)) return;
+
+        ReceiptRecoveryBlock? recoveryBlock = blockStore.GetReceiptRecoveryBlock(rewrite.Number, rewrite.BlockHash);
+        if (recoveryBlock is null) return;
 
         ReceiptRecoveryBlock block = recoveryBlock.Value;
+        byte[]? buffer = null;
         try
         {
-            byte[] txHashes = new byte[block.TransactionCount * Hash256.Size];
+            int txHashesLength = block.TransactionCount * Hash256.Size;
+            int migratedLength = ReceiptArrayStorageDecoder.GetLengthWithTxHashes(receipts.Length, txHashesLength);
+            buffer = ArrayPool<byte>.Shared.Rent(migratedLength);
+            Span<byte> migrated = buffer.AsSpan(0, migratedLength);
+            Span<byte> txHashes = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashesLength, migrated);
             for (int i = 0; i < block.TransactionCount; i++)
             {
-                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes.AsSpan(i * Hash256.Size));
+                block.GetNextTransactionValueHash().Bytes.CopyTo(txHashes[(i * Hash256.Size)..]);
             }
 
-            byte[] migrated = ReceiptArrayStorageDecoder.AddTxHashes(receipts, txHashes);
-            _receipts.Set(key, migrated);
-            return migrated.Length - receipts.Length;
+            _receipts.PutSpan(rewrite.Key, migrated);
+            rewrite.Added = migratedLength - receipts.Length;
         }
         finally
         {
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
             block.Dispose();
         }
+    }
+
+    private readonly ref struct BlockRewrite(ReceiptTxHashesMigration migration, ulong number, Hash256 blockHash, ReadOnlySpan<byte> key, ref int added)
+    {
+        public readonly ReceiptTxHashesMigration Migration = migration;
+        public readonly ulong Number = number;
+        public readonly Hash256 BlockHash = blockHash;
+        public readonly ReadOnlySpan<byte> Key = key;
+        public readonly ref int Added = ref added;
     }
 
     private async Task WaitWhileProcessing(CancellationToken cancellationToken)

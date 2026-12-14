@@ -24,8 +24,8 @@ public class TdxsClient(ISurgeTdxConfig config) : ITdxsClient
             ["method"] = "issue",
             ["data"] = new JsonObject
             {
-                ["userData"] = Convert.ToHexString(userData).ToLowerInvariant(),
-                ["nonce"] = Convert.ToHexString(nonce).ToLowerInvariant()
+                ["userData"] = Convert.ToHexStringLower(userData),
+                ["nonce"] = Convert.ToHexStringLower(nonce)
             }
         };
 

@@ -60,7 +60,7 @@ namespace Nethermind.AuRa.Test
                 Timestamper = Substitute.For<ITimestamper>();
                 AuRaStepCalculator = Substitute.For<IAuRaStepCalculator>();
                 NodeAddress = TestItem.AddressA;
-                TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(Array.Empty<Transaction>());
+                TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(Array.Empty<MempoolTransaction>());
                 Sealer.CanSeal(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(true);
                 Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(c => Task.FromResult(c.Arg<Block>()));
                 Sealer.Address.Returns(TestItem.AddressA);
@@ -71,7 +71,7 @@ namespace Nethermind.AuRa.Test
                 BlockchainProcessor.Process(Arg.Any<Block>(), ProcessingOptions.ProducingBlock, Arg.Any<IBlockTracer>(), Arg.Any<CancellationToken>()).Returns(returnThis: c =>
                 {
                     Block block = c.Arg<Block>();
-                    block.TrySetTransactions(TransactionSource.GetTransactions(BlockTree.Head!.Header, block.Header, block.GasLimit).ToArray());
+                    block.TrySetTransactions(TransactionSource.GetTransactions(BlockTree.Head!.Header, block.Header, block.GasLimit).Select(static tx => tx.Transaction).ToArray());
                     return block;
                 });
                 StateProvider.HasStateForTargetBlock(Arg.Any<BlockHeader>()).Returns(x => true);
@@ -132,10 +132,6 @@ namespace Nethermind.AuRa.Test
             await StartStop(new Context(), expectBlock: false, processingQueueEmpty: false);
 
         [Test]
-        public async Task Does_not_produce_block_when_ProcessingQueueEmpty_not_raised() =>
-            await StartStop(new Context(), expectBlock: false, processingQueueEmpty: false, newBestSuggestedBlock: true);
-
-        [Test]
         public async Task Does_not_produce_block_when_QueueNotEmpty()
         {
             Context context = new();
@@ -159,7 +155,7 @@ namespace Nethermind.AuRa.Test
         public async Task Produces_block_when_ForceSealing_is_false_and_there_are_transactions([Values(0, 1000)] int sealDelayMs)
         {
             Context context = new(new AuRaConfig { ForceSealing = false });
-            context.TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(new[] { Build.A.Transaction.TestObject });
+            context.TransactionSource.GetTransactions(Arg.Any<BlockHeader>(), Arg.Any<BlockHeader>(), Arg.Any<ulong>()).Returns(new MempoolTransaction[] { Build.A.Transaction.TestObject });
             context.Sealer.SealBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(async c =>
             {
                 Block block = c.Arg<Block>();
@@ -248,10 +244,10 @@ namespace Nethermind.AuRa.Test
         }
 
         [Test]
-        public async Task Does_not_produce_block_when_there_is_new_best_suggested_block_not_yet_processed() =>
-            await StartStop(new Context(), expectBlock: false, newBestSuggestedBlock: true);
+        public async Task Does_not_produce_block_when_the_processing_queue_becomes_busy() =>
+            await StartStop(new Context(), expectBlock: false, queueBecomesBusy: true);
 
-        private async Task StartStop(Context context, bool expectBlock, bool processingQueueEmpty = true, bool newBestSuggestedBlock = false)
+        private async Task StartStop(Context context, bool expectBlock, bool processingQueueEmpty = true, bool queueBecomesBusy = false)
         {
             TaskCompletionSource processedEvent = new(TaskCreationOptions.RunContinuationsAsynchronously);
             context.BlockTree.SuggestBlock(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
@@ -274,9 +270,9 @@ namespace Nethermind.AuRa.Test
                     context.BlockProcessingQueue.ProcessingQueueEmpty += Raise.Event();
                 }
 
-                if (newBestSuggestedBlock)
+                if (queueBecomesBusy)
                 {
-                    context.BlockTree.NewBestSuggestedBlock += Raise.EventWith(new BlockEventArgs(Build.A.Block.TestObject));
+                    context.BlockProcessingQueue.IsEmpty.Returns(false);
                     await Task.Delay(context.StepDelay * 5);
                     context.BlockTree.ClearReceivedCalls();
                     Interlocked.Exchange(ref processedEvent, new(TaskCreationOptions.RunContinuationsAsynchronously));

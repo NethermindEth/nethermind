@@ -34,7 +34,8 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
     public const string NodeKey = "NodeKey";
 
     /// <summary>
-    /// Whether RLPx and discovery run over in-memory channels. When disabled, they use real sockets as in production.
+    /// Whether discovery and the DotNetty RLPx transport run over in-memory channels. When disabled, they use real sockets
+    /// as in production, as the socket RLPx transport always does.
     /// </summary>
     public bool InMemoryNetwork { get; init; } = true;
 
@@ -73,7 +74,7 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
                 IChainHeadSpecProvider specProvider = ctx.Resolve<IChainHeadSpecProvider>();
                 IBlockTree blockTree = ctx.Resolve<IBlockTree>();
                 IStateReader stateReader = ctx.Resolve<IStateReader>();
-                return new ChainHeadInfoProvider(specProvider, blockTree, stateReader, ctx.Resolve<IBlockBuildingTracker>())
+                return new ChainHeadInfoProvider(specProvider, blockTree, stateReader, ctx.Resolve<BlockProcessingTracker>(), ctx.Resolve<IBlockBuildingTracker>())
                 {
                     // It just need to override this.
                     HasSynced = true

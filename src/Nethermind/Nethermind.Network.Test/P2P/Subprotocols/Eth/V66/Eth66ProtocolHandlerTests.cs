@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Linq;
 using System.Collections.Generic;
 using System.Net;
@@ -20,6 +21,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
@@ -81,13 +83,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             NetworkDiagTracer.IsEnabled = true;
 
             _disposables = [];
-            _session = Substitute.For<ISession>();
-            Node node = new(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303));
-            _session.Node.Returns(node);
-            _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
             _syncManager = Substitute.For<ISyncServer>();
             _transactionPool = Substitute.For<ITxPool>();
             _specProvider = Substitute.For<ISpecProvider>();
+            _syncManager.ServeReceipts(_specProvider);
             _gossipPolicy = Substitute.For<IGossipPolicy>();
             _genesisBlock = Build.A.Block.Genesis.TestObject;
             _syncManager.Head.Returns(_genesisBlock.Header);
@@ -97,8 +96,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             _handler.Init();
         }
 
-        private Eth66ProtocolHandler CreateHandler(IBackgroundTaskScheduler backgroundTaskScheduler) =>
-            new(
+        // Each handler gets its own session: a replaced handler's protocol-init timeout keeps running after Dispose
+        // and would otherwise disconnect the session its replacement uses.
+        private Eth66ProtocolHandler CreateHandler(IBackgroundTaskScheduler backgroundTaskScheduler)
+        {
+            _session = Substitute.For<ISession>();
+            _session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
+            _session.When(s => s.DeliverMessage(Arg.Any<P2PMessage>())).Do(c => c.Arg<P2PMessage>().AddTo(_disposables));
+            return new(
                 _session,
                 _svc,
                 new NodeStatsManager(_timerFactory, LimboLogs.Instance),
@@ -108,6 +113,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 _gossipPolicy,
                 new ForkInfo(_specProvider, _syncManager),
                 LimboLogs.Instance);
+        }
 
         [TearDown]
         public void TearDown()
@@ -126,8 +132,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(_handler.ProtocolCode, Is.EqualTo("eth"));
                 Assert.That(_handler.Name, Is.EqualTo("eth66"));
                 Assert.That(_handler.ProtocolVersion, Is.EqualTo(66));
+                Assert.That(_handler.CanGetNodeData, Is.True);
                 Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(17));
-                Assert.That(_handler.IncludeInTxPool, Is.True);
                 Assert.That(_handler.ClientId, Is.EqualTo(_session.Node?.ClientId));
                 Assert.That(_handler.HeadHash, Is.Null);
                 Assert.That(_handler.HeadNumber, Is.EqualTo(0));
@@ -179,6 +185,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         {
             using GetBlockBodiesMessage msg62 = new(new[] { Keccak.Zero, TestItem.KeccakA });
             using Network.P2P.Subprotocols.Eth.V66.Messages.GetBlockBodiesMessage msg66 = new(1111, msg62);
+            _syncManager.FindBlockRlp(Arg.Any<Hash256>()).Returns((MemoryManager<byte>?)null);
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(msg66, Eth66MessageCode.GetBlockBodies);
@@ -263,7 +270,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         public void Can_handle_pooled_transactions_once()
         {
             Transaction tx = Build.A.Transaction.Signed(new EthereumEcdsa(1), TestItem.PrivateKeyA).TestObject;
-            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<Transaction>(1) { tx });
+            using PooledTransactionsMessage msg65 = new(new ArrayPoolList<MempoolTransaction>(1) { tx });
             HandleIncomingStatusMessage();
             long requestId = RequestTransaction(tx);
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage msg66 = new(requestId, msg65);
@@ -271,7 +278,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
             HandleZeroMessage(msg66, Eth66MessageCode.PooledTransactions);
 
-            _transactionPool.Received(1).SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         private long RequestTransaction(Transaction tx)
@@ -284,15 +291,15 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         public void Unsolicited_pooled_response_is_not_decoded()
         {
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage response = new(
-                1111, new PooledTransactionsMessage(IOwnedReadOnlyList<Transaction>.Empty));
+                1111, new PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
             using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
             packet.EnsureWritable(1);
             packet.WriteByte(0);
             packet.ReadByte();
             HandleIncomingStatusMessage();
 
-            Assert.That(() => _handler.HandleMessage(new ZeroPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
-            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
+            _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         public enum BudgetMessageKind { Broadcast, CorrelatedPooled, UncorrelatedPooled }
@@ -308,26 +315,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             ReserveAllButOneMessage(scheduler, reservations);
             const int count = 16;
             byte[] transaction = malformed ? [0xc0] : [0xc9, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
-            int contentLength = count * transaction.Length;
             using DisposableByteBuffer packet = Unpooled.Buffer(256).AsDisposable();
-            ByteBufferRlpWriter writer = new(packet);
+            byte[] transactions = RlpTestHelper.EncodeSequence(Enumerable.Repeat(transaction, count).ToArray());
             if (pooledResponse)
             {
                 long requestId = RequestTransaction(Build.A.Transaction.SignedAndResolved().TestObject);
-                writer.StartSequence(Rlp.LengthOf(requestId) + Rlp.LengthOfSequence(contentLength));
-                writer.Encode(requestId);
+                transactions = RlpTestHelper.EncodeSequence(Rlp.Encode(requestId), transactions);
             }
-            writer.StartSequence(contentLength);
-            for (int i = 0; i < count; i++) packet.WriteBytes(transaction);
+            packet.WriteBytes(transactions);
 
-            Assert.That(() => _handler.HandleMessage(new ZeroPacket(packet)
+            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet)
             {
                 PacketType = (byte)(pooledResponse ? Eth66MessageCode.PooledTransactions : Eth62MessageCode.Transactions)
             }), Throws.Nothing);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(scheduler.ScheduledFulfillFuncs, Is.Empty);
-                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+                _transactionPool.DidNotReceive().SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
             }
             using InboundTransactionBudget.Reservation? available = new InboundTransactionBudget(scheduler).TryReserve(1);
             Assert.That(available, Is.Not.Null);
@@ -371,7 +375,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             {
                 if (peerLimit)
                 {
-                    using TransactionsMessage emptyBroadcast = new(IOwnedReadOnlyList<Transaction>.Empty);
+                    using TransactionsMessage emptyBroadcast = new(IOwnedReadOnlyList<MempoolTransaction>.Empty);
                     for (int i = 0; i < InboundTransactionBudget.PeerLimit / InboundTransactionBudget.MinimumCharge; i++)
                         HandleZeroMessage(emptyBroadcast, emptyBroadcast.PacketType);
                 }
@@ -385,8 +389,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 using P2PMessage response = pooledResponse
                     ? new Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage(
                         messageKind == BudgetMessageKind.UncorrelatedPooled ? requestId ^ 1 : requestId,
-                        new PooledTransactionsMessage(new ArrayPoolList<Transaction>(1) { tx }))
-                    : new TransactionsMessage(IOwnedReadOnlyList<Transaction>.Empty);
+                        new PooledTransactionsMessage(new ArrayPoolList<MempoolTransaction>(1) { tx }))
+                    : new TransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty);
                 using DisposableByteBuffer packet = (pooledResponse
                     ? _svc.ZeroSerialize((Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage)response)
                     : _svc.ZeroSerialize((TransactionsMessage)response)).AsDisposable();
@@ -397,7 +401,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 }
                 packet.ReadByte();
 
-                Assert.That(() => _handler.HandleMessage(new ZeroPacket(packet) { PacketType = (byte)response.PacketType }), Throws.Nothing);
+                Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)response.PacketType }), Throws.Nothing);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(_handler.RequestedPooledTransactionHashes, Is.EqualTo(messageKind == BudgetMessageKind.CorrelatedPooled ? 0 : 1));
@@ -422,14 +426,14 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             ReserveAllButOneMessage(scheduler, reservations);
             Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage response = new(
-                RequestTransaction(tx), new PooledTransactionsMessage(new[] { tx }.ToPooledList()));
+                RequestTransaction(tx), new PooledTransactionsMessage(new MempoolTransaction[] { tx }.ToPooledList()));
 
             HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
             Assert.That(new InboundTransactionBudget(scheduler).TryReserve(1), Is.Null);
             await scheduler.Drain(new CancellationToken(cancelled));
             using InboundTransactionBudget.Reservation available = new InboundTransactionBudget(scheduler).TryReserve(1)!;
             Assert.That(available, Is.Not.Null);
-            _transactionPool.Received(cancelled ? 0 : 1).SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.Received(cancelled ? 0 : 1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         [Test]
@@ -444,22 +448,22 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             Transaction first = Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject;
             Transaction second = Build.A.Transaction.WithNonce(1).SignedAndResolved().TestObject;
             using CancellationTokenSource cancellation = new();
-            _transactionPool.SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>()).Returns(_ =>
+            _transactionPool.SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>()).Returns(_ =>
             {
                 cancellation.Cancel();
                 return AcceptTxResult.Accepted;
             });
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage response = new(
-                RequestTransaction(first), new PooledTransactionsMessage(new[] { first, second }.ToPooledList()));
+                RequestTransaction(first), new PooledTransactionsMessage(new MempoolTransaction[] { first, second }.ToPooledList()));
             HandleZeroMessage(response, Eth66MessageCode.PooledTransactions);
 
             await scheduler.RunNext(cancellation.Token);
             Assert.That(new InboundTransactionBudget(scheduler).TryReserve(1), Is.Null);
-            _transactionPool.Received(1).SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
             await scheduler.Drain(CancellationToken.None);
             using InboundTransactionBudget.Reservation available = new InboundTransactionBudget(scheduler).TryReserve(1)!;
             Assert.That(available, Is.Not.Null);
-            _transactionPool.Received(2).SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
+            _transactionPool.Received(2).SubmitTx(Arg.Any<MempoolTransaction>(), Arg.Any<TxHandlingOptions>());
         }
 
         private static void ReserveAllButOneMessage(IBackgroundTaskScheduler scheduler, CompositeDisposable reservations)
@@ -478,7 +482,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             HandleIncomingStatusMessage();
             Transaction tx = Build.A.Transaction.SignedAndResolved().TestObject;
             using Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage response = new(
-                RequestTransaction(tx), new PooledTransactionsMessage(IOwnedReadOnlyList<Transaction>.Empty));
+                RequestTransaction(tx), new PooledTransactionsMessage(IOwnedReadOnlyList<MempoolTransaction>.Empty));
             using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
             if (malformed)
             {
@@ -486,7 +490,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 packet.WriteByte(0);
             }
             packet.ReadByte();
-            Action receive = () => _handler.HandleMessage(new ZeroPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions });
+            Action receive = () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions });
             if (malformed)
                 Assert.That(receive, Throws.Exception);
             else
@@ -507,7 +511,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             RecordingBackgroundTaskScheduler scheduler = new();
             InboundTransactionBudget budget = new(scheduler);
             using InboundTransactionBudget.Reservation reservation = budget.TryReserve(InboundTransactionBudget.PeerLimit)!;
-            IOwnedReadOnlyList<Transaction> transactions = Substitute.For<IOwnedReadOnlyList<Transaction>>();
+            IOwnedReadOnlyList<MempoolTransaction> transactions = Substitute.For<IOwnedReadOnlyList<MempoolTransaction>>();
             reservation.Attach(transactions);
             using CompositeDisposable otherPeers = [];
             if (sharedBudgetFull)
@@ -744,6 +748,37 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         }
 
         [Test]
+        public void Serves_stored_and_decoded_receipts_with_blooms_as_decoded_ones()
+        {
+            (Block storedBlock, TxReceipt[] storedReceipts) = ReceiptsServingTestHelper.CreateStoredBlock(_specProvider, 3);
+            TxReceipt[][] blocks = [storedReceipts, [Build.A.Receipt.WithAllFieldsFilled.TestObject]];
+            Hash256[] hashes = [storedBlock.Hash!, TestItem.KeccakB];
+            for (int i = 0; i < hashes.Length; i++)
+            {
+                _syncManager.GetReceipts(hashes[i]).Returns(blocks[i]);
+            }
+
+            _syncManager.ServeReceipts(_specProvider, storedBlock);
+            Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessageSerializer serializer =
+                new(new Network.P2P.Subprotocols.Eth.V63.Messages.ReceiptsMessageSerializer(_specProvider));
+            byte[]? response = null;
+            _session.When(session => session.DeliverMessage(Arg.Any<Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage>()))
+                .Do(call => response = serializer.SerializeToArray((Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage)call[0]));
+            HandleIncomingStatusMessage();
+
+            using GetReceiptsMessage msg63 = new(hashes.ToPooledList());
+            using GetReceiptsMessage66 msg66 = new(1111, msg63);
+            HandleZeroMessage(msg66, Eth66MessageCode.GetReceipts);
+
+            using Network.P2P.Subprotocols.Eth.V66.Messages.ReceiptsMessage decoded = new(1111, new ReceiptsMessage(blocks.ToPooledList()));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response, Is.EqualTo(serializer.SerializeToArray(decoded)));
+                _syncManager.Received(1).TryAppendReceipts(storedBlock.Hash!, Arg.Any<IRlpDecoder<TxReceipt>>(), true, Arg.Any<ArrayPoolList<byte>>());
+            }
+        }
+
+        [Test]
         public void Should_throw_when_receiving_get_receipts_before_status()
         {
             using GetReceiptsMessage msg63 = new(new[] { Keccak.Zero, TestItem.KeccakA }.ToPooledList());
@@ -915,11 +950,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>());
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : MessageBase
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
         {
             using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
             getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
+            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
         }
 
         private static MessageDictionary<TMsg, TData> GetDictionary<TMsg, TData>(Eth66ProtocolHandler handler, string fieldName)
@@ -942,7 +977,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             using DisposableByteBuffer source = UndecodableResponse.Create(requestId).AsDisposable();
             using DisposableByteBuffer content = detector.Allocator.Buffer(source.ReadableBytes).AsDisposable();
             content.WriteBytes(source, source.ReaderIndex, source.ReadableBytes);
-            _handler.HandleMessage(new ZeroPacket(content) { PacketType = (byte)messageCode });
+            _handler.HandleMessage(new NettyBufferPacket(content) { PacketType = (byte)messageCode });
         }
 
         private void HandleIncomingStatusMessage()
@@ -953,7 +988,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
 
             using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
             statusPacket.ReadByte();
-            _handler.HandleMessage(new ZeroPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
         }
 
         internal sealed class RecordingBackgroundTaskScheduler : IBackgroundTaskScheduler

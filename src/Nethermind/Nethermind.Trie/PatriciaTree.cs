@@ -134,6 +134,10 @@ namespace Nethermind.Trie
         /// <summary>Throws where this build cannot commit a trie; see <c>PatriciaTree.zkevm.cs</c>.</summary>
         partial void ThrowIfCommitUnsupported();
 
+        /// <summary>Checks the only child left in <paramref name="branch"/>, which a write's climb is about to collapse the branch
+        /// into, below the frames still on <paramref name="ancestors"/>, where this build does; see <c>PatriciaTree.zkevm.cs</c>.</summary>
+        partial void ValidateCollapsingChild(TraverseStack ancestors, TrieNode branch);
+
         /// <summary>Reads the value at <paramref name="rawKey"/> straight from its bytes, where this build does.</summary>
         /// <returns>Whether it did; when not, the caller walks the key's nibbles.</returns>
         private partial bool TryGetByRawKey(ReadOnlySpan<byte> rawKey, Hash256? rootHash, out ReadOnlySpan<byte> value);
@@ -388,8 +392,11 @@ namespace Nethermind.Trie
         }
 
         [DebuggerStepThrough]
-        public byte[]? GetNodeByPath(byte[] nibbles, Hash256? rootHash = null)
+        public byte[]? GetNodeByPath(Span<byte> nibbles, Hash256? rootHash = null)
         {
+            // A node lies at most 64 nibbles deep, and its path holds only nibbles 0-15.
+            if (nibbles.Length > 64 || nibbles.IndexOfAnyInRange((byte)16, byte.MaxValue) >= 0) return null;
+
             try
             {
                 TreePath emptyPath = TreePath.Empty;
@@ -544,20 +551,6 @@ namespace Nethermind.Trie
             }
         }
 
-        [DebuggerStepThrough]
-        public void Set(ReadOnlySpan<byte> rawKey, Rlp? value)
-        {
-            if (value is null)
-            {
-                Set(rawKey, CappedArray<byte>.Empty);
-            }
-            else
-            {
-                CappedArray<byte> valueBytes = new(value.Bytes);
-                Set(rawKey, valueBytes);
-            }
-        }
-
         private TrieNode? SetNew(TraverseStack traverseStack, Span<byte> key, CappedArray<byte> value, ref TreePath path, TrieNode? node)
         {
             TrieNode? originalNode = node;
@@ -610,7 +603,7 @@ namespace Nethermind.Trie
                             // Deletion
                             node = null;
                         }
-                        else if (node.Value.AsSpan().SequenceEqual(value.AsSpan()))
+                        else if (Bytes.SequenceEqualAtAnyAlignment(node.Value.AsSpan(), value.AsSpan()))
                         {
                             // SHORTCUT!
                             path.TruncateMut(originalPathLength);
@@ -755,6 +748,7 @@ namespace Nethermind.Trie
                 }
 
                 // About 1% reach here
+                ValidateCollapsingChild(traverseStack, node);
                 node = MaybeCombineNode(ref path, node, null);
             }
 
@@ -945,6 +939,9 @@ namespace Nethermind.Trie
                 _count = 0;
             }
             public int Count => (int)_count;
+
+            /// <summary>The frames not yet popped, the root's first.</summary>
+            public ReadOnlySpan<TraverseStackFrame> Frames => _entries[..(int)_count];
         }
 
         private CappedArray<byte> GetNew(Span<byte> remainingKey, ref TreePath path, TrieNode? node, bool isNodeRead)

@@ -56,7 +56,6 @@ public sealed class KademliaAdapter(
     private readonly TimeSpan _findNodeTimeout = TimeSpan.FromMilliseconds(discoveryConfig.SendNodeTimeout);
     private readonly IKademliaDistance<ValueHash256> _distance = distance;
     private readonly ValueHash256 _currentNodeHash = kademliaConfig.CurrentNodeId.Id.Hash.ValueHash256;
-    private readonly int _bucketSize = kademliaConfig.KSize;
     private readonly DisposingLruCache<SessionKey, Session> _sessions = new(MaxSessions, "discv5 sessions");
     private readonly LruCache<ChallengeKey, SentChallenge> _sentChallenges = new(MaxSentChallenges, "discv5 sent challenges");
     private readonly Queue<SentChallengeExpiry> _sentChallengeExpiries = new();
@@ -570,7 +569,8 @@ public sealed class KademliaAdapter(
                 }
 
                 // PacketCodec verified the ENR signature and handshake identity. Preserve its
-                // sequence even when this listener cannot use the record's endpoint.
+                // sequence even when this listener cannot use the record's endpoint or the record
+                // does not advertise the packet source.
                 observedEnrSequence = nodeRecord.EnrSequence;
                 if (TryGetAcceptableNode(
                     nodeRecord,
@@ -704,27 +704,26 @@ public sealed class KademliaAdapter(
     private void AddOrRefreshLiveNode(Node node)
     {
         IKademlia<PublicKey, Node> table = kademlia.Value;
-        if (node.ValidatedProtocol == true)
+        AddOrRefreshRemoteNode(node);
+        if (node.ValidatedProtocol != true)
         {
-            int distance = _distance.CalculateLogDistance(_currentNodeHash, node.Id.Hash.ValueHash256);
-            // Removing a stale bucket entry may promote an unvalidated replacement, so keep evicting until the
-            // endpoint-validated node can be admitted or no stale, non-static entries remain at this distance.
-            while (true)
-            {
-                Node[] nodes = table.GetAllAtDistance(distance);
-                if (nodes.Length < _bucketSize || ContainsNode(nodes, node))
-                {
-                    break;
-                }
-
-                if (!TryRemoveStaleNonStaticNode(table, nodes))
-                {
-                    break;
-                }
-            }
+            return;
         }
 
-        AddOrRefreshRemoteNode(node);
+        // A node that is not admitted belongs to a full bucket, and the K nearest neighbours of its id are exactly
+        // that bucket. Evict only from it: each removal promotes a replacement, which may be another unvalidated node.
+        // The node is not in the replacement cache when that cache was full, so add it again after each removal, and
+        // repeat until the endpoint-validated node is admitted.
+        while (true)
+        {
+            Node[] bucket = table.GetKNeighbour(node.Id);
+            if (ContainsNode(bucket, node) || !TryRemoveStaleNonStaticNode(table, bucket))
+            {
+                break;
+            }
+
+            AddOrRefreshRemoteNode(node);
+        }
     }
 
     private static bool TryRemoveStaleNonStaticNode(IKademlia<PublicKey, Node> table, Node[] nodes)
@@ -950,13 +949,33 @@ public sealed class KademliaAdapter(
         [NotNullWhen(true)] out Node? node)
         => TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, preferredEndpoint: null, out node);
 
+    /// <summary>
+    /// Creates a node from a record received from <paramref name="sourceEndpoint"/>, only when the record advertises that endpoint.
+    /// </summary>
+    /// <remarks>
+    /// A signed record proves the node identity, not the endpoint. A record from a handshake or an ENR refresh must
+    /// advertise the endpoint that sent it, so that the peer cannot bind its identity to another address. The node is
+    /// created only in the source's address family, so it has the source's normalized IP address bytes and UDP port; the
+    /// IPv6 scope ID is not compared. When the source address itself is not acceptable, such as a special-use address,
+    /// the record's endpoint in the other address family was never verified and is not used.
+    /// </remarks>
     internal static bool TryGetAcceptableNode(
         NodeRecord record,
         bool allowNonRoutable,
         IPAddress localIp,
-        IPEndPoint preferredEndpoint,
+        IPEndPoint sourceEndpoint,
         [NotNullWhen(true)] out Node? node)
-        => TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, preferredEndpoint, out node);
+    {
+        if (!HasDiscoveryEndpoint(record, sourceEndpoint) ||
+            !TryGetAcceptableNodeCore(record, allowNonRoutable, localIp, sourceEndpoint, out node) ||
+            DiscoveryAddressSupport.GetFamily(node.DiscoveryAddress.Address) != DiscoveryAddressSupport.GetFamily(sourceEndpoint.Address))
+        {
+            node = null;
+            return false;
+        }
+
+        return true;
+    }
 
     private static bool TryGetAcceptableNodeCore(
         NodeRecord record,
@@ -1020,7 +1039,7 @@ public sealed class KademliaAdapter(
         AddressFamily family = DiscoveryAddressSupport.GetFamily(endpointAddress);
         IPAddress normalizedAddress = endpointAddress.NormalizeMappedIPv4();
         return record.TryGetDiscoveryEndpoint(family, out IPEndPoint? discoveryEndpoint) &&
-               discoveryEndpoint.Address.Equals(normalizedAddress) &&
+               HasSameAddressBytes(discoveryEndpoint.Address, normalizedAddress) &&
                discoveryEndpoint.Port == endpoint.Port;
     }
 

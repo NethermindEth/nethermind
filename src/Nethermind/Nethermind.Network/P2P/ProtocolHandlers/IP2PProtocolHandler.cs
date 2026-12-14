@@ -10,9 +10,15 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
     {
         public IReadOnlyList<Capability> AgreedCapabilities { get; }
         public IReadOnlyList<Capability> AvailableCapabilities { get; }
-        bool HasAvailableCapability(Capability capability);
-        bool HasAgreedCapability(Capability capability);
         void AddSupportedCapability(Capability capability);
         IReadOnlyList<Capability> GetCapabilities();
+
+        /// <summary>
+        /// Rejects a base protocol message whose ID and size alone make it unacceptable, starting a disconnect.
+        /// </summary>
+        /// <param name="packetType">The base protocol message ID.</param>
+        /// <param name="size">The size of the uncompressed payload in bytes.</param>
+        /// <returns><see langword="true"/> when the message was rejected and must not be handled.</returns>
+        bool TryRejectMessage(int packetType, int size);
     }
 }

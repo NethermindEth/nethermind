@@ -9,6 +9,7 @@ using System.Reflection;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Buffers;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -830,6 +831,39 @@ public class StateProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Cached_accounts_survive_interleaved_reads_and_follow_updates_and_restore([Values(2, 33)] int otherIndex)
+    {
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState state = ctx.WorldState;
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        Address first = Address.FromNumber(1);
+        Address other = Address.FromNumber((ulong)otherIndex);
+        state.CreateAccount(first, 10);
+        state.Commit(Frontier.Instance);
+        Snapshot snapshot = state.TakeSnapshot();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
+        }
+
+        state.CreateAccount(new Address(other.Bytes), 20);
+        state.AddToBalance(new Address(first.Bytes), 5, Frontier.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(other), Is.EqualTo((UInt256)20));
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)15));
+        }
+
+        state.Restore(snapshot);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(state.GetBalance(first), Is.EqualTo((UInt256)10));
+            Assert.That(state.AccountExists(other), Is.False);
+        }
+    }
+
+    [Test]
     public void Update_after_a_cold_read_of_another_account_is_committed()
     {
         Address coinbase = TestItem.AddressB;
@@ -1123,6 +1157,30 @@ public class StateProviderTests(bool useFlat)
             Assert.That(provider.AccountExists(TestItem.AddressB), Is.True);
             Assert.That(provider.GetCode(codeHash), Is.SequenceEqualTo(code));
         }
+    }
+
+    [Test]
+    public void Failed_code_copy_leaves_the_next_insertion_revertible()
+    {
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        IWorldState provider = ctx.WorldState;
+        using IDisposable scope = provider.BeginScope(IWorldState.PreGenesis);
+        provider.CreateAccount(TestItem.AddressB, 0);
+        byte[] code = [0x60, 0x00];
+        ValueHash256 hash = ValueKeccak.Compute(code);
+        ReadOnlyMemory<byte> released;
+        using MemDb db = new();
+        using (DbSpanMemoryManager owner = new(db, stackalloc byte[2]))
+        {
+            released = owner.Memory;
+        }
+
+        Assert.Throws<ObjectDisposedException>(() => provider.InsertCode(TestItem.AddressB, hash, released, Prague.Instance));
+
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.InsertCode(TestItem.AddressB, hash, code, Prague.Instance);
+        provider.Restore(snapshot);
+        Assert.Throws<InvalidOperationException>(() => provider.GetCode(hash));
     }
 
     [Test]

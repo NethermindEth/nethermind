@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
@@ -11,10 +13,12 @@ using Nethermind.Facade.Filters;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Facade.Eth;
 using Nethermind.Logging;
-using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.FluentRlp;
 using Autofac.Features.AttributeFilters;
 
 namespace Nethermind.Facade.Find
@@ -26,6 +30,7 @@ namespace Nethermind.Facade.Find
         ILogManager? logManager,
         IReceiptsRecovery? receiptsRecovery,
         ISpecProvider specProvider,
+        IBlockTimestampMsProvider blockTimestampMsProvider,
         IReceiptConfig? receiptConfig = null,
         IPrunedLogsRetention? prunedLogsRetention = null)
         : ILogFinder
@@ -145,9 +150,11 @@ namespace Nethermind.Facade.Find
         /// Missing receipts on an already processed non-canonical block are unavailable history, not proof that
         /// the block still awaits execution. Reorgs change canonical membership without clearing WasProcessed.
         /// </remarks>
-        private bool WasPruned(BlockHeader header) =>
-            (_blockFinder.Head?.Number >= header.Number && _blockFinder.IsMainChain(header))
-            || _blockFinder.GetInfo(header.Number, header.Hash!).Info?.WasProcessed == true;
+        internal static bool WasPruned(IBlockFinder blockFinder, BlockHeader header) =>
+            (blockFinder.Head?.Number >= header.Number && blockFinder.IsMainChain(header))
+            || blockFinder.GetInfo(header.Number, header.Hash!).Info?.WasProcessed == true;
+
+        private bool WasPruned(BlockHeader header) => WasPruned(_blockFinder, header);
 
         protected bool RetainsLogsForFilter(LogFilter filter, ulong fromBlock, ulong toBlock) =>
             prunedLogsRetention is not null
@@ -155,26 +162,56 @@ namespace Nethermind.Facade.Find
             && prunedLogsRetention.RetainsLogsFor(filter.AddressFilter.Addresses, fromBlock, toBlock);
 
         private protected IEnumerable<TLog> FilterLogsInBlocksParallel<TBlockLogs, TLog>(LogFilter filter, IEnumerable<ulong> blockNumbers, bool tryParallel = true, CancellationToken cancellationToken = default)
-            where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog> =>
-            RunParallel(blockNumbers,
-                number => FindLogsInBlock<TBlockLogs, TLog>(filter, FindHeaderOrLogError(number, cancellationToken), cancellationToken), tryParallel, cancellationToken);
+            where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
+        {
+            Func<ReadOnlySpan<byte>, bool> bloomMatches = CreateBloomMatcher(filter);
+            return RunParallelInBatches(blockNumbers,
+                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, cancellationToken),
+                tryParallel, cancellationToken);
+        }
 
-        private IEnumerable<TLog> RunParallel<T, TLog>(IEnumerable<T> source, Func<T, IEnumerable<TLog>> worker, bool tryParallel, CancellationToken cancellationToken)
+        private IEnumerable<TLog> RunParallel<T, TLog>(IEnumerable<T> source, Func<T, IEnumerable<TLog>> worker, bool tryParallel, CancellationToken cancellationToken) =>
+            RunParallelInBatches(source, _ => worker, tryParallel, cancellationToken);
+
+        /// <param name="workerFor">
+        /// Gives the worker of a batch of items in source order, which it can prepare at once. The batch is pooled, so it must not
+        /// be kept after the call.
+        /// </param>
+        private IEnumerable<TLog> RunParallelInBatches<T, TLog>(IEnumerable<T> source, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor, bool tryParallel, CancellationToken cancellationToken)
         {
             if (!tryParallel)
             {
-                return source.SelectMany(worker);
+                return InBatches(source, workerFor);
             }
 
             // we want to support one parallel eth_getLogs call for maximum performance
             // we don't want support more than one eth_getLogs call so we don't starve CPU and threads
-            return RunParallelLazy(source, worker, cancellationToken);
+            return RunParallelLazy(source, workerFor, cancellationToken);
+        }
+
+        private static IEnumerable<TLog> InBatches<T, TLog>(IEnumerable<T> source, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor)
+        {
+            const int batchSize = MinBlocksPerParallelWorker << MaxChunkDoublings;
+            using IEnumerator<T> items = source.GetEnumerator();
+            using ArrayPoolList<T> batch = new(batchSize);
+            while (true)
+            {
+                batch.Clear();
+                while (batch.Count < batchSize && items.MoveNext()) batch.Add(items.Current);
+                if (batch.Count == 0) yield break;
+
+                Func<T, IEnumerable<TLog>> worker = workerFor(batch.AsMemory());
+                foreach (T item in batch)
+                {
+                    foreach (TLog log in worker(item)) yield return log;
+                }
+            }
         }
 
         // Must stay a lazy iterator: the lock is acquired on the first MoveNext and released in the finally,
         // so acquire and release share one enumerator lifetime. An eager version would leak the lock when the
         // result is never enumerated.
-        private IEnumerable<TLog> RunParallelLazy<T, TLog>(IEnumerable<T> source, Func<T, IEnumerable<TLog>> worker, CancellationToken cancellationToken)
+        private IEnumerable<TLog> RunParallelLazy<T, TLog>(IEnumerable<T> source, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor, CancellationToken cancellationToken)
         {
             bool canRunParallel = Interlocked.CompareExchange(ref ParallelLock, 1, 0) == 0;
             int parallelExecutions = Interlocked.Increment(ref ParallelExecutions) - 1;
@@ -185,8 +222,8 @@ namespace Nethermind.Facade.Find
                     : $"Not allowing parallel eth_getLogs, already parallel executions: {parallelExecutions}.");
 
                 IEnumerable<TLog> logs = canRunParallel
-                    ? ScanInOrderedChunks(source, worker)
-                    : source.SelectMany(worker);
+                    ? ScanInOrderedBatches(source, workerFor)
+                    : InBatches(source, workerFor);
 
                 foreach (TLog log in logs)
                 {
@@ -209,9 +246,14 @@ namespace Nethermind.Facade.Find
         /// At most one chunk per worker is in flight, so memory is bounded by that window rather than the range.
         /// Logs scanned but never yielded are disposed when they are <see cref="IDisposable"/>, as <see cref="SerializedLogs"/> hold pooled buffers.
         /// </remarks>
-        internal IEnumerable<TLog> ScanInOrderedChunks<T, TLog>(IEnumerable<T> source, Func<T, IEnumerable<TLog>> worker)
+        internal IEnumerable<TLog> ScanInOrderedChunks<T, TLog>(IEnumerable<T> source, Func<T, IEnumerable<TLog>> worker) =>
+            ScanInOrderedBatches(source, _ => worker);
+
+        /// <inheritdoc cref="ScanInOrderedChunks{T, TLog}(IEnumerable{T}, Func{T, IEnumerable{TLog}})"/>
+        /// <param name="workerFor">Gives the worker of a chunk, which it can prepare at once.</param>
+        private IEnumerable<TLog> ScanInOrderedBatches<T, TLog>(IEnumerable<T> source, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor)
         {
-            Queue<Task<List<TLog>>> pending = new(_rpcConfigGetLogsThreads);
+            Queue<Task<List<TLog>?>> pending = new(_rpcConfigGetLogsThreads);
             using CancellationTokenSource abandoned = new();
             using IEnumerator<T> items = source.GetEnumerator();
             List<TLog>? current = null;
@@ -225,16 +267,19 @@ namespace Nethermind.Facade.Find
                     while (!sourceDrained && pending.Count < _rpcConfigGetLogsThreads)
                     {
                         int chunkSize = MinBlocksPerParallelWorker << Math.Min(MaxChunkDoublings, chunksStarted++ / _rpcConfigGetLogsThreads);
-                        List<T> chunk = new(chunkSize);
-                        while (chunk.Count < chunkSize && items.MoveNext()) chunk.Add(items.Current);
-                        sourceDrained = chunk.Count < chunkSize;
-                        if (chunk.Count != 0) pending.Enqueue(Task.Run(() => ScanChunk(chunk, worker, abandoned.Token)));
+                        T[] chunk = ArrayPool<T>.Shared.Rent(chunkSize);
+                        int count = 0;
+                        while (count < chunkSize && items.MoveNext()) chunk[count++] = items.Current;
+                        sourceDrained = count < chunkSize;
+                        // Task.Run with a state object, which saves a closure and a delegate per chunk.
+                        if (count != 0) pending.Enqueue(Task.Factory.StartNew(ScanChunk<T, TLog>, (new ArraySegment<T>(chunk, 0, count), workerFor, abandoned.Token), CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default));
+                        else ArrayPool<T>.Shared.Return(chunk);
                     }
 
-                    if (!pending.TryDequeue(out Task<List<TLog>>? next)) yield break;
+                    if (!pending.TryDequeue(out Task<List<TLog>?>? next)) yield break;
 
                     current = next.GetAwaiter().GetResult();
-                    for (delivered = 0; delivered < current.Count;)
+                    for (delivered = 0; current is not null && delivered < current.Count;)
                     {
                         yield return current[delivered++];
                     }
@@ -247,22 +292,30 @@ namespace Nethermind.Facade.Find
                 ((Task)Task.WhenAll(pending)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
 
                 if (current is not null) DisposeFrom(current, delivered);
-                foreach (Task<List<TLog>> task in pending)
+                foreach (Task<List<TLog>?> task in pending)
                 {
                     if (task.IsCompletedSuccessfully) DisposeFrom(task.Result, 0);
                 }
             }
         }
 
-        private static List<TLog> ScanChunk<T, TLog>(List<T> chunk, Func<T, IEnumerable<TLog>> worker, CancellationToken abandoned)
+        private static List<TLog>? ScanChunk<T, TLog>(object? state)
         {
-            List<TLog> logs = [];
+            (ArraySegment<T> chunk, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor, CancellationToken abandoned) =
+                ((ArraySegment<T>, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>>, CancellationToken))state!;
+            // Stays null while the blocks have no logs, as most chunks of a selective filter do.
+            List<TLog>? logs = null;
             try
             {
-                foreach (T item in chunk)
+                if (!abandoned.IsCancellationRequested)
                 {
-                    if (abandoned.IsCancellationRequested) break;
-                    logs.AddRange(worker(item));
+                    Func<T, IEnumerable<TLog>> worker = workerFor(chunk);
+                    foreach (T item in chunk)
+                    {
+                        if (abandoned.IsCancellationRequested) break;
+                        IEnumerable<TLog> found = worker(item);
+                        if (!found.TryGetNonEnumeratedCount(out int count) || count != 0) (logs ??= []).AddRange(found);
+                    }
                 }
             }
             catch
@@ -271,16 +324,27 @@ namespace Nethermind.Facade.Find
                 throw;
             }
 
+            ArrayPool<T>.Shared.Return(chunk.Array!, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
+
             return logs;
         }
 
-        private static void DisposeFrom<TLog>(List<TLog> logs, int start)
+        private static void DisposeFrom<TLog>(List<TLog>? logs, int start)
         {
+            if (logs is null) return;
+
             for (int i = start; i < logs.Count; i++)
             {
                 if (logs[i] is IDisposable disposable) disposable.Dispose();
             }
         }
+
+        private static Func<ReadOnlySpan<byte>, bool> CreateBloomMatcher(LogFilter filter) => bloom =>
+        {
+            if (bloom.IsEmpty) return true;
+            BloomStructRef bloomRef = new(bloom);
+            return filter.Matches(ref bloomRef);
+        };
 
         private IEnumerable<TLog> FilterLogsIteratively<TBlockLogs, TLog>(LogFilter filter, BlockHeader fromBlock, BlockHeader toBlock, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
@@ -292,12 +356,7 @@ namespace Nethermind.Facade.Find
 
             ulong rangeSize = toBlock.Number - fromBlock.Number + 1;
             bool tryParallel = ScansInParallel(rangeSize, _rpcConfigGetLogsThreads);
-            Func<ReadOnlySpan<byte>, bool> bloomMatches = bloom =>
-            {
-                if (bloom.IsEmpty) return true;
-                BloomStructRef bloomRef = new(bloom);
-                return filter.Matches(ref bloomRef);
-            };
+            Func<ReadOnlySpan<byte>, bool> bloomMatches = CreateBloomMatcher(filter);
 
             // A block-hash filter can target a processed block that is not canonical, so a lookup by number misses it.
             if (fromBlock.Hash == toBlock.Hash)
@@ -305,11 +364,88 @@ namespace Nethermind.Facade.Find
                 return RunParallel([fromBlock], header => FindLogsInBlock<TBlockLogs, TLog>(filter, header, cancellationToken), tryParallel: false, cancellationToken);
             }
 
-            return RunParallel(BlockNumbers(fromBlock.Number, rangeSize),
-                number => FindHeaderIfBloomMatchesOrLogError(number, bloomMatches, cancellationToken) is { } header
-                    ? FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, cancellationToken)
-                    : [],
+            return RunParallelInBatches(BlockNumbers(fromBlock.Number, rangeSize),
+                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, cancellationToken),
                 tryParallel, cancellationToken);
+        }
+
+        /// <summary>
+        /// Finds the canonical headers of <paramref name="blockNumbers"/> whose bloom matches in one batch, logs the
+        /// missing blocks, prefetches their receipts, and returns the worker that finds the logs of one of these blocks.
+        /// </summary>
+        private Func<ulong, IEnumerable<TLog>> FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(LogFilter filter, ReadOnlyMemory<ulong> blockNumbers,
+            Func<ReadOnlySpan<byte>, bool> bloomMatches, CancellationToken cancellationToken)
+            where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            BlockHeader[]? matches = null;
+            using (ArrayPoolSpan<BlockHeader?> headers = new(blockNumbers.Length))
+            using (ArrayPoolSpan<bool> found = new(blockNumbers.Length))
+            {
+                _blockFinder.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers.AsMemory(), found.AsMemory());
+
+                ReadOnlySpan<ulong> numbers = blockNumbers.Span;
+                int matchCount = 0;
+                for (int i = 0; i < headers.Length; i++)
+                {
+                    if (!found[i]) LogMissingBlock(numbers[i]);
+                    if (headers[i] is not null) matchCount++;
+                }
+
+                if (matchCount != 0)
+                {
+                    matches = new BlockHeader[matchCount];
+                    matchCount = 0;
+                    for (int i = 0; i < headers.Length; i++)
+                    {
+                        if (headers[i] is { } header) matches[matchCount++] = header;
+                    }
+                }
+
+                // The rented array goes back to a shared pool, which must not keep the headers alive.
+                ((Span<BlockHeader?>)headers).Clear();
+            }
+
+            if (matches is null) return static _ => [];
+
+            if (matches.Length > 1) PrefetchReceipts(matches);
+
+            return FindLogsInMatches<TBlockLogs, TLog>(filter, matches, cancellationToken);
+        }
+
+        private void PrefetchReceipts(BlockHeader[] matches)
+        {
+            using ArrayPoolSpan<(ulong Number, ValueHash256 Hash)> blocks = new(matches.Length);
+            int count = 0;
+            for (int i = 0; i < matches.Length; i++)
+            {
+                if (matches[i].Hash is { } hash)
+                {
+                    blocks[count++] = (matches[i].Number, hash.ValueHash256);
+                }
+            }
+
+            if (count > 1) _receiptFinder.Prefetch(blocks[..count], prefetchBodies: false);
+        }
+
+        // Separate from the batch read so that a chunk with no match does not allocate the closure.
+        private Func<ulong, IEnumerable<TLog>> FindLogsInMatches<TBlockLogs, TLog>(LogFilter filter, BlockHeader[] matches, CancellationToken cancellationToken)
+            where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
+        {
+            int nextMatch = 0;
+            return number =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (nextMatch < matches.Length && matches[nextMatch].Number == number)
+                {
+                    BlockHeader header = matches[nextMatch++];
+                    return FindLogsInBlock<TBlockLogs, TLog>(filter, header.Hash, header.Number, header.Timestamp, blockTimestampMsProvider.GetTimestampMs(header), cancellationToken);
+                }
+
+                return [];
+            };
         }
 
         internal static bool ScansInParallel(ulong rangeSize, int workers) => rangeSize >= (ulong)(workers * MinBlocksPerParallelWorker);
@@ -317,10 +453,11 @@ namespace Nethermind.Facade.Find
         private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, BlockHeader? block, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog> =>
             block is not null && filter.Matches(block.Bloom!)
-                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, cancellationToken)
+                ? FindLogsInBlock<TBlockLogs, TLog>(filter, block.Hash, block.Number, block.Timestamp, blockTimestampMsProvider.GetTimestampMs(block), cancellationToken)
                 : [];
 
-        private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, Hash256? blockHash, ulong blockNumber, ulong blockTimestamp, CancellationToken cancellationToken)
+        private IEnumerable<TLog> FindLogsInBlock<TBlockLogs, TLog>(LogFilter filter, Hash256? blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs,
+            CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
         {
             if (blockHash is not null)
@@ -328,14 +465,14 @@ namespace Nethermind.Facade.Find
                 // EIP-8116: logIndex counts within the receipt.
                 bool logIndexPerReceipt = _eip8116.IsEnabled(blockNumber, blockTimestamp);
                 return _receiptFinder.TryGetReceiptsIterator(blockNumber, blockHash, out ReceiptsIterator iterator)
-                    ? FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(filter, ref iterator, blockHash, blockNumber, blockTimestamp, logIndexPerReceipt, cancellationToken)
-                    : TBlockLogs.FromBlock(FilterLogsInBlockHighMemoryAllocation(filter, blockHash, blockNumber, blockTimestamp, logIndexPerReceipt, cancellationToken));
+                    ? FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(filter, ref iterator, blockHash, blockNumber, blockTimestamp, blockTimestampMs, logIndexPerReceipt, cancellationToken)
+                    : TBlockLogs.FromBlock(FilterLogsInBlockHighMemoryAllocation(filter, blockHash, blockNumber, blockTimestamp, blockTimestampMs, logIndexPerReceipt, cancellationToken));
             }
 
             return Array.Empty<TLog>();
         }
 
-        private static IEnumerable<TLog> FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(LogFilter filter, ref ReceiptsIterator iterator, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, bool logIndexPerReceipt, CancellationToken cancellationToken)
+        private static IEnumerable<TLog> FilterLogsInBlockLowMemoryAllocation<TBlockLogs, TLog>(LogFilter filter, ref ReceiptsIterator iterator, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, bool logIndexPerReceipt, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
         {
             TBlockLogs logs = new();
@@ -359,9 +496,11 @@ namespace Nethermind.Facade.Find
                             if (filter.Accepts(ref log))
                             {
                                 // On CL workload, recovery happens about 70% of the time.
-                                iterator.RecoverLogFieldsIfNeeded(ref receipt, out Hash256? recoveredTransactionHash);
+                                ReadOnlySpan<byte> transactionHashBytes = iterator.RecoverLogFieldsIfNeeded(ref receipt, out ValueHash256 recoveredTransactionHash)
+                                    ? recoveredTransactionHash.Bytes
+                                    : receipt.TxHash.Bytes;
 
-                                logs.Add(logIndexInBlock, blockNumber, blockTimestamp, blockHash, receipt, recoveredTransactionHash, ref txHash, log, in iterator);
+                                logs.Add(logIndexInBlock, blockNumber, blockTimestamp, blockTimestampMs, blockHash, receipt, transactionHashBytes, ref txHash, log, in iterator);
                             }
 
                             logIndexInBlock++;
@@ -390,7 +529,7 @@ namespace Nethermind.Facade.Find
             return logs.Complete();
         }
 
-        private IEnumerable<FilterLog> FilterLogsInBlockHighMemoryAllocation(LogFilter filter, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, bool logIndexPerReceipt, CancellationToken cancellationToken)
+        private IEnumerable<FilterLog> FilterLogsInBlockHighMemoryAllocation(LogFilter filter, Hash256 blockHash, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, bool logIndexPerReceipt, CancellationToken cancellationToken)
         {
             TxReceipt[]? GetReceipts(Hash256 hash, ulong number)
             {
@@ -450,7 +589,7 @@ namespace Nethermind.Facade.Find
                                     receiptsRecovered = true;
                                 }
 
-                                yield return new FilterLog(logIndexInBlock, receipt, log, blockTimestamp);
+                                yield return new FilterLog(logIndexInBlock, receipt, log, blockTimestamp, blockTimestampMs: blockTimestampMs);
                             }
 
                             logIndexInBlock++;
@@ -474,16 +613,6 @@ namespace Nethermind.Facade.Find
             return block;
         }
 
-        private BlockHeader? FindHeaderIfBloomMatchesOrLogError(ulong blockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-
-            BlockHeader? block = _blockFinder.FindCanonicalHeaderIfBloomMatches(blockNumber, bloomMatches, out bool found);
-            if (!found) LogMissingBlock(blockNumber);
-
-            return block;
-        }
-
         private void LogMissingBlock(ulong blockNumber)
         {
             if (_logger.IsError) _logger.Error($"Could not find block {blockNumber} in database. eth_getLogs will return incomplete results.");
@@ -492,8 +621,8 @@ namespace Nethermind.Facade.Find
         /// <summary>Collects the logs of one block that the filter accepts, in the shape <typeparamref name="TLog"/>.</summary>
         private protected interface IBlockLogs<TSelf, TLog> : IDisposable where TSelf : struct, IBlockLogs<TSelf, TLog>
         {
-            void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
-                Hash256? recoveredTransactionHash, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator);
+            void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
+                ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator);
 
             IEnumerable<TLog> Complete();
 
@@ -508,8 +637,8 @@ namespace Nethermind.Facade.Find
         {
             private List<FilterLog>? _logs;
 
-            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
-                Hash256? recoveredTransactionHash, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator)
+            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
+                ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator)
             {
                 byte[] data = log.DataLength == 0 ? [] : new byte[log.DataLength];
                 log.CopyDataTo(data);
@@ -521,10 +650,11 @@ namespace Nethermind.Facade.Find
                     blockTimestamp,
                     blockHash,
                     receipt.Index,
-                    transactionHash ??= recoveredTransactionHash ?? receipt.TxHash.ToCommitment(),
+                    transactionHash ??= new Hash256(transactionHashBytes),
                     log.Address.ToAddress(),
                     data,
-                    topics));
+                    topics,
+                    blockTimestampMs: blockTimestampMs));
             }
 
             public readonly IEnumerable<FilterLog> Complete() => _logs ?? (IEnumerable<FilterLog>)[];
@@ -540,15 +670,16 @@ namespace Nethermind.Facade.Find
         {
             private SerializedLogs? _logs;
 
-            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, Hash256 blockHash, in TxReceiptStructRef receipt,
-                Hash256? recoveredTransactionHash, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
+            public void Add(long logIndex, ulong blockNumber, ulong blockTimestamp, ulong? blockTimestampMs, Hash256 blockHash, in TxReceiptStructRef receipt,
+                ReadOnlySpan<byte> transactionHashBytes, ref Hash256? transactionHash, in LogEntryStructRef log, in ReceiptsIterator iterator) =>
                 (_logs ??= new SerializedLogs()).Add(
                     logIndex,
                     blockNumber,
                     blockTimestamp,
+                    blockTimestampMs,
                     blockHash,
                     receipt.Index,
-                    recoveredTransactionHash is null ? receipt.TxHash.Bytes : recoveredTransactionHash.Bytes,
+                    transactionHashBytes,
                     log,
                     iterator);
 

@@ -43,11 +43,7 @@ internal sealed class FlakySnapshotServer : IDisposable
 
     public bool OmitContentLength { get; set; }
 
-    public bool RotateETagEveryRequest { get; set; }
-
     public int? HangOnceAfterBytes { get; set; }
-
-    public int? ServerErrorFirstRequests { get; set; }
 
     public bool IgnoreRangeOnce { get; set; }
 
@@ -102,9 +98,11 @@ internal sealed class FlakySnapshotServer : IDisposable
                 return;
             }
 
-            Task handler = Task.Run(() => HandleAsync(context));
+            // Track the handler before it starts, so Dispose always waits for a handler that has already run.
+            Task<Task> handler = new(() => HandleAsync(context));
             lock (_handlers)
-                _handlers.Add(handler);
+                _handlers.Add(handler.Unwrap());
+            handler.Start(TaskScheduler.Default);
         }
     }
 
@@ -113,8 +111,6 @@ internal sealed class FlakySnapshotServer : IDisposable
         int requestNumber = Interlocked.Increment(ref _requestCount);
         byte[] content = requestNumber > _switchAfterRequests ? _newContent : Content;
         string? etag = requestNumber > _switchAfterRequests ? _newETag : ETag;
-        if (RotateETagEveryRequest)
-            etag = $"\"v{requestNumber}\"";
         if (DropETagAfterRequests is int dropEtagAfter && requestNumber > dropEtagAfter)
             etag = null;
         HttpListenerResponse response = context.Response;
@@ -135,13 +131,6 @@ internal sealed class FlakySnapshotServer : IDisposable
             if (FailRequestWithStatus is (int failedRequest, int failureStatus) && requestNumber == failedRequest)
             {
                 response.StatusCode = failureStatus;
-                response.Close();
-                return;
-            }
-
-            if (ServerErrorFirstRequests is int errorCount && requestNumber <= errorCount)
-            {
-                response.StatusCode = 500;
                 response.Close();
                 return;
             }

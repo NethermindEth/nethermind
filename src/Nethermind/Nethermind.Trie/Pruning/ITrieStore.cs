@@ -57,7 +57,7 @@ namespace Nethermind.Trie.Pruning
 
         // Acquire lock, then persist and flush cache.
         // Used for full pruning operation that change underlying node storage.
-        TrieStore.StableLockScope PrepareStableState(CancellationToken cancellationToken);
+        StableLockScope PrepareStableState(CancellationToken cancellationToken);
     }
 
     /// <summary>

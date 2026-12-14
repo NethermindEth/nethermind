@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using System.Linq;
 using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -18,15 +19,18 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62;
 public class BlockBodiesMessageSerializerTests
 {
     [Test, NonParallelizable]
-    public void Deserialize_failure_returns_transactions_from_earlier_bodies()
+    public void Decode_failure_returns_transactions_from_earlier_bodies()
     {
-        Rlp body = BlockBodyDecoder.Instance.Encode(new BlockBody([Build.A.Transaction.Signed().TestObject], []));
-        Rlp malformed = Rlp.Encode(Rlp.Encode(sequence: [Rlp.Encode(Build.A.Transaction.Signed().TestObject)]), Rlp.OfEmptyByteArray);
-        byte[] bytes = Rlp.Encode(body, Rlp.OfEmptyList, body, malformed).Bytes;
+        byte[] body = BlockBodyDecoder.Instance.Encode(new BlockBody([Build.A.Transaction.Signed().TestObject], []));
+        byte[] malformed = RlpTestHelper.EncodeSequence(RlpTestHelper.EncodeSequence([Rlp.Encode(Build.A.Transaction.Signed().TestObject)]), RlpTestHelper.OfEmptyByteArray);
+        byte[] bytes = RlpTestHelper.EncodeSequence(body, RlpTestHelper.OfEmptyList, body, malformed);
         HashSet<Transaction> pooled = TransactionPoolTestHelper.Refill();
 
         using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(bytes).AsDisposable();
-        Assert.Throws<RlpException>(() => new BlockBodiesMessageSerializer().Deserialize(buffer));
+        using (BlockBodiesMessage message = new BlockBodiesMessageSerializer().Deserialize(buffer))
+        {
+            Assert.Throws<RlpReaderException>(() => _ = message.Bodies!.Bodies);
+        }
 
         TransactionPoolTestHelper.AssertAllReturned(pooled);
     }
@@ -85,23 +89,6 @@ public class BlockBodiesMessageSerializerTests
             },
             "f843f841e5e48203e8640a94b7705ae4c6f81b66cdb323c65f4e8133690fc099822710830102031b0102c0d9d8010294b7705ae4c6f81b66cdb323c65f4e8133690fc09903")
             .SetName(nameof(Should_encode_to_expected_wire_bytes) + "_body_with_withdrawal");
-    }
-
-    [TestCaseSource(nameof(GetBlockBodyValues))]
-    public void Should_not_contain_network_form_tx_wrapper(BlockBody[] bodies)
-    {
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 16).AsDisposable();
-        BlockBodiesMessageSerializer serializer = new();
-        serializer.Serialize(buffer, new BlockBodiesMessage(bodies));
-        using BlockBodiesMessage deserializedMessage = serializer.Deserialize(buffer);
-        foreach (BlockBody? body in deserializedMessage.Bodies.Bodies)
-        {
-            if (body is null) continue;
-            foreach (Transaction tx in body.Transactions.Where(static t => t.SupportsBlobs))
-            {
-                Assert.That(tx.NetworkWrapper, Is.Null);
-            }
-        }
     }
 
     private static IEnumerable<BlockBody[]> GetBlockBodyValues()

@@ -18,7 +18,7 @@ using Nethermind.Evm.Tracing;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 
-public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingFilter
+public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingFilter, ITraceOperationStart
 {
     public const string PrestateTracer = "prestateTracer";
 
@@ -36,6 +36,8 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     private TraceMemory _memoryTrace;
     private Instruction _op;
     private Address? _executingAccount;
+    // As in Geth, a storage opcode that fails before it executes reads no slot, so the slot it added is dropped.
+    private UInt256? _slotAddedByOperation;
     private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _prestate = [];
     private readonly Dictionary<AddressAsKey, NativePrestateTracerAccount> _poststate;
     private readonly HashSet<AddressAsKey> _createdAccounts;
@@ -93,8 +95,6 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         NativePrestateTracerConfig config = NativePrestateTracerConfig.FromJson(options.TracerConfig, EthereumJsonSerializer.JsonOptions);
         _diffMode = config.DiffMode;
         _includeEmpty = config.IncludeEmpty;
-        if (_diffMode && _includeEmpty)
-            throw new ArgumentException("cannot use diffMode with includeEmpty");
         _disableCode = config.DisableCode;
         _disableStorage = config.DisableStorage;
         if (_disableStorage)
@@ -148,11 +148,17 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
     /// <summary>Records the state an EIP-8141 transaction touches outside the VM, before anything reports it.</summary>
     /// <remarks>A frame transaction creates no contract. The payer, always a frame target, is charged at approval,
     /// which default code performs without entering the VM; approval also consumes EIP-8250 keyed nonces through
-    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front.</remarks>
+    /// <c>NONCE_MANAGER</c> storage, so every frame target and consumed nonce slot is read up front. A frame enters
+    /// its target without a CALL, so an EIP-7702 delegate is resolved here too; no frame can install a designation, as
+    /// the transaction has no authorization list and EIP-8298's SETCODEFROM rejects 0xEF-prefixed code.</remarks>
     private void LookupFrameTxState(Address sender, Transaction transaction)
     {
         foreach (TxFrame frame in transaction.Frames!)
-            LookupAccount(frame.Target ?? sender);
+        {
+            Address target = frame.Target ?? sender;
+            LookupAccount(target);
+            LookupDelegation(target, duringExecution: false);
+        }
 
         if (transaction.NonceKeys is { } nonceKeys && KeyedNonceManager.UsesKeyedDomain(nonceKeys))
         {
@@ -235,6 +241,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
 
         _op = opcode;
         _executingAccount = env.ExecutingAccount;
+        _slotAddedByOperation = null;
 
         IsTracingMemory = _op is Instruction.CREATE2 or Instruction.TCREATE;
         IsTracingStack = RequiresStack(_op)
@@ -267,9 +274,12 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
         {
             case Instruction.SLOAD:
             case Instruction.SSTORE:
-                if (stackLen >= 1 && _transientCreates?.Contains(_executingAccount!) != true)
+                // As in Geth, an SSTORE missing its value underflows before it executes and reads no slot.
+                if (stackLen >= (_op == Instruction.SSTORE ? 2 : 1) && _transientCreates?.Contains(_executingAccount!) != true)
                 {
                     UInt256 index = stack.PeekUInt256(0);
+                    if (_prestate[_executingAccount!].Storage?.ContainsKey(index) != true)
+                        _slotAddedByOperation = index;
                     LookupStorage(_executingAccount!, index);
                 }
                 break;
@@ -312,29 +322,32 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
             case Instruction.TCREATE:
                 if (stackLen >= 4)
                 {
+                    int offset = stack.Peek(1).ReadEthInt32();
+                    int length = stack.Peek(2).ReadEthInt32();
+                    ReadOnlySpan<byte> initCode;
                     try
                     {
-                        int offset = stack.Peek(1).ReadEthInt32();
-                        int length = stack.Peek(2).ReadEthInt32();
-                        ReadOnlySpan<byte> initCode = _memoryTrace.Slice(offset, length);
-                        ReadOnlySpan<byte> salt = stack.Peek(3);
-                        address = _op == Instruction.TCREATE
-                            ? ContractAddress.FromTransientCreate(_executingAccount!, salt, initCode)
-                            : ContractAddress.From(_executingAccount!, salt, initCode);
-                        LookupAccount(address);
-                        if (_diffMode)
-                            _createdAccounts.Add(address);
-                        if (_op == Instruction.TCREATE)
-                            (_transientCreates ??= []).Add(address);
+                        initCode = _memoryTrace.Slice(offset, length);
                     }
-                    catch
+                    catch (Exception e) when (e is ArgumentOutOfRangeException or InvalidOperationException)
                     {
                         /*
                          * The init code cannot be read: an offset or length that does not fit, or a slice
                          * past the traced memory's 1 MiB padding limit (as in geth). The account is then not
                          * looked up; StartOperation resets the state for the next operation
                          */
+                        break;
                     }
+
+                    ReadOnlySpan<byte> salt = stack.Peek(3);
+                    address = _op == Instruction.TCREATE
+                        ? ContractAddress.FromTransientCreate(_executingAccount!, salt, initCode)
+                        : ContractAddress.From(_executingAccount!, salt, initCode);
+                    LookupAccount(address);
+                    if (_diffMode)
+                        _createdAccounts.Add(address);
+                    if (_op == Instruction.TCREATE)
+                        (_transientCreates ??= []).Add(address);
                 }
                 break;
             case Instruction.CREATE:
@@ -345,6 +358,17 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                     _createdAccounts.Add(address);
                 break;
         }
+    }
+
+    /// <inheritdoc/>
+    public void ReportOperationStart(ulong gasCost, int stackHead, int stackInputs, int stackGrowth) { }
+
+    /// <inheritdoc/>
+    public void ReportOperationReady(ulong gasCost, string? error)
+    {
+        if (error is not null && _slotAddedByOperation is UInt256 slot)
+            _prestate[_executingAccount!].Storage?.Remove(slot);
+        _slotAddedByOperation = null;
     }
 
     /// <remarks>
@@ -439,10 +463,11 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                 continue;
 
             _worldState!.TryGetAccount(addr, out AccountStruct poststateAccountStruct);
+            bool sameCodeHash = !_disableCode && prestateAccount.CodeHash is { } preCodeHash && preCodeHash == poststateAccountStruct.CodeHash;
             NativePrestateTracerAccount poststateAccount = new(
                 poststateAccountStruct.Balance,
                 poststateAccountStruct.Nonce,
-                _disableCode ? default : _worldState.GetCode(addr));
+                _disableCode ? default : sameCodeHash ? prestateAccount.Code : _worldState.GetCode(addr));
             NativePrestateTracerAccount? diffAccount = new();
 
             bool modified = false;
@@ -462,7 +487,7 @@ public class NativePrestateTracer : GethLikeNativeTxTracer, IInstructionTracingF
                 modified = true;
                 diffAccount.CodeHash = postCodeHash;
             }
-            if (!_disableCode && !poststateAccount.Code.Span.SequenceEqual(prestateAccount.Code.Span))
+            if (!_disableCode && !sameCodeHash && !poststateAccount.Code.Span.SequenceEqual(prestateAccount.Code.Span))
             {
                 modified = true;
                 diffAccount.Code = poststateAccount.Code;

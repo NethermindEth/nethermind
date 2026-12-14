@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
@@ -97,6 +98,8 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
 
             // Eth and its dependencies
             .AddSingleton<IBlockForRpcFactory, BlockForRpcFactory>()
+            .AddSingleton<ICallTransactionProcessorDecorator>(NullCallTransactionProcessorDecorator.Instance)
+            .AddSingleton<IBlockTimestampMsProvider>(NullBlockTimestampMsProvider.Instance)
             .AddSingleton<HashesOnlyBlockReader>()
             .AddSingleton<IBatchConcurrencyStrategy, EthCallBatchConcurrency>()
             .RegisterBoundedJsonRpcModule<IEthRpcModule, EthModuleFactory>(jsonRpcConfig.EthModuleConcurrentInstances ?? Environment.ProcessorCount, jsonRpcConfig.Timeout)
@@ -107,7 +110,7 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
                 .AddScoped<IBlockchainBridge>((ctx) => ctx.Resolve<IBlockchainBridgeFactory>().CreateBlockchainBridge())
                     .AddSingleton<IFeeHistoryOracle, FeeHistoryOracle>()
                     .AddSingleton<IEthCapabilitiesProvider, EthCapabilitiesProvider>()
-                    .AddSingleton<FilterStore, ITimerFactory, IJsonRpcConfig>((timerFactory, rpcConfig) => new FilterStore(timerFactory, rpcConfig.FiltersTimeout))
+                    .AddSingleton<FilterStore, ITimerFactory, IJsonRpcConfig>((timerFactory, rpcConfig) => new FilterStore(timerFactory, rpcConfig.FiltersTimeout, maxFiltersPerOwner: rpcConfig.MaxFiltersPerClient))
                     .AddSingleton<FilterManager>()
                     .AddSingleton<IWitnessGeneratingBlockProcessingEnvFactory, WitnessGeneratingBlockProcessingEnvFactory>()
                     .AddSingleton<ISimulateReadOnlyBlocksProcessingEnvFactory, SimulateReadOnlyBlocksProcessingEnvFactory>()
@@ -123,10 +126,9 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             // Trace
             .AddSingleton<ParallelTraceBudget, IFlatDbConfig, ILogManager>(CreateTraceBudget)
             .AddSingleton<ParallelTraceBudgets, ISpecProvider, IFlatDbConfig, ParallelTraceBudget>(CreateParallelTraceBudgets)
-            // Each instance holds two full block-processing scopes for the life of the process, and they are built on
-            // demand and never released, so the default stays where it was: parallel tracing shares one pool across
-            // instances and does not need more of them. Operators who want more ask for them.
             .AddSingleton<IBatchConcurrencyStrategy, TraceTransactionBatchConcurrency>()
+            // Each instance holds two block-processing scopes for the life of the process. Exclusive instances are
+            // created on demand up to the capacity, or all at startup with JsonRpc.PreloadRpcModules.
             .RegisterBoundedJsonRpcModule<ITraceRpcModule, TraceModuleFactory>(jsonRpcConfig.GetTraceModuleConcurrentInstances(), jsonRpcConfig.Timeout)
                 .AddScoped<ITraceRpcModule, TraceRpcModule>()
 
@@ -168,11 +170,12 @@ public class RpcModules(IJsonRpcConfig jsonRpcConfig) : Module
             ctx.Resolve<IStaticNodesManager>(),
             ctx.Resolve<IStateReader>(),
             ctx.Resolve<IEnode>(),
-            ctx.Resolve<IInitConfig>().BaseDbPath, // IInitConfig not accessible from IAdminRpcModule, so we construct it manually here
+            // Resolved like the paths Program.ResolveDataDirectory rebases: relative to the executable directory, not the working directory
+            Path.GetFullPath(string.Empty.GetApplicationResourcePath(ctx.Resolve<IInitConfig>().DataDir)),
             ctx.Resolve<ChainSpec>().Parameters,
             ctx.Resolve<ITrustedNodesManager>(),
             ctx.Resolve<ISubscriptionManager>(),
             ctx.Resolve<IJsonRpcConfig>(),
             ctx.Resolve<IBlockProcessingPauseControl>(),
-            ctx.ResolveOptional<INodeRecordProvider>());
+            ctx.Resolve<INodeRecordProvider>());
 }

@@ -11,21 +11,24 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 
 namespace Nethermind.Consensus.Stateless;
 
 /// <summary>
 /// This class is part of the StatelessExecution tool. It's intended to be used only inside the processing pipeline.
 /// </summary>
-public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
+public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder, IStackIndependentBlockhashLookup
 {
     private readonly Dictionary<Hash256AsKey, BlockHeader> _hashToHeader;
     private readonly Dictionary<ulong, BlockHeader> _numberToHeader;
 
+    bool IStackIndependentBlockhashLookup.IsStackIndependent => GetType() == typeof(StatelessBlockTree);
+
     public StatelessBlockTree(IReadOnlyCollection<BlockHeader> headers)
     {
-        _hashToHeader = new(headers.Count);
-        _numberToHeader = new(headers.Count);
+        _hashToHeader = [with(headers.Count)];
+        _numberToHeader = [with(headers.Count)];
 
         foreach (BlockHeader header in headers)
         {
@@ -116,6 +119,11 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         WriteFlags bodiesWriteFlags = WriteFlags.None)
         => throw new NotSupportedException();
 
+    public AddBlockResult Insert(BlockHeader header, ReadOnlySpan<byte> body, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,
+        BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.None,
+        WriteFlags bodiesWriteFlags = WriteFlags.None)
+        => throw new NotSupportedException();
+
     /// <inheritdoc/>
     public bool TryRewindHead(Hash256 blockHash) => throw new NotSupportedException();
 
@@ -167,6 +175,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public void DeleteInvalidBlock(Block invalidBlock)
         => throw new NotSupportedException();
 
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot)
+        => throw new NotSupportedException();
+
     public void ReportBadBlock(Block badBlock)
         => throw new NotSupportedException();
 
@@ -211,12 +222,6 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         => throw new NotSupportedException();
 
     public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public bool IsProcessingBlock
     {
         get => throw new NotSupportedException();
         set => throw new NotSupportedException();

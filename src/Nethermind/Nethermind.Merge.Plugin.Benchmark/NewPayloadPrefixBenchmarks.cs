@@ -93,7 +93,7 @@ public class NewPayloadPrefixBenchmarks
         return preparation.TryGetBlock().Data!;
     }
 
-    private static Transaction[] BuildTransactions(int count)
+    internal static Transaction[] BuildTransactions(int count)
     {
         Transaction[] transactions = new Transaction[count];
         for (int i = 0; i < count; i++)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs.ChainSpecStyle;
@@ -72,6 +73,63 @@ public class XdcChainSpecTests
         IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, latestRound);
 
         Assert.That(spec.LimitPenaltyEpoch, Is.EqualTo(expectedLimitPenaltyEpoch));
+    }
+
+    // The reference client's TestnetV2Configs: from round 27,400,500 Apothem admits up to 108 masternodes, which its
+    // 102-validator epoch switch needs.
+    [TestCase(27_400_499UL, 25, 3, 2)]
+    [TestCase(27_400_500UL, 108, 432, 99999)]
+    public void Apothem_node_caps_follow_the_v2_config(ulong round, int masternodes, int protectors, int observers)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc-testnet.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(masternodes));
+            Assert.That(spec.MaxProtectorNodes, Is.EqualTo(protectors));
+            Assert.That(spec.MaxObserverNodes, Is.EqualTo(observers));
+        }
+    }
+
+    // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
+    // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
+    [TestCase("xdc-testnet.json", 71_551_800UL, false)]
+    [TestCase("xdc-testnet.json", 84_332_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_333_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Prague_activates_at_the_reference_block(string chainSpecFile, ulong block, bool prague)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+        IReleaseSpec spec = specProvider.GetXdcSpec(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.IsEip2028Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2537Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip2935Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7623Enabled, Is.EqualTo(prague));
+            Assert.That(spec.IsEip7702Enabled, Is.EqualTo(prague));
+            for (byte precompile = 0x0a; precompile <= 0x11; precompile++)
+            {
+                Assert.That(spec.IsPrecompile(new Address($"0x{precompile:x40}")), Is.EqualTo(prague), $"precompile 0x{precompile:x2}");
+            }
+        }
+    }
+
+    // The reference client's TestnetChainConfig.TIPProportionalRewardBlock; mainnet has not scheduled it.
+    [TestCase("xdc-testnet.json", 84_732_999UL, false)]
+    [TestCase("xdc-testnet.json", 84_733_000UL, true)]
+    [TestCase("xdc.json", 98_802_000UL, false)]
+    public void Proportional_reward_activates_at_the_reference_block(string chainSpecFile, ulong block, bool proportional)
+    {
+        ChainSpec chainSpec = LoadChainSpec(chainSpecFile);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, EngineParameters(chainSpec), LimboLogs.Instance);
+
+        Assert.That(specProvider.GetXdcSpec(block).IsTipProportionalRewardEnabled, Is.EqualTo(proportional));
     }
 
     private static ChainSpec LoadChainSpec(string chainSpecFile) =>

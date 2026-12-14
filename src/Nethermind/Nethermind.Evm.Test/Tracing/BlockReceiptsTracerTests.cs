@@ -19,6 +19,52 @@ namespace Nethermind.Evm.Test.Tracing
     public class BlockReceiptsTracerTests
     {
         [Test]
+        public void Forwards_action_error_detail_scope([Values] bool nested, [Values] bool actionOnly)
+        {
+            Transaction transaction = Build.A.Transaction.TestObject;
+            ITxTracer leaf = Substitute.For<ITxTracer>();
+            IBlockTracer blockTracer = Substitute.For<IBlockTracer>();
+            blockTracer.StartNewTxTrace(transaction).Returns(leaf);
+            using BlockReceiptsTracer? inner = nested ? new() : null;
+            if (inner is not null)
+            {
+                inner.SetOtherTracer(blockTracer);
+                blockTracer = inner;
+            }
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(blockTracer);
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(transaction).TestObject);
+            tracer.StartNewTxTrace(transaction);
+
+            tracer.ReportActionErrorDetails("fault", actionOnly);
+
+            leaf.Received(1).ReportActionErrorDetails("fault", actionOnly);
+        }
+
+        [Test]
+        public void Forwards_code_deposit_error([Values] bool nested)
+        {
+            Transaction transaction = Build.A.Transaction.TestObject;
+            ITxTracer leaf = Substitute.For<ITxTracer>();
+            IBlockTracer blockTracer = Substitute.For<IBlockTracer>();
+            blockTracer.StartNewTxTrace(transaction).Returns(leaf);
+            using BlockReceiptsTracer? inner = nested ? new() : null;
+            if (inner is not null)
+            {
+                inner.SetOtherTracer(blockTracer);
+                blockTracer = inner;
+            }
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(blockTracer);
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(transaction).TestObject);
+            tracer.StartNewTxTrace(transaction);
+
+            tracer.ReportCodeDepositError("max code size exceeded");
+
+            leaf.Received(1).ReportCodeDepositError("max code size exceeded");
+        }
+
+        [Test]
         public void Forwards_current_transaction_cancellation([Values] bool nested)
         {
             using CancellationTokenSource cancellation = new();
@@ -137,6 +183,24 @@ namespace Nethermind.Evm.Test.Tracing
         }
 
         [Test]
+        public void Fee_tracer_skips_output_unless_a_derived_tracer_may_read_it([Values] bool derived)
+        {
+            Transaction tx = Build.A.Transaction.TestObject;
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(derived ? new DerivedFeesTracer() : new FeesTracer());
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(tx).TestObject);
+            tracer.StartNewTxTrace(tx);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tracer.IsTracingOutput, Is.EqualTo(derived));
+                Assert.That(tracer.IsTracingFees, Is.True);
+            }
+        }
+
+        private sealed class DerivedFeesTracer : FeesTracer;
+
+        [Test]
         public void Reads_the_transaction_output_for_a_composite_of_block_tracers()
         {
             Transaction tx = Build.A.Transaction.TestObject;
@@ -240,6 +304,22 @@ namespace Nethermind.Evm.Test.Tracing
             tracer.MarkAsSuccess(TestItem.AddressA, 100, [], []);
 
             Assert.That(tracer.TxReceipts[0].TxType, Is.EqualTo(TxType.AccessList));
+        }
+
+        [TestCase(7ul, 30ul, 12ul)]
+        [TestCase(7ul, 10ul, 10ul)]
+        public void Sets_effective_gas_price(ulong baseFee, ulong maxFeePerGas, ulong expected)
+        {
+            Transaction transaction = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(maxFeePerGas).WithMaxPriorityFeePerGas(5).TestObject;
+            Block block = Build.A.Block.WithBaseFeePerGas(baseFee).WithTransactions(transaction).TestObject;
+
+            BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(NullBlockTracer.Instance);
+            tracer.StartNewBlockTrace(block);
+            tracer.StartNewTxTrace(transaction);
+            tracer.MarkAsSuccess(TestItem.AddressA, 100, [], []);
+
+            Assert.That(tracer.TxReceipts[0].EffectiveGasPrice, Is.EqualTo((UInt256)expected));
         }
 
         [Test]

@@ -33,6 +33,10 @@ inputs:
     description: Extra Nethermind flags, space-separated and without leading dashes.
     required: false
     default: ""
+  cl_args:
+    description: Extra consensus client flags for L1 networks, space-separated and without leading dashes.
+    required: false
+    default: ""
   external_provider:
     description: Infrastructure provider label applied to metrics and logs.
     required: false
@@ -88,8 +92,6 @@ runs:
   steps:
     - name: Set up .NET for CI scripts
       uses: actions/setup-dotnet@v6
-      with:
-        dotnet-version: 10.0.402
 
     - name: Checkout tests repository
       uses: actions/checkout@v6
@@ -144,6 +146,7 @@ runs:
         CHECKPOINT_URL: ${{ inputs.checkpoint_sync_url }}
         NODE_NAME: ${{ steps.node.outputs.name }}
         NETHERMIND_ARGS: ${{ inputs.nethermind_args }}
+        CL_ARGS: ${{ inputs.cl_args }}
         MAINNET_CONSENSUS_URL: ${{ inputs.mainnet_consensus_url }}
         MAINNET_EXECUTION_URL: ${{ inputs.mainnet_execution_url }}
         SEPOLIA_CONSENSUS_URL: ${{ inputs.sepolia_consensus_url }}

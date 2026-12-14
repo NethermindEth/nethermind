@@ -469,6 +469,17 @@ jobs:
           else
             image_mode="build"; image_ref="nethermind-rpcbench:${clean_branch}"
           fi
+          if [[ "${preset}" == "corpus-baseline" ]]; then
+            [[ "${docker_image}" != *+* && "${docker_image}" != *#* && "${docker_image}" != *[[:space:]]* ]] \
+              || fail "corpus-baseline docker_image must be a plain image reference without per-arm options or whitespace."
+            canonical_baseline_client="nethermind@${image_ref}"
+            if [[ "${user_clients_type}" == "string" ]]; then
+              normalized_clients="${user_clients#"${user_clients%%[![:space:]]*}"}"
+              normalized_clients="${normalized_clients%"${normalized_clients##*[![:space:]]}"}"
+              [[ "${normalized_clients}" == "${canonical_baseline_client}" ]] \
+                || fail "corpus-baseline tool_config.clients must be one unmodified ${canonical_baseline_client} arm."
+            fi
+          fi
           # A build fills the ARM box's ~19G root disk and takes the runner offline.
           if [[ "${arch}" == "arm64" && "${image_mode}" == "build" ]]; then
             echo "::error::The arm64 runner does not build images (branch '${branch}' has no prebuilt image). Build one first:"
@@ -684,7 +695,7 @@ jobs:
             --arg method "${corpus_method}" --arg tracer "${trace_call_tracer}" --arg types "${trace_call_types}" \
             '{cell: ($t | with_entries(select(.key as $k | $keys | index($k)))),
               replay: {corpus_method: $method, trace_call_tracer: $tracer, trace_call_types: $types},
-              node: {cpu_max_freq_khz: $freq, cpu_stabilize: $stab, cpuset: $cpuset, memory: $memory}}')"
+              node: {cpu_max_freq_khz: $freq, cpu_stabilize: $stab, cpuset: $cpuset, memory: $memory, receipt_store_tx_hashes_default: false}}')"
           cell_key="$(printf '%s' "${cell_shape}" | sha256sum | cut -c1-12)"
 
           # These paths reach root-privileged mount/rm on the runner.
@@ -840,7 +851,7 @@ jobs:
       - name: Set up .NET for CI scripts
         uses: ./rpc-bench-workspace/.github/actions/setup-dotnet
         with:
-          dotnet-version: 10.0.x
+          global-json-file: rpc-bench-workspace/global.json
 
       - name: Verify scripts checkout
         id: scripts
@@ -977,11 +988,11 @@ jobs:
           echo "Snapshot sets: ${db_sources[*]}${REFERENCE_DB_SOURCE:+ (reference: ${REFERENCE_DB_SOURCE})}; outputs under ${BENCH_TEMP} and ${DIAG_DIR}"
 
       - name: Reclaim root disk before pulling
-        if: needs.resolve.outputs.runner_label == 'reproducible-benchmarks-arm'
         shell: bash
-        # Filling the disk docker writes to kills the daemon and takes the runner with it. Docker and containerd may
-        # live on /data: check their filesystems for image space while reserving headroom on / for the runner;
-        # pruning images on /data cannot free root space.
+        # Both benchmark boxes: filling the disk docker writes to kills the daemon and takes the runner with it, and a
+        # full disk otherwise surfaces only as a failed pull. Docker and containerd may live on another filesystem (/data
+        # on ARM): check their filesystems for image space while reserving headroom on / for the runner; pruning images
+        # there cannot free root space.
         env:
           KEEP_IMAGES: |
             ${{ needs.resolve.outputs.image_ref }}
@@ -1022,8 +1033,8 @@ jobs:
           docker image prune -f || true
           docker volume ls -q | grep -E '^expb-' | xargs -r docker volume rm -f || true
           find /root/actions-runner/_diag -type f -name '*.log' -mtime +1 -delete 2>/dev/null || true
-          # On this box each run's output dir sits on the scratch disk, and only `Remove run output` deletes it -
-          # which never runs if the job dies with the box. Sweep dirs older than any live run can be.
+          # Each run's output dir sits on the scratch disk on ARM (under RUNNER_TEMP on amd64), and only `Remove run
+          # output` deletes it - which never runs if the job dies with the box. Sweep dirs older than any live run can be.
           find "${SCRATCH_ROOT}" -mindepth 1 -maxdepth 1 -type d -name 'rpcbench.*' -mtime +1 -exec rm -rf {} + 2>/dev/null || true
           apt-get clean 2>/dev/null || true
           journalctl --vacuum-size=200M 2>/dev/null || true
@@ -1774,7 +1785,7 @@ jobs:
         run: dotnet run --file scripts/rpc-bench/cleanup.cs -- || true
 
       - name: Reclaim root disk after the run
-        if: always() && needs.resolve.outputs.runner_label == 'reproducible-benchmarks-arm'
+        if: always()
         shell: bash
         run: |
           set -uo pipefail
@@ -1873,8 +1884,6 @@ jobs:
 
       - name: Set up .NET for CI scripts
         uses: ./.github/actions/setup-dotnet
-        with:
-          dotnet-version: 10.0.x
 
       - name: Summarize hot spots
         shell: bash

@@ -61,18 +61,18 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     private bool _hasStorage;
 
     // The words an operation pushes, packed into one buffer that is reused across operations.
-    private readonly ArrayPoolList<(int Offset, int Length)> _pushItems = new(4);
+    private readonly ArrayPoolList<(int Offset, int Length)> _pushItems = [with(4)];
     private byte[]? _pushBytes;
     private int _pushBytesUsed;
 
-    private readonly ArrayPoolList<VmFrame> _streamingFrames = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<VmFrame> _framePool = new(InitialFrameStackCapacity);
+    private readonly ArrayPoolList<VmFrame> _streamingFrames = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<VmFrame> _framePool = [with(InitialFrameStackCapacity)];
 
-    private readonly ArrayPoolList<ParityTraceAction> _actionPool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityAccountStateChange> _accountStateChangePool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<Dictionary<UInt256, ParityStateChange<byte[]>>> _storageDictPool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityStateChange<byte[]>> _byteStateChangePool = new(InitialFrameStackCapacity);
-    private readonly ArrayPoolList<ParityStateChange<UInt256?>> _uint256StateChangePool = new(InitialFrameStackCapacity);
+    private readonly ArrayPoolList<ParityTraceAction> _actionPool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityAccountStateChange> _accountStateChangePool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<Dictionary<UInt256, ParityStateChange<byte[]>>> _storageDictPool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityStateChange<byte[]>> _byteStateChangePool = [with(InitialFrameStackCapacity)];
+    private readonly ArrayPoolList<ParityStateChange<UInt256?>> _uint256StateChangePool = [with(InitialFrameStackCapacity)];
     private readonly RetainingArrayPool<byte> _inputPool = new();
     private readonly RetainingArrayPool<int> _traceAddressPool = new();
 
@@ -94,7 +94,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         : base(block, tx, parityTraceTypes, spec)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        if (flushIntervalEntries <= 0) throw new ArgumentOutOfRangeException(nameof(flushIntervalEntries));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(flushIntervalEntries);
 
         _writer = writer;
         _pipeWriter = pipeWriter;
@@ -261,6 +261,10 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     }
 
     protected override void ReturnExcludedAction(ParityTraceAction action) => ReturnActionTree(action);
+
+    /// <summary>Returns an action tree that left this tracer via <see cref="BuildResult"/> so a later
+    /// replacement (for example attaching a reward) does not leak pooled nodes.</summary>
+    internal void ReturnBuiltActionTree(ParityTraceAction action) => ReturnActionTree(action);
 
     private void ReturnActionTree(ParityTraceAction action)
     {
@@ -436,7 +440,7 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
         base.ReportAction(gas, value, from, to, input, callType, isPrecompileCall);
     }
 
-    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address? to,
+    public override void ReportRejectedAction(ulong gas, ulong gasLeft, UInt256 value, Address from, Address to,
         ReadOnlyMemory<byte> input, ExecutionType callType, EvmExceptionType error, bool isPrecompileCall = false)
     {
         // Mirrors the base tracer, which adds the gas made available to a rejected creation to the operation's cost.
@@ -519,9 +523,14 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
     }
 
     /// <summary>Whether <paramref name="tx"/>'s vmTrace is written as it executes.</summary>
-    /// <remarks>An EIP-8141 frame transaction's is buffered and written once it ends: each frame's operation carries
-    /// the frame's gas limit and its receipt's gasUsed, which only the end of the transaction reports.</remarks>
-    private bool StreamsVmTraceOf(Transaction? tx) => _fillVmTraceSlot && IsTracingInstructions && tx?.Type != TxType.FrameTx;
+    /// <remarks>
+    /// An EIP-8141 frame transaction's is buffered and written once it ends: each frame's operation carries
+    /// the frame's gas limit and its receipt's gasUsed, which only the end of the transaction reports.
+    /// A null transaction is the reward placeholder: it never runs the EVM, so the slot is filled with
+    /// <c>null</c> from <see cref="BuildResult"/> rather than left open for streaming opcodes.
+    /// </remarks>
+    private bool StreamsVmTraceOf(Transaction? tx) =>
+        tx is not null && _fillVmTraceSlot && IsTracingInstructions && tx.Type != TxType.FrameTx;
 
     public override ParityLikeTxTrace BuildResult()
     {

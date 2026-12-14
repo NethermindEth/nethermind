@@ -152,9 +152,8 @@ namespace Nethermind.Db
         internal static void IncrementStorageSkippedWrites(long value) => Interlocked.Add(ref _storageSkippedWrites.Value, value);
 
         /// <remarks>
-        /// For an account deleted in the same commit, whether its clear is counted depends on how the address
-        /// reached the pending-root set: one added by a storage write is pruned against <c>AccountExists</c> and
-        /// its clear is dropped, while one added by <c>MarkStorageDestroyed</c> bypasses that pruning and is counted.
+        /// The clear of an account deleted in the same commit is also counted, whether <c>ClearStorage</c> or
+        /// <c>MarkStorageDestroyed</c> cleared it.
         /// </remarks>
         [CounterMetric]
         [Description("Number of contracts whose non-empty persisted storage was explicitly cleared during a committed tree write, including trace/debug RPC state-override commits.")]
@@ -174,7 +173,7 @@ namespace Nethermind.Db
         [Description("Number of full prunings completed since the node started.")]
         public static long FullPruningCount => _fullPruningCount;
         private static long _fullPruningCount;
-        internal static void IncrementFullPruningCount() => Interlocked.Increment(ref _fullPruningCount);
+        public static void IncrementFullPruningCount() => Interlocked.Increment(ref _fullPruningCount);
 
         [DetailedMetric]
         [Description("Prewarmer get operation times")]

@@ -73,43 +73,65 @@ public sealed class RocksDbInstance(
         // application layer even when the DB files themselves are intact.
         if (corruption)
         {
-            if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}. Please restart Nethermind to attempt repair.");
+            if (logger.IsWarn) logger.Warn($"Corrupted DB detected on path {fullPath}: {rocksDbException.Message}. Please restart Nethermind to attempt repair.");
             fileSystem.File.WriteAllText(CorruptMarkerPath(fullPath), "marker");
         }
         else if (logger.IsWarn)
         {
-            logger.Warn($"IO error on DB path {fullPath}. Shutting down without repair; please restart Nethermind.");
+            logger.Warn($"IO error on DB path {fullPath}: {rocksDbException.Message}. Shutting down without repair; fix the cause (for example, free disk space) and restart Nethermind.");
         }
 
-        logger.Error($"Fast shutdown due to {name} DB {(corruption ? "corruption" : "IO error")}. Please restart.");
+        logger.Error(corruption
+            ? $"Fast shutdown due to {name} DB corruption. Please restart."
+            : $"Fast shutdown due to {name} DB IO error: {rocksDbException.Message}. Fix the cause (for example, free disk space) and restart Nethermind.");
         fatalShutdown();
     }
 
-    internal void Delete() => Delete(fullPath, settings, logger);
+    internal void Delete() => Delete(fullPath, settings, fileSystem, logger);
 
-    internal static void Delete(string fullPath, DbSettings settings, ILogger logger)
+    internal static string DeletingMarkerPath(string fullPath) => Path.Join(fullPath, DbSettings.DeletingMarkerFileName);
+
+    internal static bool Delete(string fullPath, DbSettings settings, IFileSystem fileSystem, ILogger logger)
     {
         try
         {
-            if (Directory.Exists(fullPath))
+            if (fileSystem.Directory.Exists(fullPath))
             {
+                string markerPath = DeletingMarkerPath(fullPath);
+                try
+                {
+                    fileSystem.File.WriteAllBytes(markerPath, Array.Empty<byte>());
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    if (logger.IsWarn) logger.Warn($"Could not mark the {settings.DbName} database for deletion. {e.Message}");
+                }
+
+                foreach (string file in fileSystem.Directory.EnumerateFiles(fullPath))
+                {
+                    if (Path.GetFileName(file) != DbSettings.DeletingMarkerFileName)
+                    {
+                        fileSystem.File.Delete(file);
+                    }
+                }
+
                 // We want to keep the folder if it can have subfolders with copied databases from pruning
                 if (settings.CanDeleteFolder)
                 {
-                    Directory.Delete(fullPath, true);
+                    fileSystem.Directory.Delete(fullPath, true);
                 }
                 else
                 {
-                    foreach (string file in Directory.EnumerateFiles(fullPath))
-                    {
-                        File.Delete(file);
-                    }
+                    fileSystem.File.Delete(markerPath);
                 }
             }
+
+            return true;
         }
         catch (Exception e)
         {
             if (logger.IsWarn) logger.Warn($"Could not delete the {settings.DbName} database. {e.Message}");
+            return false;
         }
     }
 

@@ -23,6 +23,7 @@ using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.Logging;
 using Nethermind.Api;
 using Nethermind.State.Flat;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
@@ -47,8 +48,9 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             // Implementation of nethermind interfaces
             .AddSingleton<FlatStateReader>()
             .AddSingleton<FlatWorldStateManager>()
-            .AddSingleton<FlatTrieVerifier, IFlatDbManager, IPersistence, ILogManager, IInitConfig>((flatDbManager, persistence, logManager, initConfig) =>
-                new FlatTrieVerifier(flatDbManager, persistence, logManager, VerifyTrieDirectory.GetApplicationResourcePath(initConfig.BaseDbPath)))
+            .AddSingleton<SnapFlatStateServer>()
+            .AddSingleton<FlatTrieVerifier, IFlatDbManager, IPersistence, ILogManager, IInitConfig, IComponentContext>((flatDbManager, persistence, logManager, initConfig, ctx) =>
+                new FlatTrieVerifier(flatDbManager, persistence, logManager, VerifyTrieDirectory.GetApplicationResourcePath(initConfig.BaseDbPath), ctx.ResolveOptionalKeyed<IDb>(DbNames.Code)))
             .AddSingleton<FlatStateBoundary>()
 
             // Stub out the pruning trie store admin RPC with a disabled response.
@@ -100,7 +102,9 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<IFlatStateRootIndex>((ctx) => new FlatStateRootIndex(
                 ctx.Resolve<IBlockTree>(),
                 ctx.Resolve<ISyncConfig>().SnapServingMaxDepth))
-            .AddSingleton<FlatTreeSyncStore>()
+            .AddSingleton<FlatTreeSyncStore, IPersistence, IPersistenceManager, ILogManager, FlatTrieVerifier, IComponentContext>(
+                (persistence, persistenceManager, logManager, trieVerifier, ctx) =>
+                    new FlatTreeSyncStore(persistence, persistenceManager, logManager, ctx.ResolveOptional<IHistoryPivotSeeder>(), trieVerifier))
             .AddSingleton<FlatFullStateFinder>()
 
             // Persistences
@@ -125,8 +129,15 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             })
             .AddSingleton<RocksDbPersistence>()
             .AddSingleton<FlatInTriePersistence>()
+            .AddSingleton<HalfPathMigrationCursor>()
             .Add<CarryForwardCachingPersistence>()
+            .Add<HalfPathFallbackPersistence>()
             .AddDecorator<IRocksDbConfigFactory, FlatRocksDbConfigAdjuster>()
+            .AddSingleton<FlatLayoutResolver>()
+            .Intercept<IFlatDbConfig>((config, ctx) =>
+            {
+                if (config.Layout == FlatLayout.Auto) ctx.Resolve<FlatLayoutResolver>().Resolve(config);
+            })
 
             .AddSingleton<IPersistence, IFlatDbConfig, IProcessExitSource, ILogManager, IComponentContext>((flatDbConfig, exitSource, logManager, ctx) =>
             {
@@ -139,9 +150,14 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                     _ => throw new NotSupportedException($"Unsupported layout {flatDbConfig.Layout}")
                 };
 
+                // Below the reader caches, so what they cache already includes the fallback.
+                if (ctx.Resolve<HalfPathMigrationCursor>().Current is not null)
+                    persistence = ctx.Resolve<HalfPathFallbackPersistence>(TypedParameter.From<IPersistence>(persistence));
+
                 IPersistence cachedReader = new CachedReaderPersistence(persistence, exitSource, logManager);
                 return flatDbConfig.EnableCarryForwardCache
-                    ? ctx.Resolve<CarryForwardCachingPersistence>(TypedParameter.From<IPersistence>(cachedReader))
+                    ? ctx.Resolve<CarryForwardCachingPersistence>(TypedParameter.From<IPersistence>(cachedReader),
+                        new NamedParameter("slotCapacity", flatDbConfig.CarryForwardSlotCapacity))
                     : cachedReader;
             })
             ;
@@ -162,6 +178,12 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
 
         if (flatDbConfig.ImportFromPruningTrieState)
             builder.SelectStepTarget(typeof(ImportFlatDb));
+
+        // Registered unconditionally: a migration, once started, continues whether or not it is still configured.
+        builder
+            .AddSingleton<HalfPathMigrator>()
+            .AddStep(typeof(PreparePruningTrieStateMigration))
+            .AddStep(typeof(StartPruningTrieStateMigration));
 
         // Only pulls the state DB open during init; PruningTrieStoreModule still decides.
         if (flatDbConfig.DropPruningTrieState)

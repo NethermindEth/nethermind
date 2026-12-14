@@ -10,14 +10,13 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Evm;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle;
 
 public record GethTraceOptions
 {
-    // Setters rather than init: source-generated metadata assigns every init-only member, defaulting absent ones, which would
-    // let one of these aliases reset the other; setters apply only the members present, in JSON order.
     [Obsolete("Use EnableMemory instead.")]
     public bool DisableMemory { get => !EnableMemory; set => EnableMemory = !value; }
 
@@ -48,11 +47,13 @@ public record GethTraceOptions
     /// and small stack values. Storage updates are counted without tracking distinct slots for the estimate.
     /// JSON Lines file budgets count emitted records including their terminating line feeds and suppress
     /// the final summary once the budget has been exceeded.
-    /// The ByNumber, ByHash and traceTransaction RPC entry points normalize their step-count limits separately from this byte budget.</remarks>
+    /// The traceBlock, ByNumber, ByHash, traceTransaction and traceCall RPC entry points normalize their step-count limits separately from this byte budget.</remarks>
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
 
     internal long OpcodeStepLimit { get; init; }
+
+    internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }
 
     internal ParsedTraceDuration ParsedTimeout { get; init; }
 
@@ -75,6 +76,7 @@ public record GethTraceOptions
     [JsonConverter(typeof(TransactionIndexConverter))]
     public ulong? TxIndex { get; init; }
 
+    [JsonConverter(typeof(TracerConfigConverter))]
     public JsonElement? TracerConfig { get; init; }
 
     public Dictionary<Address, AccountOverride>? StateOverrides { get; init; }
@@ -130,13 +132,34 @@ public record GethTraceOptions
         }
 
         [DoesNotReturn]
-        private static void ThrowInvalidToken() => throw new JsonException("Transaction index must be a hex quantity string.");
+        private static void ThrowInvalidToken() => throw new TransactionIndexFormatException("Transaction index must be a hex quantity string.");
 
         [DoesNotReturn]
-        private static void ThrowInvalidQuantity() => throw new JsonException("Invalid transaction index hex quantity.");
+        private static void ThrowInvalidQuantity() => throw new TransactionIndexFormatException("Invalid transaction index hex quantity.");
+
+        private sealed class TransactionIndexFormatException(string message) : JsonException(message), IExceptionWithSafePublicMessage;
 
         /// <inheritdoc/>
         public override void Write(Utf8JsonWriter writer, ulong value, JsonSerializerOptions options) => Nethermind.Serialization.Json.HexWriter.WriteUlongHexStringValue(writer, value);
+    }
+
+    /// <summary>Reads a tracer config as raw JSON, keeping an explicit <c>null</c> as a <see cref="JsonValueKind.Null"/> element.</summary>
+    /// <remarks>Geth passes the raw <c>tracerConfig</c> to a JavaScript tracer's <c>setup</c>, so an explicit <c>null</c> differs from an absent config.</remarks>
+    public sealed class TracerConfigConverter : JsonConverter<JsonElement?>
+    {
+        /// <inheritdoc/>
+        public override bool HandleNull => true;
+
+        /// <inheritdoc/>
+        public override JsonElement? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            JsonElement.ParseValue(ref reader);
+
+        /// <inheritdoc/>
+        public override void Write(Utf8JsonWriter writer, JsonElement? value, JsonSerializerOptions options)
+        {
+            if (value is { } config) config.WriteTo(writer);
+            else writer.WriteNullValue();
+        }
     }
 
     /// <summary>

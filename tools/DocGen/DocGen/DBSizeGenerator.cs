@@ -21,7 +21,7 @@ internal static class DBSizeGenerator
         "blobTransactions"
     ];
 
-    internal static void Generate(string docsPath, string? dbSizeSourcePath)
+    internal static bool Generate(string docsPath, string? dbSizeSourcePath)
     {
         IList<string> chainOrder =
         [
@@ -36,7 +36,7 @@ internal static class DBSizeGenerator
         dbSizeSourcePath ??= AppDomain.CurrentDomain.BaseDirectory;
 
         List<string?> chains = Directory
-            .GetFiles(dbSizeSourcePath)
+            .EnumerateFiles(dbSizeSourcePath, "*.json")
             .Select(Path.GetFileNameWithoutExtension)
             .OrderBy(c =>
             {
@@ -46,8 +46,15 @@ internal static class DBSizeGenerator
             })
             .ToList();
 
+        if (chains.Count == 0)
+        {
+            AnsiConsole.MarkupLineInterpolated($"[red]No JSON database size reports found in[/] {dbSizeSourcePath}");
+            return false;
+        }
+
         GenerateFile(Path.Join(docsPath, "docs", "fundamentals"), dbSizeSourcePath, chains!);
         GenerateFile(Path.Join(docsPath, "versioned_docs", $"version-{GetLatestVersion(docsPath)}", "fundamentals"), dbSizeSourcePath, chains!);
+        return true;
     }
 
     private static void GenerateFile(string docsPath, string dbSizeSourcePath, IList<string> chains)

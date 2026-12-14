@@ -450,6 +450,44 @@ namespace Nethermind.Core.Test
         }
 
         [Test]
+        public void ToHexString_and_HexConverter_match_reference(
+            [ValueSource(nameof(HexLengths))] int length,
+            [Values] bool withZeroX,
+            [Values] bool skipLeadingZeros)
+        {
+            byte[] input = new byte[length];
+            for (int i = 0; i < length; i++) input[i] = (byte)(i * 37 + (i >> 4) + length);
+            if (skipLeadingZeros && length > 0) input[0] = (byte)(length % 3 == 0 ? 0x00 : 0x0a);
+
+            string lower = string.Concat(input.Select(static b => b.ToString("x2")));
+            string upper = lower.ToUpperInvariant();
+            string expected = lower;
+            if (skipLeadingZeros)
+            {
+                expected = expected.TrimStart('0');
+                if (expected.Length == 0) expected = "0";
+            }
+
+            string expectedArray = withZeroX ? $"0x{expected}" : expected;
+            string expectedSpan = length == 0 ? string.Empty : expectedArray;
+
+            char[] encodedLower = new char[length * 2];
+            char[] encodedUpper = new char[length * 2];
+            HexConverter.EncodeToUtf16(input, encodedLower, HexConverter.Casing.Lower);
+            HexConverter.EncodeToUtf16(input, encodedUpper, HexConverter.Casing.Upper);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(input.ToHexString(withZeroX, skipLeadingZeros), Is.EqualTo(expectedArray));
+                Assert.That(input.AsSpan().ToHexString(withZeroX, skipLeadingZeros, withEip55Checksum: false), Is.EqualTo(expectedSpan));
+                Assert.That(new string(encodedLower), Is.EqualTo(lower));
+                Assert.That(new string(encodedUpper), Is.EqualTo(upper));
+                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Lower), Is.EqualTo(lower));
+                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Upper), Is.EqualTo(upper));
+            }
+        }
+
+        [Test]
         public void FromUtf8HexString_matches_reference([ValueSource(nameof(HexLengths))] int hexLength)
         {
             const string digits = "0123456789abcdefABCDEF";
@@ -1099,7 +1137,7 @@ namespace Nethermind.Core.Test
 
         private static void AssertIntHashesAreDistributed(Func<int, int> getHash, string context)
         {
-            HashSet<int> hashes = new(HashDistributionSampleCount);
+            HashSet<int> hashes = [with(HashDistributionSampleCount)];
             for (int value = 0; value < HashDistributionSampleCount; value++)
                 hashes.Add(getHash(value));
 
@@ -1150,10 +1188,10 @@ namespace Nethermind.Core.Test
 
         private static void AssertHash64WindowsAreDistributed(long[] hashes, string context)
         {
-            HashSet<long> fullHashes = new(hashes.Length);
-            HashSet<int> way0Sets = new(hashes.Length);
-            HashSet<int> signatures = new(hashes.Length);
-            HashSet<int> way1Sets = new(hashes.Length);
+            HashSet<long> fullHashes = [with(hashes.Length)];
+            HashSet<int> way0Sets = [with(hashes.Length)];
+            HashSet<int> signatures = [with(hashes.Length)];
+            HashSet<int> way1Sets = [with(hashes.Length)];
 
             foreach (long hash in hashes)
             {
@@ -1299,18 +1337,25 @@ namespace Nethermind.Core.Test
         public void CountZerosWordAtATime_matches_naive(
             [Values(0, 7, 8, 31, 32, 39, 223, 224, 225, 231, 247, 248, 249, 255, 256, 257, 496, 1000, 2049)] int length,
             [Values(-1, 0x00, 0x01, 0x7F, 0x80, 0xFF)] int fill,
-            [Values(0, 1, 7)] int start)
+            [Values(0, 1, 2, 3, 7)] int start)
         {
             Random rng = new(length);
-            byte[] data = new byte[start + length];
+            byte[] buffer = new byte[start + length];
+            buffer.AsSpan(0, start).Fill(0xFF);
             int expected = 0;
-            for (int i = start; i < data.Length; i++)
+            for (int i = start; i < buffer.Length; i++)
             {
-                data[i] = fill >= 0 ? (byte)fill : rng.Next(3) == 0 ? (byte)0 : (byte)rng.Next(256);
-                if (data[i] == 0) expected++;
+                buffer[i] = fill >= 0 ? (byte)fill : rng.Next(3) == 0 ? (byte)0 : (byte)rng.Next(256);
+                if (buffer[i] == 0) expected++;
             }
 
-            Assert.That(Bytes.CountZerosWordAtATime(data.AsSpan(start)), Is.EqualTo(expected));
+            ReadOnlySpan<byte> data = buffer.AsSpan(start);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Bytes.CountZerosWordAtATime(data), Is.EqualTo(expected));
+                // The 32-bit form the guest takes, which reads the bytes before a word boundary one by one.
+                Assert.That(Bytes.CountZerosInAlignedWords(data), Is.EqualTo(expected));
+            }
         }
 
         private static IEnumerable<TestCaseData> LeadingZerosCountCases()

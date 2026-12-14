@@ -14,6 +14,7 @@ using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Data;
+using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.TxPool;
 
@@ -237,12 +238,12 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
             }
             return executor.Success(result);
 
-            void Add(Transaction[] candidates)
+            void Add(MempoolTransaction[] candidates)
             {
-                foreach (Transaction candidate in candidates)
+                foreach (MempoolTransaction candidate in candidates)
                 {
                     token.ThrowIfCancellationRequested();
-                    all[candidate.Nonce] = candidate;
+                    all[candidate.Transaction.Nonce] = candidate.Transaction;
                 }
             }
         }, cancellationToken);
@@ -259,9 +260,9 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         UInt256? nextBase = null;
         UInt256? nextBlob = null;
         UInt256?[] percentiles = new UInt256?[3];
-        using (ResultWrapper<FeeHistoryResults> result = eth.eth_feeHistory(20, BlockParameter.Latest, [25, 50, 75]))
+        using (ResultWrapper<FeeHistoryResults>? result = TryReadFeeHistory(eth))
         {
-            if (result.Result.ResultType == ResultType.Success && result.Data is { } history)
+            if (result?.Result.ResultType == ResultType.Success && result.Data is { } history)
             {
                 // FeeHistoryOracle appends the next-block estimates after the sampled block fees.
                 if (history.BaseFeePerGas.Count > 1) nextBase = history.BaseFeePerGas[^1];
@@ -288,13 +289,26 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         }
         if (percentiles[0] is null || percentiles[1] is null || percentiles[2] is null)
             notes.Add("Recent tip percentiles are unavailable; a zero tip has not been assumed.");
-        bool blobIsNext = nextBlob is not null;
         if (nextBlob is null)
         {
+            // eth_blobBaseFee also returns the next block's blob base fee
             using ResultWrapper<UInt256?> fallback = eth.eth_blobBaseFee();
             if (fallback.Result.ResultType == ResultType.Success) nextBlob = fallback.Data;
         }
-        return new FeeSnapshot(nextBase, nextBlob, percentiles[0], percentiles[1], percentiles[2], blobIsNext, [.. notes]);
+        return new FeeSnapshot(nextBase, nextBlob, percentiles[0], percentiles[1], percentiles[2], nextBlob is not null, [.. notes]);
+    }
+
+    /// <returns><c>null</c> when the node's limit on concurrent fee history reads is reached; the caller then falls back as for a failed read.</returns>
+    private static ResultWrapper<FeeHistoryResults>? TryReadFeeHistory(IEthRpcModule eth)
+    {
+        try
+        {
+            return eth.eth_feeHistory(20, BlockParameter.Latest, [25, 50, 75]);
+        }
+        catch (LimitExceededException)
+        {
+            return null;
+        }
     }
 
     internal static JsonObject Diagnose(LegacyTransactionForRpc tx, ulong latest, ulong firstMissing, FeeSnapshot snapshot, Hash256? hash = null, BlockingTransaction? blockedBy = null, JsonArray? nonceGaps = null, int nonceGapsOmitted = 0)
@@ -317,7 +331,7 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         string status = nonce < latest ? "nonce_too_low" : blockedBy is not null && nonce > blockedBy.Nonce ? "pending_blocked"
             : nonce > firstMissing ? "pending_queued" : ownFeeStatus;
         nonceGaps ??= firstMissing < nonce && nonce >= latest
-            ? new JsonArray(new JsonObject { ["from"] = firstMissing.ToString(), ["to"] = firstMissing.ToString() }) : [];
+            ? [new JsonObject { ["from"] = firstMissing.ToString(), ["to"] = firstMissing.ToString() }] : [];
         JsonObject fees = [];
         if (legacy) SetFee(fees, "gasPrice", cap);
         else
@@ -336,8 +350,7 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
             fees["blobBaseFeeIsNext"] = snapshot.BlobFeeIsNext;
             notes.Add("A blob replacement must not carry fewer blobs. The fee minimum below applies to the same wrapper version; a newer wrapper version has a separate pool acceptance rule.");
             if (blobFee is null) notes.Add("The blob base fee is unavailable; blob fee readiness cannot be established.");
-            else if (snapshot.BlobFeeIsNext) notes.Add("The blob recommendation is at least twice the next block's blob base fee, or twice the old blob cap, whichever is larger.");
-            else if (!snapshot.BlobFeeIsNext) notes.Add("Only the head block's blob base fee is available; the recommendation adds 12.5% headroom.");
+            else notes.Add("The blob recommendation is at least twice the next block's blob base fee, or twice the old blob cap, whichever is larger.");
         }
 
         // Keep the rounding and zero-fee exception in sync with CompareReplacedTxByFee and CompareReplacedBlobTx.
@@ -356,8 +369,7 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         {
             BigInteger recommendedTip = BigInteger.Max(minTip, middle);
             BigInteger recommendedFee = BigInteger.Max(minFee, BigInteger.Max(2 * next + middle, recommendedTip));
-            BigInteger recommendedBlob = BigInteger.Max(blobCap * 2, blobFee is { } currentBlob
-                ? snapshot.BlobFeeIsNext ? currentBlob * 2 : (currentBlob * 9 + 7) / 8 : 0);
+            BigInteger recommendedBlob = BigInteger.Max(blobCap * 2, blobFee is { } nextBlobFee ? nextBlobFee * 2 : 0);
             if (recommendedFee <= (BigInteger)UInt256.MaxValue && recommendedTip <= (BigInteger)UInt256.MaxValue && recommendedBlob <= (BigInteger)UInt256.MaxValue)
                 recommended = FeeOffer(recommendedFee, recommendedTip, recommendedBlob);
             else notes.Add("The required replacement fees exceed uint256; no valid replacement recommendation can be given.");

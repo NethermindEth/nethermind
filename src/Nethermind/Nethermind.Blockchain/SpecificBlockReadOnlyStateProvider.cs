@@ -18,6 +18,9 @@ namespace Nethermind.Blockchain
         public Hash256 StateRoot => BaseBlock?.StateRoot ?? Keccak.EmptyTreeHash;
         public virtual BlockHeader? BaseBlock { get; } = baseBlock;
 
+        /// <inheritdoc/>
+        public void PrefetchAccounts(Span<Address> accounts) => _stateReader.PrefetchAccounts(BaseBlock, accounts);
+
         public bool TryGetAccount(Address address, out AccountStruct account) => _stateReader.TryGetAccount(BaseBlock, address, out account);
 
         public bool IsContract(Address address) => TryGetAccount(address, out AccountStruct account) && account.IsContract;

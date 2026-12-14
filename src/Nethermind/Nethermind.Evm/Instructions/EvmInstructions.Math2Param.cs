@@ -332,13 +332,7 @@ public static partial class EvmInstructions
             }
             else
             {
-                // Prepare uninitialized result, so doesn't complain when passed by ref in As call.
-                SkipInit(out result);
-                // Convert operands to signed integers and perform the modulo operation.
-                As<UInt256, Int256>(ref AsRef(in a))
-                    .Mod(
-                        in As<UInt256, Int256>(ref AsRef(in b)),
-                        out As<UInt256, Int256>(ref result));
+                SignedMod256(in a, in b, out result);
             }
         }
     }
@@ -418,20 +412,23 @@ public static partial class EvmInstructions
         ref UInt256 a = ref Add(ref exponent, 1);
 
         // Determine the effective byte-length of the exponent.
-        int leadingZeros = exponent.CountLeadingZeros() >> 3;
+        int leadingZeros = CountLeadingZeroBitsOfLimbs(ref topRef) >> 3;
         if (leadingZeros == 32)
         {
+            if (TTracingInst.IsActive) vm.TraceOperationReady(ExpGasCost.GasCost);
             // Exponent is zero, so the result is 1.
             return WriteSmallExpResult<TGasPolicy, TTracingInst>(ref topRef, 1UL, in stack, vm);
         }
 
         ulong expSize = (ulong)(32 - leadingZeros);
-        // Deduct gas proportional to the number of 32-byte words needed to represent the exponent.
+        // Charge for each significant byte of the exponent.
         if (!TGasPolicy.TryConsumeExpBytes<Eip160>(ref gas, vm.Spec, expSize))
         {
             if (TTracingInst.IsActive) vm.TraceOperationGasCost(ExpCost<Eip160>(expSize));
             return EvmExceptionType.OutOfGas;
         }
+
+        if (TTracingInst.IsActive) vm.TraceOperationReady(ExpCost<Eip160>(expSize));
 
         if (a.IsZero)
         {
@@ -443,7 +440,7 @@ public static partial class EvmInstructions
         }
 
         // The result goes to a local first: the exponent it overwrites is still an input.
-        UInt256.Exp(in a, in exponent, out UInt256 expResult);
+        Exp256(in a, in exponent, out UInt256 expResult);
         EvmStack.WriteUInt256ToSlot(ref topRef, in expResult);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
         return EvmExceptionType.None;
@@ -469,8 +466,8 @@ public static partial class EvmInstructions
         ulong expSize = 0;
         if (stack.EnsureDepth(2))
         {
-            ref UInt256 exponent = ref As<byte, UInt256>(ref Subtract(ref stack.PeekBytesByRefUnchecked(), EvmStack.WordSize));
-            expSize = (ulong)(32 - (exponent.CountLeadingZeros() >> 3));
+            ref byte exponentSlot = ref Subtract(ref stack.PeekBytesByRefUnchecked(), EvmStack.WordSize);
+            expSize = (ulong)(32 - (CountLeadingZeroBitsOfLimbs(ref exponentSlot) >> 3));
         }
 
         vm.TraceOperationGasCost(ExpCost<Eip160>(expSize));

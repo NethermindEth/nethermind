@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Buffers;
 using NUnit.Framework;
 
 namespace Nethermind.Trie.Test;
@@ -34,8 +36,61 @@ public class NibbleTests
         for (int i = 0; i < _compactEncoding.Length; i++)
         {
             byte[]? encoded = _compactEncoding[i];
+            using IDisposable _ = Assert.EnterMultipleScope();
             Assert.That(Nibbles.CompactToHexEncode(encoded), Is.EqualTo(_hexEncoding[i]));
+            Assert.That(Nibbles.CompactToHexEncode(encoded, new byte[encoded.Length * 2 + 1]).ToArray(), Is.EqualTo(_hexEncoding[i]));
         }
+    }
+
+    [TestCase(127, (byte)0x00)]
+    [TestCase(127, (byte)0x1a)]
+    [TestCase(127, (byte)0x20)]
+    [TestCase(127, (byte)0x3b)]
+    [TestCase(128, (byte)0x00)]
+    [TestCase(128, (byte)0x1a)]
+    [TestCase(128, (byte)0x20)]
+    [TestCase(128, (byte)0x3b)]
+    public void CompactToHexEncode_PooledBuffer_SlicesToExactLength(int length, byte prefix)
+    {
+        byte[] compact = new byte[length];
+        compact[0] = prefix;
+        for (int i = 1; i < length; i++)
+        {
+            compact[i] = (byte)(((i & 0x0F) << 4) | ((i + 1) & 0x0F));
+        }
+
+        // Seed the shared pool bucket with non-zero bytes so an unsliced Rent() leaks stale data.
+        int nibblesCount = length * 2 + 1;
+        byte[] dirty = ArrayPool<byte>.Shared.Rent(nibblesCount);
+        dirty.AsSpan().Fill(0xAA);
+        ArrayPool<byte>.Shared.Return(dirty);
+
+        byte[] result = Nibbles.CompactToHexEncode(compact);
+
+        int highPrefix = prefix >> 4;
+        bool isLeaf = highPrefix >= 2;
+        bool isOdd = (highPrefix & 1) == 1;
+        int expectedLength = (length * 2) - (isOdd ? 1 : 2) + (isLeaf ? 1 : 0);
+
+        byte[] expected = new byte[expectedLength];
+        int offset = 0;
+        if (isOdd)
+        {
+            expected[offset++] = (byte)(prefix & 0x0F);
+        }
+
+        for (int i = 1; i < length; i++)
+        {
+            expected[offset++] = (byte)(compact[i] >> 4);
+            expected[offset++] = (byte)(compact[i] & 0x0F);
+        }
+
+        if (isLeaf)
+        {
+            expected[offset] = 16;
+        }
+
+        Assert.That(result, Is.EqualTo(expected));
     }
 
     [TestCase(new byte[] { 0x9C }, new byte[] { 0x09, 0x0C })]
@@ -53,26 +108,23 @@ public class NibbleTests
         Assert.That(Nibbles.BytesToNibbleBytes([]), Is.Empty);
 
     [Test]
-    public void BytesToNibbleBytes_Vector128Size_ProducesCorrectOutput()
+    public void BytesToNibbleBytes_MatchesScalarReference([Range(0, 72)] int length, [Values(0, 1)] int offset)
     {
-        // Test with 16 bytes - exactly one Vector128 chunk
-        byte[] input = new byte[16];
-        for (int i = 0; i < input.Length; i++)
+        byte[] input = new byte[offset + length];
+        new Random(length).NextBytes(input);
+        byte[] output = new byte[2 * length + 2];
+        Array.Fill(output, (byte)0xEE);
+        byte[] expected = (byte[])output.Clone();
+        for (int i = 0; i < length; i++)
         {
-            input[i] = (byte)i;
+            byte value = input[offset + i];
+            expected[1 + 2 * i] = (byte)(value >> 4);
+            expected[2 + 2 * i] = (byte)(value & 0x0F);
         }
 
-        byte[] result = Nibbles.BytesToNibbleBytes(input);
+        Nibbles.BytesToNibbleBytes(input.AsSpan(offset), output.AsSpan(1, 2 * length));
 
-        // Verify each byte was correctly split into two nibbles
-        for (int i = 0; i < input.Length; i++)
-        {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(result[i * 2], Is.EqualTo((byte)(input[i] >> 4)), $"high nibble at position {i}");
-                Assert.That(result[i * 2 + 1], Is.EqualTo((byte)(input[i] & 0x0F)), $"low nibble at position {i}");
-            }
-        }
+        Assert.That(output, Is.EqualTo(expected));
     }
 
     [Test]

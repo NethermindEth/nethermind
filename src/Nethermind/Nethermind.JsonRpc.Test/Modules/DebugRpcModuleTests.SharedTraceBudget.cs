@@ -4,14 +4,18 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Blockchain.Tracing.GethStyle;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
 using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -22,7 +26,10 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.Tracing.State;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
@@ -58,7 +65,12 @@ public partial class DebugRpcModuleTests
         [Values] bool filtered, [Values("reset", "before", "after")] string expiry) =>
         AssertBufferedDeadlineRoute(indexed: true, filtered: filtered, expiry: expiry, byHash: byHash, tracer: tracer);
 
-    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, string tracer = "callTracer")
+    [Test]
+    public Task Buffered_deadline_raw_block_resets_per_transaction_and_stops_on_expiry(
+        [Values] bool filtered, [Values("reset", "before", "after")] string expiry) =>
+        AssertBufferedDeadlineRoute(indexed: false, filtered, expiry, byHash: false, raw: true);
+
+    private static async Task AssertBufferedDeadlineRoute(bool indexed, bool filtered, string expiry, bool byHash, bool raw = false, string tracer = "callTracer")
     {
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
@@ -91,8 +103,9 @@ public partial class DebugRpcModuleTests
             DeadlineClock = clock,
             TxHash = filtered ? block.Transactions[2].Hash : null
         };
-        ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> Trace() => byHash
-            ? chain.DebugRpcModule.debug_traceBlockByHash(block.Hash!, options)
+        ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> Trace() => raw
+            ? chain.DebugRpcModule.debug_traceBlock(Nethermind.Serialization.Rlp.Rlp.Encode(block), options)
+            : byHash ? chain.DebugRpcModule.debug_traceBlockByHash(block.Hash!, options)
             : chain.DebugRpcModule.debug_traceBlockByNumber(new BlockParameter(block.Number), options);
         // Keep parallel routing enabled but serialize execution so fake-clock advancement is deterministic.
         budget.Wait(CancellationToken.None);
@@ -116,7 +129,7 @@ public partial class DebugRpcModuleTests
         using ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> response = result;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(probe.Attempts, Is.EqualTo(filtered ? 0 : 1), "the full-block RPC must reach the production parallel route");
+            Assert.That(probe.Attempts, Is.EqualTo(raw || filtered ? 0 : 1), "only retained full-block RPCs take the production parallel route");
             Assert.That(probe.Completed, Is.EqualTo(indexed && !filtered && expiry == "reset" ? 1 : 0), "a successful seeded trace must not silently fall back");
             if (expiry == "reset")
             {
@@ -128,26 +141,104 @@ public partial class DebugRpcModuleTests
             {
                 Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.InvalidInput));
                 Assert.That(response.Result.Error, Is.EqualTo("execution timeout"));
+                Assert.That(response.Data, Is.Null, "an expired buffered trace must not expose partial results");
                 Assert.That(clock.Calls, indexed && !filtered ? Is.InRange(2, 3) : Is.EqualTo(filtered ? indexed ? 1 : 3 : 2),
                     "indexed workers may acquire the execution permit out of transaction order");
             }
+            if (raw)
+                Assert.That(clock.Timers, Has.Count.EqualTo(filtered ? 1 : expiry == "reset" ? 3 : 2),
+                    "each traced transaction owns a fresh budget; expiry prevents later transactions from starting");
             Assert.That(clock.Timers.TrueForAll(timer => timer.Disposed), Is.True);
         }
     }
 
-    private static Transaction[] CreateDeadlineTransactions(ulong nonce)
+    [Test]
+    [NonParallelizable]
+    public Task Named_block_registered_native_errors_include_null_results(
+        [Values("debug_traceBlockByNumber", "debug_traceBlockByHash")] string method,
+        [Values] bool streamMode, [Values] bool indexed) => AssertNativeErrorResult(method, streamMode, indexed);
+
+    [Test]
+    [NonParallelizable]
+    public Task Raw_block_registered_native_errors_omit_results(
+        [Values("debug_traceBlock", "debug_traceBadBlock")] string method, [Values] bool streamMode) =>
+        AssertNativeErrorResult(method, streamMode, indexed: false);
+
+    private static async Task AssertNativeErrorResult(string method, bool streamMode, bool indexed)
     {
-        Transaction[] transactions = new Transaction[3];
-        for (int i = 0; i < transactions.Length; i++)
-            transactions[i] = Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(nonce + (ulong)i)
-                .WithValue(1).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
-        return transactions;
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        ChangesetPrefixStateSeedSource seeds = new(index);
+        ParallelDeadlineProbe probe = new();
+        using ParallelTraceBudget budget = new(2);
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder
+                .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
+                .AddSingleton<IPrefixStateSeedSource>(seeds)
+                .AddSingleton(budget)
+                .AddSingleton<ParallelTraceBudgets, ISpecProvider>(specProvider => new ParallelTraceBudgets(specProvider, budget, changesetSeeds: true))
+                .AddDecorator<IParallelBlockTracer>((_, inner) => new DeadlineParallelTracer(inner, probe)));
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(parent, TestItem.AddressB);
+        Block block = await chain.AddBlock(CreateDeadlineTransactions(nonce));
+        Assert.That(block.Transactions, Has.Length.EqualTo(3));
+        if (indexed) IndexThroughTheCapture(chain, index, block, parent);
+        if (method == "debug_traceBadBlock") chain.Container.Resolve<IBadBlockStore>().Insert(block);
+        object selector = method switch
+        {
+            "debug_traceBlockByNumber" => block.Number,
+            "debug_traceBlock" => Rlp.Encode(block).ToHexString(true),
+            _ => block.Hash!
+        };
+        bool named = method is "debug_traceBlockByNumber" or "debug_traceBlockByHash";
+        string name = $"native-error-result-{Guid.NewGuid():N}";
+        System.Reflection.FieldInfo? registrationsField = typeof(GethLikeNativeTracerFactory)
+            .GetField("_tracers", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.That(registrationsField, Is.Not.Null, "the native tracer registry is required to remove the test registration");
+        System.Collections.IDictionary registrations = (System.Collections.IDictionary)registrationsField!.GetValue(null)!;
+        GethLikeNativeTracerFactory.RegisterTracer(name, static (options, _, transaction, _) => new ErrorResultNativeTracer(options, transaction.Hash!));
+        try
+        {
+            string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, selector, new { tracer = name, streamMode });
+            JObject json = JObject.Parse(response);
+            Assert.That(json["result"], Is.TypeOf<JArray>(), response);
+            JArray entries = (JArray)json["result"]!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, response);
+                Assert.That(entries, Has.Count.EqualTo(block.Transactions.Length), response);
+                Assert.That(probe.Attempts, Is.EqualTo(named && !streamMode ? 1 : 0));
+                Assert.That(probe.Completed, Is.EqualTo(named && !streamMode && indexed ? 1 : 0));
+                Assert.That(probe.StreamAttempts, Is.EqualTo(named && streamMode ? 1 : 0));
+                Assert.That(probe.StreamCompleted, Is.EqualTo(named && streamMode && indexed ? 1 : 0), "indexed streaming must not silently replay");
+            }
+            for (int i = 0; i < entries.Count; i++)
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That((string?)entries[i]["txHash"], Is.EqualTo(block.Transactions[i].Hash!.ToString()), response);
+                    Assert.That((string?)entries[i]["error"], Is.EqualTo("native plugin trace failure"), response);
+                    if (named) Assert.That(entries[i]["result"]?.Type, Is.EqualTo(JTokenType.Null), response);
+                    else Assert.That(((JObject)entries[i]).Property("result"), Is.Null, response);
+                }
+        }
+        finally
+        {
+            registrations.Remove(name);
+        }
+        Assert.That(GethLikeNativeTracerFactory.IsNativeTracer(name), Is.False);
+    }
+
+    private sealed class ErrorResultNativeTracer(GethTraceOptions options, Hash256 hash) : GethLikeNativeTxTracer(options)
+    {
+        public override GethLikeTxTrace BuildResult() => new() { TxHash = hash, TraceError = "native plugin trace failure" };
     }
 
     private sealed class ParallelDeadlineProbe
     {
         internal int Attempts;
         internal int Completed;
+        internal int StreamAttempts;
+        internal int StreamCompleted;
         internal Action? Cancel;
     }
 
@@ -164,8 +255,13 @@ public partial class DebugRpcModuleTests
             return completed;
         }
         public bool TryStream<TTrace>(Block block, BlockHeader parent, Func<IWorldState, Hash256, IBlockTracer<TTrace>> forTransaction,
-            Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, IParallelTraceStream<TTrace> stream, CancellationToken token) =>
-            inner.TryStream(block, parent, forTransaction, afterTransactions, stream, token);
+            Func<IWorldState, IBlockTracer<TTrace>>? afterTransactions, IParallelTraceStream<TTrace> stream, CancellationToken token)
+        {
+            probe.StreamAttempts++;
+            bool completed = inner.TryStream(block, parent, forTransaction, afterTransactions, stream, token);
+            if (completed) probe.StreamCompleted++;
+            return completed;
+        }
     }
 
     private sealed class DeadlineAdapter(ITransactionProcessorAdapter inner, DeadlineExecution clock) : ITransactionProcessorAdapter
@@ -174,13 +270,25 @@ public partial class DebugRpcModuleTests
         {
             if (!clock.Enabled) return inner.Execute(transaction, tracer);
             clock.Calls++;
-            if (clock.Expiry != "after") clock.Advance(transaction.Nonce);
+            ulong position = clock.UseExecutionIndex ? (ulong)(clock.Calls - 1) : transaction.Nonce;
+            if (clock.Expiry != "after") clock.Advance(position);
+            if (clock.UseExecutionIndex && clock.Calls == 1) clock.PrefixCancelled = tracer.IsCancelled;
+            if (position == clock.Target) clock.TargetCancelled = tracer.IsCancelled;
             TransactionResult result = inner.Execute(transaction, tracer);
-            if (clock.Expiry == "after") clock.Advance(transaction.Nonce);
+            if (clock.Expiry == "after") clock.Advance(position);
             return result;
         }
         public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(context);
         public void PrepareForInclusionCheck(Transaction transaction, ulong stateGasAvailable) => inner.PrepareForInclusionCheck(transaction, stateGasAvailable);
+    }
+
+    private static Transaction[] CreateDeadlineTransactions(ulong nonce)
+    {
+        Transaction[] transactions = new Transaction[3];
+        for (int i = 0; i < transactions.Length; i++)
+            transactions[i] = Build.A.Transaction.WithTo(TestItem.AddressC).WithNonce(nonce + (ulong)i)
+                .WithValue(1).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
+        return transactions;
     }
 
     private sealed class DeadlineExecution : TimeProvider
@@ -194,6 +302,9 @@ public partial class DebugRpcModuleTests
         internal string Expiry = "reset";
         internal Action? Cancel;
         internal int Calls;
+        internal bool? TargetCancelled;
+        internal bool? PrefixCancelled;
+        internal bool UseExecutionIndex;
         internal List<ExecutionTimer> Timers { get; } = [];
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _timestamp;
@@ -255,7 +366,7 @@ public partial class DebugRpcModuleTests
             {
                 "debug_traceBlockByHash" => block.Hash!,
                 "debug_traceBlockByNumber" => "latest",
-                "debug_traceBlock" => Nethermind.Serialization.Rlp.Rlp.Encode(block).ToString(),
+                "debug_traceBlock" => Nethermind.Serialization.Rlp.Rlp.Encode(block).ToHexString(true),
                 _ => throw new AssertionException($"Unexpected block tracing method: {method}")
             };
             return RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, blockParameter,
@@ -380,7 +491,10 @@ public partial class DebugRpcModuleTests
             new { timeout = "bad", streamMode = true });
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"invalid argument 2\"},\"id\":67}"));
+            string expected = method == "debug_traceCall"
+                ? """{"jsonrpc":"2.0","error":{"code":-32000,"message":"time: invalid duration \"bad\""},"id":67}"""
+                : """{"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid argument 2"},"id":67}""";
+            Assert.That(response, Is.EqualTo(expected));
             Assert.That(counter.Calls, Is.Zero);
         }
     }
@@ -422,7 +536,7 @@ public partial class DebugRpcModuleTests
             {
                 Assert.That(parsed["result"], Is.Null);
                 Assert.That(parsed["error"]?["code"]?.Value<int>(), Is.EqualTo(-32000));
-                Assert.That(parsed["error"]?["message"]?.Value<string>(), Does.Contain("Cannot parse 'bad'"));
+                Assert.That(parsed["error"]?["message"]?.Value<string>(), Does.Contain("time: invalid duration \"bad\""));
             }
             else
             {
@@ -430,6 +544,122 @@ public partial class DebugRpcModuleTests
                 Assert.That(parsed["result"]?["failed"]?.Value<bool>(), Is.False);
                 Assert.That(parsed["result"]?["gas"]?.Value<int>(), Is.EqualTo(21_000));
             }
+        }
+    }
+
+    [Test]
+    public async Task Indexed_call_and_storage_range_use_canonical_prefix([Values] bool useBal, [Values] bool replaceStorage)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        ExecutionCount counter = new();
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+        {
+            builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new BudgetCountingAdapter(inner, counter));
+            if (useBal) builder.AddDecorator<TransactionProcessorAdapterFactory>((_, inner) => processor => new BudgetCountingAdapter(inner(processor), counter));
+        });
+        (Address contract, Block block) = await AddStorageRangeBlocks(chain, callCount: 6);
+        if (!useBal) IndexThroughTheCapture(chain, index, block, chain.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)!);
+
+        counter.Enabled = true;
+        string slot = new string('0', 63) + "6";
+        string value = "0x" + new string('0', 63) + "7";
+        byte[] probe = Prepare.EvmCode.Log(0, 0).PushData(6).Op(Instruction.SLOAD).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done;
+        Dictionary<string, object> account = new() { ["code"] = probe.ToHexString(true) };
+        account[replaceStorage ? "state" : "stateDiff"] = new Dictionary<string, string> { ["0x" + (replaceStorage ? new string('0', 64) : slot)] = value };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            new { to = contract, gas = "0xf4240" }, block.Hash!, new { txIndex = "0x1", tracer = "callTracer", tracerConfig = new { withLog = true }, stateOverrides = new Dictionary<Address, object> { [contract] = account } });
+        JToken? result = JToken.Parse(response)["result"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)result?["output"], Is.EqualTo(replaceStorage ? "0x" + new string('0', 64) : value), response);
+            Assert.That((string?)result?["logs"]?[0]?["index"], Is.EqualTo($"0x{chain.ReceiptStorage.Get(block)[0].Logs!.Length:x}"), response);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        const string script = "{fault:function(){},result:function(ctx){return ctx.txIndex;}}";
+        LegacyTransactionForRpc duplicate = new(block.Transactions[0], default);
+        string duplicateResponse = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            duplicate, block.Hash!, new { txIndex = "0x5", tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [script] = new { }, ["callTracer"] = new { withLog = true } } });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(duplicateResponse)["result"]?[script]?.Value<int>(), Is.EqualTo(5), duplicateResponse);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        // A lookup under the same hash must retain the length of the complete block.
+        counter.Calls = 0;
+        string later = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransaction", block.Transactions[5].Hash!, new { tracer = "callTracer" });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(later)["result"]?["type"]?.Value<string>(), Is.EqualTo("CALL"), later);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 1);
+        await AssertFullSeededStorageRange(chain, block, contract, expected);
+        JToken page = await StorageRangeAt(chain, block.Hash!, 1, contract, expected[1].Key, 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)page["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected.Skip(1).Take(2)));
+            Assert.That((string?)page["nextKey"], Is.EqualTo(expected[3].Key));
+            Assert.That(counter.Calls, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Debug_storageRangeAt_commits_only_the_contract_created_in_the_prefix([Values] bool useBal)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        int commits = 0;
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+            builder.AddDecorator<GethStyleTracer.BlockProcessingComponents>((_, components) => components with
+            {
+                WorldState = new CountingRangeWorldState(components.WorldState, () => commits++)
+            }));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Address untouched = ContractAddress.From(TestItem.AddressB, nonce);
+        Address created = ContractAddress.From(TestItem.AddressB, nonce + 1);
+        Block parent = await chain.AddBlock(BuildStorageRangeDeployment(nonce));
+        Block block = await chain.AddBlock(BuildStorageRangeDeployment(nonce + 1), Build.A.Transaction.WithTo(TestItem.AddressC)
+            .WithNonce(nonce + 2).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject);
+        Assert.That(block.Transactions, Has.Length.EqualTo(2));
+        if (!useBal) IndexThroughTheCapture(chain, index, block, parent.Header);
+
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 0);
+        await AssertFullSeededStorageRange(chain, block, untouched, expected);
+        Assert.That(commits, Is.Zero, "the untouched contract can be read from the parent trie");
+        await AssertFullSeededStorageRange(chain, block, created, expected);
+        Assert.That(commits, Is.EqualTo(1), "the new contract's storage must be materialized");
+    }
+
+    private static Task<TestRpcBlockchain> BuildSeededStorageRangeChain(bool useBal, TransactionChangesetIndex index, Action<ContainerBuilder> configure) =>
+        TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+        {
+            builder.AddSingleton<ISpecProvider>(new TestSpecProvider(useBal ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false });
+            if (!useBal) builder.AddSingleton<IPrefixStateSeedSource>(new ChangesetPrefixStateSeedSource(index));
+            configure(builder);
+        });
+
+    private static async Task AssertFullSeededStorageRange(TestRpcBlockchain chain, Block block, Address contract, List<(string Key, string Value)> expected)
+    {
+        JToken range = await StorageRangeAt(chain, block.Hash!, 1, contract, "0x", expected.Count + 1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)range["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected));
+            Assert.That((string?)range["nextKey"], Is.Null);
+        }
+    }
+
+    private sealed class CountingRangeWorldState(IWorldState state, Action onCommit) : WorldStateDecorator(state)
+    {
+        public override void Commit(IReleaseSpec releaseSpec, IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true)
+        {
+            onCommit();
+            base.Commit(releaseSpec, tracer, isGenesis, commitRoots);
         }
     }
 
@@ -515,7 +745,7 @@ public partial class DebugRpcModuleTests
         }
 
         Task<string[]> RunBoth() => Task.WhenAll(
-            Task.Run(() => RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceBlockByHash", block.Hash, new { tracer = "callTracer" })),
+            Task.Run(() => RpcTest.TestSerializedRequest(chain.DebugRpcModule, rpc.Timeout, "debug_traceBlockByHash", block.Hash, new { tracer = "callTracer" })),
             Task.Run(() => RpcTest.TestSerializedRequest(chain.TraceRpcModule, "trace_block", block.Hash)));
     }
 

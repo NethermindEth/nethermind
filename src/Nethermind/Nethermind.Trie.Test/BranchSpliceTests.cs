@@ -27,12 +27,18 @@ public class BranchSpliceTests
         [Values(0, 1, 7, 14, 15)] int firstIndex, [Values] Change first,
         [Values(-1, 4, 9, 15)] int secondIndex, [Values] Change second)
     {
-        TrieNode restored = DecodedBranch();
+        byte[] previous = Encode(FreshBranch());
+        byte[] witness = (byte[])previous.Clone();
+        TrieNode restored = Decode(witness);
         TrieNode expected = FreshBranch();
         Apply(restored, expected, firstIndex, first);
         if (secondIndex > firstIndex) Apply(restored, expected, secondIndex, second);
 
-        Assert.That(Encode(restored), Is.EqualTo(Encode(expected)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Encode(restored), Is.EqualTo(Encode(expected)));
+            Assert.That(witness, Is.EqualTo(previous));
+        }
     }
 
     [Test]
@@ -65,7 +71,7 @@ public class BranchSpliceTests
 
     /// <remarks>A full branch is patched in place unless a child is deleted or embedded, which falls back to the splice.</remarks>
     [Test]
-    public void Splice_from_a_full_branch_matches_fresh_encoding([Values(0, 7, 15)] int index, [Values] Change change)
+    public void Splice_from_a_full_branch_matches_fresh_encoding([Range(0, 15)] int index, [Values] Change change)
     {
         byte[] previous = Encode(FullBranch());
         Assert.That(previous, Has.Length.EqualTo(532));
@@ -147,9 +153,6 @@ public class BranchSpliceTests
 
         return branch;
     }
-
-    /// <summary>The branch <see cref="FreshBranch"/> builds, decoded from its RLP and unsealed, as a guest trie write leaves it.</summary>
-    private static TrieNode DecodedBranch() => Decode(Encode(FreshBranch()));
 
     private static TrieNode Decode(byte[] rlp)
     {

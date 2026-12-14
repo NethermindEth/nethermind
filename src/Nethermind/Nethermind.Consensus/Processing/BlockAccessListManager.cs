@@ -10,6 +10,7 @@ using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
@@ -61,6 +62,8 @@ public partial class BlockAccessListManager(
         new(() => new(stateProvider, logManager, txProcessorFactory));
     private const int GasValidationChunkSize = 8;
     private ulong? _gasRemaining;
+    private byte[]? _suggestedEncodedBlockAccessList;
+    private Hash256? _suggestedBlockAccessListHash;
     private bool _isBuilding;
     private bool _blockAccessListsEnabled;
 
@@ -123,6 +126,9 @@ public partial class BlockAccessListManager(
     private GeneratedBlockAccessList? _currentGeneratedBlockAccessList;
     private bool VerifyOnly => _currentGeneratedBlockAccessList is null;
 
+    /// <summary>Told which executor runs each block; null in a node.</summary>
+    internal IBlockAccessListExecutionObserver? ExecutionObserver { get; set; }
+
     public void PrepareForProcessing(Block suggestedBlock, IReleaseSpec spec, ProcessingOptions options)
     {
         DisposableExtensions.DisposeAndNull(ref _readPlan);
@@ -139,6 +145,11 @@ public partial class BlockAccessListManager(
             && stateProvider.IsInScope
             && _hasParentReaderPool;
 
+        if (ExecutionObserver is not null && !suggestedBlock.IsGenesis)
+        {
+            ExecutionObserver.OnExecutionPathChosen(suggestedBlock, ParallelExecutionEnabled ? null : SequentialExecutionReason(suggestedBlock, options));
+        }
+
         // BAL-driven read warming: mirrors BlockCachePreWarmer.IsBalReadWarmingEnabled so
         // HintBal honours the same opt-in config as the prewarmer path.
         BatchReadEnabled = Enabled && blocksConfig.ParallelExecutionBatchRead;
@@ -146,7 +157,13 @@ public partial class BlockAccessListManager(
         if (Enabled)
         {
             Reset();
+            // A list kept undecoded is checked by comparing its bytes with the encoding of the generated one.
+            _suggestedEncodedBlockAccessList = suggestedBlock.BlockAccessList is null ? suggestedBlock.EncodedBlockAccessList : null;
+            _suggestedBlockAccessListHash = suggestedBlock.Header.BlockAccessListHash;
             _currentGeneratedBlockAccessList = (ParallelExecutionEnabled && !ForceConstructGeneratedBlockAccessList) ? null : GeneratedBlockAccessList;
+            // A valid block generates the accounts its access list holds.
+            if (suggestedBlock.BlockAccessList is { } suggestedAccess)
+                _currentGeneratedBlockAccessList?.EnsureCapacity(suggestedAccess.AccountChanges.Count);
             if (VerifyOnly && suggestedBlock.BlockAccessList is { TotalStorageReads: > 0 } bal)
                 _readPlan = new BalReadStoragePlan(bal);
             // Build the column-oriented validation index once per block; per-tx ChangesEqual
@@ -162,10 +179,23 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
+            if (ParallelExecutionEnabled)
+                PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);
     }
+
+    /// <summary>Names the first condition of <see cref="ParallelExecutionEnabled"/> that fails, in the order <see cref="PrepareForProcessing"/> checks them.</summary>
+    private string SequentialExecutionReason(Block suggestedBlock, ProcessingOptions options) =>
+        ZkEvmFlag.IsActive ? "single-threaded"
+        : !_blockAccessListsEnabled ? "pre-amsterdam"
+        : !blocksConfig.ParallelExecution ? "disabled"
+        : options.ContainsFlag(ProcessingOptions.ForceSequentialBlockAccessList) ? "forced"
+        : _isBuilding ? "building"
+        : suggestedBlock.BlockAccessList is null ? "no-access-list"
+        : !stateProvider.IsInScope ? "no-scope"
+        : "no-reader-pool";
 
     // Only the parallel executor drains the hint; sequential execution contends with the warming reads.
     private Task? StartBalReadWarmup(Block suggestedBlock)
@@ -175,7 +205,7 @@ public partial class BlockAccessListManager(
 
         try
         {
-            return stateProvider.HintBal(suggestedBlock.BlockAccessList);
+            return Nethermind.State.WorldState.HintBalForParallelApply(stateProvider, suggestedBlock.BlockAccessList);
         }
         catch (Exception ex)
         {
@@ -265,6 +295,41 @@ public partial class BlockAccessListManager(
         return slice is null ? 0 : _currentGeneratedBlockAccessList.CountNewItems(slice);
     }
 
+    internal bool TryMergeProductionSlice(long remaining, out int added)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        return GeneratedBlockAccessList.TryMergeWithinBudget(slice, remaining, out added);
+    }
+
+    internal void AdvanceMergedProductionSlice() => _txProcessorWithWorldStateManager!.NextTransaction();
+
+    internal int CountRetainedProductionItems(int remainingCapacity)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        int retainedItems = slice.ChangeCapacity + slice.AccountCount;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+        {
+            retainedItems += account.StorageReads.Count + account.StorageChangeCount;
+            if (retainedItems > remainingCapacity) break;
+        }
+        return retainedItems;
+    }
+
+    internal BlockAccessListAtIndex RetainProductionSlice(bool advance = true, bool merged = false)
+    {
+        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
+        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
+        if (!merged) GeneratedBlockAccessList.Merge(slice);
+        state.SetGeneratingBlockAccessList(new(8, 4) { Index = advance ? slice.Index + 1 : slice.Index });
+        return slice;
+    }
+
+    internal void ApplyProductionSlice(BlockAccessListAtIndex slice)
+    {
+        GeneratedBlockAccessList.Merge(slice);
+        _txProcessorWithWorldStateManager!.NextTransaction();
+    }
+
     public void Rollback()
     {
         if (Enabled)
@@ -283,6 +348,7 @@ public partial class BlockAccessListManager(
             // still merges per-tx slots into the target in order, preserving incremental
             // validation semantics.
             _parallelTxProcessorWithWorldStateManager!.Value.Return(balIndex);
+            PrecomputeSliceValidation(balIndex);
         }
     }
 

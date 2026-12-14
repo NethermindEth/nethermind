@@ -156,17 +156,14 @@ namespace Nethermind.Synchronization.Peers
                 using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(Timeouts.DefaultFetchHeaderTimeout);
 
-                List<Task<BlockHeader?>> requests = new(syncPeerPool.InitializedPeersCount);
+                List<Task<BlockHeader?>> requests = [with(syncPeerPool.InitializedPeersCount)];
                 foreach (PeerInfo peer in syncPeerPool.InitializedPeers)
                 {
                     requests.Add(FetchHeader(syncPeerPool, peer, hash, logger, cts.Token));
                 }
 
-                while (requests.Count > 0)
+                await foreach (Task<BlockHeader?> completedRequest in Task.WhenEach(requests))
                 {
-                    Task<BlockHeader?> completedRequest = await Task.WhenAny(requests);
-                    requests.Remove(completedRequest);
-
                     BlockHeader? header = await completedRequest;
                     if (header is not null)
                     {

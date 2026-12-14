@@ -13,6 +13,10 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     private AccountStruct _senderAccount;
     private bool? _senderHasDelegatedCode;
 
+    /// <summary>The blob sidecar the transaction travels with, or <c>null</c> when it has none.</summary>
+    /// <remarks>Replaced inside the pool when its proofs are translated or its blobs are recovered from cells.</remarks>
+    public ShardBlobNetworkWrapper? NetworkWrapper { get; internal set; }
+
     /// <summary>Set once every <c>frame_signatures</c> entry has verified against the head spec.</summary>
     /// <remarks>Lets a downstream filter assert pre-validation from what actually ran rather than from
     /// its position in the chain, so a reorder degrades to re-verifying instead of trusting a stranger.
@@ -33,6 +37,9 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
     /// <summary>Set once the pool has spent frame validation work on this transaction: verified its signatures or
     /// executed its validation prefix. A peer's validation budget stays charged for a rejection after this point.</summary>
     internal bool FrameValidationRan { get; set; }
+
+    /// <summary>Set when the transaction was rejected only for its blob sidecar, which its hash does not commit to.</summary>
+    internal bool SidecarRejected { get; set; }
 
     /// <summary>Whether a filter has taken this transaction's EIP-8141 paymaster slot and still owes its release.</summary>
     /// <remarks>The slot is counted before the filters that follow can reject, so the pool unwinds it once the

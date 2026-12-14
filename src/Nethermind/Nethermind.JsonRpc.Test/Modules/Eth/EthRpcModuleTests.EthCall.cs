@@ -15,24 +15,26 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
-using Nethermind.Init;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.Int256;
 using Nethermind.Core.Specs;
 using Nethermind.Blockchain;
+using Nethermind.Consensus;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Newtonsoft.Json.Linq;
 using Nethermind.JsonRpc.Test.Data;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Messages;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -43,6 +45,28 @@ public partial class EthRpcModuleTests
         + GasCostOf.TxValueCostEip2780
         + (ulong)GasCostOf.NewAccountState;
     private const string FreshRecipientAddress = "0xc278000000000000000000000000000000000000";
+
+    [Test]
+    public async Task Successive_calls_do_not_share_block_overrides()
+    {
+        using Context ctx = await Context.CreateWithLondonEnabled();
+        Address target = TestItem.AddressB;
+        Dictionary<Address, AccountOverride> overrides = new()
+        {
+            [target] = new() { Code = Prepare.EvmCode.Op(Instruction.TIMESTAMP).MSTORE(0).RETURN(0, 32).Done }
+        };
+        ulong timestamp = ctx.Test.BlockTree.Head!.Timestamp;
+        foreach (ulong? time in new ulong?[] { timestamp + 1, null, timestamp + 2, null })
+        {
+            BlockOverride? blockOverride = time is null ? null : new() { Time = time };
+            ResultWrapper<HexBytes> result = ctx.Test.EthRpcModule.eth_call(ProbeCall(target, gasPrice: null), null, overrides, blockOverride);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(new UInt256(result.Data.Bytes.Span, isBigEndian: true), Is.EqualTo((UInt256)(time ?? timestamp)));
+            }
+        }
+    }
 
     [Test]
     public async Task EthCall_FrameTransactions_RequireActivation([Values] bool enabled)
@@ -65,6 +89,33 @@ public partial class EthRpcModuleTests
         {
             Assert.That(parsed["error"], Is.Not.Null, response);
             Assert.That(parsed["error"]!["message"]!.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
+    }
+
+    /// <summary>A frame entry's P256 signature is checked by the verifier selected for the call, even when the
+    /// protocol's verifier accepted the same entry in an earlier call.</summary>
+    [Test]
+    public async Task EthCall_FrameP256UsesTheVerifierSelectedForTheCall()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        // Both gas dimensions given, so each call runs the transaction once, without a frame gas search.
+        foreach (FrameForRpc frame in request.Frames!) frame.StateGas = 0;
+        // Entry 0 stays the default VERIFY frame's placeholder; entry 1 is a P256 entry the protocol verifies.
+        request.Signatures = [.. request.Signatures!, new FrameSignatureForRpc(FrameTxTestFrames.FreshP256DigestSignature())];
+        // The BLS12-381 pairing check, moved to the P256VERIFY address, rejects the 160-byte input it is given.
+        object? selectPairingCheck = JsonSerializer.Deserialize<object>(
+            """{"0x000000000000000000000000000000000000000f":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000100"}}""");
+
+        string control = await ctx.Test.TestEthRpc("eth_call", request, "latest");
+        string selected = await ctx.Test.TestEthRpc("eth_call", request, "latest", selectPairingCheck);
+
+        JToken controlJson = JToken.Parse(control);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(controlJson["error"], Is.Null, control);
+            Assert.That(controlJson["result"]?.Value<string>(), Is.EqualTo("0x"), control);
+            Assert.That(JToken.Parse(selected)["error"]?["message"]?.Value<string>() ?? string.Empty, Does.Contain(FrameTxSignatureValidator.InvalidSignature), selected);
         }
     }
 
@@ -149,6 +200,29 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Rpc_skips_an_authorization_whose_chain_id_exceeds_64_bits(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Prague.Instance));
+
+        async Task<JToken> Call(string chainId)
+        {
+            using JsonDocument call = JsonDocument.Parse(
+                $"{{\"from\":\"{TestItem.AddressA}\",\"to\":\"{TestItem.AddressB}\",\"authorizationList\":[{{\"chainId\":\"{chainId}\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]}}");
+            return JToken.Parse(await ctx.Test.TestEthRpc(method, call.RootElement, "latest"));
+        }
+
+        JToken wrongChain = await Call("0x2");
+        JToken wideChain = await Call("0x10000000000000001");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wideChain["error"], Is.Null, wideChain.ToString());
+            Assert.That(JToken.DeepEquals(wideChain["result"], wrongChain["result"]), Is.True, $"{wideChain} vs {wrongChain}");
+        }
+    }
+
+    [Test]
     public async Task Rpc_rejects_unsupported_call_block_overrides(
         [Values("eth_call", "eth_estimateGas")] string method,
         [Values("beaconRoot", "withdrawals", "nonemptyWithdrawals", "both", "null")] string field)
@@ -182,7 +256,7 @@ public partial class EthRpcModuleTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(expectedMessage is BlockOverride.BeaconRootNotSupported or BlockOverride.WithdrawalsNotSupported ? ErrorCodes.InvalidParams : ErrorCodes.InvalidInput), response);
             Assert.That(error?["message"]?.Value<string>(), Is.EqualTo(expectedMessage), response);
         }
     }
@@ -299,6 +373,34 @@ public partial class EthRpcModuleTests
             Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(Berlin.Instance.Name)), response);
         else
             Assert.That(error, Is.Null, response);
+    }
+
+    /// <summary>
+    /// On a block from before the merge a <c>prevRandao</c> override decides PREVRANDAO when the overridden block is from
+    /// London on, as in geth's <c>eth_call</c>. The estimate follows the call, although geth's estimator reads the difficulty.
+    /// </summary>
+    [Test]
+    public async Task Rpc_call_on_a_pre_merge_block_takes_a_prevRandao_override_from_London_on(
+        [Values("eth_call", "eth_estimateGas")] string method,
+        [Values] bool london)
+    {
+        using Context ctx = await Context.Create(new CustomSpecProvider(((ForkActivation)0, Berlin.Instance), ((ForkActivation)1, London.Instance)),
+            configurer: builder => builder.AddSingleton<IPoSSwitcher>(NoPoS.Instance));
+        BlockHeader head = ctx.Test.BlockTree.Head!.Header;
+        head.Difficulty = (UInt256)5;
+        head.MixHash = TestItem.KeccakH;
+        head.IsPostMerge = false;
+        // PUSH32 X PREVRANDAO EQ PUSH1 42 JUMPI PUSH1 0 DUP1 REVERT JUMPDEST STOP: stops only when PREVRANDAO is X.
+        string code = $"0x7f{TestItem.KeccakA.ToString(false)}4414602a57600080fd5b00";
+        object stateOverride = new Dictionary<string, object> { [TestItem.AddressC.ToString()] = new { code } };
+        object blockOverride = london ? new { prevRandao = TestItem.KeccakA.ToString() } : new { prevRandao = TestItem.KeccakA.ToString(), number = "0x0" };
+
+        string response = await ctx.Test.TestEthRpc(method, new { from = TestItem.AddressA.ToString(), to = TestItem.AddressC.ToString() }, "latest", stateOverride, blockOverride);
+
+        // Under London the call succeeds. On a Berlin block it reads the difficulty and reverts with no data; any other
+        // error fails the test.
+        JToken? expectedError = london ? null : JObject.FromObject(new { code = ErrorCodes.ExecutionReverted, message = "execution reverted", data = "0x" });
+        Assert.That(JToken.DeepEquals(JToken.Parse(response)["error"], expectedError), Is.True, response);
     }
 
     [Test]
@@ -559,6 +661,51 @@ public partial class EthRpcModuleTests
         AssertAccountDoesNotExist(ctx, TestAccount);
     }
 
+    /// <summary>
+    /// A call with the fields and signature of a signed transaction runs as its <c>from</c>, here a sender with no account, or
+    /// as the zero address when <c>from</c> is omitted, as an unsigned call does.
+    /// </summary>
+    [Test]
+    public async Task Rpc_runs_a_signed_call_as_its_from(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList", "eth_simulateV1")] string method, [Values] bool fromOmitted)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        Address from = fromOmitted ? Address.Zero : TestItem.AddressF;
+        // eth_createAccessList requires a non-zero fee cap; priced, the call names the sender that cannot pay for it.
+        bool priced = method == "eth_createAccessList";
+        EIP1559TransactionForRpc call = SignedCallScenario.BuildCall(ctx.Test.EthereumEcdsa, ctx.Test.SpecProvider.ChainId, fromOmitted ? null : from, unpriced: !priced);
+        // Stops when the caller is `from` and hits an invalid instruction otherwise.
+        Dictionary<string, object> stateOverride = new() { [TestItem.AddressB.ToString()] = new { code = $"0x73{from.ToString(false, false)}3314601b57fe5b00" } };
+
+        string response = method == "eth_simulateV1"
+            ? await ctx.Test.TestEthRpc(method, new { blockStateCalls = new[] { new { stateOverrides = stateOverride, calls = new[] { call } } }, validation = false })
+            : await ctx.Test.TestEthRpc(method, call, "latest", stateOverride);
+
+        JToken parsed = JToken.Parse(response);
+        if (priced)
+        {
+            Assert.That(response, Does.Contain($"insufficient funds for gas * price + value: address {from}").IgnoreCase);
+            return;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed["error"], Is.Null, response);
+            if (method == "eth_simulateV1") Assert.That((string?)parsed["result"]?[0]?["calls"]?[0]?["status"], Is.EqualTo("0x1"), response);
+        }
+    }
+
+    [Test]
+    public async Task Eth_call_with_r_and_s_but_no_v_reports_the_missing_v()
+    {
+        using Context ctx = await Context.Create();
+        using JsonDocument call = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",\"to\":\"{TestItem.AddressB}\",\"r\":\"0x1\",\"s\":\"0x2\"}}");
+
+        string response = await ctx.Test.TestEthRpc("eth_call", call.RootElement, "latest");
+
+        Assert.That(response, Is.EqualTo("""{"jsonrpc":"2.0","error":{"code":-32000,"message":"missing or invalid v for the signature in r and s"},"id":67}"""));
+    }
+
     [Test]
     public async Task Eth_call_web3_sample_not_enough_gas_other_account()
     {
@@ -632,6 +779,50 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride);
 
         Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("stack limit reached 1024 (1023)"), serialized);
+    }
+
+    /// <summary>Each call starts from the block's state, whatever an earlier call or run on the same env changed.</summary>
+    /// <remarks>
+    /// The sender pays for the gas of one run only, and a successful run writes a storage slot that the next run would
+    /// return instead of zero. A failed run consumes all its gas, so the rerun that names the failure has the funds only
+    /// when it starts from the block's state.
+    /// </remarks>
+    /// <param name="fails">Whether the call fails with an invalid opcode, which a rerun then names.</param>
+    /// <param name="overridesState">Whether the call runs with a state override, in the env that applies it, rather than in a shared env.</param>
+    [Test]
+    public async Task Eth_call_repeated_starts_from_the_state_of_the_block([Values] bool fails, [Values] bool overridesState)
+    {
+        const string contract = "0xc200000000000000000000000000000000000000";
+        const string sender = "0xc300000000000000000000000000000000000000";
+        // Without fails: return slot 0, then write 1 to it. With fails: INVALID.
+        string code = fails ? "0xfe" : "0x600054600160005560005260206000f3";
+        // With overridesState, the block has STOP, so a run that loses the override fails the assertions.
+        string genesisCode = overridesState ? "0x00" : code;
+        // 100,000 gas at 1 gwei costs 1e14 wei.
+        UInt256 balance = 150_000_000_000_000;
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance), configurer: builder => builder
+            .WithGenesisPostProcessor((_, state) =>
+            {
+                state.CreateAccount(new Address(sender), balance);
+                state.CreateAccount(new Address(contract), UInt256.Zero);
+                state.InsertCode(new Address(contract), Bytes.FromHexString(genesisCode), Osaka.Instance);
+            }));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{sender}}","to":"{{contract}}","gas":"0x186a0","gasPrice":"0x3b9aca00"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>($$$"""{"{{{contract}}}":{"code":"{{{code}}}"}}""");
+
+        for (int call = 0; call < 3; call++)
+        {
+            string serialized = overridesState
+                ? await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride)
+                : await ctx.Test.TestEthRpc("eth_call", transaction, "latest");
+
+            JToken response = JToken.Parse(serialized);
+            if (fails)
+                Assert.That(response["error"]?["message"]?.Value<string>(), Is.EqualTo("invalid opcode: INVALID"), $"call {call}: {serialized}");
+            else
+                Assert.That(response["result"]?.Value<string>(), Is.EqualTo("0x" + new string('0', 64)), $"call {call}: {serialized}");
+        }
     }
 
     [Test]
@@ -717,16 +908,42 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Eth_call_methods_share_empty_creation_defaults(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Prague.Instance));
+        ctx.Test.Container.Resolve<IJsonRpcConfig>().EstimateErrorMargin = 0;
+        string response = await ctx.Test.TestEthRpc(method,
+            new { from = TestItem.AddressA.ToString(), gas = "0x186a0" }, "latest");
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            if (method == "eth_createAccessList")
+            {
+                Assert.That((string?)json["result"]?["gasUsed"], Is.EqualTo("0xcf08"), response);
+                Assert.That(json["result"]?["accessList"], Is.Empty, response);
+            }
+            else
+            {
+                Assert.That((string?)json["result"], Is.EqualTo(method == "eth_call" ? "0x" : "0xcf08"), response);
+            }
+        }
+    }
+
+
+    [Test]
     public async Task Eth_call_create_tx_with_empty_data()
     {
         using Context ctx = await Context.Create();
-        LegacyTransactionForRpc transaction = new(new Transaction(), new(BlockchainIds.Mainnet))
+        LegacyTransactionForRpc transaction = new()
         {
-            From = TestItem.AddressA
+            From = TestItem.AddressA,
+            Gas = 100_000
         };
         string serialized =
             await ctx.Test.TestEthRpc("eth_call", transaction, "latest");
-        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"contract creation without any data provided\"},\"id\":67}"));
+        Assert.That(serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x\",\"id\":67}"));
     }
 
     [Test]
@@ -751,7 +968,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_call_with_accessList()
     {
-        TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+        using TestRpcBlockchain test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
             .Build(new TestSpecProvider(Berlin.Instance));
 
         (byte[] code, AccessListForRpc accessList) = GetTestAccessList();
@@ -906,13 +1123,14 @@ public partial class EthRpcModuleTests
         }
     }
 
-    [Test]
-    public async Task Eth_call_with_revert()
+    [TestCase("wrong-parameters")]
+    [TestCase("réverted ✓")]
+    [TestCase("a\nb\tc", @"a\nb\tc")]
+    public async Task Eth_call_with_revert(string errorMessage, string? jsonEscapedMessage = null)
     {
         using Context ctx = await Context.CreateWithLondonEnabled();
 
         AbiSignature<string> errorSignature = new AbiSignature("Error").With(AbiType.String);
-        string errorMessage = "wrong-parameters";
         byte[] encodedError = AbiCodec.Encode(errorSignature, errorMessage);
         string abiEncodedErrorMessage = encodedError.ToHexString(true);
 
@@ -925,7 +1143,7 @@ public partial class EthRpcModuleTests
             $$"""{"from": "{{SecondaryTestAddress}}", "type": "0x2", "data": "{{dataStr}}", "gas": 1000000}""")!;
         string serialized = await ctx.Test.TestEthRpc("eth_call", transaction);
         Assert.That(
-            serialized, Is.EqualTo($$"""{"jsonrpc":"2.0","error":{"code":3,"message":"execution reverted: {{errorMessage}}","data":"{{abiEncodedErrorMessage}}"},"id":67}"""));
+            serialized, Is.EqualTo($$"""{"jsonrpc":"2.0","error":{"code":3,"message":"execution reverted: {{jsonEscapedMessage ?? errorMessage}}","data":"{{abiEncodedErrorMessage}}"},"id":67}"""));
     }
 
     [Test]
@@ -1010,6 +1228,96 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride);
 
         Assert.That(JToken.Parse(serialized), Is.EqualTo(JToken.Parse(expectedResult)).Using(JToken.EqualityComparer));
+    }
+
+    [Test]
+    public async Task Call_methods_reject_an_invalid_precompile_move_as_invalid_input(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList")] string method,
+        [Values("not a precompile", "onto an overridden account", "onto itself")] string move)
+    {
+        string stateOverrideJson = move switch
+        {
+            "not a precompile" => """{"0xc100000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
+            "onto an overridden account" => """{"0x0000000000000000000000000000000000000004":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"},"0xc200000000000000000000000000000000000000":{"balance":"0x1"}}""",
+            _ => """{"0x0000000000000000000000000000000000000004":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000004"}}"""
+        };
+        object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
+        using Context ctx = await Context.Create();
+
+        string serialized = await ctx.Test.TestEthRpc(method, transaction, "latest", JsonSerializer.Deserialize<object>(stateOverrideJson));
+
+        Assert.That(JToken.Parse(serialized)["error"]?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), serialized);
+    }
+
+    // Geth checks accounts in ascending address order and the move of an account before its storage.
+    [TestCase("""{"0xc300000000000000000000000000000000000000":{"state":{},"stateDiff":{}},"0xc100000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
+        TestName = "Call methods report the invalid entry with the lowest address")]
+    [TestCase("""{"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{},"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""",
+        TestName = "Call methods report an invalid move before a storage conflict")]
+    [TestCase("""{"0xc300000000000000000000000000000000000000":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"},"0xc100000000000000000000000000000000000000":{"state":{},"stateDiff":{}}}""",
+        "has both 'state' and 'stateDiff'", TestName = "Call methods report a lower storage conflict before an invalid move")]
+    public async Task Call_methods_report_the_first_invalid_state_override(string stateOverrideJson, string reason = "is not a precompile")
+    {
+        object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
+        using Context ctx = await Context.Create();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", JsonSerializer.Deserialize<object>(stateOverrideJson));
+
+        JToken? error = JToken.Parse(serialized)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), serialized);
+            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo($"account {new Address("0xc100000000000000000000000000000000000000").ToString(withEip55Checksum: true)} {reason}"), serialized);
+        }
+    }
+
+    [Test]
+    public async Task Call_methods_check_a_precompile_move_against_the_fork_of_the_block_override(
+        [Values("eth_call", "eth_estimateGas")] string method,
+        [Values] bool intoOsaka)
+    {
+        using Context ctx = await Context.Create(new CustomSpecProvider(((ForkActivation)0, Prague.Instance), ((ForkActivation)1, Osaka.Instance)));
+        object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000"}""");
+        // P256VERIFY is a precompile from Osaka on.
+        object? stateOverride = JsonSerializer.Deserialize<object>("""{"0x0000000000000000000000000000000000000100":{"movePrecompileToAddress":"0xc200000000000000000000000000000000000000"}}""");
+        object blockOverride = new { number = intoOsaka ? "0x1" : "0x0" };
+
+        string serialized = await ctx.Test.TestEthRpc(method, transaction, intoOsaka ? "0x0" : "latest", stateOverride, blockOverride);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["code"]?.Value<int>(), intoOsaka ? Is.Null : Is.EqualTo(ErrorCodes.InvalidInput), serialized);
+    }
+
+    [Test]
+    public async Task Call_methods_check_account_override_keys(
+        [Values("eth_call", "eth_estimateGas", "eth_createAccessList", "debug_traceCall")] string method,
+        [Values("\"bogusField\":\"0x1\"", "\"Balance\":\"0x2\"", "\"Code\":\"0x00\"")] string key)
+    {
+        using Context ctx = await Context.Create();
+        object? transaction = JsonSerializer.Deserialize<object>("""{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc100000000000000000000000000000000000000"}""");
+        string stateOverride = "{\"0xc100000000000000000000000000000000000000\":{\"balance\":\"0x1\"," + key + "}}";
+
+        string serialized = method == "debug_traceCall"
+            ? await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest", JsonSerializer.Deserialize<object>("{\"stateOverrides\":" + stateOverride + "}"))
+            : await ctx.Test.TestEthRpc(method, transaction, "latest", JsonSerializer.Deserialize<object>(stateOverride));
+
+        // A key in another case names its field, so only a second key for the field or an unknown key is rejected.
+        Assert.That(JToken.Parse(serialized)["error"]?["code"]?.Value<int>(), key.StartsWith("\"Code\"") ? Is.Null : Is.EqualTo(ErrorCodes.InvalidParams), serialized);
+    }
+
+    [Test]
+    public async Task Eth_call_puts_the_higher_of_two_moved_precompiles_at_their_destination([Values] bool higherListedFirst)
+    {
+        const string ecMul = "\"0x0000000000000000000000000000000000000007\":{\"movePrecompileToAddress\":\"0xc200000000000000000000000000000000000000\"}";
+        const string identity = "\"0x0000000000000000000000000000000000000004\":{\"movePrecompileToAddress\":\"0xc200000000000000000000000000000000000000\"}";
+        string stateOverrideJson = "{" + (higherListedFirst ? ecMul + "," + identity : identity + "," + ecMul) + "}";
+        // On 96 zero bytes, ecMul returns the 64-byte point at infinity and identity returns the 96 bytes.
+        object? transaction = JsonSerializer.Deserialize<object>(
+            """{"from":"0x7f554713be84160fdf0178cc8df86f5aabd33397","to":"0xc200000000000000000000000000000000000000","input":"0x""" + new string('0', 192) + "\"}");
+        using Context ctx = await Context.Create();
+
+        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", JsonSerializer.Deserialize<object>(stateOverrideJson));
+
+        Assert.That(JToken.Parse(serialized)["result"]?.Value<string>(), Is.EqualTo("0x" + new string('0', 128)), serialized);
     }
 
     [TestCase(
@@ -1173,9 +1481,8 @@ public partial class EthRpcModuleTests
 
     /// <summary>
     /// A gas-less call defaults its gas limit to the RPC gas cap, which is unbounded when
-    /// <c>JsonRpc.GasCap</c> is unset or <c>0</c>. EIP-8037 rejects any transaction above
-    /// TX_MAX_TOTAL_GAS_LIMIT regardless of validation being skipped, so the default has to be
-    /// clamped to that cap or the call is rejected before it runs.
+    /// <c>JsonRpc.GasCap</c> is unset or <c>0</c>. The default is clamped to EIP-8037's
+    /// TX_MAX_TOTAL_GAS_LIMIT, which eth_estimateGas and eth_createAccessList, sharing the default, reject above.
     /// </summary>
     [TestCase(0UL, TestName = "Eth_call_without_gas_is_clamped_to_eip8037_total_cap(uncapped)")]
     [TestCase(1_000_000_000_000UL, TestName = "Eth_call_without_gas_is_clamped_to_eip8037_total_cap(above cap)")]
@@ -1193,29 +1500,102 @@ public partial class EthRpcModuleTests
     }
 
     /// <summary>
-    /// Only eth_simulateV1 with <c>validation: false</c> lifts the EIP-7825 execution gas cap; eth_call keeps it.
+    /// eth_call and debug_traceCall skip the transaction gas caps (execution-apis#977): all gas after the intrinsic
+    /// cost is execution gas, and a gas limit above EIP-8037's TX_MAX_TOTAL_GAS_LIMIT still runs.
     /// </summary>
     [Test]
-    public async Task Eth_call_keeps_the_execution_gas_cap_for_gas_above_it()
+    public async Task Call_methods_give_all_gas_after_intrinsic_to_execution(
+        [Values("eth_call", "debug_traceCall")] string method,
+        [Values(0x2000000UL, Eip8037Constants.TxMaxTotalGasLimit + 1)] ulong gas)
     {
         using Context ctx = await Context.CreateWithAmsterdamEnabled();
-        ulong gas = Eip7825Constants.DefaultTxGasLimitCap * 2;
         ctx.Test.RpcConfig.GasCap = gas * 2;
 
-        Address probe = EthRpcSimulateTestsBase.GasProbeContractAddress;
-        TransactionForRpc transaction = ctx.Test.JsonSerializer.Deserialize<TransactionForRpc>(
-            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}"}""")!;
-        object stateOverride = JsonSerializer.Deserialize<object>(
-            $$$"""{"{{{probe}}}":{"code":"{{{EthRpcSimulateTestsBase.GasProbeBytecode}}}"}}""")!;
-        object blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{gas:X}}"}""")!;
+        string serialized = await RunGasCapCall(ctx, method, EthRpcSimulateTestsBase.GasProbeBytecode, gas);
 
-        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride, blockOverride);
-
-        string? result = JToken.Parse(serialized)["result"]?.Value<string>();
+        JToken response = JToken.Parse(serialized);
+        string? result = method == "eth_call"
+            ? response["result"]?.Value<string>()
+            : response["result"]?["returnValue"]?.Value<string>();
 #pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(result, Is.Not.Null, serialized);
 #pragma warning restore NUnit2045
-        Assert.That(new UInt256(Bytes.FromHexString(result!), isBigEndian: true), Is.LessThan((UInt256)Eip7825Constants.DefaultTxGasLimitCap));
+        // Before GAS runs, the call pays TX_BASE_COST, the recipient's cold access and GAS itself.
+        ulong expected = gas - GasCostOf.TransactionEip2780 - Eip8038Constants.ColdAccountAccess - GasCostOf.Base;
+        Assert.That(new UInt256(Bytes.FromHexString(result!), isBigEndian: true), Is.EqualTo((UInt256)expected), serialized);
+    }
+
+    /// <summary>
+    /// The calldata floor of 450,000 non-zero bytes exceeds EIP-7825's cap, which limits the intrinsic and floor costs of
+    /// a transaction but not of eth_call and debug_traceCall.
+    /// </summary>
+    [Test]
+    public async Task Call_methods_skip_the_cap_on_the_intrinsic_cost([Values("eth_call", "debug_traceCall")] string method)
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = 0x1c9c380;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, method, "0x00", gas, data: new string('1', 900_000).Insert(0, "0x"));
+
+        JToken response = JToken.Parse(serialized);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response["error"], Is.Null, serialized);
+            if (method == "debug_traceCall") Assert.That(response["result"]?["failed"]?.Value<bool>(), Is.False, serialized);
+        }
+    }
+
+    /// <summary>
+    /// The rerun that names a failing operation follows the call's gas rules, so it still runs gas above EIP-8037's
+    /// TX_MAX_TOTAL_GAS_LIMIT.
+    /// </summary>
+    [Test]
+    public async Task Eth_call_names_the_failing_operation_above_the_eip8037_total_cap()
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = Eip8037Constants.TxMaxTotalGasLimit + 1;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, "eth_call", "0xfe", gas);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("invalid opcode: INVALID"), serialized);
+    }
+
+    /// <summary>
+    /// eth_estimateGas keeps the transaction rule, since its result goes into a transaction: gas above EIP-7825's cap
+    /// goes to the state-gas reservoir, so code that needs more execution gas than the cap cannot succeed.
+    /// </summary>
+    [Test]
+    public async Task Eth_estimateGas_keeps_the_execution_gas_cap()
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = 0x2000000;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+        // Reverts unless GAS reads at least EIP-7825's cap.
+        const string needsMoreThanTheCap = "0x5a6301000000111560105760006000fd5b00";
+
+        string call = await RunGasCapCall(ctx, "eth_call", needsMoreThanTheCap, gas);
+        string estimate = await RunGasCapCall(ctx, "eth_estimateGas", needsMoreThanTheCap, gas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(call)["error"], Is.Null, call);
+            Assert.That(JToken.Parse(estimate)["error"]?["message"]?.Value<string>(), Is.EqualTo("execution reverted"), estimate);
+        }
+    }
+
+    private static Task<string> RunGasCapCall(Context ctx, string method, string code, ulong gas, string data = "0x")
+    {
+        Address probe = EthRpcSimulateTestsBase.GasProbeContractAddress;
+        TransactionForRpc transaction = ctx.Test.JsonSerializer.Deserialize<TransactionForRpc>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}","data":"{{data}}"}""")!;
+        object stateOverride = JsonSerializer.Deserialize<object>($$$"""{"{{{probe}}}":{"code":"{{{code}}}"}}""")!;
+        object blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{gas:X}}"}""")!;
+        return method == "debug_traceCall"
+            ? RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { stateOverrides = stateOverride, blockOverrides = blockOverride })
+            : ctx.Test.TestEthRpc(method, transaction, "latest", stateOverride, blockOverride);
     }
 
     /// <summary>
@@ -1409,7 +1789,7 @@ public partial class EthRpcModuleTests
 
     [TestCase(null)]
     [TestCase(new byte[0])]
-    public async Task Eth_call_to_is_null_and_not_contract_creation(byte[]? data)
+    public async Task Eth_call_to_is_null_with_empty_initcode_creates_a_contract(byte[]? data)
     {
         using Context ctx = await Context.Create();
         Transaction tx = Build.A.Transaction
@@ -1422,7 +1802,7 @@ public partial class EthRpcModuleTests
         string serialized = await ctx.Test.TestEthRpc("eth_call", transaction);
 
         Assert.That(
-            serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"contract creation without any data provided\"},\"id\":67}"));
+            serialized, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":\"0x\",\"id\":67}"));
     }
 
     [Test]
@@ -1557,25 +1937,27 @@ public partial class EthRpcModuleTests
             Is.EqualTo("maxFeePerGas and maxPriorityFeePerGas are not valid before London is active"), serialized);
     }
 
-    [Test]
-    public async Task Eth_createAccessList_priority_fee_whose_filled_fee_cap_exceeds_256_bits_fails_on_the_low_bits()
+    // Chain 1, nonce 0, 100000 gas, no value or data; the cases differ in the recipient and the access list.
+    [TestCase("", "0xbfa8edae1a51ad390e4b8db674e2c44d4964c3c30973ff14db0f67fb82cd0e28", TestName = "Fee cap beyond 256 bits names a call")]
+    [TestCase(""","to":null""", "0x8e5bf475233b54bb39af2a960ff11fdf9efab2dbfd3e6ac0e003c6ad8a434230", TestName = "Fee cap beyond 256 bits names a contract creation")]
+    [TestCase(""","accessList":[{"address":"0x00000000000000000000000000000000000000aa","storageKeys":["0x0000000000000000000000000000000000000000000000000000000000000001"]}]""", "0x6bba4617a334e048a917b2f0761a50ca98f60c5c0442538a5d36c8489d307e49", TestName = "Fee cap beyond 256 bits names a call with an access list")]
+    public async Task Eth_createAccessList_priority_fee_whose_filled_fee_cap_exceeds_256_bits_fails_on_the_low_bits(string extraFields, string expectedHash)
     {
         using Context ctx = await Context.CreateWithLondonEnabled();
         UInt256 baseFee = ctx.Test.BlockTree.Head!.BaseFeePerGas;
         UInt256 priorityFee = UInt256.MaxValue;
 
         string serialized = await ctx.Test.TestEthRpc("eth_createAccessList",
-            TipFeeRequest($$"""{"type":"0x2","maxPriorityFeePerGas":"{{priorityFee.ToHexString(skipLeadingZeros: true)}}"}"""), "latest", TipFeeState(OneEtherBalance));
+            TipFeeRequest($$"""{"type":"0x2","maxPriorityFeePerGas":"{{priorityFee.ToHexString(skipLeadingZeros: true)}}"{{extraFields}}}"""), "latest", TipFeeState(OneEtherBalance));
 
         string sender = new Address(TipFeeSender).ToString(withEip55Checksum: true);
         UInt256 lowBits = baseFee * 2 - 1;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(baseFee, Is.EqualTo((UInt256)765_625_000), "the hash below is for this base fee");
-            // The transaction is named with the 257-bit fee cap it was filled with: chain 1, nonce 0, 100000 gas,
-            // no value, data or access list.
+            // The transaction is named with the 257-bit fee cap it was filled with.
             Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(),
-                Is.EqualTo($"failed to apply transaction: 0xbfa8edae1a51ad390e4b8db674e2c44d4964c3c30973ff14db0f67fb82cd0e28 err: max priority fee per gas higher than max fee per gas: address {sender}, maxPriorityFeePerGas: {priorityFee}, maxFeePerGas: {lowBits}"),
+                Is.EqualTo($"failed to apply transaction: {expectedHash} err: max priority fee per gas higher than max fee per gas: address {sender}, maxPriorityFeePerGas: {priorityFee}, maxFeePerGas: {lowBits}"),
                 serialized);
         }
     }
@@ -1715,7 +2097,7 @@ public partial class EthRpcModuleTests
     {
         JsonObject request = JsonNode.Parse(feeFields)!.AsObject();
         request["from"] = TipFeeSender;
-        request["to"] = TipFeeTarget;
+        if (!request.ContainsKey("to")) request["to"] = TipFeeTarget;
         request["gas"] = TipFeeGas.ToHexString(true);
         return JsonSerializer.Deserialize<object>(request.ToJsonString());
     }
@@ -1866,18 +2248,21 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_call_rejects_differing_data_and_input([ValueSource(typeof(TransactionForRpcDeserializationTests), nameof(TransactionForRpcDeserializationTests.DifferingCallData))] string calldata)
+    public async Task Eth_call_prefers_input_when_data_differs([ValueSource(typeof(TransactionForRpcDeserializationTests), nameof(TransactionForRpcDeserializationTests.DifferingCallData))] string calldata)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Prague.Instance));
         using JsonDocument call = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",{calldata}}}");
 
         string serialized = await ctx.Test.TestEthRpc("eth_call", call.RootElement, "latest");
 
-        JToken? error = JToken.Parse(serialized)["error"];
+        using JsonDocument reference = JsonDocument.Parse($"{{\"from\":\"{TestItem.AddressA}\",\"input\":{call.RootElement.GetProperty("input").GetRawText()}}}");
+        string expected = call.RootElement.GetProperty("input").GetString() == "0x"
+            ? "0x" : "0x0000000000000000000000000000000000000000000000000000000000000001";
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
-            Assert.That(error?["message"]?.Value<string>(), Is.EqualTo(RpcTransactionErrors.DataAndInputDiffer), serialized);
+            Assert.That(JToken.Parse(serialized)["error"], Is.Null, serialized);
+            Assert.That((string?)JToken.Parse(serialized)["result"], Is.EqualTo(expected), serialized);
+            Assert.That(serialized, Is.EqualTo(await ctx.Test.TestEthRpc("eth_call", reference.RootElement, "latest")));
         }
     }
 
@@ -2099,17 +2484,22 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_call_blob_tx_rejected_when_maxFeePerBlobGas_below_block_blobBaseFee()
+    public async Task Eth_call_blob_tx_rejected_when_maxFeePerBlobGas_below_block_blobBaseFee([Values] bool chargeFees)
     {
         // ExcessBlobGas of 10_000_000 produces blobBaseFee ≈ 20 via fake_exponential(1, 10_000_000, 3338477).
-        // maxFeePerBlobGas=0xa (10) is below that, so the tx must be rejected.
+        // maxFeePerBlobGas=0xa (10) is below that, so the tx must be rejected, also when eth_call charges no fees.
         ISpecProvider specProvider = new TestSpecProvider(Cancun.Instance);
         Block[] blocks = [Build.A.Block.WithNumber(0).WithExcessBlobGas(10_000_000ul).TestObject];
         BlockTree blockTree = Build.A.BlockTree(blocks[0]).WithBlocks(blocks).TestObject;
         using TestRpcBlockchain test = await TestRpcBlockchain
             .ForTest(SealEngineType.NethDev)
             .WithBlockFinder(blockTree)
-            .Build(specProvider);
+            .Build(builder =>
+            {
+                builder.AddSingleton<ISpecProvider>(specProvider);
+                builder.AddScoped<ITransactionProcessor, RpcCallFeeTransactionProcessor>();
+                builder.AddSingleton<ICallTransactionProcessorDecorator>(new RpcCallFeeDecorator(chargeFees, validateLegacyGasPrice: true));
+            });
 
         object? tx = JsonSerializer.Deserialize<object>(
             """{"from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","type":"0x3","maxFeePerGas":"0x3B9ACA00","maxPriorityFeePerGas":"0x1","maxFeePerBlobGas":"0xa","blobVersionedHashes":["0x0122000000000000000000000000000000000000000000000000000000000000"],"gas":"0x5208"}""");
@@ -2245,6 +2635,30 @@ public partial class EthRpcModuleTests
             """{"blobBaseFee":"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}""",
             "required balance exceeds 256 bits")
         { TestName = "Blob: blob base fee overflow reports 256-bit limit" };
+    }
+
+    // #16378: unknown block override keys must surface as -32602 on the call/trace/estimate entry points.
+    [TestCase("eth_call")]
+    [TestCase("eth_estimateGas")]
+    [TestCase("debug_traceCall")]
+    [TestCase("debug_traceCallMany")]
+    public async Task Rpc_rejects_unknown_block_override_keys(string method)
+    {
+        using Context ctx = await Context.Create();
+        object transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000"}""")!;
+        object unknown = JsonSerializer.Deserialize<object>("""{"fooBar":"0x1"}""")!;
+
+        string serialized = method switch
+        {
+            "debug_traceCall" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { blockOverrides = unknown }),
+            "debug_traceCallMany" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method,
+                new[] { new { transactions = new[] { transaction }, blockOverride = unknown } }, "latest"),
+            _ => await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown),
+        };
+
+        // JsonRpcService reports only the index of the argument that fails to deserialize, not the converter message.
+        Assert.That(JToken.Parse(serialized)["error"]!["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
     }
 
     // EIP-1474: QUANTITY fields in BlockOverrides must not have leading zero digits.

@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.EthStats.Clients;
+using Nethermind.EthStats.Messages;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -59,6 +60,51 @@ namespace Nethermind.EthStats.Test
             {
                 listener.Stop();
             }
+        }
+
+        [TestCase("\"primus::ping::1690000000000\"", 1, TestName = "Ping_handler_logs_send_failure_instead_of_throwing")]
+        [TestCase("\"primus::pong::1690000000000\"", 0, TestName = "Ping_handler_ignores_non_ping_message")]
+        [CancelAfter(30_000)]
+        public async Task Ping_handler_answers_only_pings_and_logs_send_failure(string message, int expectedSends)
+        {
+            TcpListener listener = new(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+
+            IMessageSender sender = Substitute.For<IMessageSender>();
+            sender.SendAsync(Arg.Any<IWebsocketClient>(), Arg.Any<LatencyMessage>(), Arg.Any<string>()).Returns(Task.FromException(new InvalidOperationException()));
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsError.Returns(true);
+            ILogger clientLogger = new(logger);
+            ILogManager logManager = Substitute.For<ILogManager>();
+            logManager.GetClassLogger<EthStatsClient>().Returns(clientLogger);
+
+            using EthStatsClient ethClient = new($"ws://127.0.0.1:{port}/api", 100, sender, logManager);
+            IWebsocketClient client = await ethClient.InitAsync();
+
+            client.StreamFakeMessage(ResponseMessage.TextMessage(message));
+
+            await sender.Received(expectedSends).SendAsync(Arg.Any<IWebsocketClient>(), Arg.Any<LatencyMessage>(), Arg.Any<string>());
+            logger.Received(expectedSends).Error(Arg.Any<string>(), Arg.Any<InvalidOperationException>());
+        }
+
+        [Test]
+        public async Task SendPongAsync_WhilePreviousPongIsUnsent_SkipsPong()
+        {
+            IWebsocketClient client = Substitute.For<IWebsocketClient>();
+            TaskCompletionSource socketAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.SendInstant(Arg.Any<string>()).Returns(socketAccepted.Task, Task.CompletedTask);
+            using EthStatsClient ethClient = new("ws://localhost/api", 5000, Substitute.For<IMessageSender>(), LimboLogs.Instance);
+
+            Task first = ethClient.SendPongAsync(client, "pong-1");
+            await ethClient.SendPongAsync(client, "pong-2");
+
+            _ = client.Received(1).SendInstant(Arg.Any<string>());
+            socketAccepted.SetResult();
+            await first;
+            await ethClient.SendPongAsync(client, "pong-3");
+            _ = client.Received(1).SendInstant("pong-3");
         }
 
         [TestCase("primus::ping::", TestName = "Ping_with_empty_timestamp_tail_fails_to_parse")]

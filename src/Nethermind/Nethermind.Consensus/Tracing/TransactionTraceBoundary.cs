@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -10,6 +11,12 @@ using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Tracing;
+
+internal sealed class CallBatchPreparation
+{
+    public bool CanReuse { get; set; }
+    public bool Prepared { get; set; }
+}
 
 /// <summary>Marks completion of a requested transaction without changing the block presented to tracers.</summary>
 public sealed class TransactionTraceBoundary : IBlockTracer
@@ -28,11 +35,14 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     }
 
     private bool _isTarget;
+    private Transaction? _targetTransaction;
     private bool _suppressed;
     internal bool IsComplete { get; private set; }
     internal IBlockTracer Inner => _inner;
+    internal CallBatchPreparation? CallBatch { get; set; }
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
+    internal Block? SeedBlock { get; private init; }
     internal bool IsExecutionRequired { get; set; }
     internal bool HasExecuted { get; set; }
     private bool CompletesBeforeTransactions { get; init; }
@@ -51,10 +61,28 @@ public sealed class TransactionTraceBoundary : IBlockTracer
         transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds);
 
     /// <summary><see cref="Wrap"/> for a target whose position in the block the caller already knows.</summary>
+    /// <param name="tracer">The tracer to forward callbacks to; reward tracing retains full replay.</param>
+    /// <param name="transactionHash">The transaction to stop after, or null for unrestricted replay.</param>
     /// <param name="index">The target's index in the block. An index that does not hold the target falls back to the
     /// lookup by hash.</param>
-    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null) =>
-        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index };
+    /// <param name="seeds">Where the state before the target may come from instead of replaying the prefix.</param>
+    /// <param name="seedBlock">The original block when the replay replaces its body with a synthetic call.</param>
+    /// <returns>The original tracer for a null hash or reward tracing; otherwise a completion boundary.</returns>
+    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null, Block? seedBlock = null) =>
+        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index, SeedBlock = seedBlock };
+
+    /// <summary>The index of the target for <see cref="WrapAt"/> from the stored receipts of <paramref name="block"/>,
+    /// when <paramref name="seeds"/> may skip the prefix of that block that would otherwise be hashed to find it.</summary>
+    /// <param name="receipts">The finder of the stored receipts of <paramref name="block"/>.</param>
+    /// <param name="seeds">The seed source the trace is given, or null when it replays the prefix.</param>
+    /// <param name="block">The block containing the transaction.</param>
+    /// <param name="transactionHash">The hash of the transaction.</param>
+    /// <returns>The index, or -1 to find the target by hash: a replayed prefix hashes its transactions anyway.</returns>
+    internal static int FindIndex(IReceiptFinder receipts, IPrefixStateSeedSource? seeds, Block block, Hash256 transactionHash) =>
+        seeds is not null && seeds.MayCover(block) ? receipts.FindTransactionIndex(block, transactionHash) : -1;
+
+    internal static IBlockTracer WrapAtStoredIndex(IBlockTracer tracer, IReceiptFinder receipts, IPrefixStateSeedSource? seeds, Block block, Hash256? transactionHash) =>
+        transactionHash is null || tracer.IsTracingRewards ? tracer : WrapAt(tracer, transactionHash, FindIndex(receipts, seeds, block, transactionHash), seeds);
 
     /// <summary>Wraps a tracer that wants only what comes after the transactions: the seed for the end of the block
     /// stays armed through the rewards and withdrawals, so they are applied and traced on the state the last
@@ -129,6 +157,8 @@ public sealed class TransactionTraceBoundary : IBlockTracer
         HasExecuted = false;
         _isTarget = false;
         _suppressed = false;
+        _targetTransaction = (uint)KnownIndex < (uint)block.Transactions.Length && block.Transactions[KnownIndex].Hash == _transactionHash
+            ? block.Transactions[KnownIndex] : null;
         _inner.StartNewBlockTrace(block);
     }
 
@@ -137,7 +167,9 @@ public sealed class TransactionTraceBoundary : IBlockTracer
         // Reward placeholders have no transaction and must reach the inner tracer even during a reward-only pass.
         _suppressed = SkipsTransactions && tx is not null;
         if (_suppressed) return NullTxTracer.Instance;
-        _isTarget = _transactionHash is not null && tx?.Hash == _transactionHash;
+        _isTarget = _targetTransaction is not null
+            ? ReferenceEquals(tx, _targetTransaction)
+            : _transactionHash is not null && tx?.Hash == _transactionHash;
         return _inner.StartNewTxTrace(tx);
     }
 

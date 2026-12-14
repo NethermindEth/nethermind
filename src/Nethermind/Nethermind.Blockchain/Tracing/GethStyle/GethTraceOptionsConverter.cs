@@ -19,7 +19,6 @@ internal sealed class GethTraceOptionsConverter : JsonConverter<GethTraceOptions
     public override void Write(Utf8JsonWriter writer, GethTraceOptions value, JsonSerializerOptions options) =>
         JsonSerializer.Serialize(writer, new WireOptions(value), options);
 
-    /// <remarks>Inheriting init-only properties adds synthetic constructor arguments even when setter shadows hide them.</remarks>
     internal sealed class WireOptions
     {
         public WireOptions() { }
@@ -67,6 +66,7 @@ internal sealed class GethTraceOptionsConverter : JsonConverter<GethTraceOptions
         [JsonConverter(typeof(GethTraceOptions.TransactionIndexConverter))]
         public ulong? TxIndex { get; set; }
 
+        [JsonConverter(typeof(GethTraceOptions.TracerConfigConverter))]
         public JsonElement? TracerConfig { get; set; }
         public Dictionary<Address, AccountOverride>? StateOverrides { get; set; }
         public BlockOverride? BlockOverrides { get; set; }

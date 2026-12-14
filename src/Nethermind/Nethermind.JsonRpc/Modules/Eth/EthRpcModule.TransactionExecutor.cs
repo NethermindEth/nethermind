@@ -18,13 +18,22 @@ using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip2930;
 
 namespace Nethermind.JsonRpc.Modules.Eth
 {
     //General executor
     public partial class EthRpcModule
     {
+        private static IReleaseSpec GetCallSpec(ISpecProvider provider, BlockHeader header, BlockOverride? overrides)
+        {
+            // Preserve ApplyTo's overflow check even with an uncapped RPC gas limit.
+            if (overrides?.GasLimit > long.MaxValue) return provider.GetSpec(overrides.ApplyTo(header));
+            return provider.GetSpec(overrides?.Number ?? header.Number, overrides?.Time ?? header.Timestamp);
+        }
+
         // Single call executor
         private abstract class TxExecutor<TResult>(IBlockchainBridge blockchainBridge, IBlockFinder blockFinder, IJsonRpcConfig rpcConfig, ISpecProvider specProvider)
         {
@@ -33,7 +42,14 @@ namespace Nethermind.JsonRpc.Modules.Eth
             protected readonly IJsonRpcConfig _rpcConfig = rpcConfig;
             protected bool NoBaseFee { get; private set; }
             private BlockOverride? _blockOverride;
-            private CancellationToken _requestToken;
+            private CancellationToken _cancellationToken;
+            public void ClearRequest()
+            {
+                _blockOverride = null;
+                _cancellationToken = default;
+                NoBaseFee = false;
+            }
+
             protected BlockOverride? BlockOverride => _blockOverride;
             protected UInt256? BlobBaseFeeOverride => _blockOverride?.BlobBaseFee;
 
@@ -41,8 +57,6 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 !NoBaseFee || _blockOverride?.BaseFeePerGas is null
                     ? _blockOverride
                     : _blockOverride.WithBaseFee(UInt256.Zero);
-
-            protected IReleaseSpec GetSpec(BlockHeader header) => specProvider.GetSpec(header);
 
             /// <summary>Whether a fee cap below the priority fee is rejected as input rather than left to execution.</summary>
             protected virtual bool ValidatesFeeCapOrder => true;
@@ -59,13 +73,11 @@ namespace Nethermind.JsonRpc.Modules.Eth
             /// </summary>
             public bool ChecksFork { private get; init; } = true;
 
-            protected virtual Result<Transaction> Prepare(TransactionForRpc call, BlockHeader header)
+            protected virtual Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec)
             {
                 if (AcceptsZeroBlobFeeCap)
                     call = BlobTransactionForRpc.WithZeroBlobFeeCapOmitted(call);
 
-                // The call converts against the fork it runs in, which a block override can change.
-                IReleaseSpec spec = GetSpec(_blockOverride?.ApplyTo(header) ?? header);
                 Result<Transaction> result = call.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: ValidatesFeeCapOrder, checksFork: ChecksFork);
                 if (result.IsError) return result;
 
@@ -74,30 +86,10 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 return tx;
             }
 
-            private ResultWrapper<TResult> Execute(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token)
-            {
-                if (stateOverride is not null)
-                {
-                    IReleaseSpec spec = specProvider.GetSpec(header);
-                    foreach ((Address address, AccountOverride? accountOverride) in stateOverride)
-                    {
-                        if (accountOverride?.MovePrecompileToAddress is not null &&
-                            spec.IsPrecompile(address) &&
-                            accountOverride.MovePrecompileToAddress == address)
-                        {
-                            return ResultWrapper<TResult>.Fail(
-                                $"account {address} is already overridden",
-                                ErrorCodes.InvalidInput);
-                        }
-                    }
-                }
-
+            private ResultWrapper<TResult> Execute(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride>? stateOverride, CancellationToken token) =>
                 // The block override is applied later, inside the bridge, after the read-only state scope is opened
                 // on this (base) header — so the overridden block number does not leak into state selection.
-                if (!_requestToken.CanBeCanceled) return ExecuteTx(header, tx, stateOverride, token);
-                using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(token, _requestToken);
-                return ExecuteTx(header, tx, stateOverride, linked.Token);
-            }
+                ExecuteTx(header, tx, stateOverride, token);
 
             public virtual ResultWrapper<TResult> Execute(
                 TransactionForRpc transactionCall,
@@ -117,32 +109,26 @@ namespace Nethermind.JsonRpc.Modules.Eth
                 }
 
                 // As in Geth, overrides are validated before the call's fee fields.
-                if ((BlockchainBridge.GetUnsupportedBlockOverrideError(_blockOverride) ?? StateOverrideValidation.GetStorageConflictError(stateOverride)) is { } overrideError)
+                if (BlockchainBridge.GetUnsupportedBlockOverrideError(_blockOverride) is { } blockOverrideError)
+                    return ResultWrapper<TResult>.Fail(blockOverrideError, ErrorCodes.InvalidParams);
+                IReleaseSpec spec = GetCallSpec(specProvider, header, _blockOverride);
+                if (StateOverrideValidation.GetError(stateOverride, spec) is { } overrideError)
                     return ResultWrapper<TResult>.Fail(overrideError, ErrorCodes.InvalidInput);
 
-                CancellationTokenSource timeout = _rpcConfig.BuildTimeoutCancellationToken();
-                try
-                {
-                    Result<Transaction> prepareResult = Prepare(transactionCall, header);
-                    return !prepareResult.Success(out Transaction? data, out string? error)
-                        ? ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
-                        : Execute(header, data, stateOverride, timeout.Token);
-                }
-                finally
-                {
-                    JsonRpcConfigExtension.ReturnTimeoutCancellationToken(timeout);
-                }
+                Result<Transaction> prepareResult = Prepare(transactionCall, spec);
+                return !prepareResult.Success(out Transaction? data, out string? error)
+                    ? ResultWrapper<TResult>.Fail(error, ErrorCodes.InvalidInput)
+                    : Execute(header, data, stateOverride, _cancellationToken);
             }
 
-            /// <param name="requestToken">Cancels this execution along with work the request did before it, so both share one timeout.</param>
             public ResultWrapper<TResult> ExecuteTx(TransactionForRpc transactionCall, BlockParameter? blockParameter, Dictionary<Address, AccountOverride>? stateOverride = null,
-                BlockOverride? blockOverride = null, CancellationToken requestToken = default, SearchResult<BlockHeader>? searchResult = null)
+                BlockOverride? blockOverride = null, CancellationToken cancellationToken = default, SearchResult<BlockHeader>? searchResult = null)
             {
                 ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
                 if (blockOverride?.GasLimit > gasCap)
                     return ResultWrapper<TResult>.Fail($"GasLimit value is too large, max value {gasCap}", ErrorCodes.InvalidInput);
                 _blockOverride = blockOverride;
-                _requestToken = requestToken;
+                _cancellationToken = cancellationToken;
                 return Execute(transactionCall, blockParameter, stateOverride, searchResult);
             }
 
@@ -156,12 +142,7 @@ namespace Nethermind.JsonRpc.Modules.Eth
                     {
                         string revertMessage = TransactionSubstate.BuildRevertMessage(executionRevertedReason, errorMessage);
 
-                        if (executionRevertedReason is not null)
-                        {
-                            return ResultWrapper<TResult, string>.Fail(revertMessage, ErrorCodes.ExecutionReverted, executionRevertedReason.ToHexString(true));
-                        }
-
-                        return ResultWrapper<TResult, string?>.Fail(revertMessage, ErrorCodes.ExecutionReverted, null);
+                        return ResultWrapper<TResult, string>.Fail(revertMessage, ErrorCodes.ExecutionReverted, (executionRevertedReason ?? []).ToHexString(true));
                     }
 
                     return bodyData is null
@@ -247,10 +228,10 @@ namespace Nethermind.JsonRpc.Modules.Eth
             // The fee fields follow the defaults of a transaction about to be sent, as in Geth.
             protected override bool AcceptsZeroBlobFeeCap => false;
 
-            protected override Result<Transaction> Prepare(TransactionForRpc call, BlockHeader header) =>
+            protected override Result<Transaction> Prepare(TransactionForRpc call, IReleaseSpec spec) =>
                 feeDefaults.Error is { } feeDefaultsError ? feeDefaultsError
-                : GetSpec(header) is { IsEip2930Enabled: false } spec ? TxErrorMessages.InvalidTxType(spec.Name)
-                : base.Prepare(call, header);
+                : !spec.IsEip2930Enabled ? TxErrorMessages.InvalidTxType(spec.Name)
+                : base.Prepare(call, spec);
 
             /// <summary>What filling a request's fee defaults found: the rule it broke, and a filled fee cap wider than 256 bits.</summary>
             public readonly record struct FeeDefaults(string? Error, BigInteger? FeeCapBeyond256Bits);
@@ -302,20 +283,24 @@ namespace Nethermind.JsonRpc.Modules.Eth
             /// <summary>The hash of an unsigned dynamic-fee <paramref name="tx"/> carrying <paramref name="feeCap"/>.</summary>
             private static Hash256 HashWithFeeCap(Transaction tx, BigInteger feeCap)
             {
-                Rlp payload = Rlp.Encode(
-                    Rlp.Encode(tx.ChainId ?? 0UL),
-                    Rlp.Encode(tx.Nonce),
-                    Rlp.Encode(tx.MaxPriorityFeePerGas),
-                    Rlp.Encode(feeCap),
-                    Rlp.Encode(tx.GasLimit),
-                    tx.To is null ? Rlp.OfEmptyByteArray : Rlp.Encode(tx.To.Bytes),
-                    Rlp.Encode(tx.Value),
-                    Rlp.Encode(tx.Data.Span),
-                    Rlp.Encode(tx.AccessList ?? AccessList.Empty),
-                    Rlp.OfEmptyByteArray,
-                    Rlp.OfEmptyByteArray,
-                    Rlp.OfEmptyByteArray);
-                return Keccak.Compute([(byte)TxType.EIP1559, .. payload.Bytes]);
+                byte[] payload = RlpCodec.Write((tx, feeCap), static (ref RlpWriter writer, (Transaction Tx, BigInteger FeeCap) unsigned) =>
+                    writer.WriteSequence(unsigned, static (ref RlpWriter writer, (Transaction Tx, BigInteger FeeCap) unsigned) =>
+                    {
+                        Transaction tx = unsigned.Tx;
+                        writer.Encode(tx.ChainId ?? 0UL);
+                        writer.Encode(tx.Nonce);
+                        writer.Encode(tx.MaxPriorityFeePerGas);
+                        writer.WriteEncoded(Rlp.Encode(unsigned.FeeCap));
+                        writer.Encode(tx.GasLimit);
+                        writer.Encode(tx.To);
+                        writer.Encode(tx.Value);
+                        writer.Encode(tx.Data.Span);
+                        AccessListDecoder.Instance.Encode(ref writer, tx.AccessList ?? AccessList.Empty);
+                        writer.EncodeEmptyByteArray();
+                        writer.EncodeEmptyByteArray();
+                        writer.EncodeEmptyByteArray();
+                    }));
+                return Keccak.Compute([(byte)TxType.EIP1559, .. payload]);
             }
 
             protected override ResultWrapper<AccessListResultForRpc?> ExecuteTx(BlockHeader header, Transaction tx, Dictionary<Address, AccountOverride> stateOverride, CancellationToken token)

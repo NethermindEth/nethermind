@@ -23,14 +23,16 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.State;
 using Nethermind.State.Repositories;
 
 [assembly: InternalsVisibleTo("Nethermind.History.Test")]
 
 namespace Nethermind.History;
 
-public class HistoryPruner : IHistoryPruner
+public class HistoryPruner : IHistoryPruner, IAsyncDisposable
 {
     private readonly struct HistoryPrunerRequest : IBackgroundTaskRequest<HistoryPrunerRequest>;
 
@@ -46,7 +48,7 @@ public class HistoryPruner : IHistoryPruner
 
     private readonly ILogger _logger;
     private readonly IBlockTree _blockTree;
-    private readonly IReceiptStorage _receiptStorage;
+    private readonly IReceiptPruner _receiptPruner;
     private readonly IBlockAccessListStore _blockAccessListStore;
     private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
     private readonly IHeaderStore _headerStore;
@@ -60,12 +62,14 @@ public class HistoryPruner : IHistoryPruner
     private readonly IPrunedReceiptRetention _receiptRetention;
     private readonly bool _enabled;
     private readonly bool _balPruningOnly;
+    private readonly bool _compactBlocksOnPrune;
     private readonly ulong _pruningInterval;
     private readonly ulong _minHistoryRetentionEpochs;
     private readonly ulong _minBalRetentionEpochs;
     private readonly ulong _balRetentionEpochs;
     private readonly ulong _ancientReceiptsBarrier;
     private readonly bool _fastSync;
+    private readonly IStateBoundary _stateBoundary;
     private readonly ISyncConfig _syncConfig;
     private static readonly TimeSpan AncientHoldRelogInterval = TimeSpan.FromMinutes(10);
     private const int AncientHoldStaticRelogsBeforeWarn = 3;
@@ -94,10 +98,21 @@ public class HistoryPruner : IHistoryPruner
     private volatile BlockHeader? _oldestBlockHeader;
     private volatile bool _hasLoadedDeletePointers;
     private bool _hasLoadedBalsDeletePointer;
+    // The reclaim cursor the last completed blob-reclaiming compaction covered; only a reclaim past it owes another.
+    private ulong _blobCompactionReclaimedThrough;
+    private bool _blobCompactionOwed;
+    private bool _blobCompactionAttempted;
+    private volatile bool _disposed;
+    private Task? _disposeTask;
+    private readonly CancellationTokenSource _maintenanceCancellation = new();
+    private readonly IBlockProcessingQueue _blockProcessingQueue;
+    internal Task BlobCompactionTask { get; private set; } = Task.CompletedTask;
     private volatile bool _stampsValidated;
     // Consumed under _pruneLock after an eligible pass; the lock-free read only decides whether to enter the lock.
     private int _initialPruningPassPending = 1;
     private int _currentlyPruning;
+    private ulong _lastFullSyncHeadTriggerBucket;
+    private ulong _lastFullSyncPruningHead;
 
     public event EventHandler<OnNewOldestBlockArgs>? NewOldestBlock;
 
@@ -105,13 +120,15 @@ public class HistoryPruner : IHistoryPruner
 
     public HistoryPruner(
         IBlockTree blockTree,
-        IReceiptStorage receiptStorage,
+        IReceiptPruner receiptPruner,
         IBlockAccessListStore blockAccessListStore,
         ISpecProvider specProvider,
         IChainLevelInfoRepository chainLevelInfoRepository,
         IHeaderStore headerStore,
         IDbProvider dbProvider,
         IHistoryConfig historyConfig,
+        IPruningConfig pruningConfig,
+        IStateBoundary stateBoundary,
         IBlocksConfig blocksConfig,
         ISyncConfig syncConfig,
         IProcessExitSource processExitSource,
@@ -122,7 +139,7 @@ public class HistoryPruner : IHistoryPruner
     {
         _logger = logManager.GetClassLogger<HistoryPruner>();
         _blockTree = blockTree;
-        _receiptStorage = receiptStorage;
+        _receiptPruner = receiptPruner;
         _blockAccessListStore = blockAccessListStore;
         _chainLevelInfoRepository = chainLevelInfoRepository;
         _headerStore = headerStore;
@@ -130,11 +147,18 @@ public class HistoryPruner : IHistoryPruner
         _blocksDb = dbProvider.BlocksDb;
         _processExitSource = processExitSource;
         _backgroundTaskScheduler = backgroundTaskScheduler;
+        _blockProcessingQueue = blockProcessingQueue;
         _historyConfig = historyConfig;
         _receiptRetention = receiptRetention;
         _enabled = historyConfig.Enabled();
+        // Armed only under fixed barriers: Rolling advances the cutoff on every pass, so each pass would owe another
+        // store-wide rewrite of hours. Under a fixed barrier one run per barrier suffices.
+        _compactBlocksOnPrune = historyConfig.CompactBlocksOnPrune && historyConfig.Pruning == PruningModes.UseAncientBarriers;
+        // An archive node keeps its access lists unless given a retention.
         _balPruningOnly = !_enabled
+            && (historyConfig.BalRetentionEpochs is not null || pruningConfig.Mode != PruningMode.None)
             && specProvider.GetFinalSpec().BlockLevelAccessListsEnabled;
+        _stateBoundary = stateBoundary;
         _pruningInterval = historyConfig.PruningInterval * SlotsPerEpoch;
         _minHistoryRetentionEpochs = specProvider.GenesisSpec.MinHistoryRetentionEpochs;
         _minBalRetentionEpochs = specProvider.GenesisSpec.MinBalRetentionEpochs;
@@ -147,7 +171,7 @@ public class HistoryPruner : IHistoryPruner
 
         byte[]? balsPointer = _metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer);
         (ulong? persistedPointer, ulong? persistedCursor) = ReadPersistedPointers(_metadataDb);
-        _balAdmissionFloor = ulong.Max(balsPointer is null ? 0 : new RlpReader(balsPointer).DecodeULong(), persistedPointer ?? 0);
+        _balAdmissionFloor = ulong.Max(balsPointer is null ? 0 : DecodePointer(balsPointer), persistedPointer ?? 0);
         ulong snapshotPointer = persistedPointer ?? 0;
         ulong barrierFloor = _blockTree.GetLowestBlock(); // still the config barrier here - nothing has raised it yet
         // An absent cursor defaults to the pointer, as at load: on a per-block-pruned database everything below the boundary is gone.
@@ -157,18 +181,28 @@ public class HistoryPruner : IHistoryPruner
 
         if (_enabled)
         {
+            if (historyConfig.CompactBlocksOnPrune && historyConfig.Pruning != PruningModes.UseAncientBarriers && _logger.IsWarn)
+                _logger.Warn("History.CompactBlocksOnPrune applies only to UseAncientBarriers pruning and is ignored under Rolling.");
             Metrics.PruningCutoffBlocknumber = CutoffBlockNumber;
             Metrics.BlockAccessListPruningCutoffBlocknumber = BalCutoffBlockNumber;
             // With no pointer yet (pruning just enabled) the first pass starts from the oldest stored block.
             WarnIfDefaultRetentionPrunesBacklog(persistedPointer ?? ulong.Max(barrierFloor, _minDeletableBlockNumber));
 
             blockProcessingQueue.ProcessingQueueEmpty += OnBlockProcessorQueueEmpty;
+            if (!_fastSync)
+            {
+                blockTree.NewHeadBlock += OnFullSyncNewHeadBlock;
+            }
         }
         else if (_balPruningOnly)
         {
             if (historyConfig.BalRetentionEpochs is null && _logger.IsInfo) _logger.Info($"Pruning block access lists older than {_balRetentionEpochs} epochs. Set History.BalRetentionEpochs to {uint.MaxValue} to keep all of them.");
             Metrics.BlockAccessListPruningCutoffBlocknumber = BalCutoffBlockNumber;
             blockProcessingQueue.ProcessingQueueEmpty += OnBlockProcessorQueueEmpty;
+            if (!_fastSync)
+            {
+                blockTree.NewHeadBlock += OnFullSyncNewHeadBlock;
+            }
         }
     }
 
@@ -230,6 +264,30 @@ public class HistoryPruner : IHistoryPruner
 
     internal ulong BalsDeletePointer => _balsDeletePointer;
 
+    private ulong PruningUpperBound
+    {
+        get
+        {
+            if (_fastSync) return _blockTree.SyncPivot.BlockNumber;
+
+            ulong head = _blockTree.Head?.Number ?? 0;
+            ulong durable = _stateBoundary.BestPersistedState ?? 0;
+            ulong finality;
+            if (_blockTree.FinalizedHash is { } finalizedHash)
+            {
+                BlockHeader? finalized = _blockTree.FindHeader(finalizedHash, BlockTreeLookupOptions.RequireCanonical);
+                if (finalized is null && _logger.IsDebug) _logger.Debug($"History pruning is paused: the finalized block {finalizedHash} is not on the canonical chain.");
+                finality = finalized?.Number ?? 0;
+            }
+            else
+            {
+                finality = head.SaturatingSub(Reorganization.MaxDepth);
+            }
+
+            return ulong.Min(ulong.Min(head, durable), finality);
+        }
+    }
+
     public BlockHeader? OldestBlockHeader
     {
         get
@@ -283,6 +341,23 @@ public class HistoryPruner : IHistoryPruner
     private void OnBlockProcessorQueueEmpty(object? sender, EventArgs e)
         => SchedulePruneHistory(_processExitSource.Token);
 
+    private void OnFullSyncNewHeadBlock(object? sender, BlockEventArgs e)
+    {
+        ulong triggerInterval = _pruningInterval == 0 ? SlotsPerEpoch : _pruningInterval;
+        ulong triggerBucket = e.Block.Header.Number / triggerInterval;
+        ulong previousBucket = Volatile.Read(ref _lastFullSyncHeadTriggerBucket);
+        if (triggerBucket <= previousBucket || Interlocked.CompareExchange(ref _lastFullSyncHeadTriggerBucket, triggerBucket, previousBucket) != previousBucket)
+        {
+            return;
+        }
+
+        SchedulePruneHistory(_processExitSource.Token, CreateTriggerBucketRollback(previousBucket, triggerBucket));
+    }
+
+    // Kept out of the head handler so the capture is allocated only for a head that schedules a pass.
+    private Action CreateTriggerBucketRollback(ulong previousBucket, ulong triggerBucket) =>
+        () => Interlocked.CompareExchange(ref _lastFullSyncHeadTriggerBucket, previousBucket, triggerBucket);
+
     /// <summary>
     /// Schedules a pruning operation if one is not already running. The first eligible pruning pass bypasses the
     /// configured pruning interval; subsequent passes require the interval to have elapsed.
@@ -291,8 +366,11 @@ public class HistoryPruner : IHistoryPruner
     public void SchedulePruneHistory() => SchedulePruneHistory(_processExitSource.Token);
 
     protected void SchedulePruneHistory(CancellationToken cancellationToken)
+        => SchedulePruneHistory(cancellationToken, onScheduleRejected: null);
+
+    private void SchedulePruneHistory(CancellationToken cancellationToken, Action? onScheduleRejected)
     {
-        if (Volatile.Read(ref _currentlyPruning) == 0)
+        if (!_disposed && Volatile.Read(ref _currentlyPruning) == 0)
         {
             Task.Run(() =>
             {
@@ -321,21 +399,32 @@ public class HistoryPruner : IHistoryPruner
                                 }, timeout: pruningTimeout))
                         {
                             Interlocked.Exchange(ref _currentlyPruning, 0);
+                            onScheduleRejected?.Invoke();
                             if (_logger.IsDebug) _logger.Debug("Failed to schedule historical block pruning (queue full). Will retry on next trigger.");
                         }
                     }
                     catch
                     {
                         Interlocked.Exchange(ref _currentlyPruning, 0);
+                        onScheduleRejected?.Invoke();
                         throw;
                     }
                 }
-            });
+                else
+                {
+                    onScheduleRejected?.Invoke();
+                }
+            }, cancellationToken);
+        }
+        else
+        {
+            onScheduleRejected?.Invoke();
         }
     }
 
     internal void TryPruneHistory(CancellationToken cancellationToken)
     {
+        if (_disposed) return;
         if (_balPruningOnly)
         {
             TryPruneBlockAccessListsOnly(cancellationToken);
@@ -344,7 +433,7 @@ public class HistoryPruner : IHistoryPruner
 
         // Trustworthy only once loaded: on in-memory defaults a collapsed cutoff would hide a persisted backlog.
         if (_blockTree.Head is null ||
-            _blockTree.SyncPivot.BlockNumber == 0 ||
+            PruningUpperBound == 0 ||
             (_hasLoadedDeletePointers && _stampsValidated && !ShouldPruneHistory(Volatile.Read(ref _initialPruningPassPending) != 0)))
         {
             SkipLocalPruning();
@@ -357,6 +446,7 @@ public class HistoryPruner : IHistoryPruner
         {
             if (lockTaken)
             {
+                if (_disposed) return;
                 if (!TryLoadDeletePointers())
                 {
                     SkipLocalPruning();
@@ -382,15 +472,19 @@ public class HistoryPruner : IHistoryPruner
                 }
 
                 _initialPruningPassPending = 0;
+                if (!_fastSync)
+                {
+                    _lastFullSyncPruningHead = _blockTree.Head!.Number;
+                }
 
                 ulong? blockCutoff = CutoffBlockNumber;
                 ulong? balCutoff = BalCutoffBlockNumber;
                 Metrics.PruningCutoffBlocknumber = blockCutoff;
                 Metrics.BlockAccessListPruningCutoffBlocknumber = balCutoff;
 
-                ulong syncPivot = _blockTree.SyncPivot.BlockNumber;
-                ulong blockUpper = blockCutoff is null ? _blocksDeletePointer : ulong.Min(blockCutoff.Value, syncPivot);
-                ulong balUpper = balCutoff is null ? _balsDeletePointer : ulong.Min(balCutoff.Value, syncPivot);
+                ulong pruningUpperBound = PruningUpperBound;
+                ulong blockUpper = ulong.Min(blockCutoff ?? _blocksDeletePointer, pruningUpperBound);
+                ulong balUpper = ulong.Min(balCutoff ?? _balsDeletePointer, pruningUpperBound);
 
                 // From the cursor, not the boundary: the boundary is raised before any reclaim happens.
                 ulong blocksRemaining = blockUpper.SaturatingSub(_blocksReclaimCursor);
@@ -409,6 +503,7 @@ public class HistoryPruner : IHistoryPruner
                 // Last: the only pass whose cost its range does not bound, so ahead of the others it would take the
                 // whole timeout every pass and starve them.
                 SweepTransactionIndex(cancellationToken);
+                TryCompactBlocksReclaimingBlobFiles();
             }
             else if (_logger.IsDebug)
             {
@@ -448,7 +543,7 @@ public class HistoryPruner : IHistoryPruner
 
         ulong? oldestBlockNumber = BlockTree.BinarySearchBlockNumber(
             _minDeletableBlockNumber,
-            _blockTree.SyncPivot.BlockNumber,
+            PruningUpperBound,
             BlockExists,
             BlockTree.BinarySearchDirection.Down);
 
@@ -495,7 +590,7 @@ public class HistoryPruner : IHistoryPruner
         }
 
         byte[]? pointerBytes = _metadataDb.Get(MetadataDbKeys.LowestInsertedBodyNumber) ?? _blocksDb.Get(LegacyLowestInsertedBodyNumberKey);
-        ulong? pointer = pointerBytes is null ? null : new RlpReader(pointerBytes).DecodeULong();
+        ulong? pointer = pointerBytes is null ? null : DecodePointer(pointerBytes);
         ulong barrier = AncientBodiesBarrier;
         if (pointer <= barrier)
         {
@@ -546,7 +641,7 @@ public class HistoryPruner : IHistoryPruner
     /// </remarks>
     private void TryPruneBlockAccessListsOnly(CancellationToken cancellationToken)
     {
-        if (_blockTree.Head is null || _blockTree.SyncPivot.BlockNumber == 0) return;
+        if (_blockTree.Head is null || PruningUpperBound == 0) return;
 
         bool lockTaken = false;
         Monitor.TryEnter(_pruneLock, LockWaitTimeoutMs, ref lockTaken);
@@ -555,6 +650,11 @@ public class HistoryPruner : IHistoryPruner
         try
         {
             if (Interlocked.Exchange(ref _initialPruningPassPending, 0) == 0 && !PruningIntervalHasElapsed()) return;
+
+            if (!_fastSync)
+            {
+                _lastFullSyncPruningHead = _blockTree.Head.Number;
+            }
 
             LoadBalsDeletePointer();
             ulong? balCutoff = BalCutoffBlockNumber;
@@ -574,7 +674,7 @@ public class HistoryPruner : IHistoryPruner
         byte[]? balsVal = _metadataDb.Get(MetadataDbKeys.BlockAccessListPruningDeletePointer);
         _balsDeletePointer = balsVal is null
             ? _minDeletableBlockNumber
-            : ulong.Max(new RlpReader(balsVal).DecodeULong(), _minDeletableBlockNumber);
+            : ulong.Max(DecodePointer(balsVal), _minDeletableBlockNumber);
         _lastSavedBalsDeletePointer = _balsDeletePointer;
         Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
         _hasLoadedBalsDeletePointer = true;
@@ -635,11 +735,21 @@ public class HistoryPruner : IHistoryPruner
             // schedules resuming a cycle, not starting one: a completed cycle clears the cursor, and the next is
             // still started incidentally by the access-list clause above, which is rolling in every mode.
             || _txIndexSweepCursor is not null
-            || SliceCleanupTarget() > ulong.Max(_sliceCleanupCursor, _minDeletableBlockNumber);
+            || SliceCleanupTarget() > ulong.Max(_sliceCleanupCursor, _minDeletableBlockNumber)
+            // An owed one-shot blob compaction (e.g. aborted by a process exit) keeps the pass re-entrant so it is
+            // retried after a restart, even on a quiescent node where none of the clauses above has any work left.
+            || IsBlobCompactionOwed();
     }
 
     private bool PruningIntervalHasElapsed()
-        => _pruningInterval == 0 || _blockTree.Head!.Number % _pruningInterval == 0;
+    {
+        if (_pruningInterval == 0) return true;
+
+        ulong head = _blockTree.Head!.Number;
+        return _fastSync
+            ? head % _pruningInterval == 0
+            : head / _pruningInterval > _lastFullSyncPruningHead / _pruningInterval;
+    }
 
     private const ulong ReclaimChunkBlocks = 1_000_000;
 
@@ -672,7 +782,7 @@ public class HistoryPruner : IHistoryPruner
     /// already declared absent, so interrupting it leaves the node honest and merely fat.</summary>
     private void PruneBlocksAndReceipts(ulong upperExclusive, CancellationToken cancellationToken)
     {
-        ulong target = ulong.Min(upperExclusive, _blockTree.SyncPivot.BlockNumber);
+        ulong target = ulong.Min(upperExclusive, PruningUpperBound);
 
         if (target > _blocksDeletePointer)
         {
@@ -682,7 +792,7 @@ public class HistoryPruner : IHistoryPruner
         }
 
         // Chases the published boundary, not the cutoff: they part company the moment a pass is interrupted.
-        ulong limit = ulong.Min(_blocksDeletePointer, _blockTree.SyncPivot.BlockNumber);
+        ulong limit = ulong.Min(_blocksDeletePointer, PruningUpperBound);
         ulong start = ulong.Max(_blocksReclaimCursor, _minDeletableBlockNumber);
         if (start >= limit) return;
 
@@ -698,6 +808,11 @@ public class HistoryPruner : IHistoryPruner
 
                 DeleteBlockAccessListsRange(from, to);
 
+                if (to > from && !_blobCompactionOwed)
+                {
+                    _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [1]);
+                    _blobCompactionOwed = true;
+                }
                 _blocksReclaimCursor = to;
                 if (_balsDeletePointer < to)
                 {
@@ -731,6 +846,97 @@ public class HistoryPruner : IHistoryPruner
             {
                 _logger.Info($"Completed block pruning up to #{_blocksDeletePointer}. Reclaimed {reclaimed} heights.");
             }
+        }
+    }
+
+    /// <summary>Whether the one-shot blob-file compaction still owes a run: the feature is armed (enabled and under
+    /// fixed barriers), a reclaim has removed history from the blocks database and reached the configured ancient
+    /// barrier, and no completed run covered that reclaim yet.</summary>
+    /// <remarks>Actual reclaim work is persisted separately from the cursor: a freshly synced database can start
+    /// with its cursor at the barrier without ever having stored the older bodies. It is deferred until the
+    /// cursor reaches the barrier because each run takes hours: under fast sync the live pivot clamps
+    /// <see cref="AncientBodiesBarrier"/> and the reclaim, so a rewrite fired on a partial reclaim would be followed
+    /// by another once the pivot moves. The target is therefore the configured barrier, not the pivot-clamped one.
+    /// A raised barrier moves the cursor past the one a completed run covered, so the rewrite is owed again.</remarks>
+    private bool IsBlobCompactionOwed() =>
+        _compactBlocksOnPrune
+        && _blobCompactionReclaimedThrough < _blocksReclaimCursor
+        && !_blobCompactionAttempted
+        && _blobCompactionOwed
+        && _blocksReclaimCursor > _minDeletableBlockNumber
+        && _blocksReclaimCursor >= (_fastSync ? _syncConfig.AncientBodiesBarrier : _syncConfig.AncientBodiesBarrierCalc);
+
+    private void TryCompactBlocksReclaimingBlobFiles()
+    {
+        if (!IsBlobCompactionOwed() || _processExitSource.Token.IsCancellationRequested) return;
+        // Finish pending deletions before rewriting bodies that would immediately become garbage again.
+        if (_blocksReclaimCursor < _blocksDeletePointer
+            || ulong.Max(_sliceCleanupCursor, _minDeletableBlockNumber) < SliceCleanupTarget()) return;
+        _blobCompactionAttempted = true;
+        ulong reclaimedThrough = _blocksReclaimCursor;
+        BlobCompactionTask = Task.Factory.StartNew(() => CompactBlocksReclaimingBlobFiles(reclaimedThrough),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    /// <summary>Runs, after pruning has reclaimed history, the store-wide blocks-database compaction that
+    /// retires the stale RocksDB blob files a plain range reclaim cannot free while a surviving key still
+    /// references the oldest blob file. Persists the reclaim cursor it covered, so it repeats only after a later
+    /// reclaim moves past it.</summary>
+    /// <remarks>Runs on a dedicated maintenance thread without the pruning lock. Disposal cancels and joins it
+    /// before its database dependencies are released. A failed or declined attempt is retried only after restart.</remarks>
+    private void CompactBlocksReclaimingBlobFiles(ulong reclaimedThrough)
+    {
+        try
+        {
+            using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                _processExitSource.Token, _maintenanceCancellation.Token);
+            if (cancellation.IsCancellationRequested) return;
+
+            long startTimestamp = Stopwatch.GetTimestamp();
+            if (_logger.IsInfo) _logger.Info("Compacting the blocks database to reclaim stale blob files left by history pruning. This one-time maintenance operation may take hours.");
+
+            bool completed;
+            using (cancellation.Token.Register(static db => ((IDb)db!).InterruptCompactions(), _blocksDb))
+            {
+                completed = _blocksDb.CompactReclaimingBlobFiles();
+            }
+            if (!completed) return;
+
+            lock (_pruneLock)
+            {
+                _metadataDb.PutSpan(MetadataDbKeys.HistoryPruningBlobCompactionDone, Rlp.Encode(reclaimedThrough, stackalloc byte[Rlp.MaxLengthOfUInt64Rlp]));
+                _blobCompactionReclaimedThrough = reclaimedThrough;
+            }
+
+            if (_logger.IsInfo) _logger.Info($"Completed the blocks database blob-file compaction in {Stopwatch.GetElapsedTime(startTimestamp)}.");
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error("Blocks database blob-file compaction failed; it will be retried after restart.", e);
+        }
+    }
+
+    /// <inheritdoc/>
+    public ValueTask DisposeAsync()
+    {
+        lock (_pruneLock)
+        {
+            _disposed = true;
+            return new ValueTask(_disposeTask ??= DisposeMaintenanceAsync());
+        }
+    }
+
+    private async Task DisposeMaintenanceAsync()
+    {
+        _blockProcessingQueue.ProcessingQueueEmpty -= OnBlockProcessorQueueEmpty;
+        try
+        {
+            await _maintenanceCancellation.CancelAsync();
+        }
+        finally
+        {
+            await BlobCompactionTask;
+            _maintenanceCancellation.Dispose();
         }
     }
 
@@ -817,7 +1023,7 @@ public class HistoryPruner : IHistoryPruner
 
                 if (unreachable.Count != 0)
                 {
-                    _receiptStorage.RemoveReceiptsRanges(unreachable);
+                    _receiptPruner.RemoveReceiptsRanges(unreachable);
                     _blockTree.DeleteOldBlockRanges(unreachable);
                 }
 
@@ -838,7 +1044,7 @@ public class HistoryPruner : IHistoryPruner
             if (gapStart < toExclusive) gaps.Add((gapStart, toExclusive));
             if (gaps.Count == 0) return;
 
-            _receiptStorage.RemoveReceiptsRanges(gaps);
+            _receiptPruner.RemoveReceiptsRanges(gaps);
             _blockTree.DeleteOldBlockRanges(gaps);
         }
         finally
@@ -849,7 +1055,7 @@ public class HistoryPruner : IHistoryPruner
 
     private void ReclaimBoth(ulong fromInclusive, ulong toExclusive)
     {
-        _receiptStorage.RemoveReceiptsRange(fromInclusive, toExclusive);
+        _receiptPruner.RemoveReceiptsRange(fromInclusive, toExclusive);
         _blockTree.DeleteOldBlockRange(fromInclusive, toExclusive);
     }
 
@@ -862,7 +1068,7 @@ public class HistoryPruner : IHistoryPruner
 
         foreach (BlockInfo info in level.BlockInfos)
         {
-            _receiptStorage.RemoveReceipts(number, info.BlockHash);
+            _receiptPruner.RemoveReceipts(number, info.BlockHash);
             _blockTree.DeleteOldBlock(number, info.BlockHash);
         }
 
@@ -882,8 +1088,7 @@ public class HistoryPruner : IHistoryPruner
         int lower = LowerBound(sortedAnswered, fromInclusive);
         int upper = LowerBound(sortedAnswered, toExclusive);
 
-        ArrayPoolList<ulong> candidates = new(upper - lower);
-        candidates.AddRange(sortedAnswered[lower..upper]);
+        ArrayPoolList<ulong> candidates = [with(sortedAnswered[lower..upper])];
         return candidates;
     }
 
@@ -897,7 +1102,7 @@ public class HistoryPruner : IHistoryPruner
     /// and one sequential header pass rather than two random reads a height. A false positive only over-retains.</summary>
     private ArrayPoolList<ulong> CandidatesFromLevels(ulong fromInclusive, ulong toExclusive, IOwnedReadOnlyList<ChainLevelInfo?> levels)
     {
-        ArrayPoolList<ulong> candidates = new(64);
+        ArrayPoolList<ulong> candidates = [with(64)];
         Dictionary<ValueHash256, BlockHeader> prefetched = _headerStore.PrefetchByNumberRange(fromInclusive, toExclusive);
 
         for (int i = 0; i < levels.Count; i++)
@@ -929,7 +1134,7 @@ public class HistoryPruner : IHistoryPruner
     private void VerifyReclaimSupported()
     {
         _blockTree.DeleteOldBlockRange(0, 0);
-        _receiptStorage.RemoveReceiptsRange(0, 0);
+        _receiptPruner.RemoveReceiptsRange(0, 0);
         _blockAccessListStore.DeleteRange(0, 0);
     }
 
@@ -972,7 +1177,7 @@ public class HistoryPruner : IHistoryPruner
         int removed;
         try
         {
-            next = _receiptStorage.SweepTransactionIndex(
+            next = _receiptPruner.SweepTransactionIndex(
                 _blocksDeletePointer, _txIndexSweepCursor, TxIndexSweepEntriesPerPass, SweepRetentionLookup(), cancellationToken, out removed);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -1062,7 +1267,7 @@ public class HistoryPruner : IHistoryPruner
 
     private void PruneBlockAccessLists(ulong upperExclusive, CancellationToken cancellationToken)
     {
-        ulong limit = ulong.Min(upperExclusive, _blockTree.SyncPivot.BlockNumber);
+        ulong limit = ulong.Min(upperExclusive, PruningUpperBound);
         ulong start = ulong.Max(_balsDeletePointer, _minDeletableBlockNumber);
         if (start >= limit) return;
 
@@ -1108,7 +1313,7 @@ public class HistoryPruner : IHistoryPruner
     private ulong OldestStoredReceipts()
     {
         ulong receiptsFloor = _defaultReceiptsColumn.Get(PersistentReceiptStorage.LowestInsertedReceiptBlockKey) is { } lowestInserted
-            ? new RlpReader(lowestInserted).DecodeULong()
+            ? DecodePointer(lowestInserted)
             : _fastSync ? _blockTree.SyncPivot.BlockNumber : 0;
 
         return ulong.Max(_blocksDeletePointer, ulong.Max(_ancientReceiptsBarrier, receiptsFloor));
@@ -1118,8 +1323,8 @@ public class HistoryPruner : IHistoryPruner
     {
         byte[]? pointerBytes = metadataDb.Get(MetadataDbKeys.HistoryPruningDeletePointer);
         byte[]? cursorBytes = metadataDb.Get(MetadataDbKeys.HistoryPruningReclaimCursor);
-        return (pointerBytes is null ? null : new RlpReader(pointerBytes).DecodeULong(),
-            cursorBytes is null ? null : new RlpReader(cursorBytes).DecodeULong());
+        return (pointerBytes is null ? null : DecodePointer(pointerBytes),
+            cursorBytes is null ? null : DecodePointer(cursorBytes));
     }
 
     private bool TryLoadDeletePointers()
@@ -1154,7 +1359,7 @@ public class HistoryPruner : IHistoryPruner
         // deleted alongside blocks in PruneBlocksAndReceipts. Default to the blocks pointer on first load.
         _balsDeletePointer = balsVal is null
             ? _blocksDeletePointer
-            : ulong.Max(new RlpReader(balsVal).DecodeULong(), _blocksDeletePointer);
+            : ulong.Max(DecodePointer(balsVal), _blocksDeletePointer);
         // ulong.MaxValue is used as sentinel: guarantees SaveDeletePointers saves on the very first call.
         _lastSavedBalsDeletePointer = balsVal is null ? ulong.MaxValue : _balsDeletePointer;
         Metrics.OldestStoredBlockAccessListBlockNumber = _balsDeletePointer;
@@ -1162,7 +1367,7 @@ public class HistoryPruner : IHistoryPruner
         byte[]? cleanupVal = _metadataDb.Get(MetadataDbKeys.HistoryPruningSliceCleanupCursor);
         _sliceCleanupCursor = cleanupVal is null
             ? _minDeletableBlockNumber
-            : ulong.Max(new RlpReader(cleanupVal).DecodeULong(), _minDeletableBlockNumber);
+            : ulong.Max(DecodePointer(cleanupVal), _minDeletableBlockNumber);
         _lastSavedSliceCleanupCursor = cleanupVal is null ? ulong.MaxValue : _sliceCleanupCursor;
 
         // A frozen frontier must not leak to disk through the first-save sentinels either.
@@ -1177,6 +1382,15 @@ public class HistoryPruner : IHistoryPruner
         // half-finished is work owed, and if nothing else were owed the pass would never run to notice.
         LoadTxIndexSweepCursor();
 
+        byte[]? compactionDone = _metadataDb.Get(MetadataDbKeys.HistoryPruningBlobCompactionDone);
+        _blobCompactionReclaimedThrough = compactionDone is null ? 0 : DecodePointer(compactionDone);
+        byte[]? compactionOwed = _metadataDb.Get(MetadataDbKeys.HistoryPruningBlobCompactionOwed);
+        // Legacy pointers cannot distinguish completed pruning from a database synced directly to the barrier.
+        // Only recorded reclaim work arms the rewrite; an unfinished legacy reclaim will record it as it resumes.
+        _blobCompactionOwed = compactionOwed is [1];
+        if (compactionOwed is null && !_frontierFrozen)
+            _metadataDb.Set(MetadataDbKeys.HistoryPruningBlobCompactionOwed, [_blobCompactionOwed ? (byte)1 : (byte)0]);
+
         _hasLoadedDeletePointers = true;
         if (_logger.IsDebug) _logger.Debug($"Discovered oldest block stored #{_blocksDeletePointer}, oldest BAL stored #{_balsDeletePointer}.");
         return true;
@@ -1188,7 +1402,7 @@ public class HistoryPruner : IHistoryPruner
         {
             if (_hasLoadedBalsDeletePointer && _balsDeletePointer != _lastSavedBalsDeletePointer)
             {
-                _metadataDb.Set(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(_balsDeletePointer).Bytes);
+                _metadataDb.PutSpan(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(_balsDeletePointer, stackalloc byte[Rlp.MaxLengthOfUInt64Rlp]));
                 _lastSavedBalsDeletePointer = _balsDeletePointer;
             }
 
@@ -1217,12 +1431,13 @@ public class HistoryPruner : IHistoryPruner
         ulong boundaryToSave = _blocksDeletePointer;
         ulong cleanupToSave = _sliceCleanupCursor;
         ulong balsToSave = _balsDeletePointer;
+        Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
         using (IWriteBatch batch = _metadataDb.StartWriteBatch())
         {
-            if (cursorDirty) batch.Set(MetadataDbKeys.HistoryPruningReclaimCursor, Rlp.Encode(cursorToSave).Bytes);
-            if (boundaryDirty) batch.Set(MetadataDbKeys.HistoryPruningDeletePointer, Rlp.Encode(boundaryToSave).Bytes);
-            if (cleanupDirty) batch.Set(MetadataDbKeys.HistoryPruningSliceCleanupCursor, Rlp.Encode(cleanupToSave).Bytes);
-            if (balsDirty) batch.Set(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(balsToSave).Bytes);
+            if (cursorDirty) batch.PutSpan(MetadataDbKeys.HistoryPruningReclaimCursor, Rlp.Encode(cursorToSave, buffer));
+            if (boundaryDirty) batch.PutSpan(MetadataDbKeys.HistoryPruningDeletePointer, Rlp.Encode(boundaryToSave, buffer));
+            if (cleanupDirty) batch.PutSpan(MetadataDbKeys.HistoryPruningSliceCleanupCursor, Rlp.Encode(cleanupToSave, buffer));
+            if (balsDirty) batch.PutSpan(MetadataDbKeys.BlockAccessListPruningDeletePointer, Rlp.Encode(balsToSave, buffer));
         }
 
         // Only after the batch committed: a throwing commit must leave these claiming unsaved.
@@ -1247,5 +1462,11 @@ public class HistoryPruner : IHistoryPruner
             _oldestBlockHeader = oldest;
             NewOldestBlock?.Invoke(this, new OnNewOldestBlockArgs(oldest));
         }
+    }
+
+    private static ulong DecodePointer(byte[] pointerBytes)
+    {
+        RlpReader reader = new(pointerBytes);
+        return reader.DecodeULong<OffFlag>();
     }
 }

@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -18,11 +20,13 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
+using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
 
 namespace Nethermind.Merge.Plugin.Test;
 
@@ -154,7 +158,7 @@ public class ExecutionPayloadTests
         {
             foreach (byte[] input in inputs)
             {
-                if (reader.Data.Overlaps(input)) return own.Decode(ref reader, behaviors);
+                if (reader.PeekNextItem().Overlaps(input)) return own.Decode(ref reader, behaviors);
             }
             return fallback.Decode(ref reader, behaviors);
         }
@@ -215,6 +219,8 @@ public class ExecutionPayloadTests
         [Values(68, 8192, 65536)] int dataLength,
         [Values(1, 64)] int count)
     {
+        // Only the plain transaction decoder borrows the buffer, so no other test may swap it meanwhile.
+        using Lock.Scope _ = DecoderSwapLock.EnterScope();
         byte[] data = new byte[dataLength];
         data.AsSpan().Fill(0x42);
         byte[][] encoded = Enumerable.Range(0, count).Select(i => EncodeTx(type, nonce: (ulong)i, data: data)).ToArray();
@@ -235,7 +241,7 @@ public class ExecutionPayloadTests
                 Assert.That(tx.Nonce, Is.EqualTo((ulong)i));
                 Assert.That(tx.Data, Is.SequenceEqualTo(data));
                 Assert.That(tx.Hash, Is.EqualTo(expectedHashes[i]));
-                Assert.That(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping).Bytes, Is.EqualTo(encoded[i]));
+                Assert.That(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping), Is.EqualTo(encoded[i]));
             }
         }
     }
@@ -344,6 +350,31 @@ public class ExecutionPayloadTests
     }
 
     [Test]
+    public void Preparation_cancels_sender_recovery_until_handoff([Values] bool throwDuringPreparation)
+    {
+        ExecutionPayloadV4 payload = new() { BlockAccessList = [0xc0], SlotNumber = 0, Withdrawals = [], BlobGasUsed = 0, ExcessBlobGas = 0 };
+        ExecutionPayloadParams<ExecutionPayloadV4> parameters = new(payload, [], TestItem.KeccakA, []);
+        CancellationToken recovery = default;
+
+        void Prepare()
+        {
+            using ExecutionPayloadPreparation preparation = new(payload, deferRoot: true);
+            ValidationResult result = preparation.ValidateParams(parameters, Amsterdam.Instance, EngineApiVersions.NewPayload.V5, null, () =>
+            {
+                recovery = preparation.SenderRecoveryToken;
+                if (throwDuringPreparation) throw new InvalidOperationException();
+            }, out string? error, out _);
+            Assert.That(result, Is.EqualTo(ValidationResult.Success), error);
+            using CancellationTokenSource handlerRecovery = preparation.TakeSenderRecovery();
+            Assert.That(handlerRecovery.Token, Is.EqualTo(recovery));
+        }
+
+        if (throwDuringPreparation) Assert.Throws<InvalidOperationException>(Prepare);
+        else Prepare();
+        Assert.That(recovery.IsCancellationRequested, Is.EqualTo(throwDuringPreparation));
+    }
+
+    [Test]
     public void Preparation_reuses_payload_data_with_an_independent_worker_group([Values(1, 64)] int count)
     {
         byte[][] rlps = EncodeTxs(count);
@@ -360,6 +391,132 @@ public class ExecutionPayloadTests
             Assert.That(resent.Data!.Header.TxRoot, Is.SameAs(block.Data.Header.TxRoot));
             Assert.That(payload.TransactionsRoot, Is.SameAs(block.Data.Header.TxRoot));
         }
+    }
+
+    [Test]
+    public void Local_transaction_root_is_reused_only_for_the_matching_order([Values] bool swap)
+    {
+        byte[][] bytes = EncodeTxs(3);
+        ExecutionPayload payload = new() { Transactions = bytes };
+        PayloadTransactions committed = new(payload.TryGetTransactions().Data!);
+        if (swap) (bytes[0], bytes[2]) = (bytes[2], bytes[0]);
+        ExecutionPayload incoming = new() { Transactions = bytes };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Equals(block.TxRoot, committed.Root), Is.EqualTo(!swap));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(bytes)));
+        }
+        block.Header.TxRoot!.Bytes.Clear();
+        Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
+    }
+
+    private static IEnumerable<TestCaseData> PreCancunVersionMismatchCases()
+    {
+        foreach ((IReleaseSpec spec, int version, string expectedError) in new (IReleaseSpec, int, string)[]
+                 {
+                     (Paris.Instance, EngineApiVersions.NewPayload.V1, "ExecutionPayloadV1 expected"),
+                     (Shanghai.Instance, EngineApiVersions.NewPayload.V2, "ExecutionPayloadV2 expected")
+                 })
+        {
+            yield return new TestCaseData(spec, version, null, false, null).SetName($"V{version}_without_later_fields_is_valid");
+            yield return new TestCaseData(spec, version, 1UL, false, expectedError).SetName($"V{version}_with_slotNumber_is_rejected");
+            yield return new TestCaseData(spec, version, null, true, expectedError).SetName($"V{version}_with_blockAccessList_is_rejected");
+        }
+    }
+
+    [TestCaseSource(nameof(PreCancunVersionMismatchCases))]
+    public void ValidateParams_before_Cancun_rejects_fields_of_later_versions(IReleaseSpec spec, int version, ulong? slotNumber, bool withBlockAccessList, string? expectedError)
+    {
+        ExecutionPayload payload = new()
+        {
+            Withdrawals = spec.WithdrawalsEnabled ? [] : null,
+            SlotNumber = slotNumber,
+            BlockAccessList = withBlockAccessList ? [] : null
+        };
+
+        ValidationResult result = payload.ValidateParams(spec, version, out string? error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(expectedError is null ? ValidationResult.Success : ValidationResult.Fail));
+            Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
+    [TestCase(0, false)]
+    [TestCase(1, true)]
+    public void TryGetBlock_refuses_withdrawals_over_the_block_body_limit(int overLimit, bool expectedRefused)
+    {
+        Withdrawal[] withdrawals = new Withdrawal[BlockBodyDecoder.WithdrawalsCountLimit.Limit + overLimit];
+        Array.Fill(withdrawals, new Withdrawal { Address = TestItem.AddressA, AmountInGwei = 1 });
+        ExecutionPayload payload = new PresetWithdrawalsRootPayload { Transactions = [], Withdrawals = withdrawals };
+
+        Result<Block> block = payload.TryGetBlock();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.IsError, Is.EqualTo(expectedRefused));
+            if (expectedRefused)
+            {
+                Assert.That(block.Error, Does.Contain($"over limit {BlockBodyDecoder.WithdrawalsCountLimit.Limit}"));
+            }
+        }
+    }
+
+    private sealed class PresetWithdrawalsRootPayload : ExecutionPayload
+    {
+        protected override Hash256? BuildWithdrawalsRoot() => Keccak.EmptyTreeHash;
+    }
+
+    [Test]
+    public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
+    {
+        PayloadTransactions committed = new([]) { Withdrawals = new([]) };
+        ExecutionPayload payload = new() { Withdrawals = omitted ? null : [] };
+        using ExecutionPayloadPreparation preparation = new(payload, committed);
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.SameAs(omitted ? null : Keccak.EmptyTreeHash));
+    }
+
+    [Test]
+    public void Returned_withdrawals_reuse_only_the_matching_commitment([Values] bool changeAmount, [Values] bool hasNull)
+    {
+        Withdrawal source = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = hasNull ? [source, null!] : [source] };
+        attributes.GetPayloadId(Build.A.BlockHeader.TestObject);
+        PayloadTransactions committed = new([]) { Withdrawals = attributes.PreparedWithdrawalsRoot };
+        source.Address = TestItem.AddressB;
+        Withdrawal copy = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        Withdrawal[] returned = hasNull ? [copy, null!] : [copy];
+        ExecutionPayload incoming = new() { Withdrawals = returned };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        if (changeAmount) returned[0].AmountInGwei++;
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
+            Assert.That(committed.Withdrawals!.Matches(returned), Is.EqualTo(!changeAmount));
+        }
+        block.WithdrawalsRoot!.Bytes.Clear();
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
+    }
+
+    [Test]
+    public void Withdrawal_root_tracks_the_values_in_the_produced_body([Values] bool changeAmount)
+    {
+        Withdrawal withdrawal = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = [withdrawal] };
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        attributes.GetPayloadId(parent);
+        BlockToProduce block = new(parent.Clone(), [], [], attributes.Withdrawals)
+        {
+            PreparedWithdrawalsRoot = attributes.PreparedWithdrawalsRoot
+        };
+        if (changeAmount) withdrawal.AmountInGwei++;
+
+        new BlockProductionWithdrawalProcessor(Substitute.For<IWithdrawalProcessor>()).ProcessWithdrawals(block, Shanghai.Instance);
+        Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(block.Withdrawals)));
     }
 
     [Test]
@@ -428,13 +585,13 @@ public class ExecutionPayloadTests
         };
 
         Transaction tx = builder.SignedAndResolved().TestObject;
-        return TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping).Bytes;
+        return TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
     }
 
     private static byte[][] BuildDiverseBatch(int size)
     {
         TxType[] cycle = [TxType.Legacy, TxType.AccessList, TxType.EIP1559, TxType.Blob];
-        List<byte[]> bytes = new(size);
+        List<byte[]> bytes = [with(size)];
         for (int i = 0; i < size; i++)
         {
             TransactionBuilder<Transaction> builder = Build.A.Transaction
@@ -452,7 +609,7 @@ public class ExecutionPayloadTests
             };
 
             Transaction tx = builder.SignedAndResolved(TestItem.PrivateKeys[i % TestItem.PrivateKeys.Length]).TestObject;
-            bytes.Add(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping).Bytes);
+            bytes.Add(TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping));
         }
         return [.. bytes];
     }
@@ -481,7 +638,7 @@ public class ExecutionPayloadTests
         // Re-encoding catches any field-mixup a thread-unsafe decoder could produce.
         for (int i = 0; i < size; i++)
         {
-            byte[] roundTripped = TxDecoder.Instance.Encode(result.Data![i], RlpBehaviors.SkipTypedWrapping).Bytes;
+            byte[] roundTripped = TxDecoder.Instance.Encode(result.Data![i], RlpBehaviors.SkipTypedWrapping);
             Assert.That(roundTripped, Is.EqualTo(encoded[i]), $"Mismatch at index {i}");
         }
     }
