@@ -278,6 +278,8 @@ public abstract class StateSyncFeedTestsBase(
         public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => inner.SaveNode(address, path, hash, data);
         public void EnsureStorageEmpty(in ValueHash256 address) => inner.EnsureStorageEmpty(address);
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
+        public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
+        public void PublishVerifiedRoot(BlockHeader pivotHeader) => inner.PublishVerifiedRoot(pivotHeader);
         public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
             verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);

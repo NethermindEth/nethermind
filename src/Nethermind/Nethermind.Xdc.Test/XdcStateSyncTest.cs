@@ -94,6 +94,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 // real canonical fixture so StateSyncRunner's verification guard checks normal chain state.
                 IBlockTree canonicalBlockTree = context.Resolve<IBlockTree>();
                 xdcFinalPivot.Hash = canonicalBlockTree.FindHeader(xdcFinalPivot.Number)!.Hash;
+                foreach (XdcBlockHeader gapBlock in gapBlocks)
+                    gapBlock.Hash = canonicalBlockTree.FindHeader(gapBlock.Number)!.Hash;
 
                 IBlockTree blockTree = Substitute.For<IBlockTree>();
                 blockTree.FindHeader(xdcFinalPivot.Number).Returns(xdcFinalPivot);

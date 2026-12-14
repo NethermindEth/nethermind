@@ -422,6 +422,11 @@ public class StateSyncRunner(
                 bool stagedRoot = treeSync.HasStagedRoot(roundPivot);
                 await VerifyBeforeFinalizing(roundPivot, token, force: stagedRoot);
                 token.ThrowIfCancellationRequested();
+                if (!IsOnActiveBeaconBranch(roundPivot) || !blockTree.IsMainChain(roundPivot))
+                {
+                    if (_logger.IsWarn) _logger.Warn($"Intermediate state sync pivot {roundPivot.Number} ({roundPivot.Hash}) was reorged out. Continuing state sync.");
+                    continue;
+                }
                 if (stagedRoot) treeSync.PublishVerifiedRoot(roundPivot);
                 stateSyncPivot.OnStateSynced(roundPivot);
                 fullStateFinder.OnStateSynced(roundPivot.Number);

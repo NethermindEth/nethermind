@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using ConcurrentCollections;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
@@ -614,7 +615,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     }
 
     [Test]
-    public async Task Syncs_to_a_new_pivot_when_the_tree_sync_pivot_is_reorged_out_during_verification()
+    public async Task Syncs_to_a_new_pivot_when_the_tree_sync_pivot_is_reorged_out_during_verification([Values] bool intermediate)
     {
         RemoteDbContext remote = new(_logManager);
         remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
@@ -624,7 +625,9 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
         IBlockTree? blockTree = null;
         List<BlockHeader> verified = [];
+        List<BlockHeader> consumed = [];
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
+            .AddDecorator<IStateSyncPivot>((_, inner) => intermediate ? new IntermediateStateSyncPivot(inner, consumed.Add) : inner)
             .AddDecorator<ISyncConfig>((_, cfg) =>
             {
                 cfg.VerifyTrieOnStateSyncFinished = true;
@@ -642,14 +645,30 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         await runner.RunStateSyncRounds(default).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
-        Assert.That(verified, Has.Count.EqualTo(2));
+        Assert.That(verified, Has.Count.EqualTo(intermediate ? 3 : 2));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(verified[1].Hash, Is.Not.EqualTo(verified[0].Hash));
             Assert.That(blockTree.IsMainChain(verified[1]), Is.True);
+            Assert.That(consumed, Is.EqualTo(intermediate ? new[] { verified[1] } : []));
         }
 
         stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
+    }
+
+    private sealed class IntermediateStateSyncPivot(IStateSyncPivot inner, Action<BlockHeader> consume) : IStateSyncPivot
+    {
+        private bool _completed;
+        public BlockHeader? GetPivotHeader() => inner.GetPivotHeader();
+        public void UpdateHeaderForcefully() => inner.UpdateHeaderForcefully();
+        public ConcurrentHashSet<Hash256> UpdatedStorages => inner.UpdatedStorages;
+        public ulong Diff => inner.Diff;
+        public bool CanFinalize(BlockHeader pivot) => _completed;
+        public void OnStateSynced(BlockHeader pivot)
+        {
+            consume(pivot);
+            _completed = true;
+        }
     }
 
     // On a slow chain or a large state, verification outlasts the 128 blocks the full state finder looks back by default.
