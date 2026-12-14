@@ -284,6 +284,28 @@ public class PeerPoolTests
     }
 
     [Test]
+    public void TryRemove_disconnects_sessions_outside_the_peer_session_lock([Values] bool incoming)
+    {
+        PeerPool pool = CreatePeerPool(new TestNodeSource(), Substitute.For<ITrustedNodesManager>(), maxActivePeers: 10, maxCandidatePeerCount: 10);
+        Peer peer = pool.GetOrAdd(new Node(TestItem.PublicKeyA, "1.2.3.4", 1234));
+        ISession session = Substitute.For<ISession>();
+        bool? lockHeldOnDisconnect = null;
+        session.When(s => s.MarkDisconnected(Arg.Any<DisconnectReason>(), Arg.Any<DisconnectType>(), Arg.Any<string>()))
+            .Do(_ => lockHeldOnDisconnect = Monitor.IsEntered(peer.SessionLock));
+        if (incoming) peer.InSession = session;
+        else peer.OutSession = session;
+
+        pool.TryRemove(TestItem.PublicKeyA, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(lockHeldOnDisconnect, Is.False);
+            Assert.That(peer.InSession, Is.Null);
+            Assert.That(peer.OutSession, Is.Null);
+        }
+    }
+
+    [Test]
     public void PeerPool_Replace_DoesNotInheritStaticFlag()
     {
         ITrustedNodesManager trustedNodesManager = Substitute.For<ITrustedNodesManager>();

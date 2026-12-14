@@ -197,10 +197,12 @@ namespace Nethermind.Network
             if (!Peers.TryRemove(id, out peer))
                 return false;
 
+            // Disconnected outside the lock: the disconnect handlers take the peer manager's session lock,
+            // which the IN path holds while it waits for this one.
+            peer.InSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
+            peer.OutSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
             lock (peer.SessionLock)
             {
-                peer.InSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
-                peer.OutSession?.MarkDisconnected(DisconnectReason.PeerRemoved, DisconnectType.Local, "admin_removePeer");
                 peer.InSession = null;
                 peer.OutSession = null;
             }
