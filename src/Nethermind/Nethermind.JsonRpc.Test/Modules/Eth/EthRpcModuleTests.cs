@@ -3038,6 +3038,25 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task Eth_createAccessList_reports_non_convergence_with_a_state_override([Values] bool optimize)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Osaka.Instance));
+        object? transaction = JsonSerializer.Deserialize<object>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{TestItem.AddressB}}","gas":"0x100000"}""");
+        object? stateOverride = JsonSerializer.Deserialize<object>(
+            $$$"""{"{{{TestItem.AddressB}}}":{"code":"0x5a5400"}}""");
+
+        string response = await ctx.Test.TestEthRpc("eth_createAccessList", transaction, "latest", stateOverride, optimize);
+
+        JToken? error = JToken.Parse(response)["error"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(-32000), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.EndWith("Access list did not converge within the iteration limit."), response);
+        }
+    }
+
+    [Test]
     public async Task Eth_create_access_list_with_state_override()
     {
         using Context ctx = await Context.Create();

@@ -1017,7 +1017,7 @@ public class BlockchainBridgeTests
     }
 
     [Test]
-    public void CreateAccessList_stops_when_accesses_keep_changing()
+    public void CreateAccessList_accepts_convergence_on_the_last_run_only_if_the_list_stabilizes([Values(31, 33)] int growingRuns)
     {
         BlockHeader header = Build.A.BlockHeader.TestObject;
         Transaction tx = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).WithTo(TestItem.AddressB).TestObject;
@@ -1028,9 +1028,9 @@ public class BlockchainBridgeTests
             {
                 ITxTracer tracer = callInfo.ArgAt<ITxTracer>(1);
                 runs++;
-                if (runs <= 33) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
+                if (runs <= growingRuns) cells.Add(new StorageCell(TestItem.AddressC, (UInt256)(uint)runs));
                 tracer.ReportAccess([TestItem.AddressC], cells);
-                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21000, 0), [], []);
+                tracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(21_000UL + (ulong)runs, 0), [], []);
                 return TransactionResult.Ok;
             });
 
@@ -1039,9 +1039,19 @@ public class BlockchainBridgeTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(runs, Is.EqualTo(32));
-            Assert.That(output.InputError, Is.True);
-            Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
             Assert.That(tx.AccessList, Is.Null);
+            if (growingRuns == 31)
+            {
+                Assert.That(output.InputError, Is.False);
+                Assert.That(output.Error, Is.Null);
+                Assert.That(output.AccessList?.Count, Is.EqualTo((1, 31)));
+                Assert.That(output.GasSpent, Is.EqualTo(21_032UL));
+            }
+            else
+            {
+                Assert.That(output.InputError, Is.True);
+                Assert.That(output.Error, Is.EqualTo("Access list did not converge within the iteration limit."));
+            }
         }
     }
 

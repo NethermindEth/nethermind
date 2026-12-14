@@ -23,10 +23,8 @@ internal static class AccessListExecutor
 {
     private const int MaxIterations = 32;
 
-    // Run with the current AL, discover touched
-    // slots, repeat until the AL stabilizes. Gas and error come from the final (warm) run, so
-    // cold-read overcounting is eliminated and OOG due to AL intrinsic cost is surfaced.
-    // Starts from the caller-supplied AL so user-provided entries are preserved and counted.
+    // Start with the caller's access list and add touched slots until the list stabilizes or MaxIterations is reached.
+    // On convergence, the final warm run reports gas and errors, including out-of-gas from the access list's intrinsic cost.
     internal static (CallOutput Output, EvmExceptionType Failure) Create(IWorldState nonceSource, BlockHeader header, Transaction tx, IReleaseSpec spec,
         IEthereumEcdsa ecdsa, ulong chainId, bool optimize, Func<ITxTracer, TransactionResult> run,
         CancellationToken cancellationToken)
