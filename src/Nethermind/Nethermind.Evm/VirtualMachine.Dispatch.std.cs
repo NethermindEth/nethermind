@@ -587,16 +587,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // Its load chain then overlaps the rest of the handler. Zero means the counter ran off the end of
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
+            if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
+                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+
+            // Keep the normal table lookup independent of the two-byte probe.
             if (carriesExecutionGas && typeof(TOpcode) == typeof(PushOpcode<EvmInstructions.Op32, OffFlag>))
             {
-                // Keep PUSH32 a leaf handler. A call to Multiply would spill registers even on a miss.
-                ushort pair = EvmInstructions.ReadPair(ref stack, pc);
-                next = EvmInstructions.IsDupMultiply(pair)
-                    ? (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecuteDupMultiply
-                    : (nint)state.OpcodeHandlers[(byte)pair];
+                if (EvmInstructions.IsDupMultiply(EvmInstructions.ReadPair(ref stack, pc)))
+                    next = (nint)(delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&ExecuteDupMultiply;
             }
-            else if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
-                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
                 goto Exit;

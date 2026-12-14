@@ -1014,24 +1014,36 @@ public static partial class EvmInstructions
             const ulong cost = GasCostOf.VeryLow + GasCostOf.Low;
             if (stack.Head <= offset || stack.Head >= EvmStack.MaxStackSize - 1 || gas < cost) return;
 
-            ref byte slot = ref stack.PeekBytesByRefUnchecked();
-            ref UInt256 factor = ref Unsafe.As<byte, UInt256>(ref slot);
-            UInt256.Multiply(in Unsafe.Subtract(ref factor, offset), in factor, out UInt256 product);
             gas -= cost;
             pc += 2;
             opCodeCount += 2;
 
-            if (Unsafe.Add(ref stack.Code, pc) == (byte)Instruction.ADD && gas >= GasCostOf.VeryLow)
+            byte consumer = Unsafe.Add(ref stack.Code, pc);
+            if (consumer == (byte)Instruction.POP && gas >= GasCostOf.Base)
             {
-                ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
-                UInt256.Add(in accumulator, in product, out accumulator);
-                gas -= GasCostOf.VeryLow;
+                // POP discards the entire product. Only the stack height and accounting change.
+                stack.Head--;
+                gas -= GasCostOf.Base;
                 pc++;
                 opCodeCount++;
             }
             else
             {
-                EvmStack.WriteUInt256ToSlot(ref slot, in product);
+                ref byte slot = ref stack.PeekBytesByRefUnchecked();
+                ref UInt256 factor = ref Unsafe.As<byte, UInt256>(ref slot);
+                UInt256.Multiply(in Unsafe.Subtract(ref factor, offset), in factor, out UInt256 product);
+                if (consumer == (byte)Instruction.ADD && gas >= GasCostOf.VeryLow)
+                {
+                    ref UInt256 accumulator = ref Unsafe.As<byte, UInt256>(ref stack.Pop1Peek32BytesUnchecked());
+                    UInt256.Add(in accumulator, in product, out accumulator);
+                    gas -= GasCostOf.VeryLow;
+                    pc++;
+                    opCodeCount++;
+                }
+                else
+                {
+                    EvmStack.WriteUInt256ToSlot(ref slot, in product);
+                }
             }
 
             // The product either kept the PUSH32 slot or freed it. DUP already checked room for one more.
