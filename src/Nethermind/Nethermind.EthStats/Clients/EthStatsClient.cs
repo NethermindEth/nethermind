@@ -4,6 +4,7 @@
 using System;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.EthStats.Messages;
@@ -27,6 +28,7 @@ namespace Nethermind.EthStats.Clients
         private readonly IMessageSender _messageSender = messageSender ?? throw new ArgumentNullException(nameof(messageSender));
         private readonly ILogger _logger = logManager?.GetClassLogger<EthStatsClient>() ?? throw new ArgumentNullException(nameof(logManager));
         private IWebsocketClient? _client;
+        private int _pongPending;
 
         internal string BuildUrl()
         {
@@ -151,8 +153,30 @@ namespace Nethermind.EthStats.Clients
 
             if (_client is not null)
             {
-                _client.Send(pong);
+                await SendPongAsync(_client, pong);
                 if (parsed) await _messageSender.SendAsync(_client, new LatencyMessage(latency));
+            }
+        }
+
+        internal async Task SendPongAsync(IWebsocketClient client, string pong)
+        {
+            if (Interlocked.Exchange(ref _pongPending, 1) != 0)
+            {
+                if (_logger.IsDebug) _logger.Debug("Skipping ETH stats pong: the previous pong has not been sent yet.");
+                return;
+            }
+
+            try
+            {
+                await client.SendInstant(pong);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsDebug) _logger.Debug($"Failed to send ETH stats pong: {e.Message}");
+            }
+            finally
+            {
+                Volatile.Write(ref _pongPending, 0);
             }
         }
 
