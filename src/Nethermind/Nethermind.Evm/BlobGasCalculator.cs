@@ -172,29 +172,36 @@ public static class BlobGasCalculator
                 return true;
             }
 
-            remainderSum += remainder;
+            UInt256.Add(in remainderSum, in remainder, out remainderSum);
 
             // The next term is floor((denominator * quotient + remainder) * num / (denominator * i)).
-            UInt256 divisor = denominator * i;
-            UInt256 carry = remainder * num / denominator;
-            UInt256.Divide(quotient, divisor, out UInt256 high);
-            UInt256 low = quotient - high * divisor;
+            UInt256 iteration = i;
+            UInt256.Multiply(in denominator, in iteration, out UInt256 divisor);
+            UInt256.Multiply(in remainder, in num, out UInt256 remainderProduct);
+            UInt256.Divide(in remainderProduct, in denominator, out UInt256 carry);
+            UInt256.Divide(in quotient, in divisor, out UInt256 high);
+            UInt256.Multiply(in high, in divisor, out UInt256 highProduct);
+            UInt256.Subtract(in quotient, in highProduct, out UInt256 low);
             if (UInt256.MultiplyOverflow(high, num, out UInt256 nextQuotient))
             {
                 return true;
             }
 
-            UInt256 rest = low * num + carry;
-            if (UInt256.AddOverflow(nextQuotient, rest / divisor, out nextQuotient))
+            UInt256.Multiply(in low, in num, out UInt256 lowProduct);
+            UInt256.Add(in lowProduct, in carry, out UInt256 rest);
+            UInt256.Divide(in rest, in divisor, out UInt256 restQuotient);
+            if (UInt256.AddOverflow(nextQuotient, restQuotient, out nextQuotient))
             {
                 return true;
             }
 
-            remainder = rest % divisor / i;
+            UInt256.Mod(in rest, in divisor, out UInt256 restRemainder);
+            UInt256.Divide(in restRemainder, in iteration, out remainder);
             quotient = nextQuotient;
         }
 
-        if (UInt256.AddOverflow(quotientSum, remainderSum / denominator, out feePerBlobGas))
+        UInt256.Divide(in remainderSum, in denominator, out UInt256 remainderQuotient);
+        if (UInt256.AddOverflow(quotientSum, remainderQuotient, out feePerBlobGas))
         {
             feePerBlobGas = UInt256.MaxValue;
             return true;
