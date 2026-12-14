@@ -172,7 +172,10 @@ namespace Nethermind.Blockchain.Visitors
         Task<LevelVisitOutcome> IBlockTreeVisitor.VisitLevelEnd(ChainLevelInfo chainLevelInfo, ulong levelNumber,
             CancellationToken cancellationToken)
         {
-            if (_blocksCheckedInCurrentLevel != _expectedVisitedBlocksCount)
+            // Accept samples the count after VisitLevelStart. The level can shrink before that read and again during the walk.
+            if (_blocksCheckedInCurrentLevel > _expectedVisitedBlocksCount ||
+                (_blocksCheckedInCurrentLevel < _expectedVisitedBlocksCount &&
+                 _blocksCheckedInCurrentLevel < (ulong)(_currentLevel?.BlockInfos.Length ?? 0)))
             {
                 throw new InvalidDataException(
                     $"Some blocks have not been visited at level {_currentLevelNumber}: {_blocksCheckedInCurrentLevel}/{_expectedVisitedBlocksCount}");

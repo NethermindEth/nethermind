@@ -201,9 +201,9 @@ public class StartupTreeFixerTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task Fixer_suggests_only_the_main_chain_block_of_a_level()
+    public async Task Fixer_suggests_only_the_main_chain_block_of_a_level([Values] bool removeSiblingBeforeWalk)
     {
-        TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        using TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
         await testRpc.BlockProcessingQueue.StopAsync();
         IBlockTree tree = testRpc.BlockTree;
         Block head = tree.Head!;
@@ -215,17 +215,44 @@ public class StartupTreeFixerTests
 
         using IBlockTreeVisitor fixer = new StartupBlockTreeFixer(new SyncConfig(), tree, testRpc.StateReader, NoErrorLimboLogs.Instance, 5);
         await fixer.VisitLevelStart(level, mainChainBlock.Number, CancellationToken.None);
-        BlockVisitOutcome siblingOutcome = await fixer.VisitBlock(sibling, CancellationToken.None);
-        level.BlockInfos = [level.BlockInfos[0]];
+        if (removeSiblingBeforeWalk) level.BlockInfos = [level.BlockInfos[0]];
         BlockVisitOutcome mainChainOutcome = await fixer.VisitBlock(mainChainBlock, CancellationToken.None);
+        if (!removeSiblingBeforeWalk)
+        {
+            BlockVisitOutcome siblingOutcome = await fixer.VisitBlock(sibling, CancellationToken.None);
+            Assert.That(siblingOutcome, Is.EqualTo(BlockVisitOutcome.None));
+        }
         LevelVisitOutcome end = await fixer.VisitLevelEnd(level, mainChainBlock.Number, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(end, Is.EqualTo(LevelVisitOutcome.None));
-            Assert.That(siblingOutcome, Is.EqualTo(BlockVisitOutcome.None));
             Assert.That(mainChainOutcome, Is.EqualTo(BlockVisitOutcome.Suggest));
         }
+    }
+
+    [Test]
+    public async Task Accept_visits_the_sibling_after_the_first_suggested_block_is_deleted()
+    {
+        using TestRpcBlockchain testRpc = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build();
+        await testRpc.BlockProcessingQueue.StopAsync();
+        IBlockTree tree = testRpc.BlockTree;
+        Block head = tree.Head ?? throw new AssertionException("Expected a chain head.");
+        Block first = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 1).TestObject;
+        Block sibling = Build.A.Block.WithParent(head).WithNumber(head.Number + 1).WithDifficulty(head.Difficulty + 1).WithExtraData([1]).TestObject;
+        tree.SuggestBlock(first);
+        tree.SuggestBlock(sibling);
+        List<Hash256?> suggested = [];
+        tree.NewBestSuggestedBlock += (_, e) =>
+        {
+            suggested.Add(e.Block.Hash);
+            if (suggested.Count == 1) tree.DeleteInvalidBlock(e.Block);
+        };
+
+        using StartupBlockTreeFixer fixer = new(new SyncConfig(), tree, testRpc.StateReader, NoErrorLimboLogs.Instance, 5);
+        await tree.Accept(fixer, CancellationToken.None);
+
+        Assert.That(suggested, Is.EqualTo(new[] { first.Hash, sibling.Hash }));
     }
 
     private static void SuggestNumberOfBlocks(IBlockTree blockTree, ulong blockAmount)
