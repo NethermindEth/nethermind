@@ -157,6 +157,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             "Dispatch must run over CodeInfo's own bytes, which carry the padding it may read into.");
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
+        if (typeof(TTracingInst) == typeof(OffFlag) && TablesHaveFastPaths<TTracingInst>() && RuntimeFeature.IsDynamicCodeSupported &&
+            !HasOpcodeHooks && !_tracerFlags.IsTracingActions && VmState.Env.CodeInfo.GetFusedCode() is { } fused)
+        {
+            stack.DispatchCode = ref MemoryMarshal.GetArrayDataReference(fused);
+            handlers = GetFusionHandlers<TCancelable>(handlers);
+        }
         Debug.Assert(handlers.Length == OpcodeTableSize,
             "Every dispatch table must carry one entry per opcode byte.");
 
@@ -176,7 +182,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     Memory = ref VmState.Memory,
                 };
 
-                byte opcode = Unsafe.Add(ref stack.Code, programCounter);
+                byte opcode = Unsafe.Add(ref stack.DispatchCode, programCounter);
                 EvmExceptionType ordinaryExceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
                     ref stack, HandlerGas<TTracingInst>(ref gas), ref state, programCounter, 0);
                 OpCodeCount += (int)state.OpCodeCount;
@@ -206,7 +212,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmExceptionType exceptionType;
             while (true)
             {
-                byte opcode = Unsafe.Add(ref stack.Code, pc);
+                byte opcode = Unsafe.Add(ref stack.DispatchCode, pc);
                 exceptionType = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)(nint)opcodeHandlers[opcode])(
                     ref stack, HandlerGas<TTracingInst>(ref gas), ref cancelableState, pc, opCodeCount);
 
@@ -243,7 +249,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// through <c>Policy&lt;__Canon&gt;</c>. Table generation therefore rejects fat entries up front
     /// (<see cref="EnsureThinHandler"/>).
     /// </remarks>
-    private static class RawCalliHelper
+    private static partial class RawCalliHelper
     {
         /// <summary>Executes a <see cref="IOpcodeBody.HasCheckedBody"/> opcode against <paramref name="state"/>'s full policy.</summary>
         /// <remarks>Out of line, so the handlers that do not carry execution gas keep the checked body out of their frame.</remarks>
@@ -424,7 +430,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                         goto Exit;
 
-                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                    nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                     IL.EnsureLocal(in taken);
 
                     IL.Emit.Ldarg(nameof(stack));
@@ -446,7 +452,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     throw IL.Unreachable();
                 }
 
-                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                nint fallthrough = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                 IL.EnsureLocal(in fallthrough);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -562,7 +568,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             // the code. No table entry is null, so zero cannot mean anything else.
             nint next = 0;
             if (ReadsPastCodeEnd<TTracingInst>() || (nuint)pc < (nuint)stack.CodeLength)
-                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
 
             if (!TOpcode.HasCheckedBody && exceptionType != EvmExceptionType.None)
                 goto Exit;
@@ -754,7 +760,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (TCancelable.IsActive && opCodeCount >= state.CancellationPollAt)
                     goto Exit;
 
-                nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, pc)];
+                nint taken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
                 IL.EnsureLocal(in taken);
 
                 IL.Emit.Ldarg(nameof(stack));
@@ -779,7 +785,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (!ReadsPastCodeEnd<TTracingInst>() && (nuint)fallthroughPc >= (nuint)stack.CodeLength)
                     goto Exit;
 
-                nint notTaken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.Code, fallthroughPc)];
+                nint notTaken = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, fallthroughPc)];
                 IL.EnsureLocal(in notTaken);
 
                 IL.Emit.Ldarg(nameof(stack));

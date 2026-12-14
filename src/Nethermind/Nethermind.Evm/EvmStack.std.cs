@@ -9,6 +9,8 @@ namespace Nethermind.Evm;
 
 public ref partial struct EvmStack
 {
+    internal ref byte DispatchCode;
+
     /// <summary>Reports whether <paramref name="destination"/> is a valid jump destination in <see cref="Code"/>.</summary>
     /// <remarks>
     /// The bitmap is resolved when the stack is built (<see cref="InitializeJumpDestinations"/>), so a jump
@@ -43,8 +45,11 @@ public ref partial struct EvmStack
 
     // A stack built over code without its CodeInfo gets the empty bitmap, which rejects every destination;
     // the Debug assertion in IsJumpDestination flags that case.
-    partial void InitializeJumpDestinations() =>
+    partial void InitializeJumpDestinations()
+    {
+        DispatchCode = ref Code;
         _jumpDestinations = CodeLength == 0
             ? JumpDestinationAnalyzer.EmptyBitmap
             : _codeInfo?.JumpDestinationBitmap ?? JumpDestinationAnalyzer.EmptyBitmap;
+    }
 }
