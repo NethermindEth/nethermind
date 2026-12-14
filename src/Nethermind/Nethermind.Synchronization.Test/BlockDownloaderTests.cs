@@ -50,7 +50,9 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Core.Utils;
 using Nethermind.Merge.Plugin;
 using Nethermind.Stats;
+using Nethermind.History;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.Peers.AllocationStrategies;
 using NonBlocking;
 using NSubstitute.ExceptionExtensions;
@@ -908,6 +910,39 @@ public partial class BlockDownloaderTests
     }
 
     [Test]
+    public async Task Reports_downloaded_block_that_is_invalid_without_its_access_list()
+    {
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(false);
+        await using IContainer node = CreateNode(builder => builder
+            .AddSingleton(blockValidator)
+            .AddSingleton<BlockDownloader, InvalidBlockRecordingDownloader>());
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+        syncPeer.GetBlockBodies(Arg.Any<IReadOnlyList<Hash256>>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildBlocksResponse(ci.ArgAt<IList<Hash256>>(0), options | Response.JustFirst));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        BlockHeader firstHeader = blockRequest.BodiesRequests[0];
+        await ctx.FullSyncFeedComponent.Downloader.Dispatch(peerInfo, blockRequest, default);
+        ctx.Feed.HandleResponse(blockRequest, peerInfo);
+        _ = await ctx.Feed.PrepareRequest(default);
+
+        InvalidBlockRecordingDownloader downloader = (InvalidBlockRecordingDownloader)ctx.FullSyncFeedComponent.BlockDownloader;
+        Assert.That(downloader.InvalidBlocks.Select(static h => h.Hash).ToArray(), Is.EqualTo(new[] { firstHeader.Hash }));
+    }
+
+    [Test]
     public async Task Reports_breach_on_body_that_does_not_decode([Values] bool rlpError)
     {
         await using IContainer node = CreateNode();
@@ -935,6 +970,94 @@ public partial class BlockDownloaderTests
 
         Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
         ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, Arg.Any<string>());
+    }
+
+    [TestCase(new byte[] { 0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01 }, TestName = "Legacy nonce above 64 bits")]
+    [TestCase(new byte[] { 0x83, 0x06, 0xc1, 0x80 }, TestName = "Malformed frame transaction")]
+    public async Task Reports_block_whose_body_matches_its_header_but_does_not_decode(byte[] encodedTx)
+    {
+        (SyncResponseHandlingResult result, BlockHeader requestedHeader, List<BlockHeader> invalidBlocks, Context ctx, PeerInfo peerInfo) =
+            await HandleUndecodableBody(encodedTx, []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.EqualTo(new[] { requestedHeader }));
+        }
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    [Test]
+    public async Task Does_not_report_block_whose_undecodable_body_has_items_its_header_does_not_bind()
+    {
+        byte[] encodedTx = [0xd2, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+
+        (SyncResponseHandlingResult result, _, List<BlockHeader> invalidBlocks, Context ctx, PeerInfo peerInfo) =
+            await HandleUndecodableBody(encodedTx, [0xc1, 0x80]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(invalidBlocks, Is.Empty);
+        }
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
+    }
+
+    private async Task<(SyncResponseHandlingResult, BlockHeader, List<BlockHeader>, Context, PeerInfo)> HandleUndecodableBody(byte[] encodedTx, byte[] extraItems)
+    {
+        IContainer node = CreateNode(builder => builder.AddSingleton<BlockDownloader, InvalidBlockRecordingDownloader>());
+        Context ctx = node.Resolve<Context>();
+
+        Response options = Response.AllCorrect | Response.Consistent;
+        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
+        syncPeer.TotalDifficulty.Returns(UInt256.MaxValue);
+        syncPeer.GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ci => ctx.ResponseBuilder.BuildHeaderResponse(ci.ArgAt<ulong>(0), ci.ArgAt<int>(1), options));
+
+        PeerInfo peerInfo = new(syncPeer);
+        syncPeer.HeadNumber.Returns(1000UL);
+        ctx.ConfigureBestPeer(peerInfo);
+
+        BlocksRequest blockRequest = await ctx.Feed.PrepareRequest(default);
+        byte[] txs = [(byte)(0xc0 + encodedTx.Length), .. encodedTx];
+        byte[] undecodableBody = [(byte)(0xc1 + txs.Length + extraItems.Length), .. txs, 0xc0, .. extraItems];
+        IMemoryOwner<byte> memory = MemoryPool<byte>.Shared.Rent(undecodableBody.Length);
+        undecodableBody.CopyTo(memory.Memory);
+        blockRequest.OwnedBodies = new OwnedBlockBodies(memory, [new Range(0, undecodableBody.Length)], BlockBodyDecoder.Instance);
+        BlockHeader requestedHeader = blockRequest.BodiesRequests[0];
+        byte[] leaf = encodedTx[0] >= 0xc0 ? encodedTx : encodedTx[1..];
+        requestedHeader.TxRoot = TxTrie.CalculateRoot([leaf]);
+        requestedHeader.UnclesHash = Keccak.OfAnEmptySequenceRlp;
+        requestedHeader.WithdrawalsRoot = null;
+
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(blockRequest, peerInfo);
+
+        InvalidBlockRecordingDownloader downloader = (InvalidBlockRecordingDownloader)ctx.FullSyncFeedComponent.BlockDownloader;
+        await node.DisposeAsync();
+        return (result, requestedHeader, downloader.InvalidBlocks, ctx, peerInfo);
+    }
+
+    private sealed class InvalidBlockRecordingDownloader(
+        IBlockTree blockTree,
+        IBlockValidator blockValidator,
+        ISyncReport syncReport,
+        IReceiptStorage receiptStorage,
+        ISpecProvider specProvider,
+        IBetterPeerStrategy betterPeerStrategy,
+        IFullStateFinder fullStateFinder,
+        IForwardHeaderProvider forwardHeaderProvider,
+        ISyncPeerPool syncPeerPool,
+        IReceiptsRecovery receiptsRecovery,
+        IBlockProcessingQueue processingQueue,
+        ISyncConfig syncConfig,
+        BlockAccessListServingWindow balServingWindow,
+        ILogManager logManager)
+        : BlockDownloader(blockTree, blockValidator, syncReport, receiptStorage, specProvider, betterPeerStrategy, fullStateFinder,
+            forwardHeaderProvider, syncPeerPool, receiptsRecovery, processingQueue, syncConfig, balServingWindow, logManager)
+    {
+        public List<BlockHeader> InvalidBlocks { get; } = [];
+
+        protected override void OnInvalidBlock(BlockHeader header) => InvalidBlocks.Add(header);
     }
 
     [Test]
