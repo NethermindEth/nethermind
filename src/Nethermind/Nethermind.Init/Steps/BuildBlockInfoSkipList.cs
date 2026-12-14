@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -68,11 +69,17 @@ public sealed class BuildBlockInfoSkipList(
             using (ProgressReporter progress = new("Generating block info skip list", logManager, headNumber - firstNumber + 1))
             {
                 ulong builtBlocks = 0;
+                ulong firstChunk = (firstNumber - 1) / ChunkLength;
+                int chunkCount = (int)((headNumber - 1) / ChunkLength - firstChunk + 1);
                 ParallelOptions options = new() { CancellationToken = cancellationToken, MaxDegreeOfParallelism = Environment.ProcessorCount };
-                Parallel.For((long)((firstNumber - 1) / ChunkLength), (long)((headNumber - 1) / ChunkLength) + 1, options, chunk =>
+
+                // Hands out the chunks one at a time in ascending order, so the build advances roughly from the first block
+                // to the head rather than from as many points as there are threads.
+                Parallel.ForEach(Partitioner.Create(Enumerable.Range(0, chunkCount), EnumerablePartitionerOptions.NoBuffering), options, offset =>
                 {
-                    ulong start = Math.Max(firstNumber, (ulong)chunk * ChunkLength + 1);
-                    ulong end = Math.Min(headNumber, ((ulong)chunk + 1) * ChunkLength);
+                    ulong chunk = firstChunk + (ulong)offset;
+                    ulong start = Math.Max(firstNumber, chunk * ChunkLength + 1);
+                    ulong end = Math.Min(headNumber, (chunk + 1) * ChunkLength);
                     BuildChunk(start, end);
                     progress.Update(Interlocked.Add(ref builtBlocks, end - start + 1));
                 });
