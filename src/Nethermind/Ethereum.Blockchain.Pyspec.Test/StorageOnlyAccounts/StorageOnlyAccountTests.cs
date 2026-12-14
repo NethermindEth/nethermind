@@ -16,6 +16,12 @@ namespace Ethereum.Blockchain.Pyspec.Test.StorageOnlyAccounts;
 /// Runs blocks that remove the storage of an account holding storage without a nonce or code, by deploying onto it
 /// and by touching it while empty, through every executor layout.
 /// </summary>
+/// <remarks>
+/// The fixtures were filled with <c>fill --fork Amsterdam</c> on ethereum/execution-specs at d62ed50 from blockchain
+/// tests written for this case, which are not upstream: <c>create_onto_storage_only_account</c> deploys onto the
+/// account with init code that touches no slot, overwrites a stored slot, or reads one, and
+/// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then funds it in the next block.
+/// </remarks>
 [TestFixture(false, null)]
 [TestFixture(false, PreWarmMode.Block)]
 [TestFixture(true, null)]
