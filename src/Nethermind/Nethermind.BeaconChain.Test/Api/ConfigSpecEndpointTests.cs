@@ -184,6 +184,26 @@ public class ConfigSpecEndpointTests
         Assert.That(served.GetProperty("GAS_LIMIT_SCHEDULE").ValueKind, Is.EqualTo(JsonValueKind.Array));
     }
 
+    [Test]
+    public async Task A_network_config_file_without_a_deposit_contract_serves_its_chain_id_and_no_address()
+    {
+        string config = BeaconChainSpecTests.DevnetConfig
+            .Replace("DEPOSIT_CHAIN_ID: 3151908\n", "")
+            .Replace("DEPOSIT_NETWORK_ID: 3151908\n", "")
+            .Replace("DEPOSIT_CONTRACT_ADDRESS: 0x00000000219ab540356cBB839Cbe05303d7705Fa\n", "");
+        (BeaconChainSpec spec, ConfigSpecOverrides overrides) = BeaconChainSpecTests.ForDevnetWithOverrides(config, writeGenesisState: true, chainspecGenesisTime: null);
+        await using BeaconApiTestHost host = await BeaconApiTestHost.StartAsync(spec, configSpecOverrides: overrides);
+        JsonElement served = JsonDocument.Parse(await BeaconApiTestHost.ReadSuccessfulBodyAsync(await host.GetAsync("/eth/v1/config/spec", "application/json"))).RootElement.GetProperty("data");
+        HttpResponseMessage depositContract = await host.GetAsync("/eth/v1/config/deposit_contract", "application/json");
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(config, Does.Not.Contain("\nDEPOSIT_"));
+        Assert.That(served.GetProperty("DEPOSIT_CHAIN_ID").GetString(), Is.EqualTo("3151908"));
+        Assert.That(served.GetProperty("DEPOSIT_NETWORK_ID").GetString(), Is.EqualTo("3151908"));
+        Assert.That(served.TryGetProperty("DEPOSIT_CONTRACT_ADDRESS", out _), Is.False);
+        Assert.That(depositContract.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.InternalServerError));
+    }
+
     // eth-clients hoodi and sepolia metadata/config.yaml.
     private static IEnumerable<TestCaseData> NetworkValues()
     {

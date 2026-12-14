@@ -87,11 +87,15 @@ internal sealed class ConfigEndpoints(BeaconChainSpec spec, ConfigSpecOverrides 
     /// <remarks>From the eth-clients <c>hoodi</c> and <c>sepolia</c> <c>metadata/config.yaml</c>; a chain with no entry there keeps the mainnet values.</remarks>
     private static void ApplyChain(Dictionary<string, object> data, ulong chainId, string? depositContractAddress)
     {
+        data["DEPOSIT_CHAIN_ID"] = chainId.ToString();
+        data["DEPOSIT_NETWORK_ID"] = chainId.ToString();
         if (depositContractAddress is { } depositContract)
         {
-            data["DEPOSIT_CHAIN_ID"] = chainId.ToString();
-            data["DEPOSIT_NETWORK_ID"] = chainId.ToString();
             data["DEPOSIT_CONTRACT_ADDRESS"] = depositContract;
+        }
+        else
+        {
+            data.Remove("DEPOSIT_CONTRACT_ADDRESS");
         }
 
         switch (chainId)
