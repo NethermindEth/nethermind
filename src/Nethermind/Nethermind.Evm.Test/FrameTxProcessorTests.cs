@@ -2563,7 +2563,7 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.False);
             Assert.That(result.Error, Is.EqualTo(TransactionResult.ErrorType.MalformedTransaction));
-            Assert.That(result.ErrorDescription, Does.Contain("not enabled"));
+            Assert.That(result.ErrorDescription, Does.Contain(FrameTxValidation.InvalidMode));
         }
     }
 
