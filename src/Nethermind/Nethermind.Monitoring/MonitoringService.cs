@@ -149,10 +149,17 @@ public class MonitoringService : IMonitoringService, IAsyncDisposable
             return defaultGroup;
         }
 
-        string path = uri.AbsolutePath;
-        string segment = path[(path.LastIndexOf('/') + 1)..];
-        int separator = segment.IndexOf('-', StringComparison.Ordinal);
-        return separator > 0 ? Uri.UnescapeDataString(segment[..separator]) : defaultGroup;
+        // Uri normalizes %2D to a hyphen. Only a literal hyphen separates the group from the key.
+        ReadOnlySpan<char> url = uri.OriginalString.AsSpan().Trim();
+        int end = url.IndexOfAny('?', '#');
+        if (end >= 0) url = url[..end];
+        int slash = url.LastIndexOf('/');
+        if (slash < uri.Scheme.Length + 3 || url.Contains('\\')) return defaultGroup;
+
+        ReadOnlySpan<char> segment = url[(slash + 1)..];
+        int separator = segment.IndexOf('-');
+        // MetricPusher appends this label directly to the request path. Keep reserved characters escaped.
+        return separator > 0 ? segment[..separator].ToString() : defaultGroup;
     }
 
     public void AddMetricsUpdateAction(Action callback) => _metricsController.AddMetricsUpdateAction(callback);
