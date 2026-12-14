@@ -332,7 +332,7 @@ jobs:
   compare:
     name: Run rpc_int against the Nethermind node
     # NAT egress leaves from the fixed address the spawned nodes allow.
-    runs-on: [gcp-broker, "id=rpc-comparison-${{ github.run_id }}-${{ github.run_attempt }}", machine=e2-standard-2, model=STANDARD, duration=27h, egress=nat, zones=listed]
+    runs-on: [gcp-broker, "id=rpc-comparison-${{ github.run_id }}", machine=e2-standard-2, model=STANDARD, duration=27h, egress=nat, zones=listed]
     needs: [verify_correctness_of_setup, resolve_urls]
     if: ${{ !cancelled() && needs.resolve_urls.result == 'success' }}
     # The sync wait shares this job because the runner takes a single job.

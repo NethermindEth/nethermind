@@ -12,7 +12,7 @@ inputs:
     required: false
     default: ""
   timeout:
-    description: Seconds to wait for the record, which the broker writes a minute or two after the job ends.
+    description: Seconds to wait for the record to show how the job ended, which takes the broker a minute or two.
     required: false
     default: "300"
   bucket:
@@ -29,7 +29,7 @@ outputs:
   terminated_by:
     description: >-
       One of job-completed, cancelled, preempted, max-run-duration, rejected, boot-failed or vanished.
-      Empty when no record arrived in time.
+      Empty when the job never got a VM, or its record did not finish in time.
     value: ${{ steps.report.outputs.terminated_by }}
   preempted:
     description: Whether GCE reclaimed the Spot VM.
@@ -67,7 +67,7 @@ runs:
       shell: bash
       env:
         CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
-        RECORD_URI: gs://${{ inputs.bucket }}/records/${{ github.run_id }}/${{ inputs.run_attempt || github.run_attempt }}/${{ inputs.id }}.json
+        RECORD_URI: gs://${{ inputs.bucket }}/records/${{ github.repository }}/${{ github.run_id }}/${{ inputs.run_attempt || github.run_attempt }}/${{ inputs.id }}.json
         RECORD_ID: ${{ inputs.id }}
         TIMEOUT: ${{ inputs.timeout }}
       run: dotnet run --file "${GITHUB_ACTION_PATH}/report.cs"

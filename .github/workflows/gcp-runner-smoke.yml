@@ -23,7 +23,7 @@ on:
 
 jobs:
   inspect:
-    runs-on: ${{ fromJSON(format('["gcp-broker","id=smoke-{0}-{1}","machine={2}","lssd={3}","model={4}","duration=40m"]', github.run_id, github.run_attempt, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model)) }}
+    runs-on: ${{ fromJSON(format('["gcp-broker","id=smoke-{0}","machine={1}","lssd={2}","model={3}","duration=40m"]', github.run_id, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model)) }}
     timeout-minutes: 15
     steps:
       - name: Machine shape
@@ -87,9 +87,9 @@ jobs:
         id: report
         uses: ./.github/actions/gcp-broker-report
         with:
-          id: smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          id: smoke-${{ github.run_id }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Report teardown

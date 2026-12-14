@@ -73,8 +73,8 @@ env:
 jobs:
   sync:
     runs-on: >-
-      ${{ fromJSON(format('["gcp-broker","id={0}-{1}","machine={2}","lssd={3}","model={4}","duration={5}"]',
-      inputs.runner_label, github.run_attempt, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model, inputs.max_run_duration)) }}
+      ${{ fromJSON(format('["gcp-broker","id={0}","machine={1}","lssd={2}","model={3}","duration={4}"]',
+      inputs.runner_label, inputs.machine_type, inputs.local_ssd_count, inputs.provisioning_model, inputs.max_run_duration)) }}
     timeout-minutes: ${{ inputs.timeout }}
     # id-token is for Tailscale only: the GCP provider accepts only GitHub-hosted jobs, so this
     # self-hosted job running sedge and the client images cannot impersonate any service account.
@@ -170,9 +170,9 @@ jobs:
         id: report
         uses: ./.github/actions/gcp-broker-report
         with:
-          id: ${{ inputs.runner_label }}-${{ github.run_attempt }}
+          id: ${{ inputs.runner_label }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Record the reclaim

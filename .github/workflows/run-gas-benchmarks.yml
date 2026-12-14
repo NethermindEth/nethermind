@@ -181,7 +181,7 @@ jobs:
       - resolve-inputs
       - publish-docker
     if: needs.resolve-inputs.outputs.should-run == 'true'
-    runs-on: [gcp-broker, "id=gas-benchmark-${{ github.run_id }}-${{ github.run_attempt }}", machine=c2-standard-8, lssd=1, model=SPOT, duration=7h, zones=listed]
+    runs-on: [gcp-broker, "id=gas-benchmark-${{ github.run_id }}", machine=c2-standard-8, lssd=1, model=SPOT, duration=7h, zones=listed]
     timeout-minutes: 360
     env:
       GAS_BENCHMARK_RUNS: "${{ needs.resolve-inputs.outputs.runs }}"
@@ -304,7 +304,7 @@ jobs:
         id: report
         uses: ./.github/actions/gcp-broker-report
         with:
-          id: gas-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          id: gas-benchmark-${{ github.run_id }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BROKER_READER_SA }}

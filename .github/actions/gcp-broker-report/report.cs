@@ -12,25 +12,30 @@ var uri = Environment.GetEnvironmentVariable("RECORD_URI")!;
 var id = Environment.GetEnvironmentVariable("RECORD_ID")!;
 var deadline = DateTimeOffset.UtcNow.AddSeconds(int.Parse(Environment.GetEnvironmentVariable("TIMEOUT")!, CultureInfo.InvariantCulture));
 JsonNode? record = null;
-var error = "";
+var state = "";
 while (true)
 {
     var result = await ScriptProcess.Run("gcloud", ["storage", "cat", uri], cancellation.Token);
     if (result.Code == 0)
     {
-        record = JsonNode.Parse(result.Output);
-        break;
+        record = JsonNode.Parse(result.Output)!;
+        if (record["terminated_by"] is not null) break;
+        state = $"status {record["status"]}";
     }
-    error = result.Error.Trim();
-    if (DateTimeOffset.UtcNow >= deadline) break;
+    // The broker writes the record when it creates the job's VM, so a job that is already over and has none never got one.
+    else if (result.Error.Contains("matched no objects", StringComparison.Ordinal))
+    {
+        Console.WriteLine($"::notice title=GCP broker::no record for {id}, so it never got a VM");
+        return 0;
+    }
+    else state = result.Error.Trim();
+    if (DateTimeOffset.UtcNow >= deadline)
+    {
+        // Reporting must not fail the run.
+        Console.WriteLine($"::warning title=GCP broker::no finished record for {id} after the wait: {state}");
+        return 0;
+    }
     await Task.Delay(TimeSpan.FromSeconds(15), cancellation.Token);
-}
-
-if (record is null)
-{
-    // Reporting must not fail the run: a job cancelled before the broker saw it leaves no record.
-    Console.WriteLine($"::warning title=GCP broker::no record for {id} at {uri}: {error}");
-    return 0;
 }
 
 string Value(string key) => record[key] switch

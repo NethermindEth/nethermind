@@ -37,7 +37,7 @@ jobs:
   benchmark:
     name: Benchmarks
     if: github.repository_owner == 'NethermindEth'
-    runs-on: [gcp-broker, "id=bdn-benchmark-${{ github.run_id }}-${{ github.run_attempt }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=4h, zones=listed]
+    runs-on: [gcp-broker, "id=bdn-benchmark-${{ github.run_id }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=4h, zones=listed]
     timeout-minutes: 180
     defaults:
       run:

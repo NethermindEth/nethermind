@@ -78,7 +78,7 @@ jobs:
   benchmark:
     needs: resolve-inputs
     if: needs.resolve-inputs.outputs.should_run == 'true'
-    runs-on: [gcp-broker, "id=block-processing-benchmark-${{ github.run_id }}-${{ github.run_attempt }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=1h, zones=listed]
+    runs-on: [gcp-broker, "id=block-processing-benchmark-${{ github.run_id }}", machine=c2-standard-4, lssd=1, model=SPOT_OR_STANDARD, duration=1h, zones=listed]
     timeout-minutes: 30
     steps:
       # Sibling checkouts, so neither tree picks up the other's Directory.*.props and both build at once.

@@ -29,7 +29,7 @@ jobs:
     if: github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
     # This gate exists to cover arm64. 8 vCPUs match the GitHub arm64 runner it replaced, which synced
     # about a third faster than 4; C4A has no highcpu -lssd shape.
-    runs-on: [gcp-broker, "id=prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}", machine=c4a-standard-8-lssd, lssd=2, model=SPOT, duration=4h]
+    runs-on: [gcp-broker, "id=prg-${{ github.run_id }}-${{ inputs.mode }}-${{ inputs.consensus }}", machine=c4a-standard-8-lssd, lssd=2, model=SPOT, duration=4h]
     timeout-minutes: 180
     steps:
       - name: Authenticate App
@@ -195,9 +195,9 @@ jobs:
         id: report
         uses: ./.github/actions/gcp-broker-report
         with:
-          id: prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
+          id: prg-${{ github.run_id }}-${{ inputs.mode }}-${{ inputs.consensus }}
           bucket: ${{ vars.GCP_BROKER_BUCKET }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          workload_identity_provider: ${{ vars.GCP_BROKER_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_BROKER_READER_SA }}
 
       - name: Explain a preemption
