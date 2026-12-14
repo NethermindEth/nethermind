@@ -101,7 +101,7 @@ namespace Nethermind.State.Repositories
             if (Volatile.Read(ref _writes) == writes && _blockInfoCache.TryAdd(in key, level))
             {
                 // Order the insert before the counter read, paired with the writer increment before cache replacement.
-                // Withdraw only this load's entry so a newer value from an uncommitted batch survives.
+                // Remove by reference so a replacement stored as a different instance survives.
                 Interlocked.MemoryBarrier();
                 if (Volatile.Read(ref _writes) != writes) _blockInfoCache.TryRemove(in key, level);
             }

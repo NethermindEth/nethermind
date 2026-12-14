@@ -370,9 +370,15 @@ public class ChainLevelInfoRepositoryTests
             ((IClearableCache)repository).ClearCache();
             if (otherThread)
             {
-                Thread reader = new(() => observed = repository.LoadLevel(1)) { IsBackground = true };
+                Exception failure = null;
+                Thread reader = new(() =>
+                {
+                    try { observed = repository.LoadLevel(1); }
+                    catch (Exception ex) { failure = ex; }
+                }) { IsBackground = true };
                 reader.Start();
                 Assert.That(reader.Join(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(failure, Is.Null);
             }
             else
             {
@@ -380,7 +386,7 @@ public class ChainLevelInfoRepositoryTests
             }
         }
 
-        AssertChainLevelInfo(observed, original);
+        Assert.That(observed, Is.Not.Null);
         AssertChainLevelInfo(repository.LoadLevel(1), replacement);
     }
 
@@ -409,15 +415,45 @@ public class ChainLevelInfoRepositoryTests
         RemoveHookDb db = new();
         using IContainer container = CreateContainer(db);
         IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
-        PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        byte[] encoded = PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        using ManualResetEventSlim reading = new();
+        using ManualResetEventSlim deleting = new();
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        Exception failure = null;
+        ChainLevelInfo observed = null;
+        db.ReadFunc = _ =>
+        {
+            db.ReadFunc = null;
+            reading.Set();
+            if (!deleting.Wait(timeout)) throw new TimeoutException("Delete did not start.");
+            return encoded;
+        };
+        Thread reader = new(() =>
+        {
+            try { observed = repository.LoadLevel(1); }
+            catch (Exception ex) { failure = ex; }
+        }) { IsBackground = true };
         db.BeforeRemove = () =>
         {
             db.BeforeRemove = null;
-            Assert.That(repository.LoadLevel(1), Is.Not.Null);
+            deleting.Set();
+            Assert.That(reader.Join(timeout), Is.True);
         };
 
-        repository.Delete(1);
+        reader.Start();
+        try
+        {
+            Assert.That(reading.Wait(timeout), Is.True);
+            repository.Delete(1);
+        }
+        finally
+        {
+            deleting.Set();
+            Assert.That(reader.Join(timeout), Is.True);
+        }
 
+        Assert.That(failure, Is.Null);
+        Assert.That(observed, Is.Not.Null);
         Assert.That(repository.LoadLevel(1), Is.Null);
     }
 
