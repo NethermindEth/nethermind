@@ -896,11 +896,14 @@ public class TxValidatorTests
     }
 
     [Test]
-    public void IsWellFormed_Eip8037FloorGasExceedingExecutionCap_ReturnsFalse([Values] bool skipErrorDetails, [Values] bool skipMemo)
+    public void IsWellFormed_Eip8037FloorGasExceedingExecutionCap_ReturnsFalse(
+        [Values(TxType.Legacy, TxType.EIP1559)] TxType type, [Values] bool skipErrorDetails, [Values] bool skipMemo)
     {
         byte[] data = new byte[262_000];
         Array.Fill(data, (byte)0xff);
         Transaction tx = Build.A.Transaction
+            .WithType(type)
+            .WithMaxFeePerGasIfSupports1559(100.GWei)
             .WithGasLimit(20_000_000)
             .WithData(data)
             .WithChainId(TestBlockchainIds.ChainId)
