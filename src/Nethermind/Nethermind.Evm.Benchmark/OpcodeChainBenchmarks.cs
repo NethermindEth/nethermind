@@ -230,7 +230,6 @@ public class OpcodeChainBenchmarks
                 "DivIsZero" => ([(byte)Instruction.PUSH1, 3, (byte)Instruction.PUSH1, 7,
                     (byte)Instruction.DIV, (byte)Instruction.ISZERO, (byte)Instruction.POP], 5),
                 "MulDup" => ([(byte)Instruction.PUSH1, 3, (byte)Instruction.MUL, (byte)Instruction.DUP1, (byte)Instruction.POP], 4),
-                // Miss at DUP, miss at MUL, or consume the product without ADD.
                 "Push32Xor" => ([(byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(),
                     (byte)Instruction.XOR, (byte)Instruction.DUP1, (byte)Instruction.POP], 4),
                 "Push32DupXor" => ([(byte)Instruction.PUSH32, .. WideFactor.ToBigEndian(),

@@ -31,7 +31,7 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
             program.PushData(value);
 
         UInt256 factor = UInt256.MaxValue - 1;
-        program.PushData(factor.ToBigEndian())
+        program.PushData(1).Op(Instruction.MUL).PushData(factor.ToBigEndian())
             .Op(Instruction.DUP1 + (byte)(depth - 1))
             .Op(Instruction.MUL);
         if (add) program.Op(Instruction.ADD);
@@ -44,8 +44,8 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         {
             Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
             AssertStorage(0, expected);
-            AssertGas(result, add ? 43161UL : 43158UL);
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(add ? 22 : 21));
+            AssertGas(result, add ? 43169UL : 43166UL);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(add ? 24 : 23));
         }
     }
 
@@ -70,7 +70,7 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         for (byte value = 1; value <= 16; value++)
             program.PushData(value);
 
-        byte[] code = program.PushData(new UInt256(3).ToBigEndian())
+        byte[] code = program.PushData(1).Op(Instruction.MUL).PushData(new UInt256(3).ToBigEndian())
             .Op(Instruction.SWAP1).Op(Instruction.MUL)
             .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
 
@@ -224,24 +224,36 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase(0, EvmExceptionType.StackUnderflow, Instruction.ADD)]
-    [TestCase(0, EvmExceptionType.StackUnderflow, Instruction.POP)]
-    [TestCase(1023, EvmExceptionType.StackOverflow, Instruction.ADD)]
-    [TestCase(1023, EvmExceptionType.StackOverflow, Instruction.POP)]
-    public void Preserves_duplicate_stack_faults(int initialDepth, EvmExceptionType fault, Instruction consumer)
+    [Test]
+    public void Handles_a_truncated_push_after_multiply()
+    {
+        byte[] code = Prepare.EvmCode.PushData(3).PushData(5).Op(Instruction.MUL).Op(Instruction.PUSH32).Done;
+        TestAllTracerWithOutput result = Execute(code);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertGas(result, 21014);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(4));
+        }
+    }
+
+    [TestCase(2, Instruction.DUP3, EvmExceptionType.StackUnderflow, Instruction.ADD)]
+    [TestCase(2, Instruction.DUP3, EvmExceptionType.StackUnderflow, Instruction.POP)]
+    [TestCase(1024, Instruction.DUP2, EvmExceptionType.StackOverflow, Instruction.ADD)]
+    [TestCase(1024, Instruction.DUP2, EvmExceptionType.StackOverflow, Instruction.POP)]
+    public void Checks_duplicate_capacity_after_multiply(int initialDepth, Instruction duplicate, EvmExceptionType fault, Instruction consumer)
     {
         Prepare program = Prepare.EvmCode;
         for (int i = 0; i < initialDepth; i++)
             program.Op(Instruction.PUSH0);
 
-        byte[] code = program.PushData(UInt256.MaxValue.ToBigEndian())
-            .Op(Instruction.DUP2).Op(Instruction.MUL).Op(consumer).Done;
+        byte[] code = program.Op(Instruction.MUL).PushData(UInt256.MaxValue.ToBigEndian())
+            .Op(duplicate).Op(Instruction.MUL).Op(consumer).Done;
         TestAllTracerWithOutput result = Execute(code);
-
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Error, Is.EqualTo(fault.ToString()));
-            Assert.That(Machine.OpCodeCount, Is.EqualTo(initialDepth + 2));
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(initialDepth + 3));
         }
     }
 }
