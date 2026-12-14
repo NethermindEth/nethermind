@@ -77,7 +77,8 @@ public sealed class BuildBlockInfoSkipList(
             }
 
             // Connects the chunks: an entry whose skip length is above ChunkLength spans more than its chunk, so the
-            // chunks left it. Only a chunk's last block has one, and its entry sums the entries the chunks stored.
+            // chunks left it. Only a chunk's last block has one, and its entry sums the entries the chunks stored. That is
+            // about 3,200 entries for 26 million blocks, so a single thread at 10k IOPS on an NVMe SSD takes about a second.
             using (ProgressReporter progress = new("Skip list connect", logManager, headNumber / ChunkLength))
             {
                 for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
