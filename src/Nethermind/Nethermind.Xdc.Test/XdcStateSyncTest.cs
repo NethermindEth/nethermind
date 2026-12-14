@@ -17,6 +17,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Test.FastSync;
 using NSubstitute;
 using NUnit.Framework;
@@ -87,6 +88,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
         snapshotManager.GetGapBlocks(xdcFinalPivot).Returns(gapBlocks);
+        List<ulong> syncedStates = [];
 
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
         {
@@ -97,6 +99,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                     syncConfig.SnapSync = snapSync;
                     return syncConfig;
                 })
+                .AddDecorator<IFullStateFinder>((_, inner) => new RecordingFullStateFinder(inner, syncedStates))
                 .AddSingleton<IXdcStateSyncSnapshotManager>(snapshotManager);
 
             builder.AddSingleton<IStateSyncPivot>(context =>
@@ -158,6 +161,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(syncedStates, Is.EqualTo(new[] { xdcFinalPivot.Number }), "only the final pivot may change sync mode");
             foreach (XdcBlockHeader gapBlock in gapBlocks)
             {
                 Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(!useFlatDb || gapBlock == xdcFinalPivot), $"gap block {gapBlock.Number} state retention");
@@ -175,6 +179,17 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 stateBoundary.OldestStateBlock,
                 Is.EqualTo(xdcFinalPivot.Number),
                 "only the final pivot may advance the state boundary");
+        }
+    }
+
+    private sealed class RecordingFullStateFinder(IFullStateFinder inner, List<ulong> syncedStates) : IFullStateFinder
+    {
+        public ulong FindBestFullState() => inner.FindBestFullState();
+
+        public void OnStateSynced(ulong blockNumber)
+        {
+            syncedStates.Add(blockNumber);
+            inner.OnStateSynced(blockNumber);
         }
     }
 

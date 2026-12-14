@@ -658,8 +658,9 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         stateBoundary.Received(1).OldestStateBlock = verified[1].Number;
     }
 
-    [Test]
-    public async Task Does_not_publish_an_unverified_intermediate_flat_state_when_final_verification_is_disabled()
+    [TestCase(true, TestName = "Does_not_publish_an_unverified_intermediate_flat_state_when_final_verification_is_disabled")]
+    [TestCase(false, TestName = "Releases_intermediate_flat_state_when_the_consumer_throws")]
+    public async Task Failed_intermediate_flat_state_does_not_leave_published_state(bool failVerification)
     {
         RemoteDbContext remote = new(_logManager);
         remote.StateTree.Set(TestItem.AddressA, Build.An.Account.WithBalance(1).TestObject);
@@ -667,8 +668,18 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         List<BlockHeader> verified = [];
         List<BlockHeader> consumed = [];
+        bool stateWasAvailableToConsumer = false;
         await using IContainer container = PrepareDownloader(remote, configureBuilder: builder => builder
-            .AddDecorator<IStateSyncPivot>((_, inner) => new IntermediateStateSyncPivot(inner, consumed.Add))
+            .AddDecorator<IStateSyncPivot>((context, inner) =>
+            {
+                FlatSyncState syncState = context.Resolve<FlatSyncState>();
+                return new IntermediateStateSyncPivot(inner, pivot =>
+                {
+                    consumed.Add(pivot);
+                    stateWasAvailableToConsumer = syncState.HasState(new StateId(pivot));
+                    throw new InvalidOperationException("Gap snapshot consumer failed.");
+                });
+            })
             .AddDecorator<ISyncConfig>((_, config) =>
             {
                 config.VerifyTrieOnStateSyncFinished = false;
@@ -677,7 +688,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
             .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
             {
                 verified.Add(pivot);
-                return false;
+                return !failVerification;
             })), useFlatDb: true);
         IStateSyncRunner runner = container.Resolve<IStateSyncRunner>();
 
@@ -687,8 +698,9 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         Assert.That(verified, Has.Count.EqualTo(1));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(failure?.Message, Does.Contain("did not pass verification"));
-            Assert.That(consumed, Is.Empty);
+            Assert.That(failure?.Message, Does.Contain(failVerification ? "did not pass verification" : "Gap snapshot consumer failed"));
+            Assert.That(consumed, Has.Count.EqualTo(failVerification ? 0 : 1));
+            Assert.That(stateWasAvailableToConsumer, Is.EqualTo(!failVerification));
             Assert.That(container.Resolve<FlatSyncState>().HasState(new StateId(verified[0])), Is.False);
             Assert.That(container.Resolve<IStateBoundary>().OldestStateBlock, Is.Null);
         }

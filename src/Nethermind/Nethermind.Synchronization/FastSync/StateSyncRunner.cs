@@ -427,9 +427,15 @@ public class StateSyncRunner(
                     if (_logger.IsWarn) _logger.Warn($"Intermediate state sync pivot {roundPivot.Number} ({roundPivot.Hash}) was reorged out. Continuing state sync.");
                     continue;
                 }
-                if (stagedRoot) treeSync.PublishVerifiedRoot(roundPivot);
-                stateSyncPivot.OnStateSynced(roundPivot);
-                fullStateFinder.OnStateSynced(roundPivot.Number);
+                try
+                {
+                    if (stagedRoot) treeSync.PublishVerifiedRoot(roundPivot);
+                    stateSyncPivot.OnStateSynced(roundPivot);
+                }
+                finally
+                {
+                    if (stagedRoot) treeSync.ReleaseVerifiedRoot();
+                }
                 continue;
             }
 

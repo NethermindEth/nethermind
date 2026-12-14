@@ -789,7 +789,7 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
     }
 
     [Test]
-    public void PublishVerifiedRoot_exposes_an_immutable_read_only_state_without_advancing_the_boundary()
+    public void PublishVerifiedRoot_exposes_an_immutable_read_only_state_without_advancing_the_boundary([Values] bool releaseBeforeFinalizing)
     {
         IFlatDbManager inner = Substitute.For<IFlatDbManager>();
         using FlatTestContainer container = new(loadPersistedTier: false, configure: builder => builder
@@ -825,7 +825,8 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
             Assert.That(persistedReader.CurrentState, Is.EqualTo(StateId.PreGenesis));
         }
 
-        store.FinalizeSync(second);
+        if (releaseBeforeFinalizing) store.ReleaseVerifiedRoot();
+        else store.FinalizeSync(second);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(syncState.HasState(secondId), Is.False);

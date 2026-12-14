@@ -416,6 +416,8 @@ nethermind --config xdc --Sync.SnapSync true --FlatDb.Enabled true
 Use `xdc-testnet` for Apothem. Snap sync requires a snap-capable peer that serves the required gap-block states
 and the pivot state; an XDC peer connection alone does not provide that capability. Each gap state is downloaded
 and its consensus snapshot stored before the final pivot is synced.
+Intermediate flat states always undergo full trie verification before snapshot creation, even with
+`Sync.VerifyTrieOnStateSyncFinished=false`; large states can make these checks take significant time.
 
 The bundled XDC profiles keep flat storage disabled to serve legacy `GetNodeData` requests from XDPoSChain
 peers. Flat storage cannot serve those requests. Opting in therefore changes which state-sync clients this node

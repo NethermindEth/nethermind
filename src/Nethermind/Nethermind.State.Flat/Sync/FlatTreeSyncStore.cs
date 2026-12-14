@@ -416,6 +416,8 @@ public class FlatTreeSyncStore(
         syncState.Publish(new StateId(pivotHeader), persistence.CreateReader(ReaderFlags.Sync));
     }
 
+    public void ReleaseVerifiedRoot() => syncState.Clear();
+
     public void FinalizeSync(BlockHeader pivotHeader)
     {
         if (Interlocked.CompareExchange(ref _wasFinalized, true, false)) throw new InvalidOperationException("Db was finalized");

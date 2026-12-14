@@ -280,6 +280,7 @@ public abstract class StateSyncFeedTestsBase(
         public void FinalizeSync(BlockHeader pivotHeader) => inner.FinalizeSync(pivotHeader);
         public bool HasStagedRoot(BlockHeader pivotHeader) => inner.HasStagedRoot(pivotHeader);
         public void PublishVerifiedRoot(BlockHeader pivotHeader) => inner.PublishVerifiedRoot(pivotHeader);
+        public void ReleaseVerifiedRoot() => inner.ReleaseVerifiedRoot();
         public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
             verifyState(pivotHeader, cancellationToken) && inner.VerifyState(pivotHeader, cancellationToken);
         public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => inner.CreateVerificationContext(rootNodeData);
