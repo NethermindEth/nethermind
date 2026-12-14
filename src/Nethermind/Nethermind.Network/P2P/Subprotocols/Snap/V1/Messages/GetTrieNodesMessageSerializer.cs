@@ -139,8 +139,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
                 RlpReader paths = ctx;
                 rawPaths = RlpItemList.DecodeList(ref ctx, owner, data);
                 memoryOwner = null;
-                ValidatePathGroups(rawPaths);
-                ValidatePathsAreByteStrings(paths);
+                ValidatePathGroups(paths, rawPaths.Count);
                 message.Paths = new RlpPathGroupList(rawPaths);
                 rawPaths = null;
 
@@ -159,31 +158,25 @@ namespace Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages
             }
         }
 
-        private static void ValidatePathGroups(IRlpItemList paths)
+        private static void ValidatePathGroups(RlpReader paths, int count)
         {
-            if (paths.Count > SnapMessageLimits.GetTrieNodesPathGroupsRlpLimit.Limit)
+            if (count > SnapMessageLimits.GetTrieNodesPathGroupsRlpLimit.Limit)
             {
-                ThrowPathGroupsLimitExceeded(paths.Count);
+                ThrowPathGroupsLimitExceeded(count);
             }
 
-            for (int i = 0; i < paths.Count; i++)
-            {
-                using IRlpItemList group = paths.GetNestedItemList(i);
-                if (group.Count > SnapMessageLimits.GetTrieNodesPathsPerGroupRlpLimit.Limit)
-                {
-                    ThrowPathsPerGroupLimitExceeded(group.Count);
-                }
-            }
-        }
-
-        private static void ValidatePathsAreByteStrings(RlpReader paths)
-        {
             RlpReader groups = paths.EnterSequence(out _);
             while (groups.HasNext)
             {
                 RlpReader group = groups.EnterSequence(out int groupLength);
+                int pathCount = 0;
                 while (group.HasNext)
                 {
+                    if (++pathCount > SnapMessageLimits.GetTrieNodesPathsPerGroupRlpLimit.Limit)
+                    {
+                        ThrowPathsPerGroupLimitExceeded(pathCount);
+                    }
+
                     group.ReadBytes();
                 }
 
