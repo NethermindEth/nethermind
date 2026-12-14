@@ -136,14 +136,14 @@ public partial class DebugRpcModuleTests
         chain.RpcConfig.EnabledModules = [ModuleType.Debug];
         IDebugRpcModule module = WithDeadlineClock(chain.DebugRpcModule, clock);
         IRpcModulePool<IDebugRpcModule> pool = Substitute.For<IRpcModulePool<IDebugRpcModule>>();
-        pool.GetModule(false).Returns(module);
+        pool.GetModule(false, Arg.Any<CancellationToken>()).Returns(module);
         chain.Container.Resolve<IRpcModuleProvider>().Register(pool);
         IJsonRpcService service = chain.Container.Resolve<IJsonRpcService>();
         JsonRpcRequest request = RpcTest.BuildJsonRequest(nameof(IDebugRpcModule.debug_traceBlockByNumber), block.Number,
             new { tracer, timeout = expires ? "1s" : "5s", streamMode = true });
         using JsonRpcResponse response = await service.SendRequestAsync(request, new JsonRpcContext(RpcEndpoint.Http));
         Assert.That(response.TryGetStreamableResult(out _), Is.True);
-        await pool.Received(1).GetModule(false);
+        await pool.Received(1).GetModule(false, Arg.Any<CancellationToken>());
         pool.DidNotReceive().ReturnModule(module);
         Assert.That(clock.Calls, Is.Zero, "execution must remain deferred while the module is rented");
         using RecyclableMemoryStream stream = RecyclableStream.GetStream("debug-rental");
@@ -207,6 +207,8 @@ public partial class DebugRpcModuleTests
             return clocked;
         });
         BoundedModulePool<IDebugRpcModule> pool = new(factory, 1, 200_000, new RpcLimits(queuedLimit: 1));
+        pool.Preload();
+        Assert.That(modules, Has.Count.EqualTo(2), "one shared and one preloaded exclusive module");
         using (Assert.EnterMultipleScope())
         {
             Assert.That(modules[0].Inner, Is.Not.SameAs(modules[1].Inner));
@@ -268,7 +270,7 @@ public partial class DebugRpcModuleTests
             }
             response.Dispose();
             IDebugRpcModule firstModule = await first.WaitAsync(wait);
-            Assert.That(firstModule, Is.SameAs(modules[0].Clocked));
+            Assert.That(firstModule, Is.SameAs(modules[1].Clocked));
             response.Dispose();
             Task<IDebugRpcModule> second = RentExclusive();
             await AssertQueued(second);
