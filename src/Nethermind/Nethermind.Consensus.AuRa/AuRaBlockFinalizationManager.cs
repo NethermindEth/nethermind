@@ -330,32 +330,28 @@ namespace Nethermind.Consensus.AuRa
         {
             BlockHeader? block = _blockTree.FindHeader(level, BlockTreeLookupOptions.None);
             HashSet<Address> validators = [];
-            ulong minSealersForFinalization = GetMinSealersForFinalization(level);
 
-            // this can only happen when we are fast syncing headers before pivot
+            // Before the pivot there are no headers to count. Recheck the estimated quorum
+            // if the first possible finalizing block crosses the majority transition.
             if (block is null)
             {
-                // in that case check if it has enough blocks to best known to be finalized
-                // as everything before pivot should be finalized
                 ulong bestKnown = _blockTree.BestKnownNumber;
-                if (bestKnown >= level)
-                {
-                    ulong blocksAfter = bestKnown + 1UL - level;
-                    if (blocksAfter >= minSealersForFinalization)
-                    {
-                        return level + minSealersForFinalization - 1UL;
-                    }
-                }
+                if (bestKnown < level) return null;
+                ulong required = GetMinSealersForFinalization(level);
+                if (level < twoThirdsMajorityTransition && required > twoThirdsMajorityTransition - level)
+                    required = GetMinSealersForFinalization(twoThirdsMajorityTransition);
+                return required > 0 && required - 1 <= bestKnown - level ? level + (required - 1) : null;
             }
 
             while (block is not null)
             {
                 validators.Add(block.Beneficiary);
-                if ((ulong)validators.Count >= minSealersForFinalization)
+                if ((ulong)validators.Count >= GetMinSealersForFinalization(block.Number))
                 {
                     return block.Number;
                 }
 
+                if (block.Number == ulong.MaxValue) return null;
                 block = _blockTree.FindHeader(block.Number + 1, BlockTreeLookupOptions.None);
             }
 

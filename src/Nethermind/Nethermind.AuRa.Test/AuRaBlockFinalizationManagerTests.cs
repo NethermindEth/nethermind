@@ -246,6 +246,30 @@ namespace Nethermind.AuRa.Test
             }
         }
 
+        [TestCase(11UL, ExpectedResult = null)]
+        [TestCase(12UL, ExpectedResult = 12UL)]
+        public ulong? Before_pivot_estimate_uses_quorum_at_the_transition(ulong bestKnown)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            tree.BestKnownNumber.Returns(bestKnown);
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, twoThirdsMajorityTransition: 11);
+
+            return manager.GetFinalizationLevel(10);
+        }
+
+        [TestCase(11UL, 12UL)]
+        [TestCase(12UL, 11UL)]
+        public void Transition_uses_quorum_at_the_finalizing_height(ulong transition, ulong expected)
+        {
+            Address[] signers = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+            BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(14, blockBeneficiaries: signers);
+            using AuRaBlockFinalizationManager manager = new(builder.TestObject, builder.ChainLevelInfoRepository,
+                _validatorStore, _logManager, twoThirdsMajorityTransition: transition);
+
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(expected));
+        }
+
         [TestCaseSource(nameof(GetFinalizationLevelTests))]
         public ulong? GetFinalizationLevel_tests(int chainLength, Address[] beneficiaries, int minForFinalization, ulong level)
         {
