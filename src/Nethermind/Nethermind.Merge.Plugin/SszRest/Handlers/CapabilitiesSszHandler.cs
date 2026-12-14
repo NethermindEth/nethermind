@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 
 namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 
@@ -18,13 +19,12 @@ namespace Nethermind.Merge.Plugin.SszRest.Handlers;
 /// <c>engine_exchangeCapabilities</c>.
 /// </summary>
 /// <remarks>
-/// <c>supported_forks</c> lists every SSZ schema implemented by this client, independent of the network's fork
-/// schedule. Callers select a schema on fork-scoped requests with <c>Eth-Execution-Version</c>.
+/// <c>supported_forks</c> lists the SSZ schemas available for the active chain. A chain that explicitly
+/// enables EIP-7805 additionally advertises the <c>bogota</c> schema. Callers select a schema on
+/// fork-scoped requests with <c>Eth-Execution-Version</c>.
 /// </remarks>
-public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
+public sealed class CapabilitiesSszHandler(ISpecProvider specProvider) : SszEndpointHandlerBase
 {
-    private static readonly byte[] _responseBody = BuildBody();
-
     public override string HttpMethod => "GET";
     public override string Resource => SszRestPaths.Capabilities;
     public override int? Version => null;
@@ -33,13 +33,14 @@ public sealed class CapabilitiesSszHandler : SszEndpointHandlerBase
     {
         ctx.Response.ContentType = "application/json";
         ctx.Response.StatusCode = StatusCodes.Status200OK;
-        ctx.Response.ContentLength = _responseBody.Length;
-        return ctx.Response.Body.WriteAsync(_responseBody, 0, _responseBody.Length, ctx.RequestAborted);
+        byte[] responseBody = BuildBody(specProvider.GetFinalSpec());
+        ctx.Response.ContentLength = responseBody.Length;
+        return ctx.Response.Body.WriteAsync(responseBody, 0, responseBody.Length, ctx.RequestAborted);
     }
 
-    private static byte[] BuildBody()
+    private static byte[] BuildBody(IReleaseSpec spec)
     {
-        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.SupportedForksOrdered, SszRestJsonContext.Default.IEnumerableString);
+        string supportedForksJson = JsonSerializer.Serialize(SszRestPaths.GetSupportedForks(spec), SszRestJsonContext.Default.IEnumerableString);
         string forkScopedEndpointsJson = JsonSerializer.Serialize(ForkScopedEndpointNames(), SszRestJsonContext.Default.IEnumerableString);
         string blobVersionsJson = JsonSerializer.Serialize(BlobVersionNames(), SszRestJsonContext.Default.IEnumerableString);
 

@@ -6,6 +6,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.AspNetCore.Http;
+using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Specs.Forks;
 using Forks = Nethermind.Specs.Forks;
@@ -34,6 +35,13 @@ public static class SszRestPaths
     private static readonly string _pragueForkName = nameof(Forks.Prague).ToLowerInvariant();
     private static readonly string _osakaForkName = nameof(Forks.Osaka).ToLowerInvariant();
     private static readonly string _amsterdamForkName = nameof(Forks.Amsterdam).ToLowerInvariant();
+    private static readonly string _bogotaForkName = nameof(Forks.Bogota).ToLowerInvariant();
+    private static Forks.NamedReleaseSpec CreateFocilBogotaSpec() => new Forks.Bogota
+    {
+        IsEip7805Enabled = true,
+        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
+        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
+    };
     private static Dictionary<string, Forks.NamedReleaseSpec> BuildForkSpecsByUrl(Forks.NamedReleaseSpec latest)
     {
         // Stack reverses parent-chain order (Amsterdam → … → Paris becomes Paris → … → Amsterdam),
@@ -61,6 +69,9 @@ public static class SszRestPaths
 
     public static readonly FrozenSet<string> SupportedForks =
         SupportedForksOrdered.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    public static IReadOnlyList<string> GetSupportedForks(IReleaseSpec spec) =>
+        spec.IsEip7805Enabled ? [.. SupportedForksOrdered, _bogotaForkName] : SupportedForksOrdered;
 
     public const string BasePath = "/engine/v1/";
 
@@ -167,6 +178,10 @@ public static class SszRestPaths
     /// endpoint" (404) when the returned version is <c>null</c>.
     /// </param>
     public static int? MapForkToVersion(string fork, ReadOnlySpan<char> resource, string httpMethod, out bool recognizedResource)
+        => MapForkToVersion(fork, resource, httpMethod, activeSpec: null, out recognizedResource);
+
+    public static int? MapForkToVersion(string fork, ReadOnlySpan<char> resource, string httpMethod,
+        IReleaseSpec? activeSpec, out bool recognizedResource)
     {
         Func<Forks.NamedReleaseSpec, int?>? selectVersion = null;
         if (HttpMethods.IsPost(httpMethod))
@@ -175,7 +190,13 @@ public static class SszRestPaths
             _getVersionLookup.TryGetValue(resource, out selectVersion);
 
         recognizedResource = selectVersion is not null;
-        return recognizedResource && _forkSpecByUrl.TryGetValue(fork, out Forks.NamedReleaseSpec? spec)
+        if (!recognizedResource) return null;
+
+        Forks.NamedReleaseSpec? spec = _forkSpecByUrl.GetValueOrDefault(fork);
+        if (spec is null && activeSpec?.IsEip7805Enabled == true && ResourceEquals(fork.AsSpan(), _bogotaForkName))
+            spec = CreateFocilBogotaSpec();
+
+        return spec is not null
             ? selectVersion!(spec)
             : null;
     }
@@ -192,6 +213,7 @@ public static class SszRestPaths
     /// </remarks>
     public static string GetEngineApiForkName(IReleaseSpec spec) => spec switch
     {
+        { IsEip7805Enabled: true } => _bogotaForkName,
         { IsAmsterdamEnabled: true } => _amsterdamForkName,
         { IsOsakaEnabled: true } => _osakaForkName,
         { IsPragueEnabled: true } => _pragueForkName,

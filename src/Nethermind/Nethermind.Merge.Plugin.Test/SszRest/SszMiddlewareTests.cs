@@ -37,6 +37,7 @@ using Nethermind.State;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Specs.ChainSpecStyle.Json;
 using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using NSubstitute;
 using NSubstitute.Core;
 using NUnit.Framework;
@@ -71,6 +72,7 @@ public class SszMiddlewareTests
     {
         _engineModule = Substitute.For<IEngineRpcModule>();
         _specProvider = Substitute.For<ISpecProvider>();
+        _specProvider.GetFinalSpec().Returns(Amsterdam.Instance);
         _blockFinder = Substitute.For<Nethermind.Blockchain.Find.IBlockFinder>();
         _stateReader = Substitute.For<IStateReader>();
         _witnessEnvFactory = Substitute.For<IWitnessGeneratingBlockProcessingEnvFactory>();
@@ -153,7 +155,7 @@ public class SszMiddlewareTests
         new TestCaseData(4_500UL, "osaka"),
         new TestCaseData(5_000UL, "osaka"),
         new TestCaseData(6_000UL, "amsterdam"),
-        new TestCaseData(7_000UL, "amsterdam"),
+        new TestCaseData(7_000UL, "bogota"),
     ];
 
     [TestCaseSource(nameof(ChainSpecReleaseEngineApiForkCases))]
@@ -178,11 +180,31 @@ public class SszMiddlewareTests
         new TestCaseData(Amsterdam.Instance, "amsterdam"),
         new TestCaseData(Eip8141Prototype.Instance, "amsterdam"),
         new TestCaseData(Bogota.Instance, "amsterdam"),
+        new TestCaseData(CreateFocilBogotaSpec(), "bogota"),
     ];
 
     [TestCaseSource(nameof(NamedReleaseEngineApiForkCases))]
     public void Named_release_resolves_engine_api_fork(IReleaseSpec spec, string expectedFork) =>
         Assert.That(SszRestPaths.GetEngineApiForkName(spec), Is.EqualTo(expectedFork));
+
+    [Test]
+    public void Standard_fork_registry_excludes_Bogota_but_explicit_FOCIL_adds_it()
+    {
+        IReleaseSpec focilBogota = CreateFocilBogotaSpec();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SszRestPaths.SupportedForksOrdered, Does.Not.Contain("bogota"));
+            Assert.That(SszRestPaths.GetSupportedForks(focilBogota), Does.Contain("bogota"));
+        }
+    }
+
+    private static IReleaseSpec CreateFocilBogotaSpec() => new Bogota
+    {
+        IsEip7805Enabled = true,
+        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
+        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
+    };
 
     [Test]
     public void Chain_spec_release_covers_every_supported_engine_api_fork()
@@ -192,7 +214,7 @@ public class SszMiddlewareTests
         foreach (ForkActivation activation in provider.TransitionActivations)
             forks.Add(SszRestPaths.GetEngineApiForkName(provider.GetSpec(activation)));
 
-        Assert.That(forks, Is.EquivalentTo(SszRestPaths.SupportedForksOrdered));
+        Assert.That(forks, Is.EquivalentTo(SszRestPaths.GetSupportedForks(provider.GetFinalSpec())));
     }
 
     // A resource mapped to a method version with no registered handler is advertised and recognised but
@@ -374,7 +396,7 @@ public class SszMiddlewareTests
     }
 
     [Test]
-    public async Task Forkchoice_v5_is_not_a_standard_Bogota_route()
+    public async Task Forkchoice_v5_passes_custody_columns_for_explicit_FOCIL()
     {
         ForkchoiceUpdatedV2Result fcuResult = new()
         {
@@ -384,12 +406,15 @@ public class SszMiddlewareTests
             .Returns(ResultWrapper<ForkchoiceUpdatedV2Result>.Success(fcuResult));
 
         BitArray custodyColumns = CustodyColumnsFixture();
+        IReleaseSpec focilBogota = CreateFocilBogotaSpec();
+        _specProvider.GetFinalSpec().Returns(focilBogota);
+        _specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(focilBogota);
         DefaultHttpContext ctx = MakePostContext("/engine/v1/forkchoice", BuildForkchoiceV5Request(custodyColumns), fork: "bogota");
 
         await _middleware.InvokeAsync(ctx);
 
-        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
-        await _engineModule.DidNotReceive().engine_forkchoiceUpdatedV5(
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+        await _engineModule.Received(1).engine_forkchoiceUpdatedV5(
             Arg.Any<ForkchoiceStateV1>(),
             Arg.Any<PayloadAttributes?>(),
             Arg.Is<BitArray>(actual => BitsEqual(actual, custodyColumns)));
@@ -909,7 +934,7 @@ public class SszMiddlewareTests
         // 204 No Content rather than 200 OK with Content-Length: 0.
         ZeroLengthEncodeHandler handler = new();
         SszMiddleware middleware = new(
-            _ => Task.CompletedTask, _urlCollection, _auth, [handler], _processExitSource, LimboLogs.Instance);
+            _ => Task.CompletedTask, _urlCollection, _auth, _specProvider, [handler], _processExitSource, LimboLogs.Instance);
 
         DefaultHttpContext ctx = MakePostContext($"/engine/v1/{ZeroLengthEncodeHandler.ResourceName}", [], fork: "paris");
 
@@ -1145,7 +1170,7 @@ public class SszMiddlewareTests
         Assert.That(respBody, Does.Contain("unsupported-fork"));
     }
 
-    [TestCase(7_000UL, StatusCodes.Status400BadRequest, TestName = "ForkchoiceV5_chain_spec_bogota_payload_rejected")]
+    [TestCase(7_000UL, StatusCodes.Status200OK, TestName = "ForkchoiceV5_chain_spec_bogota_payload_accepted")]
     [TestCase(6_000UL, StatusCodes.Status400BadRequest, TestName = "ForkchoiceV5_chain_spec_amsterdam_payload_rejected")]
     public async Task ForkchoiceV5_validates_payload_fork_against_chain_spec(ulong payloadTs, int expectedStatus)
     {

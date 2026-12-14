@@ -57,7 +57,12 @@ namespace Nethermind.Merge.Plugin.Test;
 
 public partial class EngineModuleTests
 {
-    private static IReleaseSpec FocilBogota => new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true };
+    private static IReleaseSpec FocilBogota => new Bogota
+    {
+        IsEip7805Enabled = true,
+        EngineApiNewPayloadVersion = EngineApiVersions.NewPayload.V6,
+        EngineApiForkchoiceVersion = EngineApiVersions.Fcu.V5,
+    };
 
     [Test]
     public void Inclusion_list_bal_view_skips_state_for_full_or_included_blocks([Values] bool fullBlock)
@@ -481,7 +486,9 @@ public partial class EngineModuleTests
     [Test]
     public async Task NewPayloadV6_accepts_empty_hex_logs_bloom_of_log_less_block([Values] bool eip7668)
     {
-        IReleaseSpec spec = eip7668 ? new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true, IsEip7668Enabled = true } : FocilBogota;
+        IReleaseSpec spec = eip7668
+            ? new OverridableReleaseSpec(FocilBogota) { IsEip7668Enabled = true }
+            : FocilBogota;
         using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 startingHead = chain.BlockTree.HeadHash;
@@ -2510,7 +2517,7 @@ public partial class EngineModuleTests
     [Test]
     public virtual async Task Eip8360_tcreate_block_validates_on_another_node_and_from_its_witness()
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip7805Enabled = true, IsEip8360Enabled = true };
+        IReleaseSpec spec = new OverridableReleaseSpec(FocilBogota) { IsEip8360Enabled = true };
         using MergeTestBlockchain producer = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
         using MergeTestBlockchain validator = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
 
