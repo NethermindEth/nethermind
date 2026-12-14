@@ -753,13 +753,12 @@ public static partial class EvmInstructions
     /// every attempt and <c>SETSELFDELEGATE_WRITE_GAS</c> only when the indicator differs from the pending one, or from
     /// the code if none is pending. The pending indicator reverts with its frame and is written when the top-level
     /// frame ends successfully, so every observer sees the old indicator until then. It replaces one indicator with
-    /// another, so it charges no EIP-8037 state gas.
+    /// another, so it charges no EIP-8037 state gas. It reads its fork flags at run time rather than being specialized
+    /// on them: the opcode is rare, and every specialization costs zkVM guest ROM.
     /// </remarks>
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy, TTracingInst, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    internal static EvmExceptionType InstructionSetSelfDelegate<TGasPolicy>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-        where TSpec : struct, IAccessSpec
     {
         VmState<TGasPolicy> vmState = vm.VmState;
         if (vmState.IsStatic) goto StaticCallViolation;
@@ -784,7 +783,7 @@ public static partial class EvmInstructions
             // EIP-8279: the block access list holds one code change per account, so, as for SSTORE, the indicator is
             // metered only when the pending code leaves the code the account held; the static per-auth term covers
             // only authorization-list delegations.
-            if (TSpec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
+            if (vm.Spec.IsEip8279Enabled && current.SequenceEqual(code) && !vm.TryMeterBalData(Eip8279Constants.DelegationCodeBytes))
                 goto OutOfGas;
 
             vmState.AccessTracker.RecordPendingDelegation(authority, Eip7851Constants.CreateEcdsaDisabledDelegation(delegateAddress));
