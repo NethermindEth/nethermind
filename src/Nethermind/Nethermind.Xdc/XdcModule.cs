@@ -5,7 +5,6 @@ using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
@@ -76,7 +75,6 @@ public class XdcModule : Module
             .AddSingleton<IXdcHeaderStore, XdcHeaderStore>()
             .AddSingleton<IBlockStore, XdcBlockStore>()
             .AddSingleton<IBlockTree, XdcBlockTree>()
-            .AddDecorator<ISuggestedBlockComparer, XdcSuggestedBlockComparer>()
             .AddDecorator<IBlockhashStore, XdcBlockhashStore>()
             .AddDecorator<IBlockhashStore, XdcMulticall3Installer>()
             .AddDecorator<IPrecompileProvider, XdcPrecompileProvider>()

@@ -7,7 +7,6 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.SkipList;
@@ -139,7 +138,6 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             new SyncConfig(),
             NullStateBoundary.Instance,
             tmpBlockInfoSkipList,
-            new TotalDifficultySuggestedBlockComparer(tmpBlockInfoSkipList, specProvider),
             new BlockTreeLogHider(logManager),
             new BlockTreeMutationLock())
         {

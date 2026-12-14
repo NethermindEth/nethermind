@@ -11,7 +11,6 @@ using Autofac;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Test.Blocks;
@@ -653,8 +652,7 @@ public class BlockTreeTests
         BlockTreeBuilder overlayBuilder = BuildTree(overlayBlocksDb);
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
-            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary, overlayBuilder.BlockInfoSkipList,
-            new TotalDifficultySuggestedBlockComparer(overlayBuilder.BlockInfoSkipList, MainnetSpecProvider.Instance), LimboLogs.Instance, new BlockTreeMutationLock())
+            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary, overlayBuilder.BlockInfoSkipList, LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
         };
@@ -6067,17 +6065,13 @@ public class BlockTreeTests
         builder.SyncConfig,
         builder.StateBoundary,
         builder.BlockInfoSkipList,
-        new AlternatePolicySuggestedBlockComparer(),
         LimboLogs.Instance,
         new BlockTreeMutationLock())
     {
+        protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header) => true;
+
+        protected override bool IsLighterPreMergeThanBestSuggestedHeader(UInt256? totalDifficulty) => false;
+
         protected override bool IsKnownBlockAtOrBelowBestSuggestedHeader(BlockHeader header, bool isKnown) => false;
-    }
-
-    private sealed class AlternatePolicySuggestedBlockComparer : ISuggestedBlockComparer
-    {
-        public bool ImprovesBestSuggestedBody(BlockHeader header, BlockHeader? bestSuggestedBody, BlockHeader? head) => true;
-
-        public bool IsLighterThanBestSuggestedHeader(BlockHeader header, BlockHeader bestSuggestedHeader) => false;
     }
 }

@@ -4,7 +4,6 @@
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -152,7 +151,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: true);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: candidateRound, selfMined: candidateSelfMined, nonce: 1UL);
 
-        Assert.That(XdcSuggestedBlockComparer.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
     }
 
     [Test]
@@ -161,7 +160,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: 5, selfMined: true, nonce: 1UL);
 
-        Assert.That(XdcSuggestedBlockComparer.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
     }
 
     [Test]
@@ -170,7 +169,7 @@ internal class XdcBlockTreeTests
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = Build.A.XdcBlockHeader().WithNumber(1UL).TestObject;
 
-        Assert.That(XdcSuggestedBlockComparer.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
     }
 
     private static XdcBlockHeader XdcHeaderWithRound(ulong number, Hash256 parentHash, ulong round, bool selfMined, ulong nonce = 0)
@@ -226,8 +225,7 @@ internal class XdcBlockTreeTests
 
     private sealed class XdcBlockTreeSubclass(IXdcConsensusContext consensus, BlockTreeBuilder builder, IHeaderStore headerStore) : XdcBlockTree(
         consensus, builder.BlockStore, headerStore, builder.BlockInfoDb, builder.MetadataDb, builder.BadBlockStore, builder.BlockAccessListStore,
-        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, builder.BlockInfoSkipList,
-        new TotalDifficultySuggestedBlockComparer(builder.BlockInfoSkipList, MainnetSpecProvider.Instance), LimboLogs.Instance, new BlockTreeMutationLock());
+        builder.ChainLevelInfoRepository, MainnetSpecProvider.Instance, builder.SyncConfig, builder.StateBoundary, builder.BlockInfoSkipList, LimboLogs.Instance, new BlockTreeMutationLock());
 
     private static (XdcBlockTree, IXdcConsensusContext) BuildBlockTree(XdcHeaderStore? headerStore = null, bool subclassTree = false)
     {
@@ -252,7 +250,6 @@ internal class XdcBlockTreeTests
             builder.SyncConfig,
             builder.StateBoundary,
             builder.BlockInfoSkipList,
-            new TotalDifficultySuggestedBlockComparer(builder.BlockInfoSkipList, MainnetSpecProvider.Instance),
             LimboLogs.Instance,
             new BlockTreeMutationLock());
 

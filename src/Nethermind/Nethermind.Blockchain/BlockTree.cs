@@ -13,7 +13,6 @@ using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.SkipList;
@@ -71,7 +70,6 @@ namespace Nethermind.Blockchain
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IStateBoundary _stateBoundary;
         private readonly IBlockInfoSkipList _blockInfoSkipList;
-        private readonly ISuggestedBlockComparer _suggestedBlockComparer;
         private readonly BlockTreeMutationLock _mutationLock;
         // Low 32 bits: deletions in progress; high 32 bits: deletions completed.
         private long _deletions;
@@ -148,7 +146,6 @@ namespace Nethermind.Blockchain
             ISyncConfig? syncConfig,
             IStateBoundary? stateBoundary,
             IBlockInfoSkipList blockInfoSkipList,
-            ISuggestedBlockComparer suggestedBlockComparer,
             ILogManager? logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
@@ -166,7 +163,6 @@ namespace Nethermind.Blockchain
                                         throw new ArgumentNullException(nameof(chainLevelInfoRepository));
             _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
             _blockInfoSkipList = blockInfoSkipList;
-            _suggestedBlockComparer = suggestedBlockComparer;
             _mutationLock = mutationLock;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
@@ -562,12 +558,10 @@ namespace Nethermind.Blockchain
 
             if (block is not null)
             {
-                bool bestSuggestedImprovementSatisfied = BestSuggestedHeader is null
-                    || _suggestedBlockComparer.ImprovesBestSuggestedBody(header, BestSuggestedBody?.Header, Head?.Header);
-                if (bestSuggestedImprovementSatisfied
-                    && (BestSuggestedHeader is null || !_suggestedBlockComparer.IsLighterThanBestSuggestedHeader(header, BestSuggestedHeader)))
+                bool bestSuggestedImprovementSatisfied = BestSuggestedImprovementRequirementsSatisfied(header);
+                if (bestSuggestedImprovementSatisfied && !IsLighterPreMergeThanBestSuggestedHeader(GetTotalDifficulty(header)))
                 {
-                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Head: {Head}, Block {block.ToString(Block.Format.FullHashAndNumber)}");
+                    if (Logger.IsTrace) Logger.Trace($"New best suggested block. PreviousBestSuggestedBlock {BestSuggestedBody}, Head: {Head}, Block {block?.ToString(Block.Format.FullHashAndNumber)}");
                     BestSuggestedHeader = block.Header;
 
                     if (block.IsPostMerge)
@@ -588,6 +582,13 @@ namespace Nethermind.Blockchain
 
             return AddBlockResult.Added;
         }
+
+        /// <summary>Tells whether a pre-merge block with <paramref name="totalDifficulty"/> is lighter than <see cref="BestSuggestedHeader"/>.</summary>
+        /// <remarks>The improvement check compares against <see cref="BestSuggestedBody"/>, which unprocessed
+        /// suggestions never advance, so any lighter pre-merge block would otherwise replace the header. Derived
+        /// trees may change header promotion while the existing body-selection policy remains responsible for bodies.</remarks>
+        protected virtual bool IsLighterPreMergeThanBestSuggestedHeader(UInt256? totalDifficulty) =>
+            !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(BestSuggestedHeader);
 
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with
         /// <see cref="AddBlockResult.AlreadyKnown"/> rather than adding.</summary>
@@ -1555,6 +1556,21 @@ namespace Nethermind.Blockchain
             return hashOfThePreviousMainBlock;
         }
 
+        protected virtual bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
+        {
+            if (BestSuggestedHeader is null) return true;
+
+            UInt256? totalDifficulty = FindTotalDifficulty(header);
+            bool reachedTtd = BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider);
+            bool isPostMerge = header.IsPoS();
+            bool tdImproved = totalDifficulty > (FindTotalDifficulty(BestSuggestedBody?.Header) ?? 0);
+            bool preMergeImprovementRequirementSatisfied = tdImproved && !reachedTtd;
+            bool terminalBlockRequirementSatisfied = tdImproved && reachedTtd && header.IsTerminalBlock(totalDifficulty, SpecProvider) && !Head.IsPoS();
+            bool postMergeImprovementRequirementSatisfied = reachedTtd && (BestSuggestedBody?.Number ?? 0) <= header.Number && isPostMerge;
+
+            return preMergeImprovementRequirementSatisfied || terminalBlockRequirementSatisfied || postMergeImprovementRequirementSatisfied;
+        }
+
         public bool IsKnownBlock(ulong number, Hash256 blockHash)
         {
             // Recalculating progress can publish a bound below a concurrently advanced head.
@@ -1787,9 +1803,6 @@ namespace Nethermind.Blockchain
 
         public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) => LoadInfo(number, blockHash, true);
 
-        /// <inheritdoc/>
-        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
-
         private (BlockInfo? Info, ChainLevelInfo? Level) LoadInfo(ulong number, Hash256 blockHash, bool forceLoad)
         {
             ChainLevelInfo chainLevelInfo = LoadLevel(number, forceLoad);
@@ -1904,6 +1917,11 @@ namespace Nethermind.Blockchain
         private void BeginDeletion() => Interlocked.Increment(ref _deletions);
 
         private void EndDeletion() => Interlocked.Add(ref _deletions, (1L << 32) - 1);
+
+        protected UInt256? FindTotalDifficulty(BlockHeader? header) => header is null ? null : GetTotalDifficulty(header);
+
+        /// <inheritdoc/>
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _blockInfoSkipList.GetTotalDifficulty(header);
 
         /// <summary>Refuses to create a chain level for a header whose parent is not known.</summary>
         private void ThrowIfOrphaned(BlockHeader header)

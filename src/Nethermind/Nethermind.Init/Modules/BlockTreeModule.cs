@@ -8,7 +8,6 @@ using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
@@ -60,7 +59,6 @@ public class BlockTreeModule(IReceiptConfig receiptConfig, ILogIndexConfig logIn
             .AddSingleton<ITotalDifficultyStrategy, CumulativeTotalDifficultyStrategy>()
             .AddSingleton<IBlockInfoSkipList, BlockInfoSkipList>()
             .AddSingleton<IBlockTree, BlockTree>()
-            .AddSingleton<ISuggestedBlockComparer, TotalDifficultySuggestedBlockComparer>()
             .AddSingleton<IStateHeaderProvider, ReorgDepthStateHeaderProvider>()
             .Bind<IBlockFinder, IBlockTree>()
             .AddSingleton<IBlockTreeHealer, IBlockTree>((bt) => (IBlockTreeHealer)bt)

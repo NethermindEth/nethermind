@@ -5,7 +5,6 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.BlockAccessLists;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.SkipList;
 using Nethermind.Blockchain.Synchronization;
@@ -13,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Evm;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Repositories;
@@ -33,10 +33,9 @@ internal class XdcBlockTree(
     ISyncConfig? syncConfig,
     IStateBoundary? stateBoundary,
     IBlockInfoSkipList blockInfoSkipList,
-    ISuggestedBlockComparer suggestedBlockComparer,
     ILogManager? logManager,
     BlockTreeMutationLock mutationLock,
-    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, suggestedBlockComparer, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
+    ulong genesisBlockNumber = 0) : BlockTree(blockStore, headerDb, blockInfoDb, metadataDb, badBlockStore, balStore, chainLevelInfoRepository, specProvider, syncConfig, stateBoundary, blockInfoSkipList, logManager, mutationLock, genesisBlockNumber), IStackIndependentBlockhashLookup
 {
     private readonly IXdcConsensusContext _xdcConsensus = xdcConsensus;
 
@@ -73,5 +72,27 @@ internal class XdcBlockTree(
             if (current is null)
                 return AddBlockResult.UnknownParent;
         }
+    }
+
+    protected override bool BestSuggestedImprovementRequirementsSatisfied(BlockHeader header)
+    {
+        if (base.BestSuggestedImprovementRequirementsSatisfied(header))
+            return true;
+
+        return header is XdcBlockHeader newBlock && BestSuggestedBody?.Header is XdcBlockHeader bestBlock &&
+            IsSameTdButPreferred(newBlock, FindTotalDifficulty(newBlock), bestBlock, FindTotalDifficulty(bestBlock));
+    }
+
+    internal static bool IsSameTdButPreferred(XdcBlockHeader newHeader, UInt256? newTotalDifficulty, XdcBlockHeader oldHeader, UInt256? oldTotalDifficulty)
+    {
+        if (newTotalDifficulty != oldTotalDifficulty)
+            return false;
+
+        ulong? newRound = newHeader.ExtraConsensusData?.BlockRound;
+        ulong? oldRound = oldHeader.ExtraConsensusData?.BlockRound;
+        if (newRound is null || oldRound is null)
+            return false;
+
+        return newRound != oldRound ? newRound > oldRound : newHeader.IsSelfMined;
     }
 }

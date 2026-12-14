@@ -11,7 +11,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
-using Nethermind.Blockchain.ForkChoice;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
@@ -4235,7 +4234,6 @@ public class StackSlabTests : VirtualMachineTestsBase
         builder.SyncConfig,
         builder.StateBoundary,
         builder.BlockInfoSkipList,
-        new TotalDifficultySuggestedBlockComparer(builder.BlockInfoSkipList, Specs.MainnetSpecProvider.Instance),
         LimboLogs.Instance,
         new BlockTreeMutationLock());
 
