@@ -87,6 +87,7 @@ var tests = new (string Name, Func<Task> Body)[]
         Api = (args, _) =>
         {
             calls.Add(args);
+            if (args[0].EndsWith("/permission", StringComparison.Ordinal)) return Task.FromResult("""{"permission":"write"}""");
             if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":true,"isOutdated":false,"comments":{"nodes":[{"databaseId":0}]}}]}}}}}""");
             return Task.FromResult(pages[int.Parse(args.First(arg => arg.StartsWith("page=", StringComparison.Ordinal))[5..])]);
         };
@@ -95,7 +96,7 @@ var tests = new (string Name, Func<Task> Body)[]
         var prs = Load<Dictionary<string, PrThreads>>(Path.Combine(directory.Path, "prs.json"));
         Equal("2026-05-25", comments.Since);
         Equal(101, comments.Comments.Count);
-        Equal(2, calls.Count(args => args[0] != "graphql"));
+        Equal(2, calls.Count(args => args[0] == "-X"));
         Equal("7", string.Join(',', prs.Keys));
         Equal("True,False", string.Join(',', prs["7"].Threads["0"]));
     }),
@@ -106,6 +107,7 @@ var tests = new (string Name, Func<Task> Body)[]
         static string ThreadJson(int id, bool resolved, bool outdated) => $$$$"""{"isResolved":{{{{(resolved ? "true" : "false")}}}},"isOutdated":{{{{(outdated ? "true" : "false")}}}},"comments":{"nodes":[{"databaseId":{{{{id}}}}}]}}""";
         Api = (args, _) =>
         {
+            if (args[0].EndsWith("/permission", StringComparison.Ordinal)) return Task.FromResult("""{"permission":"write"}""");
             if (args[0] != "graphql")
             {
                 List<ApiComment> page = args.Contains("page=1") ? [ApiRow(1, 7), ApiRow(2, 7)] : [];
@@ -125,7 +127,7 @@ var tests = new (string Name, Func<Task> Body)[]
     {
         using var scope = new Seams();
         using var directory = new TempDirectory();
-        Api = (args, _) => Task.FromResult(args[0] != "graphql"
+        Api = (args, _) => Task.FromResult(args[0].EndsWith("/permission", StringComparison.Ordinal) ? """{"permission":"write"}""" : args[0] != "graphql"
             ? Dumps(new List<ApiComment> { ApiRow(1, 7) })
             : """{"data":{"repository":{"p7":{"author":{"login":"author"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
         True((await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default))).Contains(", 1 REST pages, "));
@@ -166,9 +168,40 @@ var tests = new (string Name, Func<Task> Body)[]
         List<Comment> comments = [Slim(ApiRow(1, 7)), Slim(ApiRow(2, 7, author: "author", replyTo: 1, created: "2026-11-02T00:00:00Z", body: "Good catch, fixed")),
             Slim(ApiRow(3, 7, author: "author")), Slim(ApiRow(4, 8)), Slim(ApiRow(5, 7, author: "claude[bot]", bot: true))];
         var prs = Parse<Dictionary<string, PrThreads>>("""{"7": {"author": "author", "threads": {"5": [true, false]}}}""");
-        var rows = FindingsFrom(comments, prs).ToList();
+        var rows = FindingsFrom(comments, prs, new HashSet<string> { "reviewer", "author", "claude[bot]" }).ToList();
         Equal("r1:valid:False,r5:likely:True", string.Join(',', rows.Select(r => $"{r.Url[^2..]}:{r.Valid}:{r.Bot}")));
     })),
+    ("test_findings_skip_untrusted_reviewers_and_pr_authors", Sync(() =>
+    {
+        List<Comment> comments = [Slim(ApiRow(1, 7)), Slim(ApiRow(2, 7, author: "outsider")),
+            Slim(ApiRow(3, 7, author: "outsider", body: "unused field\n\n🤖 AI agent (Claude Code / Opus 5.5) acting on behalf of @someone.")),
+            Slim(ApiRow(4, 8)), Slim(ApiRow(5, 8, author: "claude[bot]", bot: true))];
+        var prs = Parse<Dictionary<string, PrThreads>>("""{"7": {"author": "author", "threads": {}}, "8": {"author": "outsider", "threads": {}}}""");
+        var rows = FindingsFrom(comments, prs, new HashSet<string> { "reviewer", "author", "claude[bot]" }).ToList();
+        Equal("r1", string.Join(',', rows.Select(r => r.Url[^2..])));
+    })),
+    ("test_collect_trusts_writers_and_apps_only", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        var asked = new List<string>();
+        var permissions = new Dictionary<string, string> { ["reviewer"] = "write", ["author"] = "admin", ["outsider"] = "read" };
+        Api = (args, _) =>
+        {
+            if (args[0].EndsWith("/permission", StringComparison.Ordinal))
+            {
+                var login = args[0].Split('/')[^2];
+                asked.Add(login);
+                return Task.FromResult($$"""{"permission":"{{permissions[login]}}"}""");
+            }
+            if (args[0] == "graphql") return Task.FromResult("""{"data":{"repository":{"p7":{"author":{"login":"dispatch","bot":"dispatch"},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}""");
+            return Task.FromResult(Dumps(new List<ApiComment> { ApiRow(1, 7), ApiRow(2, 7, author: "outsider"), ApiRow(3, 7, author: "claude[bot]", bot: true), ApiRow(4, 7, author: "author") }));
+        };
+        await Quiet(() => Collect(directory.Path, 180, "2026-11-21", default));
+        Equal("author,outsider,reviewer", string.Join(',', asked));
+        Equal("dispatch[bot]", Load<Dictionary<string, PrThreads>>(Path.Combine(directory.Path, "prs.json"))["7"].Author);
+        Equal("author,claude[bot],reviewer", string.Join(',', Load<List<string>>(Path.Combine(directory.Path, "trusted.json"))));
+    }),
 
     ("test_general_section_counts_as_enforced", Sync(() => True(EnforcedOnMaster("CA1510", EditorConfigRules(EditorConfigSample), new Dictionary<string, string>())))),
     ("test_scoped_section_does_not", Sync(() => True(!EnforcedOnMaster("IDE0051", EditorConfigRules(EditorConfigSample), new Dictionary<string, string>())))),
