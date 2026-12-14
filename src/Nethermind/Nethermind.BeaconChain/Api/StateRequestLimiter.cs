@@ -202,8 +202,8 @@ internal sealed class StateRequestLimiter : IDisposable
         }
         finally
         {
-            // The handler resumes apart from the deadline's callbacks, so it can return before the abort callback runs, or after
-            // this method disposed it; abort here too, or the server would end a cut-off response as a complete one.
+            // The handler resumes apart from the deadline's callbacks, so it can return before the abort callback runs, and disposing
+            // the registration then drops it; abort here too, or the server would end a cut-off response as a complete one.
             if (deadline.IsCancellationRequested && !clientAborted.IsCancellationRequested) c.Abort();
         }
     }
