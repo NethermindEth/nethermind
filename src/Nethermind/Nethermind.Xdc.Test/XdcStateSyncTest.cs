@@ -212,14 +212,20 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
 
         // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
-        Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(statePivot.GetPivotHeader(), Is.Null);
+            Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        }
 
         // Pivot inserted, but the gap blocks below it have not arrived
         blockTree.FindHeader(pivot.Number).Returns(pivot);
         snapshotManager.GetGapBlocks(pivot).Returns((XdcBlockHeader[]?)null);
-        Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(statePivot.GetPivotHeader(), Is.Null);
+            Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        }
 
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
@@ -251,8 +257,11 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
 
-        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
-        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
+            Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
+        }
         XdcBlockHeader orphan = orphanGap ? gapBlock : pivot;
         int feedCalls = 0;
         void Reorg()

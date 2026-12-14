@@ -89,7 +89,6 @@ public sealed class FlatTestContainer : IDisposable
 
         _builder = new ContainerBuilder()
             .AddModule(new FlatWorldStateModule(Config))
-            .AddSingleton<FlatDbManager>()
             .AddSingleton<IDbFactory, MemDbFactory>()
             .AddSingleton<IFlatDbConfig>(Config)
             .AddSingleton<ILogManager>(LimboLogs.Instance)

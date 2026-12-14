@@ -258,7 +258,7 @@ public class FlatWorldStateScopeProviderTests
 
         public ResourcePool ResourcePool => field ??= Container.Resolve<ResourcePool>();
         public INodeRecordBuffer NodeRecordBuffer => field ??= Container.Resolve<INodeRecordBuffer>();
-        public IFlatDbManager FlatDbManager => field ??= Container.Resolve<IFlatDbManager>();
+        public IFlatDbManager FlatDbManager => field ??= CreateFlatDbManager();
         public IWorldStateManager WorldStateManager => field ??= Container.Resolve<IWorldStateManager>();
         public SnapshotBundle SnapshotBundle => Container.Resolve<SnapshotBundle>();
         public SnapshotPooledList ReadOnlySnapshots = new(0);
@@ -283,37 +283,7 @@ public class FlatWorldStateScopeProviderTests
                     .AddSingleton<IBlockTree>(blockTree ?? Substitute.For<IBlockTree>())
                     .AddSingleton<ITrieWarmer, NoopTrieWarmer>()
                     .AddSingleton<IPersistence.IPersistenceReader>(_ => Substitute.For<SubstitutablePersistenceReader>())
-                    .AddSingleton<IFlatDbManager>(_ =>
-                    {
-                        IFlatDbManager flatDiff = Substitute.For<IFlatDbManager>();
-                        // NSubstitute does not run default interface members, so route the usage overload to the stubbed one.
-                        flatDiff.HasStateForBlock(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>())
-                            .Returns(c => flatDiff.HasStateForBlock(c.ArgAt<StateId>(0)));
-                        flatDiff.When(it => it.AddSnapshot(Arg.Any<Snapshot>(), Arg.Any<TransientResource>()))
-                            .Do(c =>
-                            {
-                                Snapshot snapshot = (Snapshot)c[0];
-                                TransientResource transientResource = (TransientResource)c[1];
-
-                                if (LastCommittedSnapshot is not null)
-                                {
-                                    LastCommittedSnapshot.Dispose();
-                                }
-                                LastCommittedSnapshot = snapshot;
-
-                                // Mirror FlatDbManager.AddSnapshot: returning to the pool directly would recycle
-                                // the resource while a warmer lease is still outstanding, and the resource would
-                                // then be returned a second time when that lease is released.
-                                transientResource.ReleaseLease();
-                            });
-
-                        flatDiff.GatherSnapshotBundle(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>(), Arg.Any<bool>())
-                            .Returns(_ => CreateSnapshotBundle(Container.Resolve<ResourcePool>(), Container.Resolve<INodeRecordBuffer>()));
-                        flatDiff.GatherReadOnlySnapshotBundle(Arg.Any<StateId>())
-                            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null));
-                        flatDiff.HasStateForBlock(Arg.Any<StateId>()).Returns(true);
-                        return flatDiff;
-                    })
+                    .AddSingleton<IFlatDbManager>(_ => FlatDbManager)
                     .Bind<IFlatCommitTarget, IFlatDbManager>()
                     .AddSingleton<IProcessExitSource>(_ => new CancellationTokenSourceProcessExitSource(_cancellationTokenSource))
                     .AddSingleton<ILogManager>(LimboLogs.Instance)
@@ -348,6 +318,38 @@ public class FlatWorldStateScopeProviderTests
 
             ConfigureSnapshotBundle();
             ConfigureFlatWorldStateScope(stateRoot ?? Keccak.EmptyTreeHash);
+        }
+
+        private IFlatDbManager CreateFlatDbManager()
+        {
+            IFlatDbManager flatDiff = Substitute.For<IFlatDbManager>();
+            // NSubstitute does not run default interface members, so route the usage overload to the stubbed one.
+            flatDiff.HasStateForBlock(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>())
+                .Returns(c => flatDiff.HasStateForBlock(c.ArgAt<StateId>(0)));
+            flatDiff.When(it => it.AddSnapshot(Arg.Any<Snapshot>(), Arg.Any<TransientResource>()))
+                .Do(c =>
+                {
+                    Snapshot snapshot = (Snapshot)c[0];
+                    TransientResource transientResource = (TransientResource)c[1];
+
+                    if (LastCommittedSnapshot is not null)
+                    {
+                        LastCommittedSnapshot.Dispose();
+                    }
+                    LastCommittedSnapshot = snapshot;
+
+                    // Mirror FlatDbManager.AddSnapshot: returning to the pool directly would recycle
+                    // the resource while a warmer lease is still outstanding, and the resource would
+                    // then be returned a second time when that lease is released.
+                    transientResource.ReleaseLease();
+                });
+
+            flatDiff.GatherSnapshotBundle(Arg.Any<StateId>(), Arg.Any<ResourcePool.Usage>(), Arg.Any<bool>())
+                .Returns(_ => CreateSnapshotBundle(Container.Resolve<ResourcePool>(), Container.Resolve<INodeRecordBuffer>()));
+            flatDiff.GatherReadOnlySnapshotBundle(Arg.Any<StateId>())
+                .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null));
+            flatDiff.HasStateForBlock(Arg.Any<StateId>()).Returns(true);
+            return flatDiff;
         }
 
         private void ConfigureSnapshotBundle() =>

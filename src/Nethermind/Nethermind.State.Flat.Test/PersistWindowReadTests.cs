@@ -35,7 +35,7 @@ public class PersistWindowReadTests
             InlineCompaction = true,
         };
         using FlatTestContainer node = new(config, loadPersistedTier: false);
-        FlatDbManager manager = (FlatDbManager)node.Resolve<IFlatDbManager>();
+        FlatDbManager manager = node.Resolve<FlatDbManager>();
         PersistenceManager persistence = (PersistenceManager)node.Resolve<IPersistenceManager>();
         SnapshotRepository repository = node.Repository;
 

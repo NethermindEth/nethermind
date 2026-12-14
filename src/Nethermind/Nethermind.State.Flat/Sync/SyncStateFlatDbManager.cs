@@ -14,7 +14,9 @@ public sealed class SyncStateFlatDbManager(
     IResourcePool resourcePool) : IFlatDbManager
 {
     public SnapshotBundle GatherSnapshotBundle(in StateId baseBlock, ResourcePool.Usage usage) =>
-        GatherSnapshotBundle(baseBlock, usage, false);
+        usage == ResourcePool.Usage.ReadOnlyProcessingEnv && syncState.TryLease(baseBlock, out ReadOnlySnapshotBundle? bundle)
+            ? new SnapshotBundle(bundle, nodeRecordBuffer, resourcePool, usage, privateNodeRecords: true)
+            : inner.GatherSnapshotBundle(baseBlock, usage);
 
     public SnapshotBundle GatherSnapshotBundle(in StateId baseBlock, ResourcePool.Usage usage, bool filterInMemorySlotReads) =>
         usage == ResourcePool.Usage.ReadOnlyProcessingEnv && syncState.TryLease(baseBlock, out ReadOnlySnapshotBundle? bundle)
@@ -22,7 +24,9 @@ public sealed class SyncStateFlatDbManager(
             : inner.GatherSnapshotBundle(baseBlock, usage, filterInMemorySlotReads);
 
     public ReadOnlySnapshotBundle GatherReadOnlySnapshotBundle(in StateId baseBlock) =>
-        GatherReadOnlySnapshotBundle(baseBlock, ReaderFlags.None);
+        syncState.TryLease(baseBlock, out ReadOnlySnapshotBundle? bundle)
+            ? bundle
+            : inner.GatherReadOnlySnapshotBundle(baseBlock);
 
     public ReadOnlySnapshotBundle GatherReadOnlySnapshotBundle(in StateId baseBlock, ReaderFlags readerFlags) =>
         syncState.TryLease(baseBlock, out ReadOnlySnapshotBundle? bundle)

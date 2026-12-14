@@ -57,7 +57,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
             .AddSingleton<PruningTrieStateAdminRpcModuleStub>()
 
             // The actual flatDb components
-            .AddSingleton<IFlatDbManager>((ctx) => new FlatDbManager(
+            .AddSingleton<FlatDbManager>((ctx) => new FlatDbManager(
                 ctx.Resolve<IResourcePool>(),
                 ctx.Resolve<IProcessExitSource>(),
                 ctx.Resolve<INodeRecordBuffer>(),
@@ -69,6 +69,7 @@ public class FlatWorldStateModule(IFlatDbConfig flatDbConfig) : Module
                 ctx.Resolve<IBlocksConfig>(),
                 ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IMetricsConfig>().EnableDetailedMetric))
+            .Bind<IFlatDbManager, FlatDbManager>()
             .AddSingleton<FlatSyncState>()
             .AddDecorator<IFlatDbManager, SyncStateFlatDbManager>()
             .AddSingleton<IResourcePool, ResourcePool>()
