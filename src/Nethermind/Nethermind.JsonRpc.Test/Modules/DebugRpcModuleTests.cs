@@ -2127,13 +2127,23 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCall_runs_a_shipped_javascript_tracer_when_tracer_code_is_refused()
+    public async Task Debug_traceCall_default_config_rejects_inline_code_and_runs_shipped_tracers()
     {
-        using Context context = await Context.Create();
-        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
-        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
-            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "opcountTracer" });
-        Assert.That(response, Is.EqualTo("""{"jsonrpc":"2.0","result":0,"id":67}"""));
+        using TestRpcBlockchain blockchain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .WithConfig(new JsonRpcConfig()).Build();
+        object call = new { to = TestItem.AddressC.ToString() };
+
+        string inline = await RpcTest.TestSerializedRequest(blockchain.DebugRpcModule, "debug_traceCall",
+            call, "latest", new { tracer = "{result:function(){return 1;}}" });
+        string shipped = await RpcTest.TestSerializedRequest(blockchain.DebugRpcModule, "debug_traceCall",
+            call, "latest", new { tracer = "opcountTracer" });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(inline)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), inline);
+            Assert.That(inline, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(shipped, Is.EqualTo("""{"jsonrpc":"2.0","result":0,"id":67}"""));
+        }
     }
 
     [TestCase("[]", "json: cannot unmarshal array into Go value of type map[string]jsontext.Value")]
