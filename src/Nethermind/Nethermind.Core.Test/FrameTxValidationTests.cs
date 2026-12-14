@@ -757,10 +757,9 @@ public class FrameTxValidationTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(frame.EncodedLength, Is.EqualTo(expected));
-            Assert.That(frame.EncodedLength, Is.EqualTo(TxFrameDecoder.Instance.GetLength(frame, RlpBehaviors.None)));
+            Assert.That(TxFrameDecoder.Instance.Encode(frame), Has.Length.EqualTo(expected));
         }
     }
-
 
     // EIP-8141 bounds the frame gas sum by 2^64 - 1, not the intrinsic gas added to it, so these budgets pass
     // ulong.MaxValue. They saturate there; failing would mark a well-formed transaction unpriceable.
