@@ -9,8 +9,8 @@ using Nethermind.Crypto;
 using Nethermind.Xdc.Spec;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
-using Nethermind.Xdc.Types;
 
 namespace Nethermind.Xdc;
 
@@ -32,7 +32,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
     /// sequence ends early when the walk reaches an epoch it cannot look past, for which XDPoSChain also returns no
     /// penalties.
     /// </remarks>
-    private IEnumerable<Address[]> GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong epochs)
+    private IEnumerable<ImmutableArray<Address>> GetPreviousPenalties(Hash256 currentHash, IXdcReleaseSpec spec, ulong epochs)
     {
         if (tree.FindHeader(currentHash) is not XdcBlockHeader header
             || epochSwitchManager.FindEpochSwitchHeader(header) is not { } epochSwitchHeader)
@@ -54,7 +54,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
                 epochNumber = GetEpochNumber(epochSwitchHeader, spec);
             }
 
-            yield return epochNumber == targetEpoch && epochSwitchHeader.PenaltiesAddress is { } penalties ? [.. penalties] : [];
+            yield return epochNumber == targetEpoch && epochSwitchHeader.PenaltiesAddress is { } penalties ? penalties : [];
         }
     }
 
@@ -110,7 +110,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
             ulong comebackHeight = XdcConstants.LimitPenaltyEpochV2 * currentSpec.EpochLength + currentSpec.SwitchBlock;
             if (number > comebackHeight)
             {
-                Address[] prevPenalties = GetPreviousPenalties(parentHash, currentSpec, 1).FirstOrDefault() ?? [];
+                ImmutableArray<Address> prevPenalties = GetPreviousPenalties(parentHash, currentSpec, 1).FirstOrDefault([]);
                 HashSet<Address> penComebacks = prevPenalties.Intersect(candidates).ToHashSet();
 
                 HashSet<Hash256> blockHashes = [];
@@ -150,10 +150,10 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
             if (number > comebackHeight)
             {
                 Dictionary<Address, ulong> penaltyParolees = [];
-                Address[] lastPenalty = [];
+                ImmutableArray<Address> lastPenalty = [];
 
                 bool isLastEpoch = true;
-                foreach (Address[] previousPenalties in GetPreviousPenalties(parentHash, currentSpec, limitPenaltyEpoch))
+                foreach (ImmutableArray<Address> previousPenalties in GetPreviousPenalties(parentHash, currentSpec, limitPenaltyEpoch))
                 {
                     foreach (Address previousPenalty in previousPenalties)
                     {
