@@ -628,6 +628,41 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Transient_clear_keeps_the_older_slot_after_rollback([Values] bool indexBeforeRollback)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        provider.SetTransientState(first, 1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.SetTransientState(new StorageCell(ctx.Address1, 2), 2);
+        if (indexBeforeRollback) provider.ClearStorage(ctx.Address1);
+        provider.Restore(snapshot);
+
+        provider.ClearStorage(ctx.Address1);
+
+        provider.GetTransientState(first, out UInt256 value);
+        Assert.That(value, Is.EqualTo(UInt256.Zero));
+    }
+
+    [Test]
+    public void Reset_transient_drops_links_to_reused_journal_positions()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        provider.SetTransientState(new StorageCell(ctx.Address1, 1), 1);
+        provider.ClearStorage(ctx.Address1);
+        provider.ResetTransient();
+        StorageCell other = new(ctx.Address2, 5);
+        provider.SetTransientState(other, 5);
+
+        provider.ClearStorage(ctx.Address1);
+
+        provider.GetTransientState(other, out UInt256 value);
+        Assert.That(value, Is.EqualTo((UInt256)5));
+    }
+
+    [Test]
     public void Transient_clear_tracks_addresses_after_a_reverted_slot_is_reused()
     {
         using Context ctx = new(useFlat);
