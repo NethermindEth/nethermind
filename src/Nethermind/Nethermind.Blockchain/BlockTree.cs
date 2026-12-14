@@ -1542,12 +1542,31 @@ namespace Nethermind.Blockchain
             }
         }
 
+        [SkipLocalsInit]
         private void ClearStoredBeaconLevels(ulong head, ulong upperBound, BatchWrite batch)
         {
             if (_blockInfoDb is ISortedKeyValueStore sorted)
             {
-                using ISortedView view = sorted.GetViewBetween([1], [255, 255, 255, 255, 255, 255, 255, 255, 0], ReadFlags.HintCacheMiss);
-                while (view.MoveNext()) Visit(view.CurrentKey);
+                // Minimal big-endian keys sort numerically only within a single key width.
+                ReadOnlySpan<byte> first = (head + 1).ToBigEndianSpanWithoutLeadingZeros(out _);
+                ReadOnlySpan<byte> last = upperBound.ToBigEndianSpanWithoutLeadingZeros(out _);
+                if (first.Length == last.Length)
+                {
+                    Span<byte> exclusive = stackalloc byte[last.Length + 1];
+                    last.CopyTo(exclusive);
+                    exclusive[^1] = 0;
+                    Scan(first, exclusive);
+                }
+                else
+                {
+                    Scan([1], [255, 255, 255, 255, 255, 255, 255, 255, 0]);
+                }
+
+                void Scan(ReadOnlySpan<byte> start, ReadOnlySpan<byte> end)
+                {
+                    using ISortedView view = sorted.GetViewBetween(start, end, ReadFlags.HintCacheMiss);
+                    while (view.MoveNext()) Visit(view.CurrentKey);
+                }
             }
             else
             {

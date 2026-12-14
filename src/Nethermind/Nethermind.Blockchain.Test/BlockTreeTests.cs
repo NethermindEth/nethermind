@@ -3188,25 +3188,52 @@ public class BlockTreeTests
         Assert.That(info, Is.Null);
     }
 
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Beacon_reorg_clears_stored_levels_across_gaps([Values(7UL, 4097UL)] ulong high)
+    [TestCase(7UL, false, false)]
+    [TestCase(4097UL, false, false)]
+    [TestCase(4097UL, true, false)]
+    [TestCase(4097UL, false, true)]
+    [TestCase(65_535UL, false, false)]
+    [TestCase(65_536UL, false, false)]
+    public void Beacon_reorg_clears_stored_levels_across_gaps(ulong high, bool unsorted, bool dense)
     {
-        BlockTree tree = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead.TestObject;
-        Block previous = SuggestProcessedPostMergeChain(tree)[^1];
+        BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider()).WithoutSettingHead;
+        using MemDb? unsortedDb = unsorted ? new() : null;
+        if (unsortedDb is not null) builder.WithBlockInfoDb(unsortedDb);
+        BlockTree tree = builder.TestObject;
+        Block[] chain = SuggestProcessedPostMergeChain(tree);
+        Block previous = chain[^1];
+        BlockInfo[] kept = chain.Skip(1).Select(static b =>
+            new BlockInfo(b.Hash ?? throw new AssertionException("Missing block hash."), b.TotalDifficulty.GetValueOrDefault()) { BlockNumber = b.Number }).ToArray();
+        tree.UpdateBeaconMainChain(kept, previous.Number);
+        if (dense)
+        {
+            for (int i = 0; i < 8192; i++) builder.BlockInfoDb[Keccak.Compute(BitConverter.GetBytes(i)).Bytes] = [1];
+        }
+
         Block block5 = Build.A.Block.WithParent(previous).WithNumber(5).WithDifficulty(0).TestObject;
-        Block block6 = Build.A.Block.WithParent(block5).WithNumber(6).WithDifficulty(0).TestObject;
-        Block later = Build.A.Block.WithParent(block6).WithNumber(high).WithDifficulty(0).TestObject;
         const BlockTreeInsertHeaderOptions options = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
         tree.Insert(block5, BlockTreeInsertBlockOptions.SaveHeader, options);
-        tree.Insert(later, BlockTreeInsertBlockOptions.SaveHeader, options);
-        Assert.That(tree.FindLevel(high)!.BlockInfos[0].IsBeaconMainChain, Is.True);
+        // Two 1024-level chunks after height 4 put the first key of the sparse scan at 2053.
+        if (high > 2053) Insert(2053);
+        Insert(high);
+        Insert(high + 1);
+        Assert.That(tree.FindLevel(high)?.BlockInfos[0].IsBeaconMainChain, Is.True);
 
-        tree.UpdateBeaconMainChain([new BlockInfo(previous.Hash!, previous.TotalDifficulty.GetValueOrDefault()) { BlockNumber = previous.Number }], high);
+        tree.UpdateBeaconMainChain([kept[^1]], high);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tree.FindLevel(5)!.BlockInfos[0].IsBeaconMainChain, Is.False);
-            Assert.That(tree.FindLevel(high)!.BlockInfos[0].IsBeaconMainChain, Is.False);
+            foreach (BlockInfo info in kept) Assert.That(tree.FindLevel(info.BlockNumber)?.BlockInfos[0].IsBeaconMainChain, Is.True);
+            Assert.That(tree.FindLevel(5)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            if (high > 2053) Assert.That(tree.FindLevel(2053)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            Assert.That(tree.FindLevel(high)?.BlockInfos[0].IsBeaconMainChain, Is.False);
+            Assert.That(tree.FindLevel(high + 1)?.BlockInfos[0].IsBeaconMainChain, Is.True);
+        }
+
+        void Insert(ulong number)
+        {
+            Block block = Build.A.Block.WithParent(block5).WithNumber(number).WithDifficulty(0).TestObject;
+            tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader, options);
         }
     }
 
