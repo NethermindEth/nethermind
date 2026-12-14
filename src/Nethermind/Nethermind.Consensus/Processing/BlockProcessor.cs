@@ -97,6 +97,7 @@ public partial class BlockProcessor(
         }
         catch (InvalidBlockException ex) when (_balManager.ParallelExecutionEnabled && ReadsStorageOnlyAccount(ex))
         {
+            if (_logger.IsDebug) _logger.Debug($"Retrying block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} with sequential execution: {ex.Message}");
             throw new BlockAccessListSequentialRetryException(suggestedBlock.Header, ex.Message, ex);
         }
         catch (InvalidBlockException ex) when (IsBlockAccessListFailure(ex))

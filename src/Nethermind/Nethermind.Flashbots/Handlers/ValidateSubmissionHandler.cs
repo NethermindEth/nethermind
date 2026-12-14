@@ -21,6 +21,7 @@ using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.State.OverridableEnv;
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -210,33 +211,16 @@ public class ValidateSubmissionHandler(
             return false;
         }
 
-        if (!_blockProcessorEnv.TryBuildAndOverrideAtTarget(block.Header, stateOverride: null, specOverride: null, out Scope<ProcessingEnv>? scope))
-        {
-            error = $"No state available for parent of block {block.Header.ToString(BlockHeader.Format.FullHashAndNumber)}";
-            return false;
-        }
-
-        using IDisposable processingScope = scope;
-        IWorldState worldState = scope.Component.WorldState;
-        IBlockProcessor blockProcessor = scope.Component.BlockProcessor;
-
         if (!RecoverSenderAddress(block, releaseSpec, out error))
         {
             return false;
         }
 
-        UInt256 feeRecipientBalanceBefore = worldState.AccountExists(feeRecipient) ? worldState.GetBalance(feeRecipient) : UInt256.Zero;
-
         BlockReceiptsTracer blockReceiptsTracer = new();
 
-        Block processedBlock;
-        try
+        if (!TryProcess(block, feeRecipient, blockReceiptsTracer, releaseSpec,
+                out Block? processedBlock, out UInt256 feeRecipientBalanceBefore, out UInt256 feeRecipientBalanceAfter, out error))
         {
-            (processedBlock, _) = blockProcessor.ProcessOne(block, ValidateSubmissionProcessingOptions, blockReceiptsTracer, releaseSpec, CancellationToken.None);
-        }
-        catch (Exception e)
-        {
-            error = $"Block processing failed: {e.Message}";
             return false;
         }
 
@@ -244,8 +228,6 @@ public class ValidateSubmissionHandler(
         {
             return false;
         }
-
-        UInt256 feeRecipientBalanceAfter = worldState.GetBalance(feeRecipient);
 
         UInt256 amtBeforeOrWithdrawn = feeRecipientBalanceBefore;
 
@@ -272,6 +254,55 @@ public class ValidateSubmissionHandler(
             return false;
         }
 
+        error = null;
+        return true;
+    }
+
+    private bool TryProcess(Block block, Address feeRecipient, BlockReceiptsTracer blockReceiptsTracer, IReleaseSpec releaseSpec,
+        [NotNullWhen(true)] out Block? processedBlock, out UInt256 feeRecipientBalanceBefore, out UInt256 feeRecipientBalanceAfter, out string? error)
+    {
+        try
+        {
+            return TryProcessOnFreshScope(block, feeRecipient, ValidateSubmissionProcessingOptions, blockReceiptsTracer, releaseSpec,
+                out processedBlock, out feeRecipientBalanceBefore, out feeRecipientBalanceAfter, out error);
+        }
+        catch (BlockProcessor.BlockAccessListSequentialRetryException)
+        {
+            return TryProcessOnFreshScope(block, feeRecipient, ValidateSubmissionProcessingOptions | ProcessingOptions.ForceSequentialBlockAccessList, blockReceiptsTracer, releaseSpec,
+                out processedBlock, out feeRecipientBalanceBefore, out feeRecipientBalanceAfter, out error);
+        }
+    }
+
+    private bool TryProcessOnFreshScope(Block block, Address feeRecipient, ProcessingOptions options, BlockReceiptsTracer blockReceiptsTracer, IReleaseSpec releaseSpec,
+        [NotNullWhen(true)] out Block? processedBlock, out UInt256 feeRecipientBalanceBefore, out UInt256 feeRecipientBalanceAfter, out string? error)
+    {
+        processedBlock = null;
+        feeRecipientBalanceBefore = UInt256.Zero;
+        feeRecipientBalanceAfter = UInt256.Zero;
+
+        if (!_blockProcessorEnv.TryBuildAndOverrideAtTarget(block.Header, stateOverride: null, specOverride: null, out Scope<ProcessingEnv>? scope))
+        {
+            error = $"No state available for parent of block {block.Header.ToString(BlockHeader.Format.FullHashAndNumber)}";
+            return false;
+        }
+
+        using IDisposable processingScope = scope;
+        IWorldState worldState = scope.Component.WorldState;
+
+        feeRecipientBalanceBefore = worldState.AccountExists(feeRecipient) ? worldState.GetBalance(feeRecipient) : UInt256.Zero;
+
+        try
+        {
+            (processedBlock, _) = scope.Component.BlockProcessor.ProcessOne(block, options, blockReceiptsTracer, releaseSpec, CancellationToken.None);
+        }
+        catch (Exception e) when (e is not BlockProcessor.BlockAccessListSequentialRetryException
+            || options.ContainsFlag(ProcessingOptions.ForceSequentialBlockAccessList))
+        {
+            error = $"Block processing failed: {e.Message}";
+            return false;
+        }
+
+        feeRecipientBalanceAfter = worldState.GetBalance(feeRecipient);
         error = null;
         return true;
     }

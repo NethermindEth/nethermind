@@ -79,15 +79,19 @@ public sealed class ReceiptsRegenerator(
         Block isolated = new(isolatedHeader, block.Body, block.BlockAccessList);
         try
         {
-            if (!envSource.TryBuildAndOverrideAtTarget(isolated.Header, stateOverride: null, out Scope<ReceiptsRegenerationEnv>? scope)) return false;
-            using IDisposable _ = scope;
-
             // NoValidation is required, not an optimisation: the shared validator is the merge plugin's
             // InvalidBlockInterceptor, which records into the process-wide InvalidChainTracker and could make the
             // Engine API reject valid blocks. The receipts root is checked below instead.
-            (Block _, TxReceipt[] regenerated) = scope.Component.BlockProcessor
-                .ProcessOne(isolated, ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation,
-                    NullBlockTracer.Instance, spec, CancellationToken.None);
+            const ProcessingOptions options = ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation;
+            TxReceipt[]? regenerated;
+            try
+            {
+                if (!TryReexecute(isolated, options, spec, out regenerated)) return false;
+            }
+            catch (BlockProcessor.BlockAccessListSequentialRetryException)
+            {
+                if (!TryReexecute(isolated, options | ProcessingOptions.ForceSequentialBlockAccessList, spec, out regenerated)) return false;
+            }
 
             Hash256 regeneratedRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(regenerated, spec, block.Header.ReceiptsRoot);
             if (regeneratedRoot != block.Header.ReceiptsRoot)
@@ -117,6 +121,16 @@ public sealed class ReceiptsRegenerator(
             // defensively so a pooled buffer can never outlive this call regardless of where regeneration runs.
             isolated.DisposeAccountChanges();
         }
+    }
+
+    private bool TryReexecute(Block isolated, ProcessingOptions options, IReleaseSpec spec, [NotNullWhen(true)] out TxReceipt[]? regenerated)
+    {
+        regenerated = null;
+        if (!envSource.TryBuildAndOverrideAtTarget(isolated.Header, stateOverride: null, out Scope<ReceiptsRegenerationEnv>? scope)) return false;
+        using IDisposable _ = scope;
+
+        (Block _, regenerated) = scope.Component.BlockProcessor.ProcessOne(isolated, options, NullBlockTracer.Instance, spec, CancellationToken.None);
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

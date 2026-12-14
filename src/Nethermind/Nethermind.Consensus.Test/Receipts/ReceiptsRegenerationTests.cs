@@ -28,6 +28,7 @@ using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Db;
+using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Specs;
@@ -133,6 +134,58 @@ public class ReceiptsRegenerationTests
         AssertRegeneratesPostMergeBlock(chain,
             chain.Container.Resolve<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
             chain.Container.Resolve<ReceiptsRegenerator>());
+    }
+
+    [Test]
+    public async Task Regenerates_sequentially_when_parallel_execution_asks_for_it()
+    {
+        List<ProcessingOptions> regenerationRuns = [];
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Berlin.Instance))
+            .AddDecorator<IBlockProcessor>((_, inner) => new SequentialRetryRequestingBlockProcessor(inner, regenerationRuns)));
+        using IShareableOverridableEnvSource<ReceiptsRegenerationEnv> envSource = new RegeneratingReceiptsEnvSourceFactory(
+            chain.Container.Resolve<IOverridableEnvFactory>(),
+            chain.Container.Resolve<ILifetimeScope>(),
+            [.. chain.Container.Resolve<IEnumerable<IBlockValidationModule>>()]).Create(maxConcurrent: 1);
+        ReceiptsRegenerator regenerator = new(envSource, chain.SpecProvider, chain.EthereumEcdsa, chain.PoSSwitcher, LimboLogs.Instance);
+
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.PrivateKeyA.Address);
+        Block block = await chain.AddBlock(Transfer(nonce));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(regenerator.TryRegenerate(block, out TxReceipt[] regenerated), Is.True);
+            Assert.That(regenerated, Has.Length.EqualTo(1));
+            Assert.That(regenerationRuns, Is.EqualTo(new[] { RegenerationOptions, RegenerationOptions | ProcessingOptions.ForceSequentialBlockAccessList }));
+        }
+    }
+
+    private const ProcessingOptions RegenerationOptions = ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation;
+
+    private sealed class SequentialRetryRequestingBlockProcessor(IBlockProcessor inner, List<ProcessingOptions> regenerationRuns) : IBlockProcessor
+    {
+        public event Action<Block> TransactionsExecuted
+        {
+            add => inner.TransactionsExecuted += value;
+            remove => inner.TransactionsExecuted -= value;
+        }
+
+        public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options,
+            IBlockTracer blockTracer, IReleaseSpec spec, CancellationToken token = default)
+        {
+            if ((options & ~ProcessingOptions.ForceSequentialBlockAccessList) != RegenerationOptions)
+            {
+                return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+            }
+
+            regenerationRuns.Add(options);
+            if (!options.ContainsFlag(ProcessingOptions.ForceSequentialBlockAccessList))
+            {
+                throw new BlockProcessor.BlockAccessListSequentialRetryException(suggestedBlock.Header, "parallel execution read a storage-only account");
+            }
+
+            return inner.ProcessOne(suggestedBlock, options, blockTracer, spec, token);
+        }
     }
 
     private ReceiptsRegenerator Regenerator(IPoSSwitcher poSSwitcher) => new(
