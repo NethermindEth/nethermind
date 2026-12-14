@@ -544,12 +544,30 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     [Test]
+    public async Task Simulate_uses_the_default_zero_address_for_an_omitted_withdrawal_address()
+    {
+        const string PayloadJson = """{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{"index":"0x0","validatorIndex":"0x0","amount":"0x1"}]},"calls":[]}]}""";
+        SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(PayloadJson)
+            ?? throw new AssertionException("Expected a simulate payload.");
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.ToString());
+        Withdrawal withdrawal = result.Data.Single().Withdrawals?.Single() ?? throw new AssertionException("Expected a withdrawal.");
+        Assert.That(withdrawal.Address, Is.EqualTo(Address.Zero));
+    }
+
+    [Test]
     public async Task Simulate_rejects_null_withdrawals(
-        [Values("null", """{"index":"0x0","validatorIndex":"0x0","address":null,"amount":"0x1"}""")] string withdrawal)
+        [Values("null", """{"index":"0x0","validatorIndex":"0x0","address":null,"amount":"0x1"}""",
+            """{"index":"0x0","validatorIndex":"0x0","address":"0x00000000000000000000000000000000000000aa","amount":"0x1"},null""")] string withdrawal,
+        [Values] bool cancun)
     {
         string payloadJson = $$"""{"blockStateCalls":[{"blockOverrides":{"withdrawals":[{{withdrawal}}]},"calls":[]}]}""";
         SimulatePayload<TransactionForRpc> payload = new EthereumJsonSerializer().Deserialize<SimulatePayload<TransactionForRpc>>(payloadJson)!;
-        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(cancun ? Cancun.Instance : London.Instance);
 
         ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
             chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
