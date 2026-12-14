@@ -398,13 +398,24 @@ public class DebugRpcModule(
             return (true, !TracerRuntime.IsShippedTracer(tracer));
         }
 
-        if (config is not { ValueKind: JsonValueKind.Object }) return default;
         bool hasJavaScript = false;
-        foreach ((string name, JsonElement child) in GethLikeBlockMuxTracer.ParseConfig(config))
+        while (config is { ValueKind: JsonValueKind.Object } mux)
         {
-            (bool childHasJavaScript, bool childHasInline) = ClassifyTracer(name, child);
-            if (childHasInline) return (true, true);
-            hasJavaScript |= childHasJavaScript;
+            // Only muxTracer has children. As in ParseConfig, the last occurrence of a key wins.
+            config = null;
+            foreach (JsonProperty property in mux.EnumerateObject())
+            {
+                if (property.NameEquals(GethLikeBlockMuxTracer.TracerName))
+                {
+                    config = property.Value;
+                    continue;
+                }
+
+                string name = property.Name;
+                if (name.Length == 0 || GethLikeNativeTracerFactory.IsNativeTracer(name)) continue;
+                if (!TracerRuntime.IsShippedTracer(name)) return (true, true);
+                hasJavaScript = true;
+            }
         }
 
         return (hasJavaScript, false);

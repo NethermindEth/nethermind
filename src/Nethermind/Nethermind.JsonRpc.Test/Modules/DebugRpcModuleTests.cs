@@ -2091,6 +2091,42 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task Debug_traceCall_checks_inline_siblings_before_validating_the_call()
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>("""{"opcountTracer":{},"{result:function(){return 1;}}":{}}""");
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString(), chainId = "0x123456" }, "latest", new { tracer = "muxTracer", tracerConfig = config });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+            Assert.That(JToken.Parse(response)["error"]?["code"]?.Value<int>(), Is.EqualTo(-32602), response);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCall_uses_the_last_nested_mux_configuration([Values] bool inlineLast)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.EnableInlineJsTracers = false;
+        const string inline = """{"{result:function(){return 1;}}":{}}""";
+        const string shipped = """{"opcountTracer":{}}""";
+        JsonElement config = JsonSerializer.Deserialize<JsonElement>(
+            $$"""{"muxTracer":{{(inlineLast ? shipped : inline)}},"muxTracer":{{(inlineLast ? inline : shipped)}}}""");
+
+        string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceCall",
+            new { to = TestItem.AddressC.ToString() }, "latest", new { tracer = "muxTracer", tracerConfig = config });
+
+        if (inlineLast)
+            Assert.That(response, Does.Contain("JsonRpc.EnableInlineJsTracers"));
+        else
+            Assert.That(JToken.Parse(response)["result"]?["muxTracer"]?["opcountTracer"]?.Value<int>(), Is.Zero, response);
+    }
+
+    [Test]
     public async Task Debug_traceCall_runs_a_shipped_javascript_tracer_when_tracer_code_is_refused()
     {
         using Context context = await Context.Create();
