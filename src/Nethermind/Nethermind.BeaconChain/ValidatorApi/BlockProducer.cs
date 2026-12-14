@@ -4,6 +4,7 @@
 using System.Collections;
 using System.IO;
 using CkzgLib;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.Engine;
 using Nethermind.BeaconChain.ForkChoice;
@@ -12,6 +13,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -63,7 +65,7 @@ public sealed class BlockProducer(
     internal async Task PreparePayloadAsync(BlockImporter importer, Hash256 headRoot, Hash256 headExecHash, Hash256 safeExecHash, Hash256 finalizedExecHash, ulong slot)
     {
         _prepared = null;
-        if (SignedBeaconBlockCodec.IsGloasSlot(slot, spec) || proposerLookaheads.Current?.TryGetProposer(slot, out ulong proposer) != true
+        if (spec.IsGloasSlot(slot) || proposerLookaheads.Current?.TryGetProposer(slot, out ulong proposer) != true
             || preparations.GetFeeRecipient(proposer) is not { } feeRecipient
             || importer.AdvanceForProposal(headRoot, slot) is not ({ } state, _)
             || state.GetBeaconProposerIndex() != proposer || state.LatestExecutionPayloadHeader!.BlockHash != headExecHash)

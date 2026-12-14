@@ -4,7 +4,9 @@
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.Test.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -174,7 +176,7 @@ public class ProposerDutyRunnerTests
 
         public ManualTimestamper Time { get; } = new();
         public SlotClock Clock { get; }
-        public IBeaconNodeValidatorApi Node { get; } = Substitute.For<IBeaconNodeValidatorApi>();
+        public IValidatorApis Node { get; } = Substitute.For<IValidatorApis>();
         public IValidatorSigner Signer { get; } = Substitute.For<IValidatorSigner>();
         public List<(ulong Validator, Address FeeRecipient)[]> Prepared { get; } = [];
         public List<(ulong Slot, BlsSignature RandaoReveal, Hash256 Graffiti, long AtMs)> Produced { get; } = [];
@@ -185,7 +187,7 @@ public class ProposerDutyRunnerTests
         public ulong? OtherFeeRecipientAt { get; set; }
 
         public ProposerDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Signer, _spec, Clock, LimboLogs.Instance)
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString()], FeeRecipient = FeeRecipient.ToString() }, Node, Node, Signer, _spec, Clock, LimboLogs.Instance)
             {
                 Delay = delay,
             };

@@ -6,7 +6,9 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
+using Nethermind.BeaconChain.Test.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -252,7 +254,7 @@ public class SyncCommitteeDutyRunnerTests
 
         public ManualTimestamper Time { get; } = new();
         public SlotClock Clock { get; }
-        public IBeaconNodeValidatorApi Node { get; } = Substitute.For<IBeaconNodeValidatorApi>();
+        public IValidatorApis Node { get; } = Substitute.For<IValidatorApis>();
         public IValidatorSigner Signer { get; } = Substitute.For<IValidatorSigner>();
         public List<ulong> DutiesAsked { get; } = [];
         public List<(ulong Validator, ulong[] Positions, ulong UntilEpoch)[]> Subscriptions { get; } = [];
@@ -262,7 +264,7 @@ public class SyncCommitteeDutyRunnerTests
         public List<(ulong Aggregator, ulong Slot, ulong Subcommittee, BlsSignature SelectionProof, BlsSignature Signature)[]> SubmittedContributions { get; } = [];
 
         public SyncCommitteeDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Signer, _spec, Clock, LimboLogs.Instance)
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node, Signer, _spec, Clock, LimboLogs.Instance)
             {
                 Delay = delay,
             };

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Core;
 
 namespace Nethermind.BeaconChain.ValidatorApi;

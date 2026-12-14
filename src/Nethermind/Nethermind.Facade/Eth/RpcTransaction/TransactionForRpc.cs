@@ -56,6 +56,9 @@ public abstract class TransactionForRpc
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? BlockTimestamp { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? BlockTimestampMs { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public ulong? Gas { get; set; }
 
@@ -83,6 +86,7 @@ public abstract class TransactionForRpc
         BlockHash = extraData.BlockHash;
         BlockNumber = extraData.BlockNumber;
         BlockTimestamp = extraData.BlockTimestamp;
+        BlockTimestampMs = extraData.BlockTimestampMs;
         Gas = null;
         IsTypeDefaulted = false;
     }
@@ -134,10 +138,9 @@ public abstract class TransactionForRpc
         if (result.Success(out Transaction? call, out _) && call.SupportsAuthorizationList
             && SetCodeTxValidation.ValidateNoContractCreation(call) is { Error: { } createError })
             return createError;
-        Result<Transaction> ordered = CheckFeeCapOrder(result);
         if (checksFork && spec is not null && result.Success(out Transaction? tx, out _) && !IsTypeDefaulted && !spec.IsTxTypeEnabled(tx.Type))
-            return ordered.IsError ? ordered : TxErrorMessages.InvalidTxType(spec.Name);
-        return validateFeeCapOrder ? ordered : result;
+            return CheckFeeCapOrder(result) is { IsError: true } ordered ? ordered : TxErrorMessages.InvalidTxType(spec.Name);
+        return validateFeeCapOrder ? CheckFeeCapOrder(result) : result;
     }
 
     /// <summary>Converts a debug trace call with its message-level fork checks and blob fee defaults.</summary>

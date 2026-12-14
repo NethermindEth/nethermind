@@ -78,6 +78,8 @@ public sealed class BeaconDiscovery(
     private EnrForkId? _currentForkId;
 
     private BeaconNodeRecordProvider? _localEnr;
+    private Attnets _localAttnets = Attnets.None;
+    private byte[]? _localSyncnets;
     private CryptoRandom? _cryptoRandom;
     private PrivateKey? _nodeKey;
     private IContainer? _discv5Services;
@@ -309,25 +311,47 @@ public sealed class BeaconDiscovery(
     }
 
     /// <summary>Republishes the ENR with <paramref name="attnets"/> under its <c>attnets</c> entry, with a bumped sequence number when it changed.</summary>
-    /// <remarks>phase0/p2p-interface.md: the ENR MUST carry <c>MetaData.attnets</c> while any bit is set. Before <see cref="Start"/> there is no record to update.</remarks>
-    internal void UpdateLocalAttnets(BitArray attnets) => UpdateLocalSubnets("attnets", attnets, static (enr, advertised) => enr.UpdateAttnets(advertised));
-
-    /// <summary>Republishes the ENR with <paramref name="syncnets"/> under its <c>syncnets</c> entry, with a bumped sequence number when it changed.</summary>
-    /// <remarks>altair/p2p-interface.md: the entry mirrors <c>MetaData.syncnets</c>. Before <see cref="Start"/> there is no record to update.</remarks>
-    internal void UpdateLocalSyncnets(BitArray syncnets) => UpdateLocalSubnets("syncnets", syncnets, static (enr, advertised) => enr.UpdateSyncnets(advertised));
-
-    private void UpdateLocalSubnets(string key, BitArray subnets, Func<BeaconNodeRecordProvider, byte[]?, bool> update)
+    /// <remarks>
+    /// phase0/p2p-interface.md: the ENR MUST carry <c>MetaData.attnets</c> while any bit is set. Before <see cref="Start"/> there is no record
+    /// to update; the record carries the latest <paramref name="attnets"/> once it is built.
+    /// </remarks>
+    internal void UpdateLocalAttnets(Attnets attnets)
     {
         lock (_enrLock)
         {
-            if (_localEnr is null) return;
-            byte[] bytes = new byte[(subnets.Length + 7) / 8];
-            subnets.CopyTo(bytes, 0);
-            byte[]? advertised = subnets.HasAnySet() ? bytes : null;
-            // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
-            PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
-            if (update(_localEnr, advertised) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR {key}, sequence {LocalNodeRecord.EnrSequence}");
+            _localAttnets = attnets;
+            if (_localEnr is not null) PublishLocalAttnets();
         }
+    }
+
+    private void PublishLocalAttnets()
+    {
+        // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
+        PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
+        if (_localEnr!.UpdateAttnets(_localAttnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
+    }
+
+    /// <summary>Republishes the ENR with <paramref name="syncnets"/> under its <c>syncnets</c> entry, with a bumped sequence number when it changed.</summary>
+    /// <remarks>
+    /// altair/p2p-interface.md: the entry mirrors <c>MetaData.syncnets</c>. Before <see cref="Start"/> there is no record to update; the record
+    /// carries the latest <paramref name="syncnets"/> once it is built.
+    /// </remarks>
+    internal void UpdateLocalSyncnets(BitArray syncnets)
+    {
+        byte[] bytes = new byte[(syncnets.Length + 7) / 8];
+        syncnets.CopyTo(bytes, 0);
+        lock (_enrLock)
+        {
+            _localSyncnets = syncnets.HasAnySet() ? bytes : null;
+            if (_localEnr is not null) PublishLocalSyncnets();
+        }
+    }
+
+    private void PublishLocalSyncnets()
+    {
+        // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
+        PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
+        if (_localEnr!.UpdateSyncnets(_localSyncnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR syncnets, sequence {LocalNodeRecord.EnrSequence}");
     }
 
     public async Task Stop()
@@ -778,10 +802,16 @@ public sealed class BeaconDiscovery(
             throw;
         }
 
-        _localEnr = localEnr;
         _cryptoRandom = cryptoRandom;
         _nodeKey = nodeKey;
         _discv5Services = discv5Services;
+        lock (_enrLock)
+        {
+            _localEnr = localEnr;
+            if (!_localAttnets.IsEmpty) PublishLocalAttnets();
+            if (_localSyncnets is not null) PublishLocalSyncnets();
+        }
+
         _adapter = discv5Services.Resolve<IKademliaAdapter>();
         _kademlia = discv5Services.Resolve<IKademlia<PublicKey, Node>>();
         _nodeSource = discv5Services.Resolve<IKademliaNodeSource>();

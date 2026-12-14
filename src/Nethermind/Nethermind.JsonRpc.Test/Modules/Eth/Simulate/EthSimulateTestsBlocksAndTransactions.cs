@@ -14,6 +14,7 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -124,6 +125,91 @@ public class EthSimulateTestsBlocksAndTransactions
             : await RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest");
 
         Assert.That(ErrorCode(response), Is.EqualTo(ErrorCodes.InvalidParams), response);
+    }
+
+    private const string FeeCapBelowPriorityFee = ",\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x2\"";
+
+    [Test]
+    public async Task Simulate_rejects_a_priority_fee_above_the_fee_cap(
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method, [Values] bool validation, [Values(null, 1UL)] ulong? feeCap)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        string fees = (feeCap is null ? "" : $",\"maxFeePerGas\":\"0x{feeCap.Value:x}\"") + ",\"maxPriorityFeePerGas\":\"0x2\"";
+
+        string response = await SimulateWithFees(chain, method, fees, validation);
+
+        AssertError(response, ErrorCodes.InvalidParams, RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(feeCap ?? 0, 2));
+    }
+
+    [TestCase(false, ",\"gasPrice\":\"0x1\"", RpcTransactionErrors.GasPriceInEip1559, TestName = "Simulate reports gasPrice with EIP-1559 fees before the fee order")]
+    [TestCase(true, "", "maxFeePerGas (1) < maxPriorityFeePerGas (2)", TestName = "Simulate reports the fee order in place of the fork error before London")]
+    public async Task Simulate_reports_a_conversion_error_with_the_fee_order_as_invalid_input(bool beforeLondon, string fields, string expectedMessage)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(beforeLondon ? Berlin.Instance : London.Instance);
+
+        string response = await SimulateWithFees(chain, "eth_simulateV1", FeeCapBelowPriorityFee + fields, validation: true);
+
+        AssertError(response, ErrorCodes.InvalidInput, expectedMessage);
+    }
+
+    private static void AssertError(string response, int expectedCode, string expectedMessage)
+    {
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement error = document.RootElement.GetProperty("error");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(expectedCode), response);
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(expectedMessage), response);
+        }
+    }
+
+    [Test]
+    public async Task Simulate_without_validation_accepts_zero_or_omitted_fees(
+        [Values("eth_simulateV1", "debug_simulateV1", "trace_simulateV1")] string method,
+        [Values("", ",\"maxFeePerGas\":\"0x0\",\"maxPriorityFeePerGas\":\"0x0\"")] string fees)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        string response = await SimulateWithFees(chain, method, fees, validation: false);
+
+        Assert.That(ErrorCode(response), Is.Null, response);
+    }
+
+    private static Task<string> SimulateWithFees(TestRpcBlockchain chain, string method, string fees, bool validation)
+    {
+        JsonElement payload = ParseJson($"{{\"blockStateCalls\":[{{\"calls\":[{{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"{fees}}}]}}],\"validation\":{(validation ? "true" : "false")}}}");
+        return method switch
+        {
+            "debug_simulateV1" => RpcTest.TestSerializedRequest(chain.DebugRpcModule, method, payload, "latest"),
+            "trace_simulateV1" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, payload, "latest"),
+            _ => chain.TestEthRpc(method, payload, "latest"),
+        };
+    }
+
+    [Test]
+    public async Task Simulate_returns_a_legacy_transaction_without_chain_id([Values("", ",\"chainId\":\"0x1\"")] string requestedChainId)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        const string call = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"";
+        JsonElement payload = ParseJson("{\"returnFullTransactions\":true,\"blockStateCalls\":[{\"calls\":[" +
+            call + ",\"gasPrice\":\"0x0\"" + requestedChainId + "}," +
+            call + ",\"maxFeePerGas\":\"0x0\"}]}]}");
+
+        string response = await chain.TestEthRpc("eth_simulateV1", payload, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement transactions = document.RootElement.GetProperty("result")[0].GetProperty("transactions");
+        JsonElement legacy = transactions[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(legacy.GetProperty("type").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.TryGetProperty("chainId", out _), Is.False, response);
+            Assert.That(legacy.GetProperty("v").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("r").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("s").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(transactions[1].GetProperty("type").GetString(), Is.EqualTo("0x2"), response);
+            Assert.That(transactions[1].GetProperty("chainId").GetString(), Is.EqualTo($"0x{chain.SpecProvider.ChainId:x}"), response);
+        }
     }
 
     private const string ConflictingStorage = "\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"state\":{},\"stateDiff\":{}}}";
@@ -526,6 +612,27 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    [TestCase((ulong)long.MaxValue + 1, ErrorCodes.ClientLimitExceededError, TestName = "Test_eth_simulateV1_gas_limit_above_long_max_is_a_client_limit")]
+    [TestCase((ulong)long.MaxValue, null, TestName = "Test_eth_simulateV1_gas_limit_at_long_max_is_accepted")]
+    public async Task Test_eth_simulateV1_gas_limit_override_cap(ulong gasLimit, int? expectedErrorCode)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls = [new() { BlockOverrides = new BlockOverride { GasLimit = gasLimit }, Calls = [] }]
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool)result.Result, Is.EqualTo(expectedErrorCode is null), result.Result.ToString());
+            Assert.That(result.ErrorCode, Is.EqualTo(expectedErrorCode ?? 0));
+        }
+    }
+
     [Test]
     public async Task Test_eth_simulateV1_gap_expansion_exceeding_cap_returns_error()
     {
@@ -547,6 +654,35 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             Assert.That((bool)result.Result, Is.False);
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.ClientLimitExceededError));
+        }
+    }
+
+    [TestCase(false, TestName = "Test_eth_simulateV1_default_time_after_max_time_is_rejected")]
+    [TestCase(true, TestName = "Test_eth_simulateV1_gap_fill_time_after_max_time_is_rejected")]
+    public async Task Test_eth_simulateV1_default_time_overflow_is_rejected(bool fillGap)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new() { BlockOverrides = new BlockOverride { Time = ulong.MaxValue }, Calls = [] },
+                new()
+                {
+                    BlockOverrides = fillGap ? new BlockOverride { Number = checked(chain.Bridge.HeadBlock.Number + 3) } : null,
+                    Calls = []
+                }
+            ]
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool)result.Result, Is.False);
+            Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.BlockTimestampNotIncreased));
         }
     }
 
@@ -1255,6 +1391,64 @@ public class EthSimulateTestsBlocksAndTransactions
         Log[] logs = result.Data.First().Calls.First().Logs.ToArray();
         Assert.That(logs.Length, Is.EqualTo(1));
         Assert.That(logs.First().Address == (eip7708 ? TransferLog.Sender : TransferLog.Erc20Sender));
+    }
+
+    private static readonly Address CallCodeCaller = new("0xc100000000000000000000000000000000000000");
+    private static readonly Address CallCodeTarget = new("0xc200000000000000000000000000000000000000");
+    private static readonly Address CallCodeInnerTarget = new("0xc300000000000000000000000000000000000000");
+    private const string Log0Code = "60006000a0";
+
+    private static IEnumerable<TestCaseData> CallCodeTransferLogCases()
+    {
+        yield return new TestCaseData("00", false, Array.Empty<Address>())
+            .SetName("CALLCODE logs no transfer to the code address");
+        // The code at 0xc2 runs as 0xc1, so its CALL with value 1 moves ether from 0xc1 to 0xc3.
+        yield return new TestCaseData($"6000600060006000600173{CallCodeInnerTarget.Bytes.ToHexString()}5af15000", false, new[] { TransferLog.Erc20Sender })
+            .SetName("CALL inside a CALLCODE frame logs its transfer");
+        yield return new TestCaseData("60006000fd", true, new[] { CallCodeCaller })
+            .SetName("CALLCODE frame that reverts keeps the caller's earlier log");
+    }
+
+    [TestCaseSource(nameof(CallCodeTransferLogCases))]
+    public async Task Test_eth_simulateV1_traces_transfers_of_callcode(string targetCode, bool callerLogsFirst, Address[] expectedLogAddresses)
+    {
+        // CALLCODE(gas, 0xc2, 1, 0, 0, 0, 0), discard the success flag, STOP.
+        string callerCode = (callerLogsFirst ? Log0Code : "") + $"6000600060006000600173{CallCodeTarget.Bytes.ToHexString()}5af25000";
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            TraceTransfers = true,
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 100.Ether } },
+                        { CallCodeCaller, new AccountOverride { Balance = 10, Code = Bytes.FromHexString(callerCode) } },
+                        { CallCodeTarget, new AccountOverride { Code = Bytes.FromHexString(targetCode) } }
+                    },
+                    Calls = [new LegacyTransactionForRpc { From = TestItem.AddressA, To = CallCodeCaller, Gas = 200_000, GasPrice = 0 }]
+                }
+            ]
+        };
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(new OverridableReleaseSpec(London.Instance));
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result = chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That((bool)result.Result, Is.True, result.Result.ToString());
+        SimulateCallResult call = result.Data[0].Calls.First();
+        Log[] logs = call.Logs.ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Status, Is.EqualTo(StatusCode.Success));
+            Assert.That(logs.Select(static l => l.Address), Is.EqualTo(expectedLogAddresses));
+            foreach (Log transfer in logs.Where(static l => l.Address == TransferLog.Erc20Sender))
+            {
+                Assert.That(transfer.Topics, Is.EqualTo(new[] { TransferLog.TransferSignature, CallCodeCaller.ToHash().ToHash256(), CallCodeInnerTarget.ToHash().ToHash256() }));
+                Assert.That(new UInt256(transfer.Data, isBigEndian: true), Is.EqualTo(UInt256.One));
+            }
+        }
     }
 
     [Test]
@@ -2014,7 +2208,7 @@ public class EthSimulateTestsBlocksAndTransactions
         yield return new TestCaseData(
             (Func<SimulatePayload<TransactionForRpc>>)IntrinsicGasPayload,
             ErrorCodes.IntrinsicGas,
-            SimulateErrorMessages.IntrinsicGas)
+            "err: intrinsic gas too low: have 1, want 21000 (supplied gas 1)")
             .SetName("IntrinsicGas_38013");
 
         yield return new TestCaseData(
@@ -2100,6 +2294,75 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That((bool)result.Result, Is.True, result.Result.ToString());
 #pragma warning restore NUnit2045
         Assert.That(result.Data![0].Calls.First().Error, Is.Null);
+    }
+
+    private const ulong Eip7825GasCap = 16_777_216;
+
+    /// <summary>
+    /// With validation, eth_simulateV1 applies EIP-7825's cap to the gas limit of a call from Osaka until Amsterdam:
+    /// an explicit <c>gas</c> above it fails with <c>-32602</c>, before the RPC gas cap can lower it, and an omitted
+    /// <c>gas</c> defaults to at most the cap.
+    /// </summary>
+    [TestCase("Osaka", true, null, 50_000_000ul, Eip7825GasCap, null)]
+    [TestCase("Osaka", true, Eip7825GasCap, 50_000_000ul, Eip7825GasCap, null)]
+    [TestCase("Osaka", true, Eip7825GasCap + 1, 50_000_000ul, null, ErrorCodes.InvalidParams)]
+    [TestCase("Osaka", true, Eip7825GasCap + 1, Eip7825GasCap, null, ErrorCodes.InvalidParams)]
+    [TestCase("Osaka", false, null, 50_000_000ul, 30_000_000ul, null)]
+    [TestCase("Osaka", false, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    [TestCase("Prague", true, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    [TestCase("Amsterdam", true, Eip7825GasCap + 1, 50_000_000ul, Eip7825GasCap + 1, null)]
+    public async Task eth_simulateV1_applies_eip7825_gas_cap_with_validation_until_amsterdam(
+        string fork, bool validation, ulong? gas, ulong rpcGasCap, ulong? expectedGas, int? expectedErrorCode)
+    {
+        IReleaseSpec spec = fork switch
+        {
+            "Prague" => Prague.Instance,
+            "Osaka" => Osaka.Instance,
+            _ => Amsterdam.Instance
+        };
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(spec);
+        chain.RpcConfig.GasCap = rpcGasCap;
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { GasLimit = 30_000_000, BaseFeePerGas = 0 },
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 1.Ether } }
+                    },
+                    Calls =
+                    [
+                        new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Gas = gas, GasPrice = UInt256.Zero }
+                    ]
+                }
+            ],
+            ReturnFullTransactionObjects = true,
+            Validation = validation
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        if (expectedErrorCode is not null)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.ErrorCode, Is.EqualTo(expectedErrorCode));
+                Assert.That(result.Result.Error, Is.EqualTo(TxErrorMessages.TxGasLimitCapExceeded(gas!.Value, Eip7825Constants.DefaultTxGasLimitCap)));
+            }
+            return;
+        }
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data![0].Calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(((LegacyTransactionForRpc)result.Data[0].Transactions!.Full![0]).Gas, Is.EqualTo(expectedGas));
+        }
     }
 
     /// <summary>
@@ -2215,9 +2478,10 @@ public class EthSimulateTestsBlocksAndTransactions
     }
 
     /// <summary>Builds a chain on the Amsterdam fork with the EIP-7928 block-access-list path active.</summary>
-    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain()
+    private static async Task<TestRpcBlockchain> BuildAmsterdamBalChain(bool setCodeFrom = false)
     {
         OverridableReleaseSpec spec = new(Amsterdam.Instance);
+        if (setCodeFrom) spec.IsEip8298Enabled = true;
         TestSpecProvider specProvider = new(spec) { AllowTestChainOverride = false };
         // Pin the EIP-7928 premise so a spec change can't silently turn these into non-BAL tests.
         using (Assert.EnterMultipleScope())
@@ -2488,6 +2752,118 @@ public class EthSimulateTestsBlocksAndTransactions
             chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
 
         Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.BlockGasLimitReached));
+    }
+
+    public enum FeeOrderCall { OnOsaka, OnAmsterdamWithBlockAccessLists, BlobOnShanghai, BlobWithoutBlobFeeCapOnShanghai, SetCodeOnCancun }
+
+    public enum FailureBeforeFeeOrder { None, BlockGasOfTheCall, BlockGasOfAnEarlierCall, Nonce, MaxSenderNonce }
+
+    /// <summary>
+    /// As in geth, a priority fee above the fee cap fails the call when it runs: after the block gas and nonce checks,
+    /// and before the fork check of a blob or set-code call.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_checks_the_fee_order_after_the_block_gas_limit_and_the_nonce(
+        [Values] FeeOrderCall feeOrderCall, [Values] bool validation, [Values] FailureBeforeFeeOrder failure)
+    {
+        using TestRpcBlockchain chain = feeOrderCall switch
+        {
+            FeeOrderCall.OnAmsterdamWithBlockAccessLists => await BuildAmsterdamBalChain(),
+            FeeOrderCall.BlobOnShanghai or FeeOrderCall.BlobWithoutBlobFeeCapOnShanghai => await EthRpcSimulateTestsBase.CreateChain(Shanghai.Instance),
+            FeeOrderCall.SetCodeOnCancun => await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance),
+            _ => await EthRpcSimulateTestsBase.CreateChain(Osaka.Instance)
+        };
+        EIP1559TransactionForRpc call = feeOrderCall switch
+        {
+            FeeOrderCall.BlobOnShanghai => new BlobTransactionForRpc { BlobVersionedHashes = [[0x01, .. new byte[31]]], MaxFeePerBlobGas = 1 },
+            FeeOrderCall.BlobWithoutBlobFeeCapOnShanghai => new BlobTransactionForRpc { BlobVersionedHashes = [[0x01, .. new byte[31]]] },
+            FeeOrderCall.SetCodeOnCancun => new SetCodeTransactionForRpc { AuthorizationList = new AuthorizationListForRpc() },
+            _ => new EIP1559TransactionForRpc()
+        };
+        call.From = TestItem.AddressA;
+        call.To = TestItem.AddressB;
+        call.Gas = failure == FailureBeforeFeeOrder.BlockGasOfTheCall ? 100_000UL : 21_000UL;
+        call.Nonce = failure == FailureBeforeFeeOrder.Nonce ? 1_000UL : null;
+        call.MaxFeePerGas = 1;
+        call.MaxPriorityFeePerGas = 2;
+        TransactionForRpc[] calls = failure == FailureBeforeFeeOrder.BlockGasOfAnEarlierCall
+            ? [new LegacyTransactionForRpc { From = TestItem.AddressA, To = TestItem.AddressB, Gas = 100_000, GasPrice = UInt256.Zero }, call]
+            : [call];
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { GasLimit = 50_000, BaseFeePerGas = 0 },
+                    StateOverrides = failure == FailureBeforeFeeOrder.MaxSenderNonce
+                        ? new Dictionary<Address, AccountOverride> { { TestItem.AddressA, new AccountOverride { Nonce = ulong.MaxValue } } }
+                        : null,
+                    Calls = calls
+                }
+            ],
+            Validation = validation
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        int expectedCode = failure switch
+        {
+            FailureBeforeFeeOrder.BlockGasOfTheCall or FailureBeforeFeeOrder.BlockGasOfAnEarlierCall => ErrorCodes.BlockGasLimitReached,
+            FailureBeforeFeeOrder.Nonce when validation => ErrorCodes.NonceTooHigh,
+            FailureBeforeFeeOrder.MaxSenderNonce => ErrorCodes.InternalError,
+            _ => ErrorCodes.InvalidParams
+        };
+        Assert.That(result.ErrorCode, Is.EqualTo(expectedCode), result.Result.Error);
+    }
+
+    /// <summary>
+    /// A frame call's wrong account nonce comes before its fee order, unless the call uses EIP-8250 nonce keys. The fee order
+    /// reports the requested fee cap, not the one the frame transaction derives from its budget.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_checks_the_fee_order_of_a_frame_call_after_its_account_nonce([Values] bool nonceKeys)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Eip8250Prototype.Instance);
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressA,
+            To = TestItem.AddressA,
+            Nonce = 0,
+            NonceKeys = nonceKeys ? [1] : null,
+            MaxFeePerGas = 1_000_000,
+            MaxPriorityFeePerGas = 1_000_001,
+            Frames =
+            [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 },
+            ],
+            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
+        };
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride> { { TestItem.AddressA, new AccountOverride { Nonce = 5 } } },
+                    Calls = [call]
+                }
+            ],
+            Validation = true
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ErrorCode, Is.EqualTo(nonceKeys ? ErrorCodes.InvalidParams : ErrorCodes.NonceTooLow), result.Result.Error);
+            Assert.That(result.Result.Error, nonceKeys
+                ? Is.EqualTo(RpcTransactionErrors.MaxFeePerGasSmallerThanMaxPriorityFeePerGas(1_000_000, 1_000_001))
+                : Does.StartWith("nonce too low"));
+        }
     }
 
     /// <summary>
@@ -2764,7 +3140,7 @@ public class EthSimulateTestsBlocksAndTransactions
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.IntrinsicGas));
-            Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.IntrinsicGas));
+            Assert.That(result.Result.Error, Is.EqualTo($"err: intrinsic gas too low: have {GasCostOf.Transaction - 1}, want {GasCostOf.Transaction} (supplied gas {GasCostOf.Transaction - 1})"));
         }
     }
 
@@ -3049,9 +3425,10 @@ public class EthSimulateTestsBlocksAndTransactions
     /// <c>ShouldValidateGas</c> still returns <c>true</c> when <c>MaxFeePerGas != 0</c>, so the
     /// blob fee cap check runs regardless and the result is identical(mirrors geth).
     /// </remarks>
-    [TestCase(true, TestName = "validation=true rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
-    [TestCase(false, TestName = "validation=false rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
-    public async Task eth_simulateV1_blob_tx_rejected_when_max_fee_per_blob_gas_below_block_override(bool validation)
+    [TestCase(true, false, TestName = "validation=true rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
+    [TestCase(false, false, TestName = "validation=false rejects blob tx when maxFeePerBlobGas below blobBaseFee override")]
+    [TestCase(true, true, TestName = "validation=true rejects blob tx when an omitted maxFeePerBlobGas is below blobBaseFee override")]
+    public async Task eth_simulateV1_blob_tx_rejected_when_max_fee_per_blob_gas_below_block_override(bool validation, bool blobFeeCapOmitted)
     {
         // excessBlobGas=0 so the static calculator gives feePerBlobGas=1 (would pass),
         // but the blobBaseFee override is 11 > maxFeePerBlobGas=10, so must fail.
@@ -3078,7 +3455,7 @@ public class EthSimulateTestsBlocksAndTransactions
                             To = TestItem.AddressB,
                             MaxFeePerGas = 1_000_000_000,
                             MaxPriorityFeePerGas = 1,
-                            MaxFeePerBlobGas = 10,
+                            MaxFeePerBlobGas = blobFeeCapOmitted ? null : 10,
                             BlobVersionedHashes = [validHash],
                             GasPrice = null
                         }
@@ -3095,6 +3472,120 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InsufficientFunds));
             Assert.That(result.Result.Error, Is.EqualTo(SimulateErrorMessages.InsufficientFunds));
+        }
+    }
+
+    /// <summary>
+    /// Regression test: without validation the blob base fee is zero unless <c>blobBaseFee</c> overrides it; with
+    /// validation it is the EIP-4844 fee, here the minimum since <c>excessBlobGas</c> is zero.
+    /// </summary>
+    [TestCase(false, null, 0, TestName = "validation=false reads a zero blob base fee")]
+    [TestCase(false, 2, 2, TestName = "validation=false reads the blobBaseFee override")]
+    [TestCase(true, null, 1, TestName = "validation=true reads the EIP-4844 blob base fee")]
+    public async Task eth_simulateV1_blob_base_fee_follows_validation_mode(bool validation, int? blobBaseFee, int expected)
+    {
+        Address blobBaseFeeProbe = new("0xc200000000000000000000000000000000000000");
+        // BLOBBASEFEE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        byte[] probeBytecode = Bytes.FromHexString("0x4a5f5260205ff3");
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    BlockOverrides = new BlockOverride { BlobBaseFee = (UInt256?)blobBaseFee },
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 1.Ether } },
+                        { blobBaseFeeProbe, new AccountOverride { Code = probeBytecode } }
+                    },
+                    Calls =
+                    [
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = blobBaseFeeProbe,
+                            MaxFeePerGas = 1_000_000_000,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = validation
+        };
+
+        SimulateCallResult call = SimulateSingleBlock(chain, payload).Single();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Error, Is.Null);
+            Assert.That(new UInt256(call.ReturnData, isBigEndian: true), Is.EqualTo((UInt256)expected));
+        }
+    }
+
+    /// <summary>
+    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero or omitted
+    /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_charges_no_blob_fee_without_validation([Values] bool blobFeeCapOmitted)
+    {
+        UInt256 initialBalance = 1.Ether;
+        Address balanceProbe = new("0xc200000000000000000000000000000000000000");
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        byte[] validHash = new byte[32];
+        validHash[0] = 0x01;
+        // PUSH20 <AddressA> BALANCE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        byte[] probeBytecode = Bytes.Concat(Bytes.FromHexString("0x73"), TestItem.AddressA.Bytes, Bytes.FromHexString("0x315f5260205ff3"));
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = initialBalance } },
+                        { TestItem.AddressB, new AccountOverride { Balance = initialBalance } },
+                        { balanceProbe, new AccountOverride { Code = probeBytecode } }
+                    },
+                    Calls =
+                    [
+                        new BlobTransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressC,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            MaxFeePerBlobGas = blobFeeCapOmitted ? null : 0,
+                            BlobVersionedHashes = [validHash],
+                            GasPrice = null
+                        },
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressB,
+                            To = balanceProbe,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = false
+        };
+
+        SimulateCallResult[] calls = SimulateSingleBlock(chain, payload);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(new UInt256(calls[1].ReturnData, isBigEndian: true), Is.EqualTo(initialBalance));
         }
     }
 
@@ -3292,6 +3783,47 @@ public class EthSimulateTestsBlocksAndTransactions
         {
             Assert.That(calls.Select(static c => c.Error), Is.All.Null);
             Assert.That(calls.Select(static c => c.ReturnData), overrideCode ? Is.All.EqualTo(new UInt256(42).ToBigEndian()) : Is.All.Empty);
+        }
+    }
+
+    [Test]
+    public async Task eth_simulateV1_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
+    {
+        Address precompile = new(BalPrecompileOverrideCases.Origin);
+        LegacyTransactionForRpc Call() => new() { From = TestItem.AddressB, To = precompile, Gas = 200_000, GasPrice = UInt256.Zero };
+        using TestRpcBlockchain chain = await BuildAmsterdamBalChain(setCodeFrom: true);
+        BalPrecompileOverrideCases.AssertSetCodeFromOnBalPath(chain.SpecProvider, chain.BlockTree.Head!.Header);
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { precompile, new AccountOverride { Code = BalPrecompileOverrideCases.AdoptingCode } },
+                        { new Address(BalPrecompileOverrideCases.SetCodeSource), new AccountOverride { Code = Bytes.FromHexString(BalPrecompileOverrideCases.Return42) } }
+                    },
+                    Calls = [Call(), Call()]
+                }
+            ],
+            Validation = false
+        };
+
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result =
+            chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That(result.Result.ResultType, Is.EqualTo(Core.ResultType.Success), result.Result.Error);
+        IReadOnlyList<SimulateBlockResult<SimulateCallResult>> blocks = result.Data!;
+        Assert.That(blocks, Has.Count.EqualTo(1));
+        SimulateCallResult[] calls = [.. blocks[0].Calls];
+        Assert.That(calls, Has.Length.EqualTo(2));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Status), Is.All.EqualTo((ulong)ResultType.Success));
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(calls.Select(static c => c.ReturnData), Is.EqualTo(new[] { new UInt256(7).ToBigEndian(), new UInt256(42).ToBigEndian() }));
         }
     }
 

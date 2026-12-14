@@ -369,6 +369,25 @@ public class TrieNodeTests
     }
 
     [Test]
+    public void Resolving_an_unexpected_key_does_not_cache_it()
+    {
+        TrieNode node = new(NodeType.Leaf);
+        node.Key = [];
+        node.Value = new byte[] { 1 };
+        TreePath path = TreePath.Empty;
+        Hash256 expected = node.GenerateKey(NullTrieNodeResolver.Instance, ref path)!;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.Throws<InvalidOperationException>(() => node.ResolveExpectedKey(NullTrieNodeResolver.Instance, ref path, Keccak.Zero));
+            Assert.That(node.Keccak, Is.Null);
+        }
+
+        node.ResolveExpectedKey(NullTrieNodeResolver.Instance, ref path, expected);
+        Assert.That(node.Keccak, Is.EqualTo(expected));
+    }
+
+    [Test]
     public void Encoding_leaf_without_key_throws_trie_exception()
     {
         TrieNode trieNode = new(NodeType.Leaf);

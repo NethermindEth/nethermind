@@ -78,7 +78,7 @@ public class DebugModuleTests
         _blockchainBridge,
         new BlocksConfig(),
         _blockFinder,
-        new BlockForRpcFactory(),
+        new BlockForRpcFactory(NullBlockTimestampMsProvider.Instance),
         _codeInfoRepository,
         new ReceiptConfig(),
         Substitute.For<ISyncPointers>(),
@@ -251,7 +251,6 @@ public class DebugModuleTests
         RpcTest.AssertSuccess<byte[]>(response);
     }
 
-    [TestCase("debug_traceBlockFromFile", "file")]
     [TestCase("debug_dumpBlock", "latest")]
     [TestCase("debug_gcStats")]
     [TestCase("debug_memStats", "latest")]

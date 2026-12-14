@@ -6,6 +6,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 
 namespace Nethermind.BeaconChain.P2P;
 
@@ -83,8 +84,23 @@ public sealed class SyncCommitteePool(SlotClock slotClock)
             BeaconBlockRoot = blockRoot,
             SubcommitteeIndex = subcommitteeIndex,
             AggregationBits = bits,
-            Signature = AttestationPool.AggregateSignatures(signatures),
+            Signature = AggregateSignatures(signatures),
         };
+    }
+
+    /// <summary><c>bls.Aggregate</c> of verified signatures, of which there is at least one.</summary>
+    private static BlsSignature AggregateSignatures(BlsSignature[] signatures)
+    {
+        BlsSigner.Signature aggregated = new();
+        aggregated.Decode(signatures[0].Bytes);
+        for (int i = 1; i < signatures.Length; i++)
+        {
+            BlsSigner.Signature signature = new();
+            signature.Decode(signatures[i].Bytes);
+            aggregated.Aggregate(signature);
+        }
+
+        return new BlsSignature(aggregated.Bytes);
     }
 
     /// <summary>Keeps the verified <paramref name="contribution"/> when it has more participants than the best held for its vote.</summary>

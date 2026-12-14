@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
+using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.TxPool;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -423,6 +424,19 @@ public class TxPoolRpcModuleTests
         using JsonDocument document = JsonDocument.Parse(json);
         return document.RootElement.GetProperty("result").GetProperty("pending")
             .GetProperty(TestItem.AddressA.ToString(withZeroX: true, withEip55Checksum: true)).GetProperty("0").GetString();
+    }
+
+    [Test]
+    public void TxPoolInspect_SummarizesMaximumValueGasAndFeeCap()
+    {
+        Address recipient = TestItem.AddressF;
+        Transaction tx = Build.A.Transaction.WithType(TxType.EIP1559).WithTo(recipient)
+            .WithValue(UInt256.MaxValue).WithGasLimit(ulong.MaxValue).WithMaxFeePerGas(UInt256.MaxValue).TestObject;
+        TxPoolInfo info = new(new() { [recipient] = new Dictionary<TxPoolTxKey, Transaction> { [new TxPoolTxKey(0)] = tx } }, []);
+        JsonElement inspection = JsonSerializer.SerializeToElement(new TxPoolInspection(info, null));
+        string address = recipient.ToString(withEip55Checksum: true);
+        Assert.That(inspection.GetProperty("pending").GetProperty(address).GetProperty("0").GetString(),
+            Is.EqualTo($"{address}: {UInt256.MaxValue} wei + {ulong.MaxValue} gas × {UInt256.MaxValue} wei"));
     }
 
     [Test]

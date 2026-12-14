@@ -6,6 +6,7 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ServiceStopper;
@@ -13,7 +14,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;
 
-/// <summary>Performs the sync committee duties of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>.</summary>
+/// <summary>Performs the sync committee duties of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/> and <see cref="ISyncCommitteeApi"/>.</summary>
 /// <remarks>
 /// <para>
 /// A sibling of <see cref="AttesterDutyRunner"/> with its own loop, so a slow node or signer here never delays an attestation. Once an epoch
@@ -32,6 +33,7 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 public sealed class SyncCommitteeDutyRunner(
     IValidatorClientConfig config,
     IBeaconNodeValidatorApi node,
+    ISyncCommitteeApi syncCommitteeApi,
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
@@ -134,7 +136,7 @@ public sealed class SyncCommitteeDutyRunner(
             if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
-                DutiesResult<SyncDuty> duties = await node.GetSyncDuties(dutyEpoch, _validators.Indices, cancellationToken);
+                DutiesResult<SyncDuty> duties = await syncCommitteeApi.GetSyncDuties(dutyEpoch, _validators.Indices, cancellationToken);
                 _dutiesByPeriod[dutyPeriod] = duties.Duties;
                 foreach (SyncDuty duty in duties.Duties)
                     subscriptions.Add(new SyncCommitteeSubscription(duty.ValidatorIndex, duty.ValidatorSyncCommitteeIndices, (dutyPeriod + 1) * Presets.EpochsPerSyncCommitteePeriod));
@@ -142,7 +144,7 @@ public sealed class SyncCommitteeDutyRunner(
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 prepared = false;
-                DutyCalls.LogFailure(_logger, $"Fetching the sync committee duties of period {dutyPeriod}", e);
+                ValidatorDuty.LogFailure(_logger, $"Fetching the sync committee duties of period {dutyPeriod}", e);
             }
         }
 
@@ -150,12 +152,12 @@ public sealed class SyncCommitteeDutyRunner(
         {
             try
             {
-                await node.SubscribeToSyncCommittees(subscriptions, cancellationToken);
+                await syncCommitteeApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 prepared = false;
-                DutyCalls.LogFailure(_logger, "Subscribing to the sync committee subnets", e);
+                ValidatorDuty.LogFailure(_logger, "Subscribing to the sync committee subnets", e);
             }
         }
 
@@ -175,7 +177,7 @@ public sealed class SyncCommitteeDutyRunner(
         Hash256? blockRoot = null;
         try
         {
-            if (await DutyCalls.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
+            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
             {
                 SkipMessages(refusal.Reason, duties.Count, refusal.Detail);
                 return null;
@@ -187,7 +189,7 @@ public sealed class SyncCommitteeDutyRunner(
             for (int i = 0; i < signing.Length; i++)
             {
                 SyncDuty duty = duties[i];
-                signing[i] = DutyCalls.SignAsync(() => signer.SignSyncCommitteeMessage(duty.PublicKey, slot, headRoot, cancellationToken), SkipMessages);
+                signing[i] = ValidatorDuty.SignAsync(() => signer.SignSyncCommitteeMessage(duty.PublicKey, slot, headRoot, cancellationToken), SkipMessages, cancellationToken);
             }
 
             BlsSignature?[] signatures = await Task.WhenAll(signing);
@@ -199,7 +201,7 @@ public sealed class SyncCommitteeDutyRunner(
             }
 
             if (messages.Count == 0) return headRoot;
-            IReadOnlyList<SubmissionFailure> failures = await node.SubmitSyncCommitteeMessages(messages, cancellationToken);
+            IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitSyncCommitteeMessages(messages, cancellationToken);
             foreach (SubmissionFailure failure in failures)
                 SkipMessages("RefusedOnSubmit", 1, $"the node refused the sync committee message of validator {messages[failure.Index].ValidatorIndex}: {failure.Message}");
 
@@ -236,10 +238,10 @@ public sealed class SyncCommitteeDutyRunner(
         for (int i = 0; i < proving.Length; i++)
         {
             (SyncDuty duty, ulong subcommitteeIndex) = memberships[i];
-            proving[i] = DutyCalls.SignAsync(() => signer.SignSyncCommitteeSelectionProof(duty.PublicKey, slot, subcommitteeIndex, cancellationToken), (_, _, detail) =>
+            proving[i] = ValidatorDuty.SignAsync(() => signer.SignSyncCommitteeSelectionProof(duty.PublicKey, slot, subcommitteeIndex, cancellationToken), (_, _, detail) =>
             {
                 if (_logger.IsWarn) _logger.Warn($"No selection proof for validator {duty.ValidatorIndex} in sync subcommittee {subcommitteeIndex} at slot {slot}: {detail}");
-            });
+            }, cancellationToken);
         }
 
         BlsSignature?[] selectionProofs = await Task.WhenAll(proving);
@@ -259,7 +261,7 @@ public sealed class SyncCommitteeDutyRunner(
 
         try
         {
-            if (await DutyCalls.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
+            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
             {
                 SkipContributions(refusal.Reason, aggregations.Count, refusal.Detail);
                 return;
@@ -281,7 +283,7 @@ public sealed class SyncCommitteeDutyRunner(
             for (int i = 0; i < signingTasks.Length; i++)
             {
                 (SyncDuty duty, ContributionAndProof contributionAndProof) = signing[i];
-                signingTasks[i] = DutyCalls.SignAsync(() => signer.SignContributionAndProof(duty.PublicKey, contributionAndProof, cancellationToken), SkipContributions);
+                signingTasks[i] = ValidatorDuty.SignAsync(() => signer.SignContributionAndProof(duty.PublicKey, contributionAndProof, cancellationToken), SkipContributions, cancellationToken);
             }
 
             BlsSignature?[] signatures = await Task.WhenAll(signingTasks);
@@ -292,7 +294,7 @@ public sealed class SyncCommitteeDutyRunner(
             }
 
             if (signed.Count == 0) return;
-            IReadOnlyList<SubmissionFailure> failures = await node.SubmitContributionAndProofs(signed, cancellationToken);
+            IReadOnlyList<SubmissionFailure> failures = await syncCommitteeApi.SubmitContributionAndProofs(signed, cancellationToken);
             foreach (SubmissionFailure failure in failures)
                 SkipContributions("RefusedOnSubmit", 1, $"the node refused the contribution of validator {signed[failure.Index].Message!.AggregatorIndex}: {failure.Message}");
 
@@ -310,7 +312,7 @@ public sealed class SyncCommitteeDutyRunner(
     {
         try
         {
-            return await node.ProduceSyncCommitteeContribution(slot, subcommitteeIndex, blockRoot, cancellationToken);
+            return await syncCommitteeApi.ProduceSyncCommitteeContribution(slot, subcommitteeIndex, blockRoot, cancellationToken);
         }
         catch (BeaconNodeApiException e) when (e.Error == BeaconNodeApiError.NotFound)
         {

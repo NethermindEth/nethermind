@@ -6,6 +6,7 @@ using System.Collections;
 using System.Net;
 using Autofac;
 using CkzgLib;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
@@ -22,6 +23,7 @@ using Nethermind.BeaconChain.Test.StateTransition;
 using Nethermind.BeaconChain.Test.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -37,7 +39,7 @@ using Snappier;
 namespace Nethermind.BeaconChain.Test.ValidatorApi;
 
 /// <summary>
-/// Block production and publication through <see cref="IBeaconNodeValidatorApi"/> on the real importer, state transition and engine driver,
+/// Block production and publication through <see cref="IProposerApi"/> on the real importer, state transition and engine driver,
 /// with the execution layer scripted to build the payload its payload attributes describe.
 /// </summary>
 public class BlockProductionTests
@@ -300,7 +302,7 @@ public class BlockProductionTests
         public byte[][] ExecutionRequests { get; }
         public Address WithdrawalAddress => new(State.Validators![WithdrawingValidator].WithdrawalCredentials!.Bytes[12..]);
         public BlockImporter Importer { get; private set; } = null!;
-        public BeaconNodeValidatorApi Api => (BeaconNodeValidatorApi)_container.Resolve<IBeaconNodeValidatorApi>();
+        public IProposerApi Api => _container.Resolve<IProposerApi>();
         public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
         public List<(string Topic, byte[] Message)> Published { get; } = [];

@@ -398,9 +398,13 @@ public class GuestOpcodeHandlerTests
 
         yield return Succeeds("CALLDATASIZE", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), Word(input.Length), input);
         yield return Succeeds("RETURNDATASIZE before any call", Code(RETURNDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);
+        // Short of gas, the POP leaves its shortfall untested and the checked CODESIZE after it charges on top of it.
+        yield return Succeeds("CODESIZE after a POP", Code(PUSH1, 0, POP, (byte)Instruction.CODESIZE, PUSH1, 0, MSTORE, STOP), 3 + 2 + 2 + 3 + (3 + 3), Word(8));
         // Run on exactly its gas, GAS leaves what the opcodes after it charge.
         yield return Succeeds("GAS", Code(GAS, PUSH1, 0, MSTORE, JUMPDEST, STOP), 2 + 3 + (3 + 3) + 1, Word(3 + (3 + 3) + 1));
         yield return Succeeds("CALLDATASIZE of no input", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);
+        yield return Succeeds("CODESIZE", Code((byte)Instruction.CODESIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), Word(5));
+        yield return Succeeds("MSIZE after an MLOAD", Code(PUSH1, 0x20, MLOAD, MSIZE, PUSH1, 0, MSTORE, STOP), 3 + (3 + 6) + 2 + 3 + 3, [.. Word(0x40), .. new byte[32]]);
         yield return Succeeds("CALLDATALOAD at 2^32", Code(PUSH5, 1, 0, 0, 0, 0, CALLDATALOAD, PUSH1, 0, MSTORE, STOP), 3 + 3 + (3 + 3 + 3), new byte[32], input);
         yield return Succeeds("CALLDATALOAD of no input", Code(PUSH1, 0, CALLDATALOAD, PUSH1, 0, MSTORE, STOP), 3 + 3 + (3 + 3 + 3), new byte[32]);
 
@@ -505,6 +509,8 @@ public class GuestOpcodeHandlerTests
         yield return Fails("GAS onto a full stack", Code([.. Filled(1024, PUSH0), GAS]), EvmExceptionType.StackOverflow);
         yield return Fails("RETURNDATASIZE onto a full stack", Code([.. Filled(1024, PUSH0), RETURNDATASIZE]), EvmExceptionType.StackOverflow);
         yield return Fails("CALLDATASIZE onto a full stack", Code([.. Filled(1024, PUSH0), CALLDATASIZE]), EvmExceptionType.StackOverflow);
+        yield return Fails("MSIZE onto a full stack", Code([.. Filled(1024, PUSH0), MSIZE]), EvmExceptionType.StackOverflow);
+        yield return Fails("CODESIZE onto a full stack", Code([.. Filled(1024, PUSH0), (byte)Instruction.CODESIZE]), EvmExceptionType.StackOverflow);
         yield return Fails("PUSH1 onto a full stack", Code([.. Filled(1024, PUSH0), PUSH1, 0, STOP]), EvmExceptionType.StackOverflow);
         // The branch's PUSH2 overflows the stack an ISZERO leaves full, so the comparison runs unfused before it faults.
         yield return Fails("ISZERO PUSH2 JUMPI on a full stack", Code([.. Filled(1024, PUSH0), ISZERO, PUSH2, 0, 0x3f, JUMPI, STOP]), EvmExceptionType.StackOverflow);
@@ -700,12 +706,13 @@ public class GuestOpcodeHandlerTests
 
     /// <remarks>The first run leaves its words in the pooled frame's memory, where the gap of the second run's store lies.</remarks>
     [Test]
-    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset)
+    public void MStore_leaving_a_gap_clears_it([Values(0x10, 0x30, 0x40, 0x45)] int offset, [Values] bool fused)
     {
         Run(Code([PUSH32, .. WordB, PUSH1, 0, MSTORE, PUSH32, .. WordB, PUSH1, 32, MSTORE, PUSH32, .. WordB, PUSH1, 64, MSTORE, STOP]), 100);
 
         ulong words = (ulong)(offset + 32 + 31) / 32;
-        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, PUSH1, (byte)offset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
+        byte[] pushOffset = fused ? [PUSH1, (byte)offset] : [PUSH2, 0, (byte)offset];
+        AssertSucceedsOnExactlyItsGas(Code([PUSH32, .. WordA, .. pushOffset, MSTORE, STOP]), 3 + 3 + 3 + MemoryCost(words),
             [.. new byte[offset], .. WordA, .. new byte[(int)words * 32 - offset - 32]], []);
     }
 

@@ -12,14 +12,14 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
-using Nethermind.Db.FullPruning;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Init.Modules;
 using Nethermind.Logging;
-using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
+using Nethermind.Trie.PruningTrieStore.Modules;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Db.Test;
 
@@ -69,26 +69,6 @@ public class StandardDbInitializerTests
     {
         using IDbProvider dbProvider = await InitializeStandardDb(false, true, "pruning");
         Assert.That(dbProvider.StateDb, Is.TypeOf<FullPruningDb>());
-    }
-
-    [Test]
-    public void MemDbFactory_outside_MemDb_mode_skips_the_full_pruning_layout([Values] bool initConfigGiven)
-    {
-        IFileSystem fileSystem = Substitute.For<IFileSystem>();
-        using IContainer container = new ContainerBuilder()
-            // Without an init config the module looks for one in the container, which has none here.
-            .AddModule(initConfigGiven ? new PruningTrieStoreModule(new InitConfig()) : new PruningTrieStoreModule())
-            .AddSingleton<IDbFactory, MemDbFactory>()
-            .AddSingleton(fileSystem)
-            .Build();
-
-        IDb stateDb = container.ResolveKeyed<IDb>(DbNames.State);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(stateDb, Is.TypeOf<FullPruningDb>());
-            Assert.That(fileSystem.ReceivedCalls(), Is.Empty);
-        }
     }
 
     private Task<IDbProvider> InitializeStandardDb(bool useReceipts, bool useMemDb, string path)

@@ -12,6 +12,9 @@ namespace Nethermind.State
 {
     public interface IStateReader
     {
+        /// <summary>Hints that the caller will read these accounts at the selected block.</summary>
+        void PrefetchAccounts(BlockHeader? baseBlock, Span<Address> accounts) { }
+
         bool TryGetAccount(BlockHeader? baseBlock, Address address, out AccountStruct account);
         /// <summary>Reads a storage slot at the selected block, returning zero for a missing account or slot.</summary>
         void GetStorage(BlockHeader? baseBlock, Address address, in UInt256 index, out UInt256 value);

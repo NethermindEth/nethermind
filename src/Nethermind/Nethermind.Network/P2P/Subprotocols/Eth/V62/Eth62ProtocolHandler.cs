@@ -29,7 +29,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
 {
-    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IZeroProtocolHandler, IKnownTransactionFilter
+    public class Eth62ProtocolHandler : SyncPeerProtocolHandlerBase, IKnownTransactionFilter
     {
         protected bool _statusReceived;
         private readonly TxFloodController _floodController;
@@ -264,7 +264,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             where T : P2PMessage
         {
             message = null;
-            RlpReader ctx = new(packet.Content.Span);
+            RlpReader ctx = new(packet.Content);
             if (typeof(T) == typeof(V66.Messages.PooledTransactionsMessage))
             {
                 ctx = ctx.EnterSequence(out _);
@@ -570,6 +570,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(msg);
         }
 
-        protected override void OnDisposed() => ClearProtocolEvents();
+        protected override void OnDisposed() { }
     }
 }

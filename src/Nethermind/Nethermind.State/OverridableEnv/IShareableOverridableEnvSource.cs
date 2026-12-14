@@ -19,10 +19,8 @@ public interface IShareableOverridableEnvSource<T> : IDisposable
     /// <remarks>
     /// When <paramref name="blockOverride"/> is supplied it is applied to <paramref name="header"/> <b>in place</b>;
     /// see <see cref="IOverridableEnv.TryBuildAndOverride"/>. Callers must pass a header they own (e.g. a clone).
-    /// Unlike <see cref="IOverridableEnv.TryBuildAndOverride"/>, an implementation may leave
-    /// <paramref name="stateOverride"/> unmerkleized when its consumers only read through the scope's world
-    /// state, in which case <paramref name="header"/> receives no post-state-override root and state must not
-    /// be resolved through one.
+    /// An implementation may leave <paramref name="stateOverride"/> unmerkleized. In that case, read the
+    /// overridden state through the scope's world state. The header root does not include the override.
     /// </remarks>
     /// <returns><c>false</c> when the state at <paramref name="header"/> is unavailable.</returns>
     bool TryBuildAndOverride(BlockHeader? header, Dictionary<Address, AccountOverride>? stateOverride, BlockOverride? blockOverride, [NotNullWhen(true)] out Scope<T>? scope);

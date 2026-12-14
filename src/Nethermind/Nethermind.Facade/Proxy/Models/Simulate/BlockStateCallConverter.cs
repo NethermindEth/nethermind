@@ -26,17 +26,12 @@ public sealed class BlockStateCallConverterFactory : JsonConverterFactory
 }
 
 /// <summary>
-/// Reads a block of a simulate request (<c>eth_simulateV1</c>, <c>debug_simulateV1</c> and <c>trace_simulateV1</c>) and
-/// rejects a block override key that names no supported field, or two keys that name the same field, as the spec
-/// requires. Keys match fields case-insensitively. <see cref="AccountOverrideConverter"/> checks the keys of an account
-/// override.
+/// Reads a block of a simulate request (<c>eth_simulateV1</c>, <c>debug_simulateV1</c> and <c>trace_simulateV1</c>).
+/// <see cref="BlockOverrideConverter"/> checks the keys of a block override and
+/// <see cref="AccountOverrideConverter"/> checks the keys of an account override.
 /// </summary>
-/// <remarks>The keys are compared as UTF-8 bytes on a copy of the reader, so the block is read and deserialized in one
-/// pass, and nothing is allocated unless a key is rejected.</remarks>
 public sealed class BlockStateCallConverter<T> : JsonConverter<BlockStateCall<T>>
 {
-    private static readonly OverrideFields BlockOverrideFields = OverrideFields.Of<BlockOverride>();
-
     public override bool HandleNull => true;
 
     public override BlockStateCall<T>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -53,7 +48,6 @@ public sealed class BlockStateCallConverter<T> : JsonConverter<BlockStateCall<T>
             if (IsName(reader, "blockOverrides"u8))
             {
                 reader.Read();
-                CheckBlockKeys(reader);
                 result.BlockOverrides = TypeInfoJsonSerializer.Deserialize<BlockOverride>(ref reader, options);
             }
             else if (IsName(reader, "stateOverrides"u8))
@@ -115,19 +109,4 @@ public sealed class BlockStateCallConverter<T> : JsonConverter<BlockStateCall<T>
         reader.ValueIsEscaped || reader.HasValueSequence
             ? string.Equals(reader.GetString(), Encoding.UTF8.GetString(expected), StringComparison.OrdinalIgnoreCase)
             : OverrideFields.EqualsIgnoreCase(reader.ValueSpan, expected, out _);
-
-    /// <summary>Checks the keys of a <c>blockOverrides</c> object. Takes a copy of the reader.</summary>
-    private static void CheckBlockKeys(Utf8JsonReader reader)
-    {
-        if (reader.TokenType != JsonTokenType.StartObject) return;
-
-        ulong seen = 0;
-        Span<ulong> upperCase = stackalloc ulong[BlockOverrideFields.Count];
-        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-        {
-            BlockOverrideFields.Match(reader, ref seen, upperCase, "block override");
-            reader.Read();
-            reader.Skip();
-        }
-    }
 }

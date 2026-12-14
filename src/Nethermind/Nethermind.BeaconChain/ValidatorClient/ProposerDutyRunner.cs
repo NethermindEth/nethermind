@@ -6,6 +6,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
@@ -16,7 +17,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;
 
-/// <summary>Performs the block proposals of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>.</summary>
+/// <summary>Performs the block proposals of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/> and <see cref="IProposerApi"/>.</summary>
 /// <remarks>
 /// <para>
 /// A sibling of <see cref="AttesterDutyRunner"/> with its own loop, so a slow block never delays an attestation. Before each slot it looks up
@@ -41,6 +42,7 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 public sealed class ProposerDutyRunner(
     IValidatorClientConfig config,
     IBeaconNodeValidatorApi node,
+    IProposerApi proposerApi,
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
@@ -130,7 +132,7 @@ public sealed class ProposerDutyRunner(
             try
             {
                 List<ProposerDuty> duties = [];
-                foreach (ProposerDuty duty in (await node.GetProposerDuties(dutyEpoch, cancellationToken)).Duties)
+                foreach (ProposerDuty duty in (await proposerApi.GetProposerDuties(dutyEpoch, cancellationToken)).Duties)
                 {
                     if (ours.Contains(duty.ValidatorIndex)) duties.Add(duty);
                 }
@@ -139,7 +141,7 @@ public sealed class ProposerDutyRunner(
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                DutyCalls.LogFailure(_logger, $"Fetching the proposer duties of epoch {dutyEpoch}", e);
+                ValidatorDuty.LogFailure(_logger, $"Fetching the proposer duties of epoch {dutyEpoch}", e);
             }
         }
 
@@ -148,12 +150,12 @@ public sealed class ProposerDutyRunner(
         for (int i = 0; i < preparations.Length; i++) preparations[i] = new ProposerPreparation(_validators.Indices[i], _feeRecipient);
         try
         {
-            await node.PrepareBeaconProposers(preparations, cancellationToken);
+            await proposerApi.PrepareBeaconProposers(preparations, cancellationToken);
             _preparedEpoch = epoch;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            DutyCalls.LogFailure(_logger, "Preparing the fee recipient of the proposers", e);
+            ValidatorDuty.LogFailure(_logger, "Preparing the fee recipient of the proposers", e);
         }
     }
 
@@ -173,7 +175,7 @@ public sealed class ProposerDutyRunner(
     {
         try
         {
-            if (await DutyCalls.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
+            if (await ValidatorDuty.RefusalToPerform(node, slotClock, slot, cancellationToken) is { } refusal)
             {
                 Skip(refusal.Reason, 1, refusal.Detail);
                 return;
@@ -186,8 +188,8 @@ public sealed class ProposerDutyRunner(
             }
 
             ulong epoch = spec.GetEpoch(slot);
-            if (await DutyCalls.SignAsync(() => signer.SignRandaoReveal(duty.PublicKey, epoch, cancellationToken), Skip) is not { } randaoReveal) return;
-            ProducedBlock produced = await node.ProduceBlock(slot, randaoReveal, Hash256.Zero, cancellationToken);
+            if (await ValidatorDuty.SignAsync(() => signer.SignRandaoReveal(duty.PublicKey, epoch, cancellationToken), Skip, cancellationToken) is not { } randaoReveal) return;
+            ProducedBlock produced = await proposerApi.ProduceBlock(slot, randaoReveal, Hash256.Zero, cancellationToken);
             BeaconBlock block = produced.Block;
             if (block.Slot != slot || block.ProposerIndex != duty.ValidatorIndex || block.Body?.ExecutionPayload?.FeeRecipient != _feeRecipient)
             {
@@ -198,9 +200,9 @@ public sealed class ProposerDutyRunner(
             // Recorded before asking: a request that fails in transit may still have been signed.
             _lastSignedSlots[duty.ValidatorIndex] = slot;
             BeaconBlockHeader header = new() { Slot = block.Slot, ProposerIndex = block.ProposerIndex, ParentRoot = block.ParentRoot, StateRoot = block.StateRoot, BodyRoot = SszRoots.HashTreeRoot(block.Body) };
-            if (await DutyCalls.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip) is not { } signature) return;
+            if (await ValidatorDuty.SignAsync(() => signer.SignBlock(duty.PublicKey, header, cancellationToken), Skip, cancellationToken) is not { } signature) return;
 
-            await node.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
+            await proposerApi.PublishBlock(new SignedBlockContents(new SignedBeaconBlock { Message = block, Signature = signature }, produced.Blobs, produced.KzgProofs), cancellationToken);
             Interlocked.Increment(ref Metrics.ValidatorBlocksProposedCount);
             if (_logger.IsInfo) _logger.Info($"Proposed block {SszRoots.HashTreeRoot(block)} of slot {slot} for validator {duty.ValidatorIndex} with {produced.Blobs.Count} blobs");
         }

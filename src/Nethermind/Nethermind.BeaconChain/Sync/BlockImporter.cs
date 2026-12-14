@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Diagnostics;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.Engine;
@@ -68,7 +69,7 @@ public sealed class BlockImporter : IBlockImporter
 
     internal void PrepareNextSlot(Hash256 headRoot, ulong nextSlot)
     {
-        if (SignedBeaconBlockCodec.IsGloasSlot(nextSlot, _spec))
+        if (_spec.IsGloasSlot(nextSlot))
         {
             _preparedSlot = null;
             return;
@@ -253,7 +254,7 @@ public sealed class BlockImporter : IBlockImporter
 
     /// <summary>The root of the live Fulu lineage state; for tests.</summary>
     internal Hash256? LineageRoot => _states.LineageRoot;
-    private bool IsGloasBlock(Hash256 blockRoot) => _runner.GetBlockSlot(blockRoot) is ulong slot && SignedBeaconBlockCodec.IsGloasSlot(slot, _spec);
+    private bool IsGloasBlock(Hash256 blockRoot) => _runner.GetBlockSlot(blockRoot) is ulong slot && _spec.IsGloasSlot(slot);
     private Hash256 GetJustifiedRoot() => _runner.JustifiedCheckpoint.Root;
 
     private IEnumerable<Hash256> AncestorRoots(Hash256 blockRoot)
@@ -321,7 +322,7 @@ public sealed class BlockImporter : IBlockImporter
         long receivedMs = _clock.UnixMilliseconds;
 
         // Refused before any engine call or state copy: fork choice would refuse the shape only after the transition ran.
-        if (SignedBeaconBlockCodec.IsGloasSlot(block.Slot, _spec) != block is ForkedSignedBeaconBlock.OfGloas)
+        if (_spec.IsGloasSlot(block.Slot) != block is ForkedSignedBeaconBlock.OfGloas)
         {
             if (_logger.IsWarn) _logger.Warn($"Dropping block {blockRoot} at slot {block.Slot}: a {block.GetType().Name} block does not belong to the fork of its slot");
             return BlockImportResult.Invalid;
@@ -594,6 +595,7 @@ public sealed class BlockImporter : IBlockImporter
             ImportVerdict verdict = new(_engine);
             cache.RequestRegistry = _requestRegistry;
             _engine.CurrentBlock = signedBlock;
+            long transitionStarted = Stopwatch.GetTimestamp();
             try
             {
                 if (prepared is not null) StateTransition.StateTransition.ApplyPrepared(state, signedBlock, cache, _pubkeys, verdict, _spec, validateResult: true, verifySignatures, proposerSignatureVerified: proposerSignatureValid == true, trackBlockChanges: true);
@@ -631,6 +633,7 @@ public sealed class BlockImporter : IBlockImporter
             }
             finally
             {
+                Metrics.ObserveMicros(Metrics.BeaconChainStateTransitionMicros, transitionStarted);
                 cache.EndImportedRequests();
                 _engine.CurrentBlock = null;
             }
@@ -651,7 +654,9 @@ public sealed class BlockImporter : IBlockImporter
         // Spec Fulu on_block asserts is_data_available before state_transition; reuse that verdict only for this root.
         try
         {
+            long onBlockStarted = Stopwatch.GetTimestamp();
             _runner.OnBlock(signedBlock, state, executionStatus, new ConfirmedBlockAvailability(blockRoot));
+            Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceOnBlockMicros, onBlockStarted);
         }
         catch (ForkChoiceException e)
         {
@@ -717,7 +722,7 @@ public sealed class BlockImporter : IBlockImporter
         BeaconStateFulu? fuluParent = null;
         bool regenerationBudgetUsed = false;
         ForkedBeaconState? parentState;
-        bool gloasParentSlot = SignedBeaconBlockCodec.IsGloasSlot(parentSlot, _spec);
+        bool gloasParentSlot = _spec.IsGloasSlot(parentSlot);
         if (gloasParentSlot)
         {
             gloasParent = _states.GetGloasBlockState(parentRoot);
@@ -778,6 +783,7 @@ public sealed class BlockImporter : IBlockImporter
         EpochCache cache = extendsLineage ? _gloasLineageCache : new EpochCache(_committees) { Hasher = _gloasLineageCache.Hasher };
         cache.RequestRegistry = _requestRegistry;
         BeaconStateGloas postState;
+        long transitionStarted = Stopwatch.GetTimestamp();
         try
         {
             // On a copy: the transition mutates before its last check, and UpgradeToGloas aliases the Fulu parent's arrays.
@@ -796,6 +802,7 @@ public sealed class BlockImporter : IBlockImporter
         }
         finally
         {
+            Metrics.ObserveMicros(Metrics.BeaconChainStateTransitionMicros, transitionStarted);
             cache.EndImportedRequests();
         }
 
@@ -813,7 +820,9 @@ public sealed class BlockImporter : IBlockImporter
         TickToClock(block.Slot, receivedMs);
         try
         {
+            long onBlockStarted = Stopwatch.GetTimestamp();
             _runner.OnBlock(signedBlock, postState);
+            Metrics.ObserveMicros(Metrics.BeaconChainForkChoiceOnBlockMicros, onBlockStarted);
         }
         catch (Exception e) when (e is ForkChoiceException or BeaconStateException)
         {
@@ -1114,12 +1123,12 @@ public sealed class BlockImporter : IBlockImporter
                 return ExecutionPayloadEnvelopeImportResult.UnknownBlock;
             }
 
-            if (SignedBeaconBlockCodec.IsGloasSlot(slot, _spec) && _runner.IsPayloadVerified(blockRoot))
+            if (_spec.IsGloasSlot(slot) && _runner.IsPayloadVerified(blockRoot))
             {
                 return ExecutionPayloadEnvelopeImportResult.AlreadyKnown;
             }
 
-            if (SignedBeaconBlockCodec.IsGloasSlot(slot, _spec) && _states.GetGloasBlockState(blockRoot) is null)
+            if (_spec.IsGloasSlot(slot) && _states.GetGloasBlockState(blockRoot) is null)
             {
                 ulong currentSlot = _clock.CurrentSlot;
                 if (currentSlot != _regenerationSlot)
@@ -1280,7 +1289,7 @@ public sealed class BlockImporter : IBlockImporter
         ulong finalizedSlot = _runner.GetBlockSlot(finalized.Root) ?? BeaconStateAccessors.ComputeStartSlotAtEpoch(finalized.Epoch);
 
         // Chosen by slot, so a Fulu root never costs the Gloas getter a store read.
-        bool gloasFinalized = SignedBeaconBlockCodec.IsGloasSlot(finalizedSlot, _spec);
+        bool gloasFinalized = _spec.IsGloasSlot(finalizedSlot);
         if (gloasFinalized && _states.GetGloasBlockState(finalized.Root) is { } gloasState)
         {
             PersistAnchor(finalized.Root, finalizedSlot, BeaconStateGloas.Encode(gloasState), gloasState.ValidatorBuffer!.Items);
@@ -1531,7 +1540,7 @@ public sealed class BlockImporter : IBlockImporter
     {
         // Without a Fulu lineage (a Gloas anchor) there is none to move.
         if (_states.LineageRoot is not { } lineageRoot || _states.LineageState is not { } lineageState
-            || head == lineageRoot || _runner.GetBlockSlot(head) is ulong headSlot && SignedBeaconBlockCodec.IsGloasSlot(headSlot, _spec))
+            || head == lineageRoot || _runner.GetBlockSlot(head) is ulong headSlot && _spec.IsGloasSlot(headSlot))
         {
             return;
         }
