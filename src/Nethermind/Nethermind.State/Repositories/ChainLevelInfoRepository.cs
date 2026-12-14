@@ -113,19 +113,21 @@ namespace Nethermind.State.Repositories
             level = _blockInfoDb.Get(number, _decoder);
             if (level is null) return null;
 
-            if (Volatile.Read(ref _writes) == writes && _blockInfoCache.TryAdd(in key, level))
+            // Validate and publish under the same lock so a committed replacement cannot
+            // be evicted between the version check and insertion of the old level.
+            if (Monitor.TryEnter(_writeLock))
             {
-                // Order the insert before the counter read, paired with the writer increment before cache replacement.
-                // Remove by reference so a replacement stored as a different instance survives.
-                Interlocked.MemoryBarrier();
-                if (Volatile.Read(ref _writes) != writes) _blockInfoCache.TryRemove(in key, level);
-            }
-            else if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached))
-            {
-                // A level persisted while this load ran is newer than the one read.
-                level = cached;
+                try
+                {
+                    if (_writes == writes && _blockInfoCache.TryAdd(in key, level)) return level;
+                }
+                finally
+                {
+                    Monitor.Exit(_writeLock);
+                }
             }
 
+            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached)) return cached;
             return level;
         }
 

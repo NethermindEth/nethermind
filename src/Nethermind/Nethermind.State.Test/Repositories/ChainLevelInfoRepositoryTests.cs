@@ -391,6 +391,10 @@ public class ChainLevelInfoRepositoryTests
             {
                 observed = repository.LoadLevel(1);
             }
+
+            long reads = db.ReadsCount;
+            AssertChainLevelInfo(repository.LoadLevel(1), original);
+            Assert.That(db.ReadsCount - reads, Is.EqualTo(1));
         }
 
         Assert.That(observed, Is.Not.Null);
