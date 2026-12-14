@@ -678,6 +678,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             }
 
             EvmExceptionType stackFailure = CheckedStackFailure<TOpcode>(in stack);
+            // The checked body has not run. The stack is intact and pc is one past the opcode.
+            state.Vm.TraceInstructionFault((Instruction)Unsafe.Add(ref stack.Code, pc - 1), (int)stack.Head);
             if (DispatchFlags.ConstTracing && state.Vm.IsTracingActions && stackFailure == EvmExceptionType.StackUnderflow)
                 state.Vm.TraceActionErrorDetails($"stack underflow ({stack.Head} <=> {TOpcode.StackInputs})");
             return ExitOpcode(ref state, carriesExecutionGas: true, GetExecutionGas(ref localGas), pc, opCodeCount, stackFailure);

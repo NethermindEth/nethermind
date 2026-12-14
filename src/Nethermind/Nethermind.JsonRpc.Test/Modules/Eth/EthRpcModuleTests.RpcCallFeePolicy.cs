@@ -197,7 +197,8 @@ public partial class EthRpcModuleTests
     }
 
     [TestCase("fe", "invalid opcode", false)]
-    [TestCase("01", "stack underflow", true)]
+    [TestCase("01", "stack underflow", false)]
+    [TestCase("20", "stack underflow", true)]
     public async Task RpcCallFeePolicy_failure_text_runs_through_the_decorator_and_restores_state(string opcode, string message, bool replay)
     {
         FeePolicyExecutions executions = new();

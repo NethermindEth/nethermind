@@ -293,9 +293,10 @@ namespace Nethermind.Facade
         private static CallOutput StateUnavailable(BlockHeader header) =>
             new() { MissingState = true, Error = $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}" };
 
-        private sealed class RpcCallTracer(CancellationToken token) : CallOutputTracer, ITraceInvalidOpcode
+        private sealed class RpcCallTracer(CancellationToken token) : CallOutputTracer, ITraceInstructionFault
         {
-            public Instruction? InvalidOpcode { get; set; }
+            public Instruction? FaultingOpcode { get; set; }
+            public int StackLength { get; set; }
             bool ITxTracer.IsCancelable => token.CanBeCanceled;
             bool ITxTracer.IsCancelled => token.IsCancellationRequested;
 
@@ -327,9 +328,9 @@ namespace Nethermind.Facade
                 failure is EvmExceptionType.BadInstruction or EvmExceptionType.StackUnderflow or EvmExceptionType.StackOverflow &&
                 error == failure.GetEvmExceptionDescription())
             {
-                if (failure == EvmExceptionType.BadInstruction && tracer.InvalidOpcode is { } opcode && !tx.SupportsFrames)
+                if (tracer.FaultingOpcode is { } opcode && !tx.SupportsFrames)
                 {
-                    ExecutionFailureText.TryDescribeOperation(in blockContext, failure, (byte)opcode, 0, ref error);
+                    ExecutionFailureText.TryDescribeOperation(in blockContext, failure, (byte)opcode, tracer.StackLength, ref error);
                 }
                 else
                 {

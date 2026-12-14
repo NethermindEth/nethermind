@@ -2377,8 +2377,16 @@ public partial class VirtualMachine<TGasPolicy>(
     {
         if (IsTracingActions)
             _txTracer.ReportActionErrorDetails($"invalid opcode: {InstructionNames.GetName(opcode)}", actionOnly: true);
-        if (VmState.IsTopLevel && _txTracer.GetTracer<ITraceInvalidOpcode>() is { } tracer)
-            tracer.InvalidOpcode = opcode;
+        TraceInstructionFault(opcode, 0);
+    }
+
+    private void TraceInstructionFault(Instruction opcode, int stackLength)
+    {
+        if (VmState.IsTopLevel && _txTracer.GetTracer<ITraceInstructionFault>() is { } tracer)
+        {
+            tracer.FaultingOpcode = opcode;
+            tracer.StackLength = stackLength;
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
