@@ -20,14 +20,3 @@ public sealed class ZeroTotalDifficultyStrategy : ITotalDifficultyStrategy
 {
     public UInt256 ParentTotalDifficulty(BlockHeader header) => UInt256.Zero;
 }
-
-public sealed class FixedTotalDifficultyStrategy(
-    ITotalDifficultyStrategy strategy,
-    ulong fixesBlockNumber,
-    UInt256 toTotalDifficulty
-) : ITotalDifficultyStrategy
-{
-    public UInt256 ParentTotalDifficulty(BlockHeader header) => header.Number > 0 && header.Number - 1 == fixesBlockNumber
-            ? toTotalDifficulty
-            : strategy.ParentTotalDifficulty(header);
-}
