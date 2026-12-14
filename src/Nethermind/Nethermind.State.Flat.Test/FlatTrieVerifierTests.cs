@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -15,8 +16,10 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
+using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.State.Flat.Test;
@@ -181,6 +184,21 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         }
         storageTree.Commit();
         return storageTree;
+    }
+
+    private (Hash256 StateRoot, Hash256 CodeHash, byte[] Code) SeedContractState()
+    {
+        byte[] code = [1, 2, 3];
+        Hash256 codeHash = Keccak.Compute(code);
+        Account account = new(1, 100, Keccak.EmptyTreeHash, codeHash);
+
+        using IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
+        stateTree.Set(TestItem.AddressA, account);
+        stateTree.Commit();
+        batch.SetAccount(TestItem.AddressA, account);
+        return (stateTree.RootHash, codeHash, code);
     }
 
     [Test]
@@ -515,8 +533,9 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(isOk, Is.False);
-            Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(
-                AccountCount: 1, SlotCount: 1, MismatchedAccount: 0, MismatchedSlot: 0, MissingInFlat: 0, MissingInTrie: 0)));
+            Assert.That(verifier.Stats with { HashMismatches = 0 }, Is.EqualTo(new FlatTrieVerifier.VerificationStats(
+                AccountCount: 1, SlotCount: 1, MismatchedAccount: 0, MismatchedSlot: 0, MissingInFlat: 0, MissingInTrie: 0, HashMismatches: 0, MissingTrieNodes: 0)));
+            Assert.That(verifier.Stats.HashMismatches, Is.GreaterThan(0));
         }
 
         AssertCleanSweepSucceeds(verifier);
@@ -691,4 +710,396 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         }
     }
 
+    private const int StaleScenarioEntryCount = 64;
+
+    private static byte[] ValueAt(int i) => [(byte)(i + 1)];
+
+    /// <summary>Loads the hashed child at <paramref name="nibble"/> of the root, as a parent references it.</summary>
+    private static (TreePath path, byte[] rlp) LoadRootChild(IScopedTrieStore store, Hash256 root, int nibble)
+    {
+        TrieNode rootNode = store.FindCachedOrUnknown(TreePath.Empty, root);
+        rootNode.ResolveNode(store, TreePath.Empty);
+        Hash256 childHash = rootNode.GetChildHash(nibble) ?? throw new InvalidOperationException($"Root child {nibble} is not a hashed node.");
+        TreePath childPath = TreePath.Empty.Append(nibble);
+        return (childPath, store.LoadRlp(childPath, childHash)!);
+    }
+
+    private static int FirstNibble(in ValueHash256 key) => key.Bytes[0] >> 4;
+
+    private static ValueHash256 SlotKey(UInt256 slot) => ValueKeccak.Compute(slot.ToBigEndian());
+
+    /// <summary>
+    /// A storage trie whose node under the root was persisted from an older version: the parent references the current
+    /// child hash while the stored node hashes to the old one. Flat holds the old values, so every leaf reachable
+    /// through the stale node matches flat and the hash link is the only inconsistency.
+    /// </summary>
+    [Test]
+    public void Verify_StaleStorageTrieNode_ReportsInvalid([Values] bool servedFromCache)
+    {
+        Address address = TestItem.AddressA;
+        Hash256 addressHash = Keccak.Compute(address.Bytes);
+        IScopedTrieStore storageStore = (IScopedTrieStore)_trieStore.GetStorageTrieNodeResolver(addressHash);
+
+        (UInt256 slot, byte[] value)[] slots = new (UInt256, byte[])[StaleScenarioEntryCount];
+        for (int i = 0; i < slots.Length; i++) slots[i] = ((UInt256)i, ValueAt(i));
+        StorageTree storageTree = CreateStorageTree(address, slots);
+
+        int nibble = FirstNibble(SlotKey(0));
+        (TreePath stalePath, byte[] staleRlp) = LoadRootChild(storageStore, storageTree.RootHash, nibble);
+
+        storageTree.Set(0, [0xEE]);
+        storageTree.Commit();
+        Assert.That(LoadRootChild(storageStore, storageTree.RootHash, nibble).rlp, Is.Not.EqualTo(staleRlp));
+
+        Account account = new(1, 100, storageTree.RootHash, Keccak.Compute([1]));
+        _stateTree.Set(address, account);
+        _stateTree.Commit();
+        Hash256 stateRoot = _stateTree.RootHash;
+
+        WriteAccountToFlat(address, account, new StateId(1, stateRoot));
+        foreach ((UInt256 slot, byte[] value) in slots) WriteStorageDirectToDb(address, slot, value);
+
+        StaleNodeTrieStore trieStore = new(_trieStore, null, addressHash, stalePath, staleRlp, servedFromCache);
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        FlatTrieVerifier verifier = new(_logManager);
+        bool isOk = verifier.Verify(reader, trieStore, stateRoot, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(verifier.Stats.HashMismatches, Is.GreaterThan(0));
+            Assert.That(verifier.Stats.SlotCount, Is.EqualTo(StaleScenarioEntryCount));
+            Assert.That(verifier.Stats.MismatchedSlot, Is.EqualTo(0));
+            Assert.That(verifier.Stats.MissingInFlat, Is.EqualTo(0));
+            Assert.That(verifier.Stats.MissingInTrie, Is.EqualTo(0));
+        }
+    }
+
+    /// <inheritdoc cref="Verify_StaleStorageTrieNode_ReportsInvalid"/>
+    [Test]
+    public void Verify_StaleAccountTrieNode_ReportsInvalid([Values] bool servedFromCache)
+    {
+        (Address address, Account account)[] accounts = new (Address, Account)[StaleScenarioEntryCount];
+        for (int i = 0; i < accounts.Length; i++)
+        {
+            accounts[i] = (TestItem.Addresses[i], new Account((ulong)i, (UInt256)(i + 1)));
+            _stateTree.Set(accounts[i].address, accounts[i].account);
+        }
+        _stateTree.Commit();
+
+        int nibble = FirstNibble(ValueKeccak.Compute(accounts[0].address.Bytes));
+        (TreePath stalePath, byte[] staleRlp) = LoadRootChild(_trieStore, _stateTree.RootHash, nibble);
+
+        _stateTree.Set(accounts[0].address, new Account(0, 999));
+        _stateTree.Commit();
+        Hash256 stateRoot = _stateTree.RootHash;
+
+        WriteAccountsToFlat(accounts, new StateId(1, stateRoot));
+
+        StaleNodeTrieStore trieStore = new(_trieStore, null, null, stalePath, staleRlp, servedFromCache);
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        FlatTrieVerifier verifier = new(_logManager);
+        bool isOk = verifier.Verify(reader, trieStore, stateRoot, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(verifier.Stats.HashMismatches, Is.GreaterThan(0));
+        }
+        AssertAccountStats(verifier, accountCount: StaleScenarioEntryCount, mismatched: 0, missingInFlat: 0, missingInTrie: 0);
+    }
+
+    /// <summary>
+    /// Before finalization, snap/heal data sits in persistence while its state pointer is still unset, so verifying the
+    /// pivot must walk the persisted trie from the pivot root rather than the (empty) current persisted state.
+    /// </summary>
+    [Test]
+    public void Verify_SyncedStateBeforeFinalization_VerifiesPersistedTrieFromPivotRoot([Values] bool withStaleNode)
+    {
+        Address address = TestItem.AddressA;
+        Hash256 addressHash = Keccak.Compute(address.Bytes);
+        int nibble = FirstNibble(SlotKey(0));
+
+        // Same slots with slot 0 changed: its node under the root is the stale version of the synced one.
+        IScopedTrieStore oldStorageStore = (IScopedTrieStore)_trieStore.GetStorageTrieNodeResolver(addressHash);
+        (UInt256 slot, byte[] value)[] oldSlots = new (UInt256, byte[])[StaleScenarioEntryCount];
+        for (int i = 0; i < oldSlots.Length; i++) oldSlots[i] = ((UInt256)i, i == 0 ? [0xEE] : ValueAt(i));
+        StorageTree oldStorageTree = CreateStorageTree(address, oldSlots);
+        (TreePath stalePath, byte[] staleRlp) = LoadRootChild(oldStorageStore, oldStorageTree.RootHash, nibble);
+
+        Hash256 stateRoot;
+        using (IPersistence.IPersistenceReader syncReader = _persistence.CreateReader(ReaderFlags.Sync))
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            StorageTree storageTree = new(new PersistenceStorageTrieStoreAdapter(syncReader, batch, addressHash, enableDoubleWriteCheck: false), _logManager);
+            for (int i = 0; i < StaleScenarioEntryCount; i++)
+            {
+                storageTree.Set((UInt256)i, ValueAt(i));
+                batch.SetStorage(address, (UInt256)i, (UInt256)(i + 1));
+            }
+            storageTree.Commit();
+
+            Account account = new(1, 100, storageTree.RootHash, Keccak.OfAnEmptyString);
+            StateTree stateTree = new(new PersistenceTrieStoreAdapter(syncReader, batch, enableDoubleWriteCheck: false), _logManager);
+            stateTree.Set(address, account);
+            stateTree.Commit();
+            batch.SetAccount(address, account);
+            stateRoot = stateTree.RootHash;
+        }
+
+        if (withStaleNode)
+        {
+            using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            batch.SetStorageTrieNode(addressHash, stalePath, staleRlp);
+        }
+
+        Assert.That(GetCurrentState(), Is.EqualTo(StateId.PreGenesis));
+
+        string scratch = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch);
+            bool isOk = verifier.VerifySyncedState(pivot, CancellationToken.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(isOk, Is.EqualTo(!withStaleNode));
+                Assert.That(verifier.Stats.HashMismatches, withStaleNode ? Is.GreaterThan(0) : Is.Zero);
+            }
+            AssertAccountStats(verifier, accountCount: 1, mismatched: 0, missingInFlat: 0, missingInTrie: 0);
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [TestCase(CodeVerificationCase.Missing, ExpectedResult = false)]
+    [TestCase(CodeVerificationCase.Mismatched, ExpectedResult = false)]
+    [TestCase(CodeVerificationCase.Valid, ExpectedResult = true)]
+    public bool VerifySyncedState_VerifiesContractCode(CodeVerificationCase verificationCase)
+    {
+        (Hash256 stateRoot, Hash256 codeHash, byte[] code) = SeedContractState();
+
+        using MemDb codeDb = new();
+        if (verificationCase is CodeVerificationCase.Valid)
+        {
+            codeDb[codeHash.Bytes] = code;
+        }
+        else if (verificationCase is CodeVerificationCase.Mismatched)
+        {
+            codeDb[codeHash.Bytes] = [4, 5, 6];
+        }
+
+        string scratch = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch, codeDb);
+            BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
+            return verifier.VerifySyncedState(pivot, CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Test]
+    public void VerifySyncedState_ReleasesCodeSpanWhenCancelled()
+    {
+        (Hash256 stateRoot, Hash256 codeHash, byte[] code) = SeedContractState();
+        using CancellationTokenSource cancellation = new();
+        using ReleaseTrackingDb codeDb = new(cancellation);
+        codeDb.Set(codeHash.Bytes, code);
+
+        string scratch = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        try
+        {
+            FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, scratch, codeDb);
+            BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(stateRoot).TestObject;
+
+            Assert.That(() => verifier.VerifySyncedState(pivot, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(codeDb.ReleaseCount, Is.EqualTo(1));
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [TestCase(false, Description = "Missing persisted root")]
+    [TestCase(true, Description = "Persisted root hash mismatch")]
+    public void VerifySyncedState_RejectsNonMatchingNonEmptyRoot(bool writeDifferentRoot)
+    {
+        Hash256 requestedRoot = Keccak.Compute([0x42]);
+        if (writeDifferentRoot)
+        {
+            using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+            batch.SetStateTrieNode(TreePath.Empty, [0x80]);
+        }
+
+        FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, Path.GetTempPath());
+        BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(requestedRoot).TestObject;
+
+        Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.False);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verifier.Stats.AccountCount, Is.Zero);
+            Assert.That(verifier.Stats.SlotCount, Is.Zero);
+            Assert.That(verifier.Stats.HashMismatches, Is.Zero);
+            Assert.That(verifier.Stats.MissingTrieNodes, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void VerifySyncedState_RejectsDifferentPhysicalRootForEmptyState()
+    {
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            batch.SetStateTrieNode(TreePath.Empty, [0x01]);
+        }
+
+        FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, Path.GetTempPath());
+        BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.False);
+            Assert.That(verifier.Stats.AccountCount, Is.Zero);
+        }
+    }
+
+    [TestCase(false, Description = "Physical root absent")]
+    [TestCase(true, Description = "Physical root hashes to empty root")]
+    public void VerifySyncedState_EmptyRootStillSweepsFlatState(bool writeEmptyRoot)
+    {
+        using (IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            if (writeEmptyRoot) batch.SetStateTrieNode(TreePath.Empty, [0x80]);
+            batch.SetAccount(TestItem.AddressA, new Account(1, 100));
+        }
+
+        FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, Path.GetTempPath());
+        BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+
+        Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.False);
+        AssertAccountStats(verifier, accountCount: 1, mismatched: 0, missingInFlat: 0, missingInTrie: 1);
+    }
+
+    [Test]
+    public void VerifySyncedState_EarlyCancellation_AllowsCleanRetry()
+    {
+        FlatTrieVerifier verifier = new(Substitute.For<IFlatDbManager>(), _persistence, _logManager, Path.GetTempPath());
+        BlockHeader pivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        Assert.That(() => verifier.VerifySyncedState(pivot, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(verifier.VerifySyncedState(pivot, CancellationToken.None), Is.True);
+        AssertAccountStats(verifier, accountCount: 0, mismatched: 0, missingInFlat: 0, missingInTrie: 0);
+    }
+
+    public enum CodeVerificationCase
+    {
+        Missing,
+        Mismatched,
+        Valid
+    }
+
+    private sealed class ReleaseTrackingDb(CancellationTokenSource cancellation) : MemDb, IDb, IReadOnlyKeyValueStore
+    {
+        public int ReleaseCount { get; private set; }
+
+        unsafe Span<byte> IReadOnlyKeyValueStore.GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags)
+        {
+            Span<byte> value = base.GetSpan(key, flags);
+            cancellation.Cancel();
+            return value;
+        }
+
+        void IReadOnlyKeyValueStore.DangerousReleaseMemory(in ReadOnlySpan<byte> value) => ReleaseCount++;
+    }
+
+    /// <summary>
+    /// A storage trie node missing together with the flat slots under it: flat and trie agree on every remaining leaf,
+    /// so only the failed child resolution reveals the hole.
+    /// </summary>
+    [Test]
+    public void Verify_MissingStorageTrieNode_ReportsInvalid()
+    {
+        Address address = TestItem.AddressA;
+        Hash256 addressHash = Keccak.Compute(address.Bytes);
+
+        (UInt256 slot, byte[] value)[] slots = new (UInt256, byte[])[StaleScenarioEntryCount];
+        for (int i = 0; i < slots.Length; i++) slots[i] = ((UInt256)i, ValueAt(i));
+        StorageTree storageTree = CreateStorageTree(address, slots);
+        int nibble = FirstNibble(SlotKey(0));
+
+        Account account = new(1, 100, storageTree.RootHash, Keccak.Compute([1]));
+        _stateTree.Set(address, account);
+        _stateTree.Commit();
+        Hash256 stateRoot = _stateTree.RootHash;
+
+        WriteAccountToFlat(address, account, new StateId(1, stateRoot));
+        foreach ((UInt256 slot, byte[] value) in slots)
+        {
+            if (FirstNibble(SlotKey(slot)) != nibble) WriteStorageDirectToDb(address, slot, value);
+        }
+
+        StaleNodeTrieStore trieStore = new(_trieStore, null, addressHash, TreePath.Empty.Append(nibble), staleRlp: null, servedFromCache: false);
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
+        FlatTrieVerifier verifier = new(_logManager);
+        bool isOk = verifier.Verify(reader, trieStore, stateRoot, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOk, Is.False);
+            Assert.That(verifier.Stats.MissingTrieNodes, Is.GreaterThan(0));
+            Assert.That(verifier.Stats.MismatchedSlot, Is.EqualTo(0));
+            Assert.That(verifier.Stats.MissingInFlat, Is.EqualTo(0));
+            Assert.That(verifier.Stats.MissingInTrie, Is.EqualTo(0));
+        }
+    }
+
+    /// <summary>
+    /// Path-keyed view that serves <paramref name="staleRlp"/> at one path, as a flat trie column still holding a node
+    /// from an older state does; a null <paramref name="staleRlp"/> makes the node missing. Optionally serves it as an
+    /// already-resolved node, as an in-memory snapshot would.
+    /// </summary>
+    private sealed class StaleNodeTrieStore(
+        IScopedTrieStore inner,
+        Hash256? address,
+        Hash256? staleAddress,
+        TreePath stalePath,
+        byte[]? staleRlp,
+        bool servedFromCache) : IScopedTrieStore
+    {
+        private bool IsStale(in TreePath path) => address == staleAddress && path == stalePath;
+
+        public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) =>
+            servedFromCache && staleRlp is not null && IsStale(path)
+                ? new TrieNode(NodeType.Unknown, Keccak.Compute(staleRlp), staleRlp)
+                : inner.FindCachedOrUnknown(path, hash);
+
+        public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+            IsStale(path)
+                ? staleRlp ?? throw new TrieNodeException($"Missing trie node. {path}:{hash}", path, hash)
+                : inner.LoadRlp(path, hash, flags);
+
+        public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+            IsStale(path) ? staleRlp : inner.TryLoadRlp(path, hash, flags);
+
+        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? storageAddress) =>
+            storageAddress is null
+                ? this
+                : new StaleNodeTrieStore((IScopedTrieStore)inner.GetStorageTrieNodeResolver(storageAddress), storageAddress, staleAddress, stalePath, staleRlp, servedFromCache);
+
+        public INodeStorage.KeyScheme Scheme => inner.Scheme;
+
+        public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) => inner.BeginCommit(root, writeFlags);
+    }
 }

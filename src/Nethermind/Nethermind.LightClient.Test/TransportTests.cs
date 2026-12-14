@@ -5005,7 +5005,7 @@ public class TransportTests
     {
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
-        private readonly IZeroProtocolHandler _handler;
+        private readonly IProtocolHandler _handler;
         private readonly ConcurrentQueue<IByteBuffer> _buffers = new();
         private readonly ConcurrentDictionary<long, ReceiptRequest> _pending = new();
         private int _bodyRequests;
@@ -5158,20 +5158,20 @@ public class TransportTests
         return Unpooled.WrappedBuffer(encoded.AsReadOnlyMemory().ToArray());
     }
 
-    private static IZeroProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
+    private static IProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
     {
         IProtocolHandler? created = null;
         foreach (IProtocolHandlerFactory factory in services.Resolve<IProtocolHandlerFactory[]>())
             if (factory.ProtocolCode == protocol && factory.TryCreate(session, version, out created)) break;
-        Assert.That(created, Is.AssignableTo<IZeroProtocolHandler>());
-        return (IZeroProtocolHandler)created!;
+        Assert.That(created, Is.AssignableTo<IProtocolHandler>());
+        return (IProtocolHandler)created!;
     }
 
     private sealed class SnapSession : IDisposable
     {
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
-        private readonly IZeroProtocolHandler _handler;
+        private readonly IProtocolHandler _handler;
         private readonly TaskCompletionSource<(int Type, byte[] Rlp)> _response = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal SnapSession(IContainer services, int version)
