@@ -79,8 +79,9 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     internal static readonly TimeSpan MaxGoodbyeCooldown = TimeSpan.FromMinutes(30);
 
     // Below Teku's defaults (P2PConfig: 100 requests, 500 blocks and 500 × NUMBER_OF_COLUMNS data column sidecars a minute),
-    // past which it disconnects with RateLimiting.
-    internal static readonly TimeSpan RequestBudgetWindow = TimeSpan.FromMinutes(1);
+    // past which it disconnects with RateLimiting. Teku keys each request by its whole second and keeps it until
+    // floor(T) + 61 s (RateTrackerImpl), so the window spans that plus a margin for latency.
+    internal static readonly TimeSpan RequestBudgetWindow = TimeSpan.FromSeconds(65);
     internal const int MaxRequestsPerWindow = 90;
     internal const int MaxBlocksPerWindow = 450;
     private static long MonotonicTicks() => Environment.TickCount64 * TimeSpan.TicksPerMillisecond;

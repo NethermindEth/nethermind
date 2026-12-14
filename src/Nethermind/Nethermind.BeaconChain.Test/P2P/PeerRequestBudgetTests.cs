@@ -36,6 +36,42 @@ public class PeerRequestBudgetTests
         Assert.That(objectCosts.Select(cost => requests.TryReserve(1, objects, cost)), Is.EqualTo(new[] { true, false, true, true, false }));
     }
 
+    private static readonly (long Limit, long TekuLimit, long Cost)[] Trackers =
+    [
+        (PeerManager.MaxRequestsPerWindow, 100, 1),
+        (PeerManager.MaxBlocksPerWindow, 500, 16),
+    ];
+
+    [Test]
+    public void A_steady_sender_stays_within_a_whole_second_rate_tracker(
+        [ValueSource(nameof(Trackers))] (long Limit, long TekuLimit, long Cost) tracker,
+        [Values(1, 50, 100)] int intervalMs)
+    {
+        (long limit, long tekuLimit, long cost) = tracker;
+        long now = 0;
+        PeerRequestBudget budget = new(limit, PeerManager.RequestBudgetWindow, () => now);
+        // Teku's RateTrackerImpl: a request keyed by its whole second counts until entries older than now - 60 s are pruned.
+        Queue<(long Second, long Cost)> tracked = new();
+        long trackedCost = 0;
+
+        for (long ms = 0; ms < 200_000; ms += intervalMs)
+        {
+            now = ms * TimeSpan.TicksPerMillisecond;
+            if (!budget.TryReserve(cost)) continue;
+
+            long second = ms / 1000;
+            while (tracked.TryPeek(out (long Second, long Cost) oldest) && oldest.Second < second - 60)
+            {
+                tracked.Dequeue();
+                trackedCost -= oldest.Cost;
+            }
+
+            Assert.That(trackedCost + cost, Is.LessThanOrEqualTo(tekuLimit), $"refused at {ms} ms");
+            tracked.Enqueue((second, cost));
+            trackedCost += cost;
+        }
+    }
+
     [Test]
     public void Concurrent_reservations_expire_in_the_order_they_were_granted()
     {
