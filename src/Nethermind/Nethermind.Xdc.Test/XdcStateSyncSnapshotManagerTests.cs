@@ -12,6 +12,9 @@ using Nethermind.Blockchain;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Db;
+using Nethermind.Logging;
+using Nethermind.State;
 using Nethermind.Xdc.Types;
 
 namespace Nethermind.Xdc.Test;
@@ -142,5 +145,55 @@ internal class XdcStateSyncSnapshotManagerTests
         );
 
         Assert.That(manager.GetGapBlocks(pivotHeader), Is.Null);
+    }
+
+    [Test]
+    public void StoreSnapshot_OnSubnet_StoresTheSnapshotCarriedByTheGapPlusOneHeader()
+    {
+        XdcSubnetBlockHeader gapHeader = Build.A.XdcSubnetBlockHeader().WithNumber(5).TestObject;
+        XdcSubnetBlockHeader gapPlusOneHeader = Build.A.XdcSubnetBlockHeader()
+            .WithNumber(6)
+            .WithNextValidators([TestItem.AddressA, TestItem.AddressB])
+            .TestObject;
+        gapPlusOneHeader.ParentHash = gapHeader.Hash;
+        gapPlusOneHeader.Penalties = TestItem.AddressC.Bytes.ToArray();
+
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(gapHeader.Number).Returns(gapHeader);
+        blockTree.FindHeader(gapPlusOneHeader.Number).Returns(gapPlusOneHeader);
+        (IXdcStateSyncSnapshotManager manager, ISnapshotManager snapshotManager) = CreateSubnetStateSyncSnapshotManager(blockTree);
+
+        manager.StoreSnapshot(gapHeader);
+
+        SubnetSnapshot? snapshot = snapshotManager.GetSnapshotByGapNumber(gapHeader.Number) as SubnetSnapshot;
+        Assert.That(snapshot, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot!.NextEpochCandidates, Is.EqualTo(new[] { TestItem.AddressA, TestItem.AddressB }));
+            Assert.That(snapshot.NextEpochPenalties, Is.EqualTo(new[] { TestItem.AddressC }));
+        }
+    }
+
+    [Test]
+    public void StoreSnapshot_OnSubnet_WhenGapPlusOneHeaderIsMissing_Throws()
+    {
+        XdcSubnetBlockHeader gapHeader = Build.A.XdcSubnetBlockHeader().WithNumber(5).TestObject;
+        (IXdcStateSyncSnapshotManager manager, _) = CreateSubnetStateSyncSnapshotManager(Substitute.For<IBlockTree>());
+
+        Assert.That(() => manager.StoreSnapshot(gapHeader), Throws.InvalidOperationException);
+    }
+
+    private static (IXdcStateSyncSnapshotManager Manager, ISnapshotManager SnapshotManager) CreateSubnetStateSyncSnapshotManager(IBlockTree blockTree)
+    {
+        XdcReleaseSpec spec = new() { EpochLength = 10, Gap = 5, SwitchBlock = 0, V2Configs = [new V2ConfigParams()] };
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        IMasternodeVotingContract votingContract = Substitute.For<IMasternodeVotingContract>();
+
+        ISnapshotManager snapshotManager = new SubnetSnapshotManager(
+            new MemDb(), blockTree, votingContract, specProvider, Substitute.For<IStateReader>(), LimboLogs.Instance, Substitute.For<IPenaltyHandler>());
+        XdcStateSyncSnapshotManager inner = new(specProvider, Substitute.For<IEpochSwitchManager>(), blockTree, snapshotManager, votingContract);
+
+        return (new SubnetStateSyncSnapshotManager(inner, blockTree, snapshotManager), snapshotManager);
     }
 }
