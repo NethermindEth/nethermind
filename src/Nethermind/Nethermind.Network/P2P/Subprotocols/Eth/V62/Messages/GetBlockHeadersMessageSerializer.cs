@@ -10,18 +10,27 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
 {
     public class GetBlockHeadersMessageSerializer : IMessageSerializer<GetBlockHeadersMessage>
     {
+        private static readonly RlpLimit StartBlockRlpLimit = RlpLimit.For<GetBlockHeadersMessage>(Hash256.Size, nameof(GetBlockHeadersMessage.StartBlockHash));
         private const byte HashPrefix = Rlp.EmptyByteArrayByte + Hash256.Size;
 
         public static GetBlockHeadersMessage Deserialize(ref RlpReader reader)
         {
             GetBlockHeadersMessage message = new();
             RlpReader ctx = reader.EnterSequence(out int itemLength);
-            if (ctx.PeekByte() == HashPrefix)
+            byte prefix = ctx.PeekByte();
+            if (prefix == HashPrefix)
             {
                 message.StartBlockHash = ctx.DecodeKeccak();
             }
             else
             {
+                if (prefix > HashPrefix)
+                {
+                    // Preserve the limit exception used to penalize oversized selectors.
+                    RlpReader selector = ctx;
+                    selector.DecodeByteArraySpan(StartBlockRlpLimit);
+                }
+
                 message.StartBlockNumber = ctx.DecodeULong();
             }
 
