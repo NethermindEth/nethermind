@@ -9,7 +9,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats;
@@ -180,8 +179,6 @@ namespace Nethermind.Synchronization.Test
             public override string ProtocolCode { get; } = default!;
             public override int MessageIdSpaceSize { get; } = default;
             protected override TimeSpan InitTimeout { get; } = default;
-            public override event EventHandler<ProtocolInitializedEventArgs> ProtocolInitialized = static delegate { };
-            public override event EventHandler<ProtocolEventArgs> SubprotocolRequested = static delegate { };
             public override void Init() =>
                 throw new NotImplementedException();
             protected override bool HandleMessageCore(ZeroPacket message) =>

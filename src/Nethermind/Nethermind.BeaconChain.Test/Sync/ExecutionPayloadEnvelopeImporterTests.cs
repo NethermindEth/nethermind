@@ -8,14 +8,12 @@ using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Hashing;
-using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Db;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
@@ -311,7 +309,7 @@ public class ExecutionPayloadEnvelopeImporterTests
         Hash256 rootB = BlockRootOf(stateB);
         Assert.That(rootB, Is.Not.EqualTo(rootA), "fixture bug: the two states must be the post-states of different blocks");
 
-        PostStateCache states = new(new BeaconChainStore(new MemColumnsDb<BeaconChainDbColumns>()), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
+        PostStateCache states = new(BeaconTestServices.CreateBeaconChainStore(), SyntheticSpec(), Hash(0x01), new BeaconStateFulu());
         states.RetainGloas(rootA, stateA);
         states.RetainGloas(rootB, stateB);
 

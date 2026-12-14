@@ -285,15 +285,17 @@ internal class VotesManager : IVotesManager, IDisposable
         ulong voteBlockNumber = vote.ProposedBlockInfo.BlockNumber;
         ulong currentBlockNumber = _blockTree.Head?.Number ?? throw new InvalidOperationException("Failed to get current block number");
 
-        ulong blockDiff = voteBlockNumber > currentBlockNumber
-            ? voteBlockNumber - currentBlockNumber
-            : currentBlockNumber - voteBlockNumber;
-
-        if (blockDiff > _maxBlockDistance ||
-            Math.Abs((long)vote.ProposedBlockInfo.Round - (long)_ctx.CurrentRound) > _maxRoundDistance)
+        if (Distance(voteBlockNumber, currentBlockNumber) > _maxBlockDistance ||
+            Distance(vote.ProposedBlockInfo.Round, _ctx.CurrentRound) > _maxRoundDistance)
         {
             // Discarded propagated vote, too far away
             if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round} (current={_ctx.CurrentRound}), block #{voteBlockNumber} (head=#{currentBlockNumber}) — too far away.");
+            return Task.CompletedTask;
+        }
+
+        if (!IsPlausibleGapNumber(vote.GapNumber, currentBlockNumber))
+        {
+            if (_logger.IsDebug) _logger.Debug($"Discarded vote for round {vote.ProposedBlockInfo.Round}: gap number {vote.GapNumber} cannot back a vote near head #{currentBlockNumber}.");
             return Task.CompletedTask;
         }
 
@@ -302,6 +304,21 @@ internal class VotesManager : IVotesManager, IDisposable
 
         BroadcastVote(vote);
         return HandleVote(vote);
+    }
+
+    private static ulong Distance(ulong a, ulong b) => a > b ? a - b : b - a;
+
+    /// <remarks>
+    /// The gap number selects the snapshot a vote is verified against, before its signature is checked, so it is
+    /// bounded first. A vote for a block near the head is backed by a gap block at most two epochs and a gap below
+    /// it, which three epochs cover; 0 is the gap of an epoch that starts within the first gap of the chain.
+    /// Mirrors XinFinOrg/XDPoSChain#2921.
+    /// </remarks>
+    private bool IsPlausibleGapNumber(ulong gapNumber, ulong headNumber)
+    {
+        IXdcReleaseSpec spec = _specProvider.GetXdcSpec(headNumber, _ctx.CurrentRound);
+        return Distance(gapNumber, headNumber) <= 3 * spec.EpochLength
+            && (gapNumber == 0 || ISnapshotManager.IsTimeForSnapshot(gapNumber, spec));
     }
 
     private bool IsVerified(Vote vote)
@@ -340,9 +357,9 @@ internal class VotesManager : IVotesManager, IDisposable
             if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: no snapshot for gap {vote.GapNumber}.");
             return false;
         }
-        if (vote.Signature is null || !vote.Signature.HasLowS())
+        if (vote.Signature is null || !vote.Signature.IsCanonical())
         {
-            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or malleable signature.");
+            if (_logger.IsDebug) _logger.Debug($"Rejected vote for round {vote.ProposedBlockInfo.Round}: missing or non-canonical signature.");
             return false;
         }
 
@@ -393,7 +410,7 @@ internal class VotesManager : IVotesManager, IDisposable
         List<Signature> signatures = [];
         foreach (Vote vote in votes)
         {
-            if (vote.Signature is null || !vote.Signature.HasLowS())
+            if (vote.Signature is null || !vote.Signature.IsCanonical())
                 continue;
 
             vote.Signer ??= _ethereumEcdsa.RecoverVoteSigner(vote);
@@ -410,8 +427,12 @@ internal class VotesManager : IVotesManager, IDisposable
     /// Verifies each signature against <paramref name="allowedSigners"/>, deduplicates by
     /// recovered address, and returns the number of distinct valid signers.
     /// </summary>
+    /// <remarks>
+    /// A signer that appears more than once counts once and does not invalidate the certificate,
+    /// as in XDPoSChain's <c>RecoverUniqueSigners</c>. A high-S signature still invalidates it.
+    /// </remarks>
     /// <returns>
-    /// Signatures count if all are valid, or <c>null</c>
+    /// Distinct signers count if all signatures are valid, or <c>null</c>
     /// if there's any validation <paramref name="error"/>.
     /// </returns>
     public static int? CountValidSignatures(
@@ -429,9 +450,9 @@ internal class VotesManager : IVotesManager, IDisposable
         string? localError = null; // concurrent "overwrite" is ok, no need to synchronize
         Parallel.ForEach(signatures, (s, state) =>
         {
-            if (!s.HasLowS())
+            if (!s.IsCanonical())
             {
-                localError = "Certificate contains a malleable signature";
+                localError = "Certificate contains a non-canonical signature";
                 state.Stop();
                 return;
             }
@@ -447,14 +468,8 @@ internal class VotesManager : IVotesManager, IDisposable
                 return;
             }
 
-            if (Interlocked.Increment(ref signCount) != 1)
-            {
-                localError = $"Certificate contains a duplicate signature from {signer}";
-                state.Stop();
-                return;
-            }
-
-            Interlocked.Increment(ref count);
+            if (Interlocked.Increment(ref signCount) == 1)
+                Interlocked.Increment(ref count);
         });
 
         error = localError;

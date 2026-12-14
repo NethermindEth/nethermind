@@ -28,13 +28,22 @@ internal static class StateOverrideValidation
     /// <see langword="null"/> if no account override sets both <c>state</c> and <c>stateDiff</c>.
     /// </summary>
     /// <remarks>Geth applies overrides in ascending address order and stops at the first conflict.</remarks>
-    public static string? GetStorageConflictError(Dictionary<Address, AccountOverride>? overrides)
+    public static string? GetStorageConflictError(Dictionary<Address, AccountOverride>? overrides) =>
+        GetError(overrides, spec: null);
+
+    /// <summary>
+    /// Returns the error of the lowest address with a storage conflict or, when a spec is supplied, an invalid precompile move.
+    /// </summary>
+    public static string? GetError(Dictionary<Address, AccountOverride>? overrides, IReleaseSpec? spec)
     {
         if (overrides is null) return null;
 
         Address? lowest = null;
         foreach ((Address address, AccountOverride? accountOverride) in overrides)
         {
+            if (spec is not null && accountOverride?.MovePrecompileToAddress is not null)
+                return GetErrorWithPrecompileMoves(overrides, spec);
+
             if (accountOverride is { State: not null, StateDiff: not null } && (lowest is null || address.CompareTo(lowest) < 0))
                 lowest = address;
         }
@@ -42,15 +51,9 @@ internal static class StateOverrideValidation
         return lowest is null ? null : GetStorageConflictError(lowest, overrides[lowest]);
     }
 
-    /// <summary>
-    /// Returns the error of the lowest address in <paramref name="overrides"/> with an invalid precompile move or a
-    /// storage conflict, or <see langword="null"/> if there is none.
-    /// </summary>
-    /// <remarks>Geth applies overrides in ascending address order and checks the move of an account before its storage.</remarks>
-    public static string? GetError(Dictionary<Address, AccountOverride>? overrides, IReleaseSpec spec)
+    // Geth applies overrides in ascending address order and checks the move of an account before its storage.
+    private static string? GetErrorWithPrecompileMoves(Dictionary<Address, AccountOverride> overrides, IReleaseSpec spec)
     {
-        if (overrides is null) return null;
-
         Address[] addresses = [.. overrides.Keys];
         Array.Sort(addresses);
         foreach (Address address in addresses)

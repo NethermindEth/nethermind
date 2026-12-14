@@ -77,6 +77,15 @@ public interface IInitConfig : IConfig
     [ConfigItem(Description = "Deprecated. Has no effect. Use `Db.SharedBlockCacheSize` to set the database cache size.", DefaultValue = "null", HiddenFromDocs = true)]
     ulong? MemoryHint { get; set; }
 
+    [ConfigItem(
+        Description = "The Keccak cache bucket index width. Each bucket is 128 bytes, so 16 to 26 bits allocate 8 MiB to 8 GiB. The default is 19 bits (64 MiB). The compact host switch uses 15 bits (4 MiB) and takes precedence.",
+        DefaultValue = "null")]
+    int? KeccakCacheBits
+    {
+        get => null;
+        set { }
+    }
+
     [ConfigItem(Description = "The maximum number of bad blocks observed on the network that will be stored on disk.", DefaultValue = "100")]
     long? BadBlocksStored { get; set; }
 

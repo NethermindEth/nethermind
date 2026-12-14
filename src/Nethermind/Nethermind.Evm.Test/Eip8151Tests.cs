@@ -39,8 +39,8 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation
-/// designator, and otherwise returns empty output as for a failed recovery. A recovered address is charged an account
-/// access plus a warm code read, whatever its code.
+/// designator, or the account vouches for the exact input in its transient storage, and otherwise returns empty output
+/// as for a failed recovery. A recovered address is charged an account access plus a warm code read, whatever its code.
 /// </summary>
 /// <remarks>
 /// Runs through a <see cref="PrecompileCachedCodeInfoRepository"/>, as block processing does. Each measurement stores
@@ -152,6 +152,88 @@ public class Eip8151Tests : VirtualMachineTestsBase
             Assert.That(PrecompileCost(call, callOpcode), Is.EqualTo(eip8151Enabled ? ColdRecoveryCost : EcRecoverBaseCost), "gas");
         }
     }
+
+    [Test]
+    public void Vouch_prefix_is_the_hash_of_its_label() =>
+        Assert.That(Eip8151Constants.VouchPrefix.ToArray(), Is.EqualTo(Keccak.Compute("EIP-8151 vouch"u8).BytesToArray()));
+
+    [TestCase(true, true, 128, false, TestName = "Vouch for the exact input returns the address")]
+    [TestCase(true, false, 128, false, TestName = "Vouch for another input returns empty output")]
+    [TestCase(false, false, 128, false, TestName = "Missing vouch returns empty output")]
+    [TestCase(true, true, 97, false, TestName = "Vouch for a short input is hashed zero-padded to 128 bytes")]
+    [TestCase(true, true, 160, false, TestName = "Vouch for the first 128 bytes covers a longer input")]
+    [TestCase(true, true, 128, true, TestName = "Vouch in another account's transient storage returns empty output")]
+    public void Rejected_account_is_returned_only_when_it_vouches_for_the_exact_input(bool vouches, bool sameInput, int inputLength, bool vouchedByOtherAccount)
+    {
+        byte[] input = CreateInputOfLength(inputLength);
+        byte[] vouchedInput = CreatePaddedInput(input);
+        Address recovered = RecoveredAddress(vouchedInput);
+        if (!sameInput) vouchedInput[^1] ^= 1;
+        Prepare vouchCode = Prepare.EvmCode.PushData(UInt256.One << 255).PushData(VouchSlot(vouchedInput)).Op(Instruction.TSTORE).Op(Instruction.STOP);
+        TestState.CreateAccountIfNotExists(recovered, 1.Ether);
+        TestState.InsertCode(recovered, vouches && !vouchedByOtherAccount ? vouchCode.Done : ContractCode, _spec);
+        TestState.CreateAccount(Helper, UInt256.Zero);
+        TestState.InsertCode(Helper, vouchCode.Done, _spec);
+        Prepare code = Prepare.EvmCode.Call(recovered, 100_000).Op(Instruction.POP);
+        if (vouchedByOtherAccount) code = code.Call(Helper, 100_000).Op(Instruction.POP);
+
+        AccessTxTracer tracer = new();
+        Run(MeasureEcRecover(code, 0, Instruction.CALL, PrecompileGasLimit, input).Done, tracer);
+
+        Measurement call = Read(0);
+        AccountChangesAtIndex account = _tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(recovered)!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Output, Is.EqualTo(vouches && sameInput && !vouchedByOtherAccount ? AsWord(recovered) : SentinelWord), "output");
+            Assert.That(PrecompileCost(call, Instruction.CALL), Is.EqualTo(EcRecoverBaseCost + GasCostOf.WarmStateRead + CodeRead), "gas");
+            Assert.That(tracer.AccessList!.Where(entry => entry.Address == recovered).Sum(static entry => entry.StorageKeys.Count), Is.Zero, "access list storage keys");
+            Assert.That(account.StorageReads, Is.Empty, "EIP-7928 storage reads");
+            Assert.That(account.StorageChangeCount, Is.Zero, "EIP-7928 storage changes");
+        }
+    }
+
+    [Test]
+    public void Vouch_is_checked_again_when_it_is_cleared_between_identical_recoveries()
+    {
+        byte[] vouchSlot = VouchSlot(ValidInput);
+        Prepare toggleVouch = Prepare.EvmCode.PushData(vouchSlot).Op(Instruction.TLOAD).Op(Instruction.ISZERO).PushData(vouchSlot).Op(Instruction.TSTORE).Op(Instruction.STOP);
+        TestState.CreateAccountIfNotExists(Signer, 1.Ether);
+        TestState.InsertCode(Signer, toggleVouch.Done, _spec);
+        Prepare code = Prepare.EvmCode.Call(Signer, 100_000).Op(Instruction.POP);
+        code = MeasureEcRecover(code, 0, Instruction.STATICCALL, PrecompileGasLimit, ValidInput);
+        code = code.Call(Signer, 100_000).Op(Instruction.POP);
+        code = MeasureEcRecover(code, 1, Instruction.STATICCALL, PrecompileGasLimit, ValidInput);
+
+        Run(code.Done);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(0).Output, Is.EqualTo(AsWord(Signer)), "vouched output");
+            Assert.That(Read(1).Output, Is.EqualTo(SentinelWord), "cleared output");
+            Assert.That(Read(1).ReturnDataSize, Is.EqualTo(UInt256.Zero), "cleared return data size");
+        }
+    }
+
+    private static byte[] CreateInputOfLength(int length)
+    {
+        byte[] input = new byte[length];
+        ValidInput.AsSpan(0, Math.Min(length, ValidInput.Length)).CopyTo(input);
+        if (length > ValidInput.Length) input.AsSpan(ValidInput.Length).Fill(0xAA);
+        return input;
+    }
+
+    private static byte[] CreatePaddedInput(byte[] input)
+    {
+        byte[] padded = new byte[ValidInput.Length];
+        input.AsSpan(0, Math.Min(input.Length, padded.Length)).CopyTo(padded);
+        return padded;
+    }
+
+    private static Address RecoveredAddress(byte[] paddedInput) =>
+        new Ecdsa().RecoverPublicKey(new Signature(paddedInput.AsSpan(64), paddedInput[63] - 27), new ValueHash256(paddedInput.AsSpan(0, 32)))!.Address;
+
+    private static byte[] VouchSlot(byte[] input) =>
+        Keccak.Compute(Bytes.Concat(Eip8151Constants.VouchPrefix.ToArray(), input)).BytesToArray();
 
     [Test]
     public void Failed_recovery_reads_no_account_and_charges_the_base_cost_only(

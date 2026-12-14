@@ -75,6 +75,7 @@ public partial class EthRpcModule(
     HeadBlockSignal headBlockSignal,
     IEthCapabilitiesProvider capabilitiesProvider,
     IBlockForRpcFactory blockForRpcFactory,
+    IBlockTimestampMsProvider blockTimestampMsProvider,
     HashesOnlyBlockReader? hashesOnlyBlockReader = null,
     IReceiptFinder? storedReceiptFinder = null) : IEthRpcModule
 {
@@ -94,6 +95,7 @@ public partial class EthRpcModule(
     protected readonly IWallet _wallet = wallet ?? throw new ArgumentNullException(nameof(wallet));
     protected readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
     protected readonly IBlockForRpcFactory _blockForRpcFactory = blockForRpcFactory ?? throw new ArgumentNullException(nameof(blockForRpcFactory));
+    protected readonly IBlockTimestampMsProvider _blockTimestampMsProvider = blockTimestampMsProvider;
     private readonly HashesOnlyBlockReader? _hashesOnlyBlockReader = hashesOnlyBlockReader;
     // Stored receipts only: a sender lookup must not drive receipt regeneration, which costs a block execution.
     private readonly IReceiptFinder? _storedReceiptFinder = storedReceiptFinder;
@@ -825,9 +827,22 @@ public partial class EthRpcModule(
     private static bool IsNodeState(AcceptTxResult rejection) =>
         rejection.Equals(AcceptTxResult.Syncing) || rejection.Equals(AcceptTxResult.FrameSimulationDeferred);
 
-    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default) =>
-        ExecuteWithFrameGas(new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider),
-            transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+    private CallTxExecutor? _idleCallExecutor;
+
+    public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default)
+    {
+        CallTxExecutor executor = Interlocked.Exchange(ref _idleCallExecutor, null)
+            ?? new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider);
+        try
+        {
+            return ExecuteWithFrameGas(executor, transactionCall, blockParameter, stateOverride, cancellationToken, blockOverride);
+        }
+        finally
+        {
+            executor.ClearRequest();
+            Volatile.Write(ref _idleCallExecutor, executor);
+        }
+    }
 
     public ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> eth_simulateV1(SimulatePayload<TransactionForRpc> payload, BlockParameter? blockParameter = null, CancellationToken cancellationToken = default) =>
         new SimulateTxExecutor<SimulateCallResult>(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider, new SimulateBlockMutatorTracerFactory(), secondsPerSlot: _secondsPerSlot)
@@ -1063,7 +1078,8 @@ public partial class EthRpcModule(
             baseFee: header.BaseFeePerGas,
             receipt: null,
             spec: _specProvider.GetSpec(header),
-            excessBlobGas: header.ExcessBlobGas);
+            excessBlobGas: header.ExcessBlobGas,
+            blockTimestampMs: _blockTimestampMsProvider.GetTimestampMs(header));
         TransactionForRpc transactionModel = TransactionForRpc.FromTransaction(transaction, extraData);
         return ResultWrapper<TransactionForRpc?>.Success(transactionModel);
     }
@@ -1446,14 +1462,14 @@ public partial class EthRpcModule(
 
     public virtual ResultWrapper<ReceiptForRpc?> eth_getTransactionReceipt(Hash256 txHash)
     {
-        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart) = _blockchainBridge.GetTxReceiptInfo(txHash);
+        (TxReceipt? receipt, ulong blockTimestamp, TxGasInfo? gasInfo, int logIndexStart, ulong? blockTimestampMs) = _blockchainBridge.GetTxReceiptInfo(txHash);
         if (receipt is null || gasInfo is null)
         {
             return GetMissingTransactionReceiptResult(txHash);
         }
 
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionReceipt request {txHash}, result: {txHash}");
-        return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart));
+        return ResultWrapper<ReceiptForRpc>.Success(new(txHash, receipt, blockTimestamp, gasInfo.Value, logIndexStart, blockTimestampMs));
     }
 
     /// <summary>
@@ -1482,7 +1498,7 @@ public partial class EthRpcModule(
         return searchResult switch
         {
             { IsError: true } => GetBlockSearchErrorResult<IEnumerable<ReceiptForRpc>?>(searchResult),
-            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider)
+            _ => _receiptFinder.GetBlockReceipts(searchResult.Object, blockFinder, _specProvider, _blockTimestampMsProvider.GetTimestampMs(searchResult.Object!.Header))
         };
     }
 

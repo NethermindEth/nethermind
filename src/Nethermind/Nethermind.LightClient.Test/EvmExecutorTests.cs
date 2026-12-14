@@ -1748,6 +1748,7 @@ public class EvmExecutorTests
     [TestCase("too-many-blocks", ErrorCodes.ClientLimitExceededError)]
     [TestCase("blocks-out-of-order", ErrorCodes.InvalidInputBlocksOutOfOrder)]
     [TestCase("malformed", ErrorCodes.InvalidParams)]
+    [TestCase("fee-cap-below-priority-fee", ErrorCodes.InvalidParams)]
     public async Task Simulate_rejects_invalid_requests_with_the_simulate_error_codes(string scenario, int expectedCode)
     {
         FakeSource source = new([0x00]);
@@ -1756,6 +1757,10 @@ public class EvmExecutorTests
         object payload = scenario switch
         {
             "empty" => new { blockStateCalls = Array.Empty<object>() },
+            "fee-cap-below-priority-fee" => new
+            {
+                blockStateCalls = new[] { new { calls = new[] { new { from = Contract.ToString(), to = Contract.ToString(), maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x2" } } } },
+            },
             "too-many-blocks" => new { blockStateCalls = Enumerable.Repeat(new { calls = Array.Empty<object>() }, 17).ToArray() },
             "blocks-out-of-order" => new
             {
@@ -1968,6 +1973,32 @@ public class EvmExecutorTests
 
         string? output = method == "eth_call" ? (string)result : ((JsonElement)result).GetProperty("output").GetString();
         Assert.That(output, Is.EqualTo(Hash256.Zero.ToString()));
+    }
+
+    /// <summary>
+    /// Number overrides clear <c>ParentHash</c> for EIP-2935 on the full-node path. The light client restores it
+    /// so <c>BLOCKHASH(base - 1)</c> still resolves (#16673 / #16791).
+    /// </summary>
+    [Test]
+    public async Task Call_blockhash_of_base_parent_survives_a_number_override([Values(1UL, 2UL, 10UL)] ulong offset)
+    {
+        // BLOCKHASH(NUMBER - (offset + 1)) under number = head + offset reads BLOCKHASH(head - 1).
+        byte depth = checked((byte)(offset + 1));
+        byte[] code = [0x43, 0x60, depth, 0x90, 0x03, 0x40, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3];
+        FakeSource source = new(code);
+        using ShanghaiBackend backend = new(source);
+        Hash256 expectedParent = FakeSource.HashAt(source.Head, source.Head.Number - 1);
+        object[] parameters =
+        [
+            new { to = Contract.ToString() },
+            "latest",
+            new { },
+            new { number = $"0x{source.Head.Number + offset:x}" }
+        ];
+
+        object result = await backend.Rpc.InvokeAsync("eth_call", JsonSerializer.SerializeToElement(parameters), CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(expectedParent.ToString()));
     }
 
     [Test]

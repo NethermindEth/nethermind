@@ -101,6 +101,10 @@ public class GossipMessageValidatorTests
         yield return Case("payload attestation message is consumed", Topic(GloasDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(WallSlot)), MessageValidity.Ignored, typeof(PayloadAttestationMessage), null);
         yield return Case("payload attestation message on a Fulu digest", Topic(FuluDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(FuluSlot)), MessageValidity.Ignored, null, GossipDropReason.UnknownTopic);
         yield return Case("payload attestation message for a pre-Gloas slot", Topic(GloasDigest, GossipTopics.PayloadAttestationMessage), Encode(PtcVote(FuluSlot)), MessageValidity.Rejected, null, GossipDropReason.InvalidField);
+
+        yield return Case("attestation subnet past the last one", Topic(FuluDigest, "beacon_attestation_64"), validBlock, MessageValidity.Rejected, null, GossipDropReason.UnknownTopic);
+        yield return Case("attestation on a subnet this node has not joined", Topic(FuluDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
+        yield return Case("attestation on a Gloas digest", Topic(GloasDigest, GossipTopics.BeaconAttestationTopicNames[3]), validBlock, MessageValidity.Ignored, null, GossipDropReason.UnjoinedSubnet);
     }
 
     /// <summary>
@@ -136,7 +140,8 @@ public class GossipMessageValidatorTests
         (GossipMessageValidator validator, GossipRouter router, List<object> raised) = Create();
 
         string label = GossipTopics.TryParse(topic, out _, out string? name)
-            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0) ? name! : "unhandled";
+            && (Array.IndexOf(GossipTopics.SubscribedTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.GloasTopicNames, name) >= 0 || Array.IndexOf(GossipTopics.BeaconAttestationTopicNames, name) >= 0)
+            ? name! : "unhandled";
         StringLabel key = new(label);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(key);
         MessageValidity validity = validator.Validate(Message(topic, data), GossipVerdict.None);
@@ -150,6 +155,30 @@ public class GossipMessageValidatorTests
         {
             Assert.That(router.GetDropCount(expectedReason), Is.EqualTo(1), "drop reason");
         }
+    }
+
+    [Test]
+    public void Metrics_attestation_topic_labels_use_the_canonical_subnet([Values(5, 63)] int subnet, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
+    {
+        (GossipMessageValidator validator, _, _) = Create();
+        string name = "beacon_attestation_" + zeros + subnet;
+        StringLabel canonical = new(GossipTopics.BeaconAttestationTopicNames[subnet]);
+        StringLabel supplied = new(name);
+        GossipRejectKey canonicalDrop = new(GossipTopics.BeaconAttestationTopicNames[subnet], GossipDropReason.UnknownTopic);
+        GossipRejectKey suppliedDrop = new(name, GossipDropReason.UnknownTopic);
+        long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical);
+        long suppliedBefore = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied);
+        long dropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop);
+        long suppliedDropsBefore = Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop);
+
+        // A digest outside the transition window is dropped by the validator itself, under the label it counted the message with.
+        validator.Validate(Message(Topic(digestInEffect ? FuluDigest : ForkDigest.Compute(Sepolia, 0), name), []), GossipVerdict.None);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical), Is.EqualTo(before + 1));
+        Assert.That(Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied), Is.EqualTo(suppliedBefore));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(canonicalDrop), Is.EqualTo(dropsBefore + (digestInEffect ? 0 : 1)));
+        Assert.That(Metrics.BeaconChainGossipRejectedByTopic.GetValueOrDefault(suppliedDrop), Is.EqualTo(suppliedDropsBefore));
     }
 
     // altair p2p "Transitioning the gossip": a digest is handled from one epoch before it takes effect until two epochs after its last epoch.

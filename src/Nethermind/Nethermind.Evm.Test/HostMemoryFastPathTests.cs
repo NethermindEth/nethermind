@@ -785,6 +785,7 @@ public class HostMemoryFastPathTests
                 Gas = ref Unsafe.AsRef(in scratchGas),
                 OpcodeHandlers = captureHandlers,
                 Vm = state.Vm,
+                Memory = ref state.Memory,
                 CancellationPollAt = state.CancellationPollAt,
             };
             result = ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)fastHandler)(
@@ -942,6 +943,7 @@ public class HostMemoryFastPathTests
                     Gas = ref Unsafe.AsRef(in gasPolicy),
                     OpcodeHandlers = dispatch,
                     Vm = _vm,
+                    Memory = ref _vm.VmState.Memory,
                     CancellationPollAt = CancellationPollInterval,
                 };
                 pc = 0;

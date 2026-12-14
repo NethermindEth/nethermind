@@ -46,6 +46,20 @@ public partial class RunnerProcessTests
 
     [Test]
     [Platform(Exclude = "Win")]
+    public async Task Keccak_cache_bits_are_applied_before_cache_initialization()
+    {
+        using TempPath dataDirectory = TempPath.GetTempDirectory();
+        using RunnerProcess runner = StartIsolatedNode(dataDirectory.Path, "--Init.KeccakCacheBits", "17");
+
+        await runner.WaitForOutputAsync("Initialization Completed");
+        Assert.That(runner.Output, Does.Contain("Keccak cache: using 17-bit (16 MiB) native cache."), runner.Output);
+
+        runner.Terminate();
+        await AssertStoppedWith(runner, ExitCodes.SigTerm);
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
     public async Task Second_sigterm_after_an_early_one_waits_for_the_node_to_stop()
     {
         using TempPath dataDirectory = TempPath.GetTempDirectory();
@@ -64,18 +78,19 @@ public partial class RunnerProcessTests
     }
 
     /// <summary>Starts a node with no peers, no discovery and every listener on the loopback interface.</summary>
-    private static RunnerProcess StartIsolatedNode(string dataDirectory)
+    private static RunnerProcess StartIsolatedNode(string dataDirectory, params string[] additionalArguments)
     {
         string[] ports = FreePorts(3);
         string p2pPort = ports[0];
 
-        return new RunnerProcess(
+        return new RunnerProcess([
             "--config", "hoodi", "--data-dir", dataDirectory,
             "--Init.DiscoveryEnabled", "false", "--Init.PeerManagerEnabled", "false", "--Network.MaxActivePeers", "0",
             "--Network.LocalIp", "127.0.0.1", "--Network.ExternalIp", "127.0.0.1",
             "--Network.P2PPort", p2pPort, "--Network.DiscoveryPort", p2pPort,
             "--JsonRpc.Enabled", "false", "--JsonRpc.Port", ports[1], "--JsonRpc.EnginePort", ports[2],
-            "--HealthChecks.Enabled", "false");
+            "--HealthChecks.Enabled", "false",
+            .. additionalArguments]);
     }
 
     private static async Task AssertStoppedWith(RunnerProcess runner, int expectedExitCode)

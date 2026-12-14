@@ -27,12 +27,18 @@ public class BranchSpliceTests
         [Values(0, 1, 7, 14, 15)] int firstIndex, [Values] Change first,
         [Values(-1, 4, 9, 15)] int secondIndex, [Values] Change second)
     {
-        TrieNode restored = DecodedBranch();
+        byte[] previous = Encode(FreshBranch());
+        byte[] witness = (byte[])previous.Clone();
+        TrieNode restored = Decode(witness);
         TrieNode expected = FreshBranch();
         Apply(restored, expected, firstIndex, first);
         if (secondIndex > firstIndex) Apply(restored, expected, secondIndex, second);
 
-        Assert.That(Encode(restored), Is.EqualTo(Encode(expected)));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Encode(restored), Is.EqualTo(Encode(expected)));
+            Assert.That(witness, Is.EqualTo(previous));
+        }
     }
 
     [Test]
@@ -147,9 +153,6 @@ public class BranchSpliceTests
 
         return branch;
     }
-
-    /// <summary>The branch <see cref="FreshBranch"/> builds, decoded from its RLP and unsealed, as a guest trie write leaves it.</summary>
-    private static TrieNode DecodedBranch() => Decode(Encode(FreshBranch()));
 
     private static TrieNode Decode(byte[] rlp)
     {
