@@ -5520,7 +5520,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(assertResult.TransactionExecuted, Is.False);
-            Assert.That(assertResult.ErrorDescription, Does.Contain(FrameTxValidation.AssertFrameNotEnabled));
+            Assert.That(assertResult.ErrorDescription, Does.Contain(FrameTxValidation.InvalidMode));
         }
     }
 
@@ -5549,7 +5549,7 @@ public partial class FrameTxProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(assertResult.TransactionExecuted, Is.False);
-            Assert.That(assertResult.ErrorDescription, Does.Contain(FrameTxValidation.AssertFrameNotEnabled));
+            Assert.That(assertResult.ErrorDescription, Does.Contain(FrameTxValidation.InvalidMode));
         }
     }
 
