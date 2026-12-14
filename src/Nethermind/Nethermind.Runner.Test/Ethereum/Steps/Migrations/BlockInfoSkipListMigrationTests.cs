@@ -41,6 +41,8 @@ public class BlockInfoSkipListMigrationTests
         await migration.Run(CancellationToken.None);
         await migration.Completion;
 
+        // Disposed again at the end of the test, as the container may dispose it twice.
+        await migration.DisposeAsync();
         return db.Count;
     }
 }

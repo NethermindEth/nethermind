@@ -47,6 +47,7 @@ public sealed class BlockInfoSkipListMigration(
     private readonly CancellationTokenSource _stop = new();
     private CancellationTokenSource? _linked;
     private Task _build = Task.CompletedTask;
+    private int _disposed;
 
     internal Task Completion => _build;
 
@@ -136,6 +137,8 @@ public sealed class BlockInfoSkipListMigration(
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
         await _stop.CancelAsync();
         await _build;
         _linked?.Dispose();
