@@ -743,6 +743,38 @@ public partial class BlockDownloaderTests
         ctx.PeerPool.Received(1).ReportBreachOfProtocol(peerInfo, DisconnectReason.ForwardSyncFailed, "invalid block bodies received");
     }
 
+    [Test]
+    public async Task Valid_block_retried_after_a_transport_decode_error_is_accepted_and_not_marked()
+    {
+        byte[] tx = [0xc9, 0x80, 0x01, 0x01, 0x80, 0x80, 0x80, 0x1b, 0x01, 0x01];
+        byte[] body = [0xcc, 0xca, .. tx, Rlp.EmptyListByte];
+        IBlockValidator blockValidator = Substitute.For<IBlockValidator>();
+        blockValidator.ValidateBodyAgainstHeader(default!, default!, out _).ReturnsForAnyArgs(true);
+        blockValidator.ValidateSuggestedBlock(default!, default!, out _, default).ReturnsForAnyArgs(true);
+        (BlockDownloader downloader, IInvalidChainTracker tracker, Context ctx, IContainer node, BlockHeader child) =
+            CreateMergeDownloaderWithChild(blockValidator, TxTrie.CalculateRoot([tx]));
+        await using IContainer container = node;
+        PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
+
+        BlocksRequest request = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        request.OwnedBodies = EncodedBodies(body[..^1]);
+        SyncResponseHandlingResult truncated = downloader.HandleResponse(request, peerInfo);
+
+        using BlocksRequest retry = (await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None))!;
+        Assert.That(retry.BodiesRequests.Select(static header => header.Hash), Is.EqualTo(new[] { child.Hash }), "the body must be requested again");
+        retry.OwnedBodies = EncodedBodies(body);
+        SyncResponseHandlingResult accepted = downloader.HandleResponse(retry, peerInfo);
+        using BlocksRequest? next = await downloader.PrepareRequest(DownloaderOptions.Insert, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(truncated, Is.EqualTo(SyncResponseHandlingResult.LesserQuality));
+            Assert.That(accepted, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(ctx.BlockTree.FindBlock(child.Hash!, BlockTreeLookupOptions.None), Is.Not.Null);
+            Assert.That(tracker.IsOnKnownInvalidChain(child.Hash!, out _), Is.False);
+        }
+    }
+
     private (BlockDownloader, IInvalidChainTracker, Context, IContainer, BlockHeader) CreateMergeDownloaderWithChild(IBlockValidator blockValidator, Hash256 txRoot)
     {
         IForwardHeaderProvider headerProvider = Substitute.For<IForwardHeaderProvider>();

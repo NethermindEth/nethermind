@@ -311,29 +311,37 @@ namespace Nethermind.Synchronization.Blocks
             for (int i = 0; i < ownedBodies.Count; i++)
             {
                 ReadOnlySpan<byte> encodedBody = ownedBodies.GetEncoded(i).Span;
-                if (IsDecodableBody(encodedBody)) continue;
+                if (IsDecodableBody(encodedBody) || !TryCalculateBodyRoots(encodedBody, out BodyRoots roots)) continue;
 
                 foreach (BlockHeader header in headers.AsSpan())
                 {
-                    if (!IsEncodedBodyBoundToHeader(encodedBody, header)) continue;
+                    if (!roots.AreBoundTo(header)) continue;
                     if (_downloadRequests.TryGetValue(header.Hash!, out BlockEntry? entry)) RejectInvalidBody(header, entry);
                     break;
                 }
             }
         }
 
-        private static bool IsEncodedBodyBoundToHeader(ReadOnlySpan<byte> encodedBody, BlockHeader header)
+        private readonly record struct BodyRoots(Hash256 TxRoot, Hash256 UnclesHash, Hash256? WithdrawalsRoot)
+        {
+            public bool AreBoundTo(BlockHeader header) =>
+                TxRoot == header.TxRoot && UnclesHash == header.UnclesHash && WithdrawalsRoot == header.WithdrawalsRoot;
+        }
+
+        private static bool TryCalculateBodyRoots(ReadOnlySpan<byte> encodedBody, out BodyRoots roots)
         {
             try
             {
                 RlpReader body = new RlpReader(encodedBody).EnterSequence(out _);
-                if (CalculateIndexedRoot(body.ReadEncodedItem()) != header.TxRoot) return false;
-                if (Keccak.Compute(body.ReadEncodedItem()) != header.UnclesHash) return false;
+                Hash256 txRoot = CalculateIndexedRoot(body.ReadEncodedItem());
+                Hash256 unclesHash = Keccak.Compute(body.ReadEncodedItem());
                 Hash256? withdrawalsRoot = body.HasNext ? CalculateIndexedRoot(body.ReadEncodedItem()) : null;
-                return !body.HasNext && withdrawalsRoot == header.WithdrawalsRoot;
+                roots = new BodyRoots(txRoot, unclesHash, withdrawalsRoot);
+                return !body.HasNext;
             }
             catch (Exception)
             {
+                roots = default;
                 return false;
             }
         }
