@@ -56,7 +56,7 @@ public class XdcStateSyncPivot(
     public bool CanFinalize(BlockHeader pivot)
     {
         EnsureInitialized();
-        return _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
+        return _targets.Count == 0 && _pivotHeader is not null && pivot.Hash == _pivotHeader.Hash;
     }
 
     /// <remarks>

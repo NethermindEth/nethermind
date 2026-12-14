@@ -35,7 +35,16 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
     public async Task RunStateSyncRounds_WithMultiTargetPivot_SyncsAllTargetsBeforeFinalizing(
         [Values] Backend backend,
         [Values(0, 2)] int gapBlockCount,
-        [Values] bool verifyTrieOnStateSyncFinished)
+        [Values] bool verifyTrieOnStateSyncFinished) =>
+        await AssertMultiTargetSync(backend, gapBlockCount, verifyTrieOnStateSyncFinished, pivotIsGap: false);
+
+    [Test]
+    public async Task Stores_snapshot_when_the_final_pivot_is_a_gap(
+        [Values(Backend.PatriciaSnap, Backend.FlatSnap)] Backend backend,
+        [Values] bool verifyTrieOnStateSyncFinished) =>
+        await AssertMultiTargetSync(backend, 2, verifyTrieOnStateSyncFinished, pivotIsGap: true);
+
+    private async Task AssertMultiTargetSync(Backend backend, int gapBlockCount, bool verifyTrieOnStateSyncFinished, bool pivotIsGap)
     {
         bool useFlatDb = backend == Backend.FlatSnap;
         bool snapSync = backend != Backend.PatriciaFast;
@@ -73,6 +82,8 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             .WithNumber((ulong)(gapBlockCount + 1) * 25)
             .WithStateRoot(remote.StateTree.RootHash)
             .TestObject;
+
+        if (pivotIsGap) gapBlocks = [.. gapBlocks, xdcFinalPivot];
 
         IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
         snapshotManager.GetGapBlocks(xdcFinalPivot).Returns(gapBlocks);
@@ -134,7 +145,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
                 Assert.That(
                     stateBoundary.OldestStateBlock,
                     Is.Null,
-                    "state boundary must not advance while gap snapshots are stored");
+                    "state boundary must not advance before gap snapshots are stored");
             }
         });
 
@@ -149,7 +160,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         {
             foreach (XdcBlockHeader gapBlock in gapBlocks)
             {
-                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(!useFlatDb), $"gap block {gapBlock.Number} state retention");
+                Assert.That(stateReader.HasStateForBlock(gapBlock), Is.EqualTo(!useFlatDb || gapBlock == xdcFinalPivot), $"gap block {gapBlock.Number} state retention");
             }
 
             if (snapSync)
