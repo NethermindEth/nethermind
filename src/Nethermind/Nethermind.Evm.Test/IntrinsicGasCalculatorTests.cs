@@ -491,6 +491,26 @@ namespace Nethermind.Evm.Test
         }
 
         [Test]
+        public void IntrinsicGasMemo_Reuses_equal_results_without_mutating_previous_transactions()
+        {
+            Transaction first = Build.A.Transaction.WithData([1, 0]).TestObject;
+            Transaction second = Build.A.Transaction.WithData([0, 1]).TestObject;
+            IntrinsicGas<EthereumGasPolicy> expected = EthereumGasPolicy.CalculateIntrinsicGas(first, Prague.Instance);
+            EthereumGasPolicy.CalculateIntrinsicGas(second, Prague.Instance);
+
+            // The extra zero bytes change both charges while preserving the cache index.
+            Transaction collision = Build.A.Transaction.WithData([1, 0, .. new byte[512]]).TestObject;
+            IntrinsicGas<EthereumGasPolicy> other = EthereumGasPolicy.CalculateIntrinsicGas(collision, Prague.Instance);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(second.IntrinsicGasMemo, Is.SameAs(first.IntrinsicGasMemo));
+                Assert.That(other, Is.Not.EqualTo(expected));
+                Assert.That(other, Is.EqualTo(EthereumGasPolicy.CalculateIntrinsicGasWithoutMemo(collision, Prague.Instance)));
+                Assert.That(EthereumGasPolicy.CalculateIntrinsicGas(first, Prague.Instance), Is.EqualTo(expected));
+            }
+        }
+
+        [Test]
         public void IntrinsicGasMemo_WhenEip2780SenderIsResolved_RecomputesSelfTransfer()
         {
             Transaction tx = Build.A.Transaction

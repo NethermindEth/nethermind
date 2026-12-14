@@ -738,7 +738,7 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         }
 
         gas = CalculateIntrinsicGasWithoutMemo(tx, spec, isEip2780SelfTransfer);
-        Volatile.Write(ref tx.IntrinsicGasMemo, new IntrinsicGasMemo(spec, isEip2780SelfTransfer, gas));
+        Volatile.Write(ref tx.IntrinsicGasMemo, IntrinsicGasMemo.GetOrCreate(spec, isEip2780SelfTransfer, in gas));
         return gas;
     }
 
@@ -781,7 +781,24 @@ public partial struct EthereumGasPolicy : IGasPolicy<EthereumGasPolicy>
         private readonly long _stateGas;
         private readonly ulong _floorGas;
 
-        public IntrinsicGasMemo(IReleaseSpec spec, bool isEip2780SelfTransfer, in IntrinsicGas<EthereumGasPolicy> gas)
+        // The memo is immutable. Equal results can share it even when the transactions differ.
+        [ThreadStatic] private static IntrinsicGasMemo?[]? _recent;
+
+        internal static IntrinsicGasMemo GetOrCreate(IReleaseSpec spec, bool selfTransfer, in IntrinsicGas<EthereumGasPolicy> gas)
+        {
+            if (ZkEvmFlag.IsActive) return new IntrinsicGasMemo(spec, selfTransfer, in gas);
+
+            const int capacity = 64;
+            IntrinsicGasMemo?[] recent = _recent ??= new IntrinsicGasMemo?[capacity];
+            int index = (int)(((gas.Standard.Value >> 2) ^ (gas.FloorGas.Value >> 4)) & (capacity - 1));
+            if (recent[index] is { } memo && ReferenceEquals(memo.Spec, spec) && memo.IsEip2780SelfTransfer == selfTransfer
+                && memo._standardGas == gas.Standard.Value && memo._stateGas == gas.Standard.StateReservoir && memo._floorGas == gas.FloorGas.Value)
+                return memo;
+
+            return recent[index] = new IntrinsicGasMemo(spec, selfTransfer, in gas);
+        }
+
+        private IntrinsicGasMemo(IReleaseSpec spec, bool isEip2780SelfTransfer, in IntrinsicGas<EthereumGasPolicy> gas)
         {
             Debug.Assert(gas.Standard is { StateGasSpill: 0, StateGasSpillRefunded: 0, OutOfGas: false, IndependentStatePool: false }
                 && gas.Standard.StateReservoir == gas.Standard.StateGasUsed
