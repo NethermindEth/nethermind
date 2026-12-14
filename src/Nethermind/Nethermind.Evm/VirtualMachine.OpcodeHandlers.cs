@@ -215,7 +215,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.BASEFEE] = OpcodeHandler<BlkUInt256Opcode<EvmInstructions.OpBaseFee<TGasPolicy>, TBodyTracing>, TTracingInst, TCancelable>();
         if (spec.IsEip4844Enabled)
             lookup[(int)Instruction.BLOBHASH] = OpcodeHandler<BlobHashOpcode<TBodyTracing>, TTracingInst, TCancelable>();
-        if (spec.IsEip8141Enabled)
+        if (SpecFlags.Eip8141(spec))
         {
             // APPROVE ends the frame on every path, so it never continues the dispatch chain.
             lookup[(int)Instruction.APPROVE] = TerminatingOpcodeHandler<ApproveOpcode, TTracingInst, TCancelable>();
@@ -228,7 +228,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.SIGPARAM] = OpcodeHandler<SigParamOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.SIGDATACOPY] = OpcodeHandler<SigDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
         }
-        if (spec.IsEip7906Enabled)
+        if (SpecFlags.Eip7906(spec))
         {
             lookup[(int)Instruction.TXTRACE] = OpcodeHandler<TxTraceOpcode<TBodyTracing>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.EVENTDATACOPY] = OpcodeHandler<EventDataCopyOpcode<TBodyTracing>, TTracingInst, TCancelable>();
@@ -766,7 +766,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 :
 #endif
             GetSelfDestructHandler<TTracingInst, TBodyTracing, TCancelable, OffFlag, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>, Eip8038>(spec);
-        if (spec.IsEip8298Enabled)
+        if (SpecFlags.Eip8298(spec))
             lookup[(int)Instruction.SETCODEFROM] = OpcodeHandler<SetCodeFromOpcode<TBodyTracing, EvmInstructions.AccessSpec<Eip2929, Eip8038, Eip8279>>, TTracingInst, TCancelable>();
     }
 

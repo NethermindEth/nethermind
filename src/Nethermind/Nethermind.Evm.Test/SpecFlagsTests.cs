@@ -52,10 +52,13 @@ public class SpecFlagsTests
         ("Eip4758", nameof(IReleaseSpec.IsEip4758Enabled), static s => s.IsEip4758Enabled),
         ("Eip6780", "SelfdestructOnlyOnSameTransaction", static s => s.SelfdestructOnlyOnSameTransaction),
         ("Eip7708", nameof(IReleaseSpec.IsEip7708Enabled), static s => s.IsEip7708Enabled),
+        ("Eip7906", nameof(IReleaseSpec.IsEip7906Enabled), static s => s.IsEip7906Enabled),
         ("Eip8037", nameof(IReleaseSpec.IsEip8037Enabled), static s => s.IsEip8037Enabled),
         ("Eip8038", nameof(IReleaseSpec.IsEip8038Enabled), static s => s.IsEip8038Enabled),
+        ("Eip8141", nameof(IReleaseSpec.IsEip8141Enabled), static s => s.IsEip8141Enabled),
         ("Eip8246", "RemoveSelfdestructBurn", static s => s.RemoveSelfdestructBurn),
         ("Eip8279", nameof(IReleaseSpec.IsEip8279Enabled), static s => s.IsEip8279Enabled),
+        ("Eip8298", nameof(IReleaseSpec.IsEip8298Enabled), static s => s.IsEip8298Enabled),
         ("Eip8360", nameof(IReleaseSpec.IsEip8360Enabled), static s => s.IsEip8360Enabled),
         ("NetGasMetering", "UseNetGasMetering", static s => s.UseNetGasMetering),
     ];

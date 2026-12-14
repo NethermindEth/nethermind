@@ -42,7 +42,16 @@ internal static partial class SpecFlags
     public const bool ConstEip6780 = true;
 
     /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip7906 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip8141 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip8279 = false;
+
+    /// <inheritdoc cref="ConstEip150"/>
+    public const bool ConstEip8298 = false;
 
     /// <inheritdoc cref="ConstEip150"/>
     public const bool ConstEip8360 = false;
@@ -66,7 +75,13 @@ internal static partial class SpecFlags
 
     public static bool Eip6780(IReleaseSpec spec) => ConstEip6780;
 
+    public static bool Eip7906(IReleaseSpec spec) => ConstEip7906;
+
+    public static bool Eip8141(IReleaseSpec spec) => ConstEip8141;
+
     public static bool Eip8279(IReleaseSpec spec) => ConstEip8279;
+
+    public static bool Eip8298(IReleaseSpec spec) => ConstEip8298;
 
     public static bool Eip8360(IReleaseSpec spec) => ConstEip8360;
 
@@ -108,7 +123,10 @@ internal static partial class SpecFlags
         Check(spec.IsEip3860Enabled, ConstEip3860, "EIP-3860");
         Check(spec.IsEip4758Enabled, ConstEip4758, "EIP-4758");
         Check(spec.SelfdestructOnlyOnSameTransaction, ConstEip6780, "EIP-6780");
+        Check(spec.IsEip7906Enabled, ConstEip7906, "EIP-7906");
+        Check(spec.IsEip8141Enabled, ConstEip8141, "EIP-8141");
         Check(spec.IsEip8279Enabled, ConstEip8279, "EIP-8279");
+        Check(spec.IsEip8298Enabled, ConstEip8298, "EIP-8298");
         Check(spec.IsEip8360Enabled, ConstEip8360, "EIP-8360");
         Check(spec.UseNetGasMetering, ConstNetGasMetering, "NetGasMetering");
         Follows(spec.IsEip2780Enabled, spec.IsEip8038Enabled, "EIP-2780", "EIP-8038");
