@@ -27,6 +27,7 @@ namespace Nethermind.Synchronization.ParallelSync
         private readonly IFullStateFinder _fullStateFinder = fullStateFinder ?? throw new ArgumentNullException(nameof(fullStateFinder));
 
         public ulong FindBestFullState() => _fullStateFinder.FindBestFullState();
+        public void OnStateSynced(ulong blockNumber) => _fullStateFinder.OnStateSynced(blockNumber);
         public ulong FindBestHeader() => _blockTree.BestSuggestedHeader?.Number ?? _blockTree.Head?.Number ?? 0UL;
         public ulong FindBestFullBlock()
         {

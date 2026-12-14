@@ -350,6 +350,63 @@ public class ChainLevelInfoRepositoryTests
         Assert.That(repository.LoadLevel(1), Is.Null);
     }
 
+    [TestCase(false, true, Commit.Direct, false)]
+    [TestCase(false, true, Commit.Flush, false)]
+    [TestCase(false, true, Commit.Dispose, false)]
+    [TestCase(false, true, Commit.Dispose, true)]
+    [TestCase(true, true, Commit.Flush, false)]
+    [TestCase(true, true, Commit.Dispose, false)]
+    [TestCase(false, false, Commit.Direct, false)]
+    [TestCase(false, false, Commit.Flush, false)]
+    [TestCase(false, false, Commit.Dispose, false)]
+    [TestCase(false, false, Commit.Dispose, true)]
+    public void LoadLevel_does_not_keep_a_level_read_before_its_replacement_was_written(bool delete, bool stored, Commit commit, bool nestedBatch)
+    {
+        TestMemDb db = new();
+        using IContainer container = CreateContainer(db);
+        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
+        if (stored) PersistUncached(repository, db, new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakA, 1)));
+        ChainLevelInfo replacement = delete ? null : new ChainLevelInfo(true, new BlockInfo(TestItem.KeccakB, 2));
+        ChainLevelInfo loadedBeforeWrite = null;
+        db.WriteFunc = (_, _) =>
+        {
+            db.WriteFunc = null;
+            // The replacement can leave the cache before its write lands.
+            ((IClearableCache)repository).ClearCache();
+            loadedBeforeWrite = repository.LoadLevel(1);
+            return true;
+        };
+
+        if (commit == Commit.Direct)
+        {
+            repository.PersistLevel(1, replacement);
+        }
+        else
+        {
+            using BatchWrite batch = repository.StartBatch();
+            if (delete) repository.Delete(1, batch);
+            else repository.PersistLevel(1, replacement, batch);
+            // A nested batch commits nothing of the outer batch's.
+            if (nestedBatch) repository.StartBatch().Dispose();
+            if (commit == Commit.Flush)
+            {
+                batch.Flush();
+                AssertReplaced();
+            }
+        }
+
+        AssertReplaced();
+
+        void AssertReplaced()
+        {
+            Assert.That(loadedBeforeWrite, stored ? Is.Not.Null : Is.Null, "the level must be loaded before its replacement is written");
+            if (delete) Assert.That(repository.LoadLevel(1), Is.Null);
+            else AssertChainLevelInfo(repository.LoadLevel(1), replacement);
+        }
+    }
+
+    public enum Commit { Direct, Flush, Dispose }
+
     [Test]
     public void Delete_clears_a_level_loaded_before_the_db_delete()
     {
@@ -405,33 +462,6 @@ public class ChainLevelInfoRepositoryTests
         }
 
         Assert.That(repository.LoadLevel(1), Is.SameAs(level));
-    }
-
-    [TestCase(false, false, false)]
-    [TestCase(true, false, false)]
-    [TestCase(true, true, false)]
-    [TestCase(true, false, true)]
-    public void LoadLevel_serves_a_level_evicted_and_missed_while_it_is_written(bool inBatch, bool flush, bool nestedBatch)
-    {
-        SetHookDb db = new();
-        using IContainer container = CreateContainer(db);
-        IChainLevelInfoRepository repository = container.Resolve<IChainLevelInfoRepository>();
-        ChainLevelInfo level = new(true, new BlockInfo(TestItem.KeccakA, 1));
-        db.BeforeSet = () =>
-        {
-            db.BeforeSet = null;
-            ((IClearableCache)repository).ClearCache();
-            Assert.That(repository.LoadLevel(1), Is.Null);
-        };
-
-        using (BatchWrite batch = repository.StartBatch())
-        {
-            repository.PersistLevel(1, level, inBatch ? batch : null);
-            if (nestedBatch) repository.StartBatch().Dispose();
-            if (flush) batch.Flush();
-        }
-
-        AssertChainLevelInfo(repository.LoadLevel(1), level);
     }
 
     [Test]
@@ -704,17 +734,6 @@ public class ChainLevelInfoRepositoryTests
                 byte[] value = Get(keys.Slice(i * keyLength, keyLength));
                 values[i] = value is null ? default! : decoder.Decode(value);
             }
-        }
-    }
-
-    private sealed class SetHookDb : TestMemDb
-    {
-        public Action BeforeSet { get; set; }
-
-        public override void Set(ReadOnlySpan<byte> key, byte[] value, WriteFlags flags = WriteFlags.None)
-        {
-            BeforeSet?.Invoke();
-            base.Set(key, value, flags);
         }
     }
 

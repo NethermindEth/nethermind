@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -29,7 +28,7 @@ namespace Nethermind.State.Repositories
         private const int CacheSize = 512;
 
         private readonly object _writeLock = new();
-        private long _invalidations;
+        private long _deletions;
         private readonly AssociativeCache<LevelNumber, ChainLevelInfo> _blockInfoCache = new(CacheSize);
         private readonly IRlpDecoder<ChainLevelInfo> _decoder = Rlp.GetDecoder<ChainLevelInfo>()
             ?? throw new InvalidOperationException($"No RLP decoder is registered for {nameof(ChainLevelInfo)}.");
@@ -64,16 +63,30 @@ namespace Nethermind.State.Repositories
                 {
                     _blockInfoCache.Delete(in key);
                     _blockInfoDb.Delete(number);
-                    Interlocked.Increment(ref _invalidations);
+                    Interlocked.Increment(ref _deletions);
                     // A load that read the level before the db delete may have cached it since.
                     _blockInfoCache.Delete(in key);
                 }
             }
             else
             {
-                Interlocked.Increment(ref _invalidations);
+                Interlocked.Increment(ref _deletions);
                 _blockInfoCache.Delete(in key);
-                batch.WriteBatch.Delete(number);
+                batch.Delete(number);
+            }
+        }
+
+        /// <summary>Withdraws a level cached for <paramref name="number"/> other than the <paramref name="committed"/> one.</summary>
+        /// <remarks>A load that read the db before the commit may have cached the level it replaced since, while the
+        /// committed level was out of the cache. The counter is bumped first so such a load withdraws its own entry
+        /// when this one misses it.</remarks>
+        private void ReconcileCommittedLevel(ulong number, ChainLevelInfo? committed)
+        {
+            Interlocked.Increment(ref _deletions);
+            LevelNumber key = new(number);
+            if (_blockInfoCache.TryGetNoRefresh(in key, out ChainLevelInfo? cached) && cached is not null && !ReferenceEquals(cached, committed))
+            {
+                _blockInfoCache.TryRemove(in key, cached);
             }
         }
 
@@ -84,8 +97,7 @@ namespace Nethermind.State.Repositories
                 _blockInfoCache.Set(new LevelNumber(number), level);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
                 _blockInfoDb.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
-                Interlocked.Increment(ref _invalidations);
-                WithdrawMissingLevel(number);
+                ReconcileCommittedLevel(number, level);
             }
 
             if (batch is null || batch.Disposed)
@@ -98,46 +110,30 @@ namespace Nethermind.State.Repositories
             else
             {
                 _blockInfoCache.Set(new LevelNumber(number), level);
-                batch.AddWrittenLevel(number);
                 using ArrayPoolSpan<byte> rlp = _decoder.EncodeToArrayPoolSpan(level);
-                batch.WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+                batch.Put(number, level, rlp);
             }
         }
 
-        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, OnBatchCommitted);
-
-        private void OnBatchCommitted(IReadOnlyList<ulong> writtenLevels)
-        {
-            Interlocked.Increment(ref _invalidations);
-            foreach (ulong number in writtenLevels) WithdrawMissingLevel(number);
-        }
-
-        /// <summary>Withdraws the miss cached for a level that has just been written to the database.</summary>
-        /// <remarks>A level being persisted can be evicted from the cache before its write lands, and a load in that
-        /// window finds it missing from the database. A level cached since stays.</remarks>
-        private void WithdrawMissingLevel(ulong number)
-        {
-            LevelNumber key = new(number);
-            _blockInfoCache.TryRemove(in key, MissingLevel);
-        }
+        public BatchWrite StartBatch() => new(_writeLock, _blockInfoDb.StartWriteBatch, ReconcileCommittedLevel);
 
         public ChainLevelInfo? LoadLevel(ulong number)
         {
             LevelNumber key = new(number);
             if (TryGetCached(in key, out ChainLevelInfo? level)) return level;
 
-            long invalidations = Volatile.Read(ref _invalidations);
+            long deletions = Volatile.Read(ref _deletions);
             level = _blockInfoDb.Get(number, _decoder);
             ChainLevelInfo cacheEntry = level ?? MissingLevel;
 
             if (_blockInfoCache.TryAdd(in key, cacheEntry))
             {
-                // A delete or batch commit that ran during this load may already have cleared the cache, so the level
-                // read before it must not stay cached. The barrier orders the cache insert before the counter read,
-                // against the increment before their last cache removal. Only this load's own entry is withdrawn: a
-                // level a writer cached since, possibly in a batch not yet committed, stays.
+                // A delete that ran during this load may already have cleared the cache, so the level read before it
+                // must not stay cached. The barrier orders the cache insert before the counter read, against Delete's
+                // increment before its last cache removal. Only this load's own entry is withdrawn: a level a writer
+                // cached since, possibly in a batch not yet committed, stays.
                 Interlocked.MemoryBarrier();
-                if (Volatile.Read(ref _invalidations) != invalidations) _blockInfoCache.TryRemove(in key, cacheEntry);
+                if (Volatile.Read(ref _deletions) != deletions) _blockInfoCache.TryRemove(in key, cacheEntry);
             }
             else if (TryGetCachedNoRefresh(in key, out ChainLevelInfo? cached))
             {

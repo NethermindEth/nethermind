@@ -21,6 +21,7 @@ using Nethermind.Core.Buffers;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
@@ -232,11 +233,18 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         {
             // A queued ancestor can still fail execution and move latestValidHash backwards.
             // Let an ancestor already answered VALID finish committing within this request's budget.
-            if (lastValidHash is not null && !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+            Hash256 ancestor = lastValidHash ?? block.ParentHash!;
+            if (!_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
             {
-                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(lastValidHash, RemainingBudget(deadline), _timeProvider));
-                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(lastValidHash).IsCompleted)
+                bool hasExecutedCopy = await WriteReceivedIfWaiting(receivedLine, _processingQueue.WaitForExecutedCopyAsync(ancestor, RemainingBudget(deadline), _timeProvider));
+                if (!hasExecutedCopy || !_processingQueue.WaitUntilRemovedAsync(ancestor).ConsumeIsCompleted())
                     return NewPayloadV1Result.Syncing;
+            }
+
+            if (lastValidHash is null && block.Number > 0 &&
+                _blockTree.GetInfo(block.Number - 1, ancestor).Info is { WasProcessed: true })
+            {
+                _invalidChainTracker.OnInvalidBlock(block.Hash!, ancestor, parentExecuted: true);
             }
 
             // Queue removal publishes invalidation before completing, so refresh the earlier snapshot.
@@ -264,7 +272,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             if (!_blockValidator.ValidateOrphanedBlock(block!, out string? error))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"orphaned block is invalid: {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: false);
                 return NewPayloadV1Result.Invalid(null, $"Invalid block without parent: {error}.");
             }
 
@@ -375,7 +383,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             if (!_blockValidator.ValidateSuggestedBlock(block, parentHeader, out string? error, validateHashes: false))
             {
                 if (_logger.IsWarn) _logger.Warn(InvalidBlockHelper.GetMessage(block, $"suggested block is invalid, {error}"));
-                RecordBadBlock(block);
+                RecordBadBlock(block, parentExecuted: parentBlockInfo is { WasProcessed: true });
                 return NewPayloadV1Result.Invalid(null, error);
             }
 
@@ -632,7 +640,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// Pre-process rejection sites (failed orphan validation, failed suggested-block
     /// validation) previously skipped these two.
     /// </remarks>
-    private void RecordBadBlock(Block block)
+    private void RecordBadBlock(Block block, bool parentExecuted)
     {
         if (block.Hash is null) return;
 
@@ -642,7 +650,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             Nethermind.Blockchain.Metrics.BadBlocksByNethermindNodes++;
         }
 
-        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash);
+        _invalidChainTracker.OnInvalidBlock(block.Hash, block.ParentHash, parentExecuted);
         _blockTree.ReportBadBlock(block);
     }
 

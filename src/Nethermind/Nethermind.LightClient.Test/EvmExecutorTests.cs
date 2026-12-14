@@ -1748,6 +1748,7 @@ public class EvmExecutorTests
     [TestCase("too-many-blocks", ErrorCodes.ClientLimitExceededError)]
     [TestCase("blocks-out-of-order", ErrorCodes.InvalidInputBlocksOutOfOrder)]
     [TestCase("malformed", ErrorCodes.InvalidParams)]
+    [TestCase("fee-cap-below-priority-fee", ErrorCodes.InvalidParams)]
     public async Task Simulate_rejects_invalid_requests_with_the_simulate_error_codes(string scenario, int expectedCode)
     {
         FakeSource source = new([0x00]);
@@ -1756,6 +1757,10 @@ public class EvmExecutorTests
         object payload = scenario switch
         {
             "empty" => new { blockStateCalls = Array.Empty<object>() },
+            "fee-cap-below-priority-fee" => new
+            {
+                blockStateCalls = new[] { new { calls = new[] { new { from = Contract.ToString(), to = Contract.ToString(), maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x2" } } } },
+            },
             "too-many-blocks" => new { blockStateCalls = Enumerable.Repeat(new { calls = Array.Empty<object>() }, 17).ToArray() },
             "blocks-out-of-order" => new
             {

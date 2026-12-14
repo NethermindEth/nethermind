@@ -103,7 +103,11 @@ internal static class PatriciaSnapProof
     {
         if (child is TrieNode childNode)
         {
-            return !childNode.IsBoundaryProofNode;
+            if (childNode.NodeType != NodeType.Unknown || childNode.FullRlp.IsNotNullOrEmpty)
+                return !childNode.IsBoundaryProofNode;
+
+            if (childNode.Keccak is not { } childHash) return false;
+            child = childHash;
         }
 
         ValueHash256 childKeccak;

@@ -130,38 +130,109 @@ public class ForwardCommitmentCaptureTests
     }
 
     [Test]
-    public void A_capture_round_holding_more_trie_bytes_than_the_bound_is_skipped_and_the_next_round_restarts_the_series()
+    public void A_round_that_follows_another_extends_the_series_and_its_coverage()
     {
-        HistoryWriter writer = CreateWriter(maxBufferedBytes: 150);
         for (ulong block = 0; block <= 3; block++) CommitBlock(block, PerChangePath, LeafRlp((int)block));
-
-        writer.CaptureUpTo(StateAt(3), _repository, CancellationToken.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(AccountRowAtOrBelow(PerChangePath, 3, exact: true), Is.Null,
-                "a round whose buffered trie nodes exceed the byte bound is dropped whole; the retrofit walk owns that range");
-            Assert.That(_metadata.TryGetTipSeries(out _, out _), Is.False, "nothing was replayed, so no tip series may claim the range");
-        }
+        _writer.CaptureUpTo(StateAt(3), _repository, CancellationToken.None);
 
         CommitBlock(4, PerChangePath, LeafRlp(4));
-        writer.CaptureUpTo(StateAt(4), _repository, CancellationToken.None);
+        _writer.CaptureUpTo(StateAt(4), _repository, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(AccountRowAtOrBelow(PerChangePath, 4, exact: true), Is.EqualTo(LeafRlp(4)),
-                "an oversized round is a capacity condition of that round alone; the next round that fits is captured, the series restarting there");
-            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 4 && frontier == 4, Is.True);
+            for (ulong block = 0; block <= 4; block++)
+            {
+                Assert.That(AccountRowAtOrBelow(PerChangePath, block, exact: true), Is.EqualTo(LeafRlp((int)block)),
+                    $"every round is replayed whole, so block {block} has its row whichever round captured it");
+            }
+
+            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 0 && frontier == 4, Is.True,
+                "no round is skipped, so the series never restarts above a gap");
+            Assert.That(_metadata.TryGetCoverage(out ulong from, out ulong to) && from == 0 && to == 4, Is.True,
+                "coverage only extends across a contiguous series; a from-genesis node has nothing else to close a gap with");
         }
     }
 
     [Test]
-    public void Recapturing_a_buffered_block_near_the_byte_bound_replaces_it_instead_of_dropping_the_round()
+    public void A_round_of_thousands_of_blocks_is_captured_whole()
     {
-        FlatDbConfig config = new() { HistoryEnabled = true, ArchiveProofBuildEnabled = true };
-        (HistoryAvailability _, HistoryRowFormat rowFormat) = HistoryColumnsWriter.CreateSharedFormat(_historyColumns, config);
-        ArchiveProofSettings settings = new(config, rowFormat, LimboLogs.Instance);
-        ForwardCommitmentCapture capture = Track(new ForwardCommitmentCapture(_historyColumns, Policy, _metadata, settings, CreateReclaimer(settings), LimboLogs.Instance, maxBufferedBytes: 150));
+        const ulong head = 5000;
+        for (ulong block = 0; block <= head; block++) CommitBlock(block, PerChangePath, LeafRlp((int)(block % 251)));
+
+        _writer.CaptureUpTo(StateAt(head), _repository, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(AccountRowAtOrBelow(PerChangePath, head, exact: true), Is.EqualTo(LeafRlp((int)(head % 251))),
+                "a round holds its snapshots by lease, so neither its length nor the size of its nodes is a reason to drop it");
+            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 0 && frontier == head, Is.True);
+            Assert.That(_metadata.TryGetCoverage(out ulong from, out ulong to) && from == 0 && to == head, Is.True,
+                "a dropped round would leave a gap that nothing closes on a from-genesis node, and coverage would stop below it for good");
+        }
+    }
+
+    [Test]
+    public void Failed_capture_stops_replay_even_when_building_is_enabled()
+    {
+        ForwardCommitmentCapture capture = CreateCapture();
+        Snapshot snapshot = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
+        snapshot.Dispose();
+        Assert.That(capture.IsCapturing, Is.True);
+
+        capture.Capture(0, snapshot);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(capture.Enabled, Is.True);
+            Assert.That(capture.IsCapturing, Is.False);
+        }
+    }
+
+    [Test]
+    public void Capture_releases_snapshot_and_only_writes_completed_rounds([Values] bool discard)
+    {
+        ForwardCommitmentCapture capture = CreateCapture();
+        Snapshot snapshot = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
+        snapshot.Content.SetStateNodeRlp(_buffer, PerChangePath, LeafRlp(0));
+
+        capture.Capture(0, snapshot);
+        snapshot.Dispose();
+        if (discard) capture.Discard();
+        capture.Complete();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshot.TryAcquire(), Is.False);
+            Assert.That(_metadata.TryGetTipSeries(out _, out _), Is.EqualTo(!discard));
+            Assert.That(AccountRowAtOrBelow(PerChangePath, 0, exact: true), Is.EqualTo(discard ? null : LeafRlp(0)));
+        }
+    }
+
+    [Test]
+    public void A_block_converted_to_the_persisted_tier_is_replayed_from_its_persisted_snapshot()
+    {
+        for (ulong block = 0; block <= 3; block++) CommitBlock(block, PerChangePath, LeafRlp((int)block));
+        ConvertToPersistedTier(1);
+        ConvertToPersistedTier(2);
+
+        _writer.CaptureUpTo(StateAt(3), _repository, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (ulong block = 0; block <= 3; block++)
+            {
+                Assert.That(AccountRowAtOrBelow(PerChangePath, block, exact: true), Is.EqualTo(LeafRlp((int)block)),
+                    $"the row at block {block} must hold that block's node, whichever tier held its snapshot");
+            }
+
+            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 0 && frontier == 3, Is.True);
+        }
+    }
+
+    [Test]
+    public void Recapturing_a_block_of_the_round_replaces_its_earlier_capture()
+    {
+        ForwardCommitmentCapture capture = CreateCapture();
         Snapshot first = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
         first.Content.SetStateNodeRlp(_buffer, PerChangePath, LeafRlp(0));
         Snapshot again = _resourcePool.CreateSnapshot(StateId.PreGenesis, StateAt(0), ResourcePool.Usage.ReadOnlyProcessingEnv, _buffer);
@@ -169,12 +240,14 @@ public class ForwardCommitmentCaptureTests
 
         capture.Capture(0, first);
         capture.Capture(0, again);
-        capture.Complete();
+        first.Dispose();
+        again.Dispose();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 0 && frontier == 0, Is.True,
-                "capturing a block number that is already buffered replaces it; the bound must be judged on the bytes the buffer would actually hold, not on the old and new copy added together");
+            Assert.That(first.TryAcquire(), Is.False, "capturing a block number that is already held replaces it, and the replaced snapshot is let go at once");
+            capture.Complete();
+            Assert.That(_metadata.TryGetTipSeries(out ulong start, out ulong frontier) && start == 0 && frontier == 0, Is.True);
             Assert.That(AccountRowAtOrBelow(PerChangePath, 0, exact: true), Is.EqualTo(LeafRlp(1)), "the later capture of the block is the one that is kept");
         }
     }
@@ -260,14 +333,12 @@ public class ForwardCommitmentCaptureTests
         }
     }
 
-    private HistoryWriter CreateWriter(long maxBufferedBytes)
+    private ForwardCommitmentCapture CreateCapture()
     {
         FlatDbConfig config = new() { HistoryEnabled = true, ArchiveProofBuildEnabled = true };
-        (HistoryAvailability availability, HistoryRowFormat rowFormat) = HistoryColumnsWriter.CreateSharedFormat(_historyColumns, config);
+        (HistoryAvailability _, HistoryRowFormat rowFormat) = HistoryColumnsWriter.CreateSharedFormat(_historyColumns, config);
         ArchiveProofSettings settings = new(config, rowFormat, LimboLogs.Instance);
-        ForwardCommitmentCapture bounded = Track(new ForwardCommitmentCapture(
-            _historyColumns, Policy, _metadata, settings, CreateReclaimer(settings), LimboLogs.Instance, maxBufferedBytes));
-        return new HistoryWriter(_db, _historyColumns, config, availability, rowFormat, LimboLogs.Instance, bounded);
+        return Track(new ForwardCommitmentCapture(_historyColumns, Policy, _metadata, settings, CreateReclaimer(settings), LimboLogs.Instance));
     }
 
     private void CommitBlock(ulong block, in TreePath path, byte[] rlp)
@@ -282,6 +353,18 @@ public class ForwardCommitmentCaptureTests
     {
         Assert.That(_repository.TryAdd(snapshot, SnapshotTier.InMemoryBase), Is.True, "precondition: the block's snapshot is in the repository");
         _repository.AddStateId(StateAt(block));
+    }
+
+    private void ConvertToPersistedTier(ulong block)
+    {
+        Assert.That(_repository.TryLeaseInMemoryState(StateAt(block), SnapshotTier.InMemoryBase, out Snapshot? snapshot), Is.True,
+            $"precondition: block {block} base must be in memory to convert");
+        using (snapshot)
+        {
+            _tier.Loader.ConvertAndRegister(snapshot!);
+        }
+
+        _repository.RemoveAndReleaseInMemoryKnownState(StateAt(block), SnapshotTier.InMemoryBase);
     }
 
     private byte[]? AccountRowAtOrBelow(in TreePath path, ulong suffix, bool exact)

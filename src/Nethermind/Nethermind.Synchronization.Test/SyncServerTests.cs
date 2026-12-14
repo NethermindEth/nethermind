@@ -387,6 +387,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Block? remoteBestBlock = remoteBlockTree.FindBlock(9, BlockTreeLookupOptions.None);
@@ -602,6 +603,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             testSpecProvider,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
         ctx.SpecProvider = testSpecProvider;
         ctx.LocalBlockTree = localBlockTree;
@@ -638,6 +640,25 @@ public class SyncServerTests
 
         Block? parentBlock = remoteBlockTree.FindBlock(8, BlockTreeLookupOptions.None);
         Assert.That(localBlockTree.GetTotalDifficulty(localBlockTree.BestSuggestedHeader), Is.EqualTo(remoteBlockTree.GetTotalDifficulty(parentBlock!.Header) + block.Difficulty));
+    }
+
+    [Test]
+    public void Early_block_can_be_suggested_again_when_due()
+    {
+        Context ctx = new();
+        BlockTree local = Build.A.BlockTree().OfChainLength(9).TestObject;
+        BlockTree remote = Build.A.BlockTree().OfChainLength(10).TestObject;
+        Block block = remote.Head!;
+        UInt256 totalDifficulty = remote.GetTotalDifficulty(block.Header)!.Value;
+        IBlockAdmissionDelay admission = Substitute.For<IBlockAdmissionDelay>();
+        admission.ShouldDefer(block.Header).Returns(true, false);
+        using SyncServer server = ctx.CreateSyncServer(local, admissionDelay: admission);
+
+        server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+        Assert.That(local.BestSuggestedHeader!.Hash, Is.EqualTo(block.ParentHash));
+
+        server.AddNewBlock(block, totalDifficulty, ctx.NodeWhoSentTheBlock);
+        Assert.That(local.BestSuggestedHeader.Hash, Is.EqualTo(block.Hash));
     }
 
     [Test]
@@ -889,6 +910,7 @@ public class SyncServerTests
             Policy.FullGossip,
             Substitute.For<IHistoryPruner>(),
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance,
             Substitute.For<ISyncPointers>());
 
@@ -1030,6 +1052,7 @@ public class SyncServerTests
             Policy.FullGossip,
             ctx.HistoryPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance);
 
         Hash256 nodeKey = TestItem.KeccakA;
@@ -1177,6 +1200,7 @@ public class SyncServerTests
             Policy.FullGossip,
             historyPruner,
             MainnetSpecProvider.Instance,
+            NoBlockAdmissionDelay.Instance,
             LimboLogs.Instance))
         {
             BlockHeader oldest = blockTree.Genesis!;
@@ -1538,6 +1562,7 @@ public class SyncServerTests
                 gossipPolicy ?? Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
                 SyncPointers);
         }
@@ -1566,7 +1591,8 @@ public class SyncServerTests
             IReceiptFinder? receiptFinder = null,
             IHeaderStore? headerStore = null,
             IChainLevelInfoRepository? chainLevelInfoRepository = null,
-            IBlockStore? blockStore = null) =>
+            IBlockStore? blockStore = null,
+            IBlockAdmissionDelay? admissionDelay = null) =>
 
             new(
                 WorldStateManager,
@@ -1585,6 +1611,7 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 specProvider ?? MainnetSpecProvider.Instance,
+                admissionDelay ?? NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance,
                 chainLevelInfoRepository: chainLevelInfoRepository);
 
@@ -1606,6 +1633,7 @@ public class SyncServerTests
                 Policy.FullGossip,
                 HistoryPruner,
                 MainnetSpecProvider.Instance,
+                NoBlockAdmissionDelay.Instance,
                 LimboLogs.Instance);
     }
 }

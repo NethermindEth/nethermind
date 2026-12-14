@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 
 namespace Nethermind.State.Repositories
 {
@@ -12,18 +13,18 @@ namespace Nethermind.State.Repositories
     {
         private readonly object _lockObject;
         private readonly Func<IWriteBatch> _writeBatchFactory;
-        private readonly Action<IReadOnlyList<ulong>> _onCommit;
-        private readonly List<ulong> _writtenLevels = [];
+        private readonly Action<ulong, ChainLevelInfo?> _onLevelCommitted;
+        private readonly Dictionary<ulong, ChainLevelInfo?> _writtenLevels = [];
         private bool _lockTaken;
         private int _disposed;
 
-        /// <param name="onCommit">Runs after each write batch is committed, while the write lock is still held, with the
-        /// levels written to it.</param>
-        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action<IReadOnlyList<ulong>> onCommit)
+        /// <param name="onLevelCommitted">Called once a commit lands with each level number written in it and the
+        /// last level written there, <c>null</c> for a delete.</param>
+        public BatchWrite(object lockObject, Func<IWriteBatch> writeBatchFactory, Action<ulong, ChainLevelInfo?> onLevelCommitted)
         {
             _lockObject = lockObject;
             _writeBatchFactory = writeBatchFactory;
-            _onCommit = onCommit;
+            _onLevelCommitted = onLevelCommitted;
             Monitor.Enter(_lockObject, ref _lockTaken);
 
             try
@@ -49,7 +50,25 @@ namespace Nethermind.State.Repositories
             IWriteBatch old = WriteBatch;
             WriteBatch = _writeBatchFactory();
             old.Dispose();
-            OnCommitted();
+            ReportCommittedLevels();
+        }
+
+        public void Delete(ulong number)
+        {
+            WriteBatch.Delete(number);
+            _writtenLevels[number] = null;
+        }
+
+        public void Put(ulong number, ChainLevelInfo level, ReadOnlySpan<byte> rlp)
+        {
+            WriteBatch.PutSpan(number.ToBigEndianSpanWithoutLeadingZeros(out _), rlp);
+            _writtenLevels[number] = level;
+        }
+
+        private void ReportCommittedLevels()
+        {
+            foreach ((ulong number, ChainLevelInfo? level) in _writtenLevels) _onLevelCommitted(number, level);
+            _writtenLevels.Clear();
         }
 
         public void Dispose()
@@ -62,7 +81,7 @@ namespace Nethermind.State.Repositories
             try
             {
                 WriteBatch.Dispose();
-                OnCommitted();
+                ReportCommittedLevels();
             }
             finally
             {
@@ -72,15 +91,6 @@ namespace Nethermind.State.Repositories
                     Monitor.Exit(_lockObject);
                 }
             }
-        }
-
-        /// <summary>Records a level written to the current write batch, to pass to the commit callback.</summary>
-        public void AddWrittenLevel(ulong number) => _writtenLevels.Add(number);
-
-        private void OnCommitted()
-        {
-            _onCommit(_writtenLevels);
-            _writtenLevels.Clear();
         }
 
         public IWriteBatch WriteBatch { get; private set; }
