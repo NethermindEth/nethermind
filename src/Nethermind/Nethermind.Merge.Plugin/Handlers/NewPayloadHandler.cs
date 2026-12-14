@@ -258,7 +258,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // Without hasNeverBeenInSync check user won't be able to catch up with the chain,
         // because blocks would be ignored with this check:
         // block.Header.Number <= _syncConfig.PivotNumberParsed
-        bool hasNeverBeenInSync = (_blockTree.Head?.Number ?? 0) == 0;
+        BlockHeader? head = _blockTree.Head?.Header;
+        bool hasNeverBeenInSync = (head?.Number ?? 0) == 0;
         if (hasNeverBeenInSync && block.Header.Number <= _blockTree.SyncPivot.BlockNumber)
         {
             if (_logger.IsInfo) _logger.Info($"Pre-pivot block, ignored and returned Syncing. Result of {requestStr}.");
@@ -267,7 +268,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
         block.Header.TotalDifficulty = _poSSwitcher.FinalTotalDifficulty;
 
-        BlockHeader? parentHeader = _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+        BlockHeader? parentHeader = head is { TotalDifficulty: not null, Hash: { } hash } && hash != Keccak.Zero && hash == block.ParentHash
+            ? head
+            : _blockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
         if (parentHeader is null)
         {
             // Keep full orphan validation because ValidateOrphanedBlock is also used without this handler's hash gate.
