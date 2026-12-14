@@ -79,7 +79,7 @@ public sealed class BuildBlockInfoSkipList(
             for (ulong number = ChunkLength; number <= headNumber; number += ChunkLength)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (BlockInfoSkipList.GetSkipNumber(number) + ChunkLength < number && FindHeader(number) is { } header)
+                if (number - BlockInfoSkipList.GetSkipNumber(number) > ChunkLength && FindHeader(number) is { } header)
                 {
                     blockInfoSkipList.BuildEntry(header);
                 }
@@ -102,8 +102,11 @@ public sealed class BuildBlockInfoSkipList(
         using ArrayPoolList<BlockHeader> headers = new((int)(end - start + 1));
         for (ulong number = start; number <= end; number++)
         {
-            // The main chain can change under a running node, so a header may not be the child of the one before it.
             BlockHeader? header = FindHeader(number);
+
+            // A missing header, or one that is not the child of the one before it as the main chain can change under a
+            // running node, ends the run. The skip list need not be complete, so the entries spanning the break are
+            // left out, to be built by a lookup that needs them.
             if (header is null || (headers.Count > 0 && header.ParentHash != headers[headers.Count - 1].Hash))
             {
                 blockInfoSkipList.BuildPartialEntries(headers);
