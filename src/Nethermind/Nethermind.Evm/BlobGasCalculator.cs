@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -167,41 +168,34 @@ public static class BlobGasCalculator
         UInt256 remainderSum = default;
         for (ulong i = 1; !quotient.IsZero || !remainder.IsZero; i++)
         {
-            if (UInt256.AddOverflow(quotientSum, quotient, out quotientSum))
+            if (AddOverflowExact(quotientSum, quotient, out quotientSum))
             {
                 return true;
             }
 
-            UInt256.Add(in remainderSum, in remainder, out remainderSum);
+            remainderSum += remainder;
 
             // The next term is floor((denominator * quotient + remainder) * num / (denominator * i)).
-            UInt256 iteration = i;
-            UInt256.Multiply(in denominator, in iteration, out UInt256 divisor);
-            UInt256.Multiply(in remainder, in num, out UInt256 remainderProduct);
-            UInt256.Divide(in remainderProduct, in denominator, out UInt256 carry);
-            UInt256.Divide(in quotient, in divisor, out UInt256 high);
-            UInt256.Multiply(in high, in divisor, out UInt256 highProduct);
-            UInt256.Subtract(in quotient, in highProduct, out UInt256 low);
+            UInt256 divisor = denominator * i;
+            UInt256 carry = remainder * num / denominator;
+            UInt256.Divide(quotient, divisor, out UInt256 high);
+            UInt256 low = quotient - high * divisor;
             if (UInt256.MultiplyOverflow(high, num, out UInt256 nextQuotient))
             {
                 return true;
             }
 
-            UInt256.Multiply(in low, in num, out UInt256 lowProduct);
-            UInt256.Add(in lowProduct, in carry, out UInt256 rest);
-            UInt256.Divide(in rest, in divisor, out UInt256 restQuotient);
-            if (UInt256.AddOverflow(nextQuotient, restQuotient, out nextQuotient))
+            UInt256 rest = low * num + carry;
+            if (AddOverflowExact(nextQuotient, rest / divisor, out nextQuotient))
             {
                 return true;
             }
 
-            UInt256.Mod(in rest, in divisor, out UInt256 restRemainder);
-            UInt256.Divide(in restRemainder, in iteration, out remainder);
+            remainder = rest % divisor / i;
             quotient = nextQuotient;
         }
 
-        UInt256.Divide(in remainderSum, in denominator, out UInt256 remainderQuotient);
-        if (UInt256.AddOverflow(quotientSum, remainderQuotient, out feePerBlobGas))
+        if (AddOverflowExact(quotientSum, remainderSum / denominator, out feePerBlobGas))
         {
             feePerBlobGas = UInt256.MaxValue;
             return true;
@@ -209,6 +203,11 @@ public static class BlobGasCalculator
 
         return false;
     }
+
+    // Share the wide addition code across the exact fallback to keep native guest code size bounded.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool AddOverflowExact(in UInt256 left, in UInt256 right, out UInt256 result) =>
+        UInt256.AddOverflow(in left, in right, out result);
 
     public static ulong? CalculateExcessBlobGas(BlockHeader? parentBlockHeader, IReleaseSpec releaseSpec)
     {
