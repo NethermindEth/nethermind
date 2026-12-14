@@ -158,7 +158,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = _opcodeHandlers;
         if (typeof(TTracingInst) == typeof(OffFlag) && TablesHaveFastPaths<TTracingInst>() && RuntimeFeature.IsDynamicCodeSupported &&
-            !HasOpcodeHooks && !_tracerFlags.IsTracingActions && VmState.Env.CodeInfo.GetFusedCode() is { } fused)
+            !HasOpcodeHooks && !_tracerFlags.IsTracingActions && VmState.Env.CodeInfo.GetFusedCode(programCounter) is { } fused)
         {
             stack.DispatchCode = ref MemoryMarshal.GetArrayDataReference(fused);
             handlers = GetFusionHandlers<TCancelable>(handlers);

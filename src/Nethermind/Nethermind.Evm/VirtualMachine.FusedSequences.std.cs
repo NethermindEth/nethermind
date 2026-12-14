@@ -17,12 +17,24 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _fusionSource;
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _fusionHandlers;
 
+    private static readonly ConditionalWeakTable<Array, Array> _fusionTables = [];
+
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetFusionHandlers<TCancelable>(delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source)
         where TCancelable : struct, IFlag
     {
         if (_fusionSource == source)
             return _fusionHandlers!;
 
+        // A refresh replaces the source table. Its fused variant must follow the same lifetime.
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])_fusionTables.GetValue(source, static table => CreateFusionHandlers<TCancelable>(table));
+        _fusionSource = source;
+        _fusionHandlers = handlers;
+        return handlers;
+    }
+
+    private static Array CreateFusionHandlers<TCancelable>(Array source)
+        where TCancelable : struct, IFlag
+    {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] handlers = (delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[])source.Clone();
         handlers[0xC0] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.LessThanCondition, OffFlag, TCancelable>);
         handlers[0xC1] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.GreaterThanCondition, OffFlag, TCancelable>);
@@ -37,9 +49,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         handlers[0xCA] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.EqualCondition, OnFlag, TCancelable>);
         handlers[0xCB] = AsTableEntry(&RawCalliHelper.ExecuteConditionBranch<RawCalliHelper.IsZeroCondition, OnFlag, TCancelable>);
         handlers[0xCC] = AsTableEntry(&RawCalliHelper.ExecuteSelectorJump<TCancelable>);
-        handlers[0xCD] = AsTableEntry(&RawCalliHelper.ExecutePopRun);
-        _fusionSource = source;
-        return _fusionHandlers = handlers;
+        return handlers;
     }
 
     private static partial class RawCalliHelper
@@ -130,6 +140,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static uint ReadCode(ref byte code, nint offset) => Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref code, offset));
+
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteConditionBranch<TCondition, TInverted, TCancelable>(
@@ -324,78 +335,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         Fallback:
             nint fallback = (nint)state.OpcodeHandlers[(int)Instruction.DUP1];
-            IL.EnsureLocal(in fallback);
-
-            IL.Emit.Ldarg(nameof(stack));
-            IL.Emit.Ldarg(nameof(gas));
-            IL.Emit.Ldarg(nameof(state));
-            IL.Emit.Ldarg(nameof(pc));
-            IL.Emit.Ldarg(nameof(opCodeCount));
-            IL.Push(fallback);
-            IL.Emit.Tail();
-            IL.Emit.Calli(new StandAloneMethodSig(
-                CallingConventions.Standard,
-                TypeRef.Type<EvmExceptionType>(),
-                TypeRef.Type<EvmStack>().MakeByRefType(),
-                TypeRef.Type<ulong>(),
-                TypeRef.Type<DispatchState>().MakeByRefType(),
-                TypeRef.Type<nint>(),
-                TypeRef.Type<nint>()));
-            IL.Emit.Ret();
-            throw IL.Unreachable();
-        }
-
-        /// <summary>POP, run with up to three POPs after it as one opcode.</summary>
-        /// <remarks>Compilers drop the words a scope leaves in runs, so a run saves a dispatch per POP after the first.</remarks>
-        [SkipLocalsInit]
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static EvmExceptionType ExecutePopRun(
-            ref EvmStack stack,
-            ulong gas,
-            ref DispatchState state,
-            nint pc,
-            nint opCodeCount)
-        {
-            uint following = ReadCode(ref stack.Code, pc + 1);
-            nint count = (byte)following != (byte)Instruction.POP ? 1
-                : (byte)(following >> 8) != (byte)Instruction.POP ? 2
-                : (byte)(following >> 16) != (byte)Instruction.POP ? 3
-                : 4;
-            ulong cost = (ulong)count * BaseGasCost.GasCost;
-            nint head = stack.Head;
-            if (head < count || gas < cost)
-                goto Fallback;
-
-            gas -= cost;
-            stack.Head = head - count;
-            pc += count;
-            opCodeCount += count;
-
-            nint next = (nint)state.OpcodeHandlers[Unsafe.Add(ref stack.DispatchCode, pc)];
-            IL.EnsureLocal(in next);
-
-            IL.Emit.Ldarg(nameof(stack));
-            IL.Emit.Ldarg(nameof(gas));
-            IL.Emit.Ldarg(nameof(state));
-            IL.Emit.Ldarg(nameof(pc));
-            IL.Emit.Ldarg(nameof(opCodeCount));
-            IL.Push(next);
-            IL.Emit.Tail();
-            IL.Emit.Calli(new StandAloneMethodSig(
-                CallingConventions.Standard,
-                TypeRef.Type<EvmExceptionType>(),
-                TypeRef.Type<EvmStack>().MakeByRefType(),
-                TypeRef.Type<ulong>(),
-                TypeRef.Type<DispatchState>().MakeByRefType(),
-                TypeRef.Type<nint>(),
-                TypeRef.Type<nint>()));
-            IL.Emit.Ret();
-            throw IL.Unreachable();
-
-        Fallback:
-            // Starting over from the first POP: the unfused handler faults on it, or on the POP that runs out. Indexed by the
-            // known opcode, as in the branch condition handler.
-            nint fallback = (nint)state.OpcodeHandlers[(int)Instruction.POP];
             IL.EnsureLocal(in fallback);
 
             IL.Emit.Ldarg(nameof(stack));

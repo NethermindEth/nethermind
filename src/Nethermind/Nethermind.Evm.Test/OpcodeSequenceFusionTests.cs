@@ -13,8 +13,8 @@ namespace Nethermind.Evm.Test;
 
 /// <summary>
 /// Differential tests for the untraced handlers that run an opcode sequence as one dispatch: comparison or ISZERO
-/// followed by <c>PUSH2</c> <c>JUMPI</c> (with an optional ISZERO between), <c>DUP1</c> <c>PUSH4</c> <c>EQ</c>
-/// <c>PUSH2</c> <c>JUMPI</c>, and runs of POP.
+/// followed by <c>PUSH2</c> <c>JUMPI</c> (with an optional ISZERO between), or <c>DUP1</c> <c>PUSH4</c> <c>EQ</c>
+/// <c>PUSH2</c> <c>JUMPI</c>.
 /// </summary>
 /// <remarks>
 /// Each program runs twice: once untraced, where the fused handlers are installed, and once with an instruction
@@ -63,6 +63,7 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
     private Outcome AssertSameAsPlain(byte[] code, ulong gasLimit = 100_000)
     {
         Outcome plain = Run(code, gasLimit, traced: true);
+        Warm(RecipientCode);
         Outcome fused = Run(code, gasLimit, traced: false);
         Assert.That(fused, Is.EqualTo(plain), $"code {code.ToHexString()} gas {gasLimit}");
         return fused;
@@ -77,26 +78,84 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
             AssertSameAsPlain(code, gasLimit);
     }
 
+    private CodeInfo RecipientCode => CodeInfoRepository.GetCachedCodeInfo(Recipient, false, Spec, out _);
+
+    [Test]
+    public void Repeated_untraced_frames_promote_the_cached_code()
+    {
+        byte[] code = [0x60, 1, 0x15, 0x61, 0, 0, 0x57, 0];
+        Outcome plain = Run(code, 100_000, traced: true);
+        for (int i = 1; i < CodeInfo.FusionThreshold; i++)
+            Run(code, 100_000, traced: false);
+
+        Assert.That(RecipientCode.GetFusedCode(1), Is.Null);
+        Outcome hot = Run(code, 100_000, traced: false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(RecipientCode.GetFusedCode(1), Is.Not.Null);
+            Assert.That(hot, Is.EqualTo(plain));
+        }
+    }
+
+    [Test]
+    public void Concurrent_frames_share_the_same_dispatch_buffer()
+    {
+        CodeInfo info = new(new byte[] { 0x15, 0x61, 0, 0, 0x57 });
+        byte[]?[] results = new byte[64][];
+        System.Threading.Tasks.Parallel.For(0, results.Length, i => results[i] = info.GetFusedCode(0));
+        byte[]? dispatch = info.GetFusedCode(1);
+        Assert.That(dispatch, Is.Not.Null);
+        foreach (byte[]? result in results)
+            if (result is not null)
+                Assert.That(result, Is.SameAs(dispatch));
+    }
+
+    private static byte[]? Warm(CodeInfo info)
+    {
+        for (int i = 1; i < CodeInfo.FusionThreshold; i++)
+            info.GetFusedCode(0);
+        return info.GetFusedCode(0);
+    }
+
     [Test]
     public void Dispatch_slots_are_invalid_in_original_code([Range(0xC0, 0xCD)] int slot) =>
-        AssertSameAsPlain([(byte)slot, 0x50, 0x50]);
+        AssertSameAsPlain([(byte)slot, 0x15, 0x61, 0, 0, 0x57]);
 
     [Test]
     public void Codecopy_sees_original_bytes() =>
-        AssertSameAsPlain([0x60, 0x10, 0x60, 0, 0x60, 0, 0x39, 0x60, 0x10, 0x60, 0, 0xf3, 0x50, 0x50, 0xc0, 0xcc]);
+        AssertSameAsPlain([0x60, 0x13, 0x60, 0, 0x60, 0, 0x39, 0x60, 0x13, 0x60, 0, 0xf3, 0x15, 0x61, 0, 0, 0x57, 0xc0, 0xcc]);
 
     [Test]
-    public void Only_matching_code_gets_a_dispatch_copy()
+    public void Only_fresh_frame_entries_count_toward_fusion()
     {
-        CodeInfo plain = new(new byte[] { 0x60, 1, 0x50, 0 });
-        CodeInfo pair = new(new byte[] { 0x50, 0x50 });
-        CodeInfo data = new(new byte[] { 0x61, 0x50, 0x50, 0 });
+        CodeInfo info = new(new byte[] { 0x15, 0x61, 0, 0, 0x57 });
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(plain.GetFusedCode(), Is.Null);
-            Assert.That(data.GetFusedCode(), Is.Null);
-            Assert.That(pair.GetFusedCode()![0], Is.EqualTo(0xCD));
-            Assert.That(pair.CodeSpan[0], Is.EqualTo(0x50));
+            for (int i = 1; i < CodeInfo.FusionThreshold; i++)
+            {
+                Assert.That(info.GetFusedCode(0), Is.Null);
+                Assert.That(info.GetFusedCode(1), Is.Null);
+            }
+
+            byte[]? dispatch = info.GetFusedCode(0);
+            Assert.That(dispatch, Is.Not.Null);
+            Assert.That(dispatch![0], Is.EqualTo(0xC5));
+            Assert.That(info.GetFusedCode(1), Is.SameAs(dispatch));
+            Assert.That(info.CodeSpan[0], Is.EqualTo(0x15));
+        }
+    }
+
+    [TestCase("505050505057")]
+    [TestCase("64156100005700")]
+    [TestCase("1561000056")]
+    [TestCase("15610057")]
+    public void Unmatched_code_never_allocates_a_dispatch_copy(string hex)
+    {
+        CodeInfo info = new(Bytes.FromHexString(hex));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Warm(info), Is.Null);
+            Assert.That(info.GetFusedCode(0), Is.Null);
         }
     }
 
@@ -219,6 +278,7 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
     {
         PollCountingTracer plain = Execute(new PollCountingTracer(traceInstructions: true), fusedCode);
         int plainOpcodes = Machine.OpCodeCount;
+        Warm(RecipientCode);
         PollCountingTracer unfused = Execute(new PollCountingTracer(traceInstructions: false), unfusedCode);
         int unfusedOpcodes = Machine.OpCodeCount;
         PollCountingTracer fused = Execute(new PollCountingTracer(traceInstructions: false), fusedCode);
@@ -239,39 +299,12 @@ public class OpcodeSequenceFusionTests : VirtualMachineTestsBase
     [TestCaseSource(nameof(FusedLoopCases))]
     public void Taken_branch_on_a_cancelable_table_stops_a_cancelled_loop(byte[] fusedCode)
     {
+        Run(fusedCode, 100_000, traced: true);
+        Warm(RecipientCode);
         PollCountingTracer tracer = new(traceInstructions: false, cancelAtPoll: 2);
 
         Assert.Throws<OperationCanceledException>(() => Execute(tracer, fusedCode));
         Assert.That(tracer.PollCount, Is.EqualTo(2), "the first poll is at frame entry and the second at a taken fused branch");
-    }
-
-    [Test]
-    public void Pop_run_matches_plain_execution([Values(1, 2, 3, 4, 5, 9)] int pops)
-    {
-        byte[] pushes = new byte[2 * (pops + 1)];
-        for (int i = 0; i < pops + 1; i++)
-        {
-            pushes[2 * i] = (byte)Instruction.PUSH1;
-            pushes[2 * i + 1] = (byte)i;
-        }
-
-        byte[] code = Code(pushes, Repeat((byte)Instruction.POP, pops), StoreTopAndReturn);
-
-        AssertSameAsPlainAtEveryGasLimit(code);
-    }
-
-    [Test]
-    public void Pop_run_longer_than_the_stack_underflows_at_the_same_opcode([Values(0, 1, 3)] int depth)
-    {
-        byte[] pushes = new byte[2 * depth];
-        for (int i = 0; i < depth; i++)
-        {
-            pushes[2 * i] = (byte)Instruction.PUSH1;
-            pushes[2 * i + 1] = 1;
-        }
-
-        Outcome outcome = AssertSameAsPlain(Code(pushes, Repeat((byte)Instruction.POP, 4), Ops(Instruction.STOP)));
-        Assert.That(outcome.Error, Is.EqualTo(EvmExceptionType.StackUnderflow.ToString()));
     }
 
     [Test]

@@ -2,25 +2,42 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Nethermind.Evm.CodeAnalysis;
 
 public sealed partial class CodeInfo
 {
+    internal const int FusionThreshold = 8;
+    private int _frameEntries;
     private byte[]? _dispatch;
 
-    internal byte[]? GetFusedCode()
+    /// <summary>Returns the shared dispatch buffer for frequently executed code with fusible branches.</summary>
+    /// <remarks>Only the thread crossing the threshold scans the code. Concurrent frames keep using ordinary dispatch.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte[]? GetFusedCode(nint programCounter)
     {
-        byte[] code = Volatile.Read(ref _dispatch) ?? AnalyzeForDispatch();
+        byte[]? code = Volatile.Read(ref _dispatch);
+        if (code is null)
+        {
+            if (programCounter != 0 || _codeLength < 5 || Interlocked.Increment(ref _frameEntries) != FusionThreshold)
+                return null;
+
+            code = AnalyzeForDispatch(CodeSpan);
+            Volatile.Write(ref _dispatch, code);
+        }
+
         return code.Length == 0 ? null : code;
     }
 
-    private byte[] AnalyzeForDispatch()
+    private static byte[] AnalyzeForDispatch(ReadOnlySpan<byte> original)
     {
-        ReadOnlySpan<byte> original = CodeSpan;
+        if (!original.Contains((byte)Instruction.JUMPI))
+            return [];
+
         byte[]? dispatch = null;
-        for (int pc = 0; pc + 1 < original.Length; pc++)
+        for (int pc = 0; pc <= original.Length - 5; pc++)
         {
             byte op = original[pc];
             if (op is >= (byte)Instruction.PUSH1 and <= (byte)Instruction.PUSH32)
@@ -34,16 +51,14 @@ public sealed partial class CodeInfo
             {
                 bool inverted = original[pc + 1] == (byte)Instruction.ISZERO;
                 int push = pc + (inverted ? 2 : 1);
-                if (push + 3 >= original.Length || original[push] != (byte)Instruction.PUSH2 || original[push + 3] != (byte)Instruction.JUMPI)
+                if (push > original.Length - 4 || original[push] != (byte)Instruction.PUSH2 || original[push + 3] != (byte)Instruction.JUMPI)
                     continue;
                 slot = (byte)((inverted ? 0xC6 : 0xC0) + op - (byte)Instruction.LT);
             }
-            else if (op == (byte)Instruction.DUP1 && pc + 10 < original.Length &&
+            else if (op == (byte)Instruction.DUP1 && pc <= original.Length - 11 &&
                 original[pc + 1] == (byte)Instruction.PUSH4 && original[pc + 6] == (byte)Instruction.EQ &&
                 original[pc + 7] == (byte)Instruction.PUSH2 && original[pc + 10] == (byte)Instruction.JUMPI)
                 slot = 0xCC;
-            else if (op == (byte)Instruction.POP && original[pc + 1] == (byte)Instruction.POP)
-                slot = 0xCD;
             else
                 continue;
 
@@ -51,13 +66,17 @@ public sealed partial class CodeInfo
             {
                 // Only dispatch reads this buffer. Keep invalid opcodes invalid even if they alias a fused slot.
                 dispatch = CreatePaddedCode(original);
-                foreach (ref byte value in dispatch.AsSpan())
-                    if (value is >= 0xC0 and <= 0xCD) value = 0xCE;
+                Span<byte> remaining = dispatch.AsSpan(0, original.Length);
+                int collision;
+                while ((collision = remaining.IndexOfAnyInRange((byte)0xC0, (byte)0xCC)) >= 0)
+                {
+                    remaining[collision] = 0xCD;
+                    remaining = remaining[(collision + 1)..];
+                }
             }
             dispatch[pc] = slot;
         }
 
-        byte[] result = dispatch ?? Array.Empty<byte>();
-        return Interlocked.CompareExchange(ref _dispatch, result, null) ?? result;
+        return dispatch ?? [];
     }
 }
