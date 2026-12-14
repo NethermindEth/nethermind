@@ -158,13 +158,13 @@ public class GossipMessageValidatorTests
     }
 
     [Test]
-    public void Metrics_attestation_topic_labels_use_the_canonical_subnet([Values("05", "0000005")] string suffix, [Values] bool digestInEffect)
+    public void Metrics_attestation_topic_labels_use_the_canonical_subnet([Values(5, 63)] int subnet, [Values("0", "000000")] string zeros, [Values] bool digestInEffect)
     {
         (GossipMessageValidator validator, _, _) = Create();
-        string name = "beacon_attestation_" + suffix;
-        StringLabel canonical = new(GossipTopics.BeaconAttestationTopicNames[5]);
+        string name = "beacon_attestation_" + zeros + subnet;
+        StringLabel canonical = new(GossipTopics.BeaconAttestationTopicNames[subnet]);
         StringLabel supplied = new(name);
-        GossipRejectKey canonicalDrop = new(GossipTopics.BeaconAttestationTopicNames[5], GossipDropReason.UnknownTopic);
+        GossipRejectKey canonicalDrop = new(GossipTopics.BeaconAttestationTopicNames[subnet], GossipDropReason.UnknownTopic);
         GossipRejectKey suppliedDrop = new(name, GossipDropReason.UnknownTopic);
         long before = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(canonical);
         long suppliedBefore = Metrics.BeaconChainGossipReceivedByTopic.GetValueOrDefault(supplied);
