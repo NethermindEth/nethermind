@@ -68,12 +68,13 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Javascript_tracer_has_no_webassembly_global()
+    public void Javascript_tracer_has_no_webassembly_global([Values] bool sharedRuntime)
     {
-        using Engine engine = new(Shanghai.Instance);
-        dynamic tracer = engine.CreateTracer("{result:function(){return typeof WebAssembly;}}");
+        using TracerRuntime? runtime = sharedRuntime ? new() : null;
+        using Engine engine = runtime is null ? new(Shanghai.Instance) : new(Shanghai.Instance, runtime);
+        dynamic tracer = engine.CreateTracer("{seen:typeof WebAssembly,result:function(){return [this.seen, typeof WebAssembly].join();}}");
 
-        Assert.That((string)tracer.result(), Is.EqualTo("undefined"));
+        Assert.That((string)tracer.result(), Is.EqualTo("undefined,undefined"));
     }
 
     [TestCase(false, 0)]
