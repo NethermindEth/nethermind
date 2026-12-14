@@ -480,11 +480,11 @@ public partial class EthRpcModuleTests
     {
         IReleaseSpec spec = authorizationList ? Cancun.Instance : Istanbul.Instance;
         using Context ctx = await Context.Create(new TestSpecProvider(spec));
-        string list = authorizationList
-            ? $"\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
-            : "\"accessList\":[]";
+        string fields = authorizationList
+            ? $"\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",\"authorizationList\":[{{\"chainId\":\"0x1\",\"address\":\"{TestItem.AddressC}\",\"nonce\":\"0x0\",\"yParity\":\"0x0\",\"r\":\"0x1\",\"s\":\"0x1\"}}]"
+            : "\"gasPrice\":\"0x1\",\"accessList\":[]";
         using JsonDocument request = JsonDocument.Parse(
-            $"{{\"from\":\"{TestItem.AddressA}\",\"to\":\"{TestItem.AddressB}\",\"maxFeePerGas\":\"0x1\",\"maxPriorityFeePerGas\":\"0x1\",{list}}}");
+            $"{{\"from\":\"{HeldAccount}\",\"to\":\"{TestItem.AddressB}\",{fields}}}");
 
         string response = await ctx.Test.TestEthRpc(method, request.RootElement);
 
@@ -492,8 +492,7 @@ public partial class EthRpcModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(error?["code"]?.Value<int>(), Is.EqualTo(ErrorCodes.InvalidInput), response);
-            if (method == "eth_fillTransaction")
-                Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+            Assert.That(error?["message"]?.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
         }
     }
 
