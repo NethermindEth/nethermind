@@ -130,6 +130,7 @@ internal sealed class GethLikeBlockDeadlineTracer(
         {
             ReleaseDeadline();
         }
+        CheckDeadline();
     }
 
     private void CheckDeadline()

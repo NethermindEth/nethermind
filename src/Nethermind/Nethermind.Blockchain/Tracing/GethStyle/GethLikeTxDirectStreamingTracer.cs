@@ -456,6 +456,7 @@ public sealed class GethLikeTxDirectStreamingTracer : GethLikeTxTracer, ITraceOp
     {
         if (_pipeWriter is null || _writer.BytesCommitted + _writer.BytesPending - _flushedBytes < _flushThresholdBytes) return;
         _writer.Flush();
+        // Treat the whole pipe flush as transport work; pause before it can commit output.
         GethTraceDeadline? deadline = _deadlineScope?.Current;
         deadline?.Pause();
         try
