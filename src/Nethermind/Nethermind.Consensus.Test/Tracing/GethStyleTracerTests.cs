@@ -556,6 +556,22 @@ public class GethStyleTracerTests
     }
 
     [Test]
+    public void Receipt_replay_uses_parent_state_even_when_call_tracing_uses_block_state()
+    {
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        BlockchainProcessorFacade facade = new(processor, new TestSingleReleaseSpecProvider(Osaka.Instance), []);
+        Tracer tracer = new(Substitute.For<IStateReader>(), facade, facade,
+            traceOptions: TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.UseBlockAsBase);
+        Block block = Build.A.Block.TestObject;
+
+        tracer.TraceReceipts(block);
+
+        processor.Received(1).ProcessOne(Arg.Any<Block>(),
+            TraceProcessingOptions.ReadOnlyReplay | ProcessingOptions.ForceSequentialBlockAccessList,
+            Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public void Synthetic_call_uses_the_selected_blocks_post_state([Values] bool useNumber)
     {
         const ulong height = 13;

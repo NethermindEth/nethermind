@@ -10,6 +10,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Logging;
 using Nethermind.State.Repositories;
@@ -38,6 +39,7 @@ namespace Nethermind.Consensus.AuRa
         private readonly ILogger _logger = logManager?.GetClassLogger<AuRaBlockFinalizationManager>() ?? throw new ArgumentNullException(nameof(logManager));
         private IBranchProcessor? _branchProcessor;
         private readonly IValidatorStore _validatorStore = validatorStore ?? throw new ArgumentNullException(nameof(validatorStore));
+        private readonly LruCache<ulong, (ulong Number, Hash256 Hash, ValidatorInfo History)> _finalizationLevels = new(8, "AuRaFinalizationLevels");
         private bool _branchProcessorWired;
         private Hash256 _lastProcessedBlockHash = Keccak.EmptyTreeHash;
         private readonly ValidationStampCollection _consecutiveValidatorsForNotYetFinalizedBlocks = new();
@@ -329,7 +331,6 @@ namespace Nethermind.Consensus.AuRa
         public ulong? GetFinalizationLevel(ulong level)
         {
             BlockHeader? block = _blockTree.FindHeader(level, BlockTreeLookupOptions.None);
-            HashSet<Address> validators = [];
 
             // Before the pivot there are no headers to count. Recheck the estimated quorum
             // if the first possible finalizing block crosses the majority transition.
@@ -343,16 +344,32 @@ namespace Nethermind.Consensus.AuRa
                 return required > 0 && required - 1 <= bestKnown - level ? level + (required - 1) : null;
             }
 
+            // The finalizing hash identifies its ancestry. Estimates and disconnected walks
+            // cannot prove that ancestry, and a new validator history can change quorum.
+            ValidatorInfo history = _validatorStore.GetValidatorsInfo();
+            if (_finalizationLevels.TryGet(level, out (ulong Number, Hash256 Hash, ValidatorInfo History) cached)
+                && ReferenceEquals(history, cached.History)
+                && _blockTree.FindHeader(cached.Number, BlockTreeLookupOptions.RequireCanonical)?.Hash == cached.Hash)
+            {
+                return cached.Number;
+            }
+
+            HashSet<Address> validators = [];
+            bool connected = true;
             while (block is not null)
             {
                 validators.Add(block.Beneficiary);
                 if ((ulong)validators.Count >= GetMinSealersForFinalization(block.Number))
                 {
+                    if (connected && block.Hash is { } hash)
+                        _finalizationLevels.Set(level, (block.Number, hash, history));
                     return block.Number;
                 }
 
                 if (block.Number == ulong.MaxValue) return null;
+                BlockHeader previous = block;
                 block = _blockTree.FindHeader(block.Number + 1, BlockTreeLookupOptions.None);
+                connected &= previous.Hash is not null && previous.Hash == block?.ParentHash;
             }
 
             return null;

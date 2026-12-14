@@ -6,6 +6,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.AuRa;
 using Nethermind.Consensus.AuRa.Validators;
 using Nethermind.Consensus.Processing;
@@ -256,6 +257,40 @@ namespace Nethermind.AuRa.Test
                 _validatorStore, _logManager, twoThirdsMajorityTransition: 11);
 
             return manager.GetFinalizationLevel(10);
+        }
+
+        [TestCase(true, true)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public void Reuses_only_connected_canonical_history(bool connected, bool canonical)
+        {
+            IBlockTree tree = Substitute.For<IBlockTree>();
+            BlockHeader start = Build.A.BlockHeader.WithNumber(10).WithBeneficiary(TestItem.AddressA).TestObject;
+            BlockHeader end = Build.A.BlockHeader.WithParent(start).WithNumber(11).WithBeneficiary(TestItem.AddressB).TestObject;
+            BlockHeader replacement = Build.A.BlockHeader.WithParent(start).WithNumber(11).WithBeneficiary(TestItem.AddressA).TestObject;
+            if (!connected) end.ParentHash = TestItem.KeccakC;
+            tree.FindHeader(10, BlockTreeLookupOptions.None).Returns(start);
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(end);
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(0, ulong.MaxValue, [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC]));
+            using AuRaBlockFinalizationManager manager = new(tree, Substitute.For<IChainLevelInfoRepository>(),
+                _validatorStore, _logManager, loadLastFinalizedBlockLevel: false);
+
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+            if (!canonical) tree.FindHeader(11, BlockTreeLookupOptions.RequireCanonical).Returns((BlockHeader)null);
+            _validatorStore.ClearReceivedCalls();
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+            _validatorStore.Received(connected && canonical ? 0 : 2).GetValidators(Arg.Any<ulong?>());
+
+            Address[] larger = TestItem.Addresses.Take(5).ToArray();
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(1, 0, larger));
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(larger);
+            Assert.That(manager.GetFinalizationLevel(10), Is.Null);
+            _validatorStore.GetValidators(Arg.Any<ulong?>()).Returns(larger[..3]);
+            _validatorStore.GetValidatorsInfo().Returns(new ValidatorInfo(2, 1, larger[..3]));
+            Assert.That(manager.GetFinalizationLevel(10), Is.EqualTo(11UL));
+
+            tree.FindHeader(11, Arg.Any<BlockTreeLookupOptions>()).Returns(replacement);
+            Assert.That(manager.GetFinalizationLevel(10), Is.Null);
         }
 
         [TestCase(11UL, 12UL)]

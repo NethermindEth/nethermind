@@ -61,6 +61,10 @@ namespace Nethermind.Consensus.Processing
         /// </summary>
         ForceSequentialBlockAccessList = 1 << 9,
 
+        /// <summary>
+        /// Run a synthetic call on the selected block's post-state. Skip pre-block system calls
+        /// whose effects are already present in that state.
+        /// </summary>
         UseBlockAsBase = 1 << 10,
 
         /// <summary>
