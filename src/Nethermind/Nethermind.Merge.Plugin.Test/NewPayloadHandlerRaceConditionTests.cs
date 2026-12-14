@@ -178,6 +178,29 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         }
     }
 
+    [TestCase(true, true, 0)]
+    [TestCase(true, false, 1)]
+    [TestCase(false, true, 1)]
+    public async Task Parent_lookup_reuses_only_a_matching_head_with_total_difficulty(bool matches, bool hasDifficulty, int lookups)
+    {
+        Block block = PostMergeBlock();
+        IBlockTree tree = null!;
+        NewPayloadHandler handler = CreateHandler(block, AddBlockResult.Added, wasProcessed: false, validateSuggestedBlock: false,
+            configure: (blockTree, _) =>
+            {
+                tree = blockTree;
+                BlockHeader head = blockTree.Head!.Header.Clone();
+                if (!matches) head.Hash = TestItem.KeccakB;
+                if (!hasDifficulty) head.TotalDifficulty = null;
+                blockTree.Head.Returns(new Block(head));
+            });
+
+        ResultWrapper<PayloadStatusV1> result = await handler.HandleAsync(ExecutionPayload.Create(block)).WaitAsync(AnswerWait);
+
+        Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+        tree.Received(lookups).FindHeader(block.ParentHash!, BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
+    }
+
     /// <summary>
     /// A request that ends before the hand-off still writes its Received line, once: on an invalid hash, or when the
     /// block validator turns the block down.
