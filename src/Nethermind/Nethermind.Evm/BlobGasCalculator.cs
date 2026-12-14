@@ -234,11 +234,8 @@ public static class BlobGasCalculator
         if (releaseSpec.IsEip7918Enabled)
         {
             TryCalculateFeePerBlobGas(parentBlockHeader, releaseSpec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas);
-            UInt256 floorCost = Eip7918Constants.BlobBaseCost * parentBlockHeader.BaseFeePerGas;
-            UInt256 targetCost = Eip4844Constants.GasPerBlob * feePerBlobGas;
-
-            // if below floor cost then increase excess blob gas
-            if (floorCost > targetCost)
+            // GasPerBlob / BlobBaseCost is 16; cancel the common factor before comparing to avoid overflow.
+            if (feePerBlobGas <= (UInt256.MaxValue >> 4) && parentBlockHeader.BaseFeePerGas > (feePerBlobGas << 4))
             {
                 ulong target = releaseSpec.TargetBlobCount;
                 ulong max = releaseSpec.MaxBlobCount;
