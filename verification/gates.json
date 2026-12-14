@@ -37,6 +37,33 @@
       "profiles": ["scalar"],
       "proof": "Nethermind/Core/Crypto/Keccak/Gates/KeccakF1600Scalar.lean",
       "theorem": "KeccakProof.KeccakF1600.correctness"
+    },
+    {
+      "name": "GetRecoveryId-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Core/release/Nethermind.Core.dll",
+      "initializedTypes": [],
+      "method": "Signature::GetRecoveryId(ulong)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/TransactionValidity/Gates/GetRecoveryId.lean",
+      "theorem": "TxValidityProof.GetRecoveryId.correctness"
+    },
+    {
+      "name": "Div32Ceiling-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "method": "EvmCalculations::Div32Ceiling(ulong,bool&)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/TransactionValidity/Gates/Div32Ceiling.lean",
+      "theorem": "TxValidityProof.Div32Ceiling.correctness"
+    },
+    {
+      "name": "EthereumIntrinsicGas-ctor-scalar",
+      "assembly": "../src/Nethermind/artifacts/bin/Nethermind.Evm/release/Nethermind.Evm.dll",
+      "initializedTypes": [],
+      "method": "EthereumIntrinsicGas::.ctor(ulong,ulong)",
+      "profiles": ["scalar"],
+      "proof": "Nethermind/Evm/TransactionValidity/Gates/IntrinsicGasConstructor.lean",
+      "theorem": "TxValidityProof.IntrinsicGasConstructor.correctness"
     }
   ]
 }

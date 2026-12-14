@@ -30,6 +30,7 @@ One Lake project, one LeanCIL pin and one `gates.json` for every target.
 | Target | C# | README |
 | --- | --- | --- |
 | Keccak | `Nethermind.Core.Crypto.KeccakHash` | [Nethermind/Core/Crypto/Keccak](Nethermind/Core/Crypto/Keccak/README.md) |
+| Transaction validity | `Nethermind.Core.Crypto.Signature`, `Nethermind.Evm.EvmCalculations`, `Nethermind.Evm.EthereumIntrinsicGas` | [Nethermind/Evm/TransactionValidity](Nethermind/Evm/TransactionValidity/README.md) |
 
 ## Pins
 
