@@ -248,21 +248,39 @@ public static class EthereumEcdsaExtensions
         }
     }
 
+    // An exact cache hit establishes the end of the signed fields without walking the list again.
+    // The common typed suffix is one parity byte followed by two 32-byte RLP strings.
+    private static bool TryGetVerifiedSender(Signature signature, ReadOnlySpan<byte> encoded, [NotNullWhen(true)] out Address? sender)
+    {
+        const byte scalarPrefix = Rlp.EmptyByteArrayByte + 32;
+        const int scalarLength = 1 + 32;
+        const int suffixLength = 1 + 2 * scalarLength;
+        sender = null;
+        if (encoded.Length <= suffixLength || encoded.Length > SigningMessages.MaxLength + suffixLength + 4 ||
+            encoded[0] != (byte)TxType.EIP1559 || encoded[1] < Rlp.EmptyListByte)
+            return false;
+
+        ReadOnlySpan<byte> suffix = encoded[^suffixLength..];
+        if (suffix[0] != (signature.RecoveryId == 0 ? Rlp.EmptyByteArrayByte : 1) ||
+            suffix[1] != scalarPrefix || suffix[1 + scalarLength] != scalarPrefix)
+            return false;
+
+        RlpReader reader = new(encoded[1..]);
+        RlpReader fields = reader.EnterSequence<OffFlag>(out int total);
+        if (total != encoded.Length - 1 || fields.Remaining <= suffixLength) return false;
+
+        ReadOnlySpan<byte> payload = encoded[^fields.Remaining..^suffixLength];
+        return SigningMessages.TryGet(signature, payload, out sender) &&
+            suffix.Slice(2, 32).SequenceEqual(signature.RAsSpan) && suffix[^32..].SequenceEqual(signature.SAsSpan);
+    }
+
     private static Address? RecoverAddress(IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId)
     {
-        // The result is this transaction's sender, so an encoding of another transaction must not be hashed.
-        ValueHash256 hash;
-        if (TxDecoder.TryGetSignedPayload(encoded, tx.Type, out ReadOnlySpan<byte> payload) && EndsWithSignature(encoded, payload, signature))
-        {
-            if (!ZkEvmFlag.IsActive && tx.Type == TxType.EIP1559 && tx.ChainId.HasValue && payload.Length <= SigningMessages.MaxLength &&
-                SigningMessages.TryGet(signature, payload, out Address? sender)) return sender;
-            hash = SignedPayloadHash(ecdsa, tx, signature, payload, useSignatureChainId);
-        }
-        else
-        {
-            hash = CalculateSignatureHash(ecdsa, tx, signature, useSignatureChainId);
-        }
+        if (!ZkEvmFlag.IsActive && tx.Type == TxType.EIP1559 && tx.ChainId.HasValue &&
+            TryGetVerifiedSender(signature, encoded, out Address? verified)) return verified;
 
+        // The result is this transaction's sender, so an encoding of another transaction must not be hashed.
+        ValueHash256 hash = SignatureHash(ecdsa, tx, signature, encoded, useSignatureChainId, checkOwnership: true);
         // The guest has no pool ingress to warm the cache, so it hashes no key for legacy senders.
         return RecoverAddressCached(ecdsa, signature, in hash, cacheable: !ZkEvmFlag.IsActive || tx.Type != TxType.Legacy);
     }
@@ -405,8 +423,9 @@ public static class EthereumEcdsaExtensions
     // A type whose signed bytes are not a prefix of its encoding, no encoding at all, or, when checked, the encoding
     // of another transaction falls back to encoding the transaction.
     internal static ValueHash256 SignatureHash(
-        IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId) =>
+        IEthereumEcdsa ecdsa, Transaction tx, Signature signature, ReadOnlySpan<byte> encoded, bool useSignatureChainId, bool checkOwnership = false) =>
         TxDecoder.TryGetSignedPayload(encoded, tx.Type, out ReadOnlySpan<byte> signedPayload)
+            && (!checkOwnership || EndsWithSignature(encoded, signedPayload, signature))
             ? SignedPayloadHash(ecdsa, tx, signature, signedPayload, useSignatureChainId)
             : CalculateSignatureHash(ecdsa, tx, signature, useSignatureChainId);
 

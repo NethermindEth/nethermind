@@ -596,6 +596,25 @@ namespace Nethermind.Core.Test.Crypto
             });
         }
 
+        [Test]
+        public void Cached_sender_requires_matching_wire_signature([Values(0, 256)] int dataLength, [Values] bool changeR)
+        {
+            EthereumEcdsa ecdsa = new(TestBlockchainIds.ChainId);
+            Transaction tx = BuildSigned(TxType.EIP1559, TestItem.PrivateKeyA, true, dataLength);
+            byte[] encoded = Encode(tx);
+            Assert.That(ecdsa.TryRecoverAddress(tx, out Address? cached), Is.True);
+
+            // The wire message still matches the cached entry, but its signature no longer belongs to tx.
+            encoded[changeR ? ^34 : ^1] ^= 1;
+            tx.Nonce++;
+            Address? expected = ecdsa.RecoverAddress(tx);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(expected, Is.Not.Null.And.Not.EqualTo(cached));
+                Assert.That(ecdsa.RecoverAddress(tx, encoded), Is.EqualTo(expected));
+            }
+        }
+
         public enum SignedField { Nonce, Signature, RecoveryId, SignatureTail }
 
         /// <summary>Transactions that differ only in the nonce, the signature or the recovery id each recover their own signer.</summary>
