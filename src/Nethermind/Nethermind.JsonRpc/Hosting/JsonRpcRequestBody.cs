@@ -105,6 +105,14 @@ public sealed class JsonRpcRequestBody : IDisposable
         BytesRead = 0;
     }
 
+    /// <summary>Grows the buffer as bytes arrive, regardless of the declared length.</summary>
+    public ValueTask ReadAsync(
+        HttpContext context,
+        long? contentLength,
+        long? maxRequestBodySize,
+        CancellationToken cancellationToken, Action<int>? onRead = null) =>
+        ReadAsync(context, contentLength, maxRequestBodySize, reserveDeclaredLength: false, cancellationToken, onRead);
+
     /// <summary>Collects one request body, checking its limit before retaining bytes.</summary>
     /// <param name="reserveDeclaredLength">
     /// Whether to rent the declared <paramref name="contentLength"/> before any body byte arrives. Pass <c>true</c>

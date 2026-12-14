@@ -25,7 +25,11 @@ public class JsonRpcRequestBodyTests
         context.Features.Set<IRequestBodyPipeFeature>(new BodyPipeFeature(pipe.Reader));
         using JsonRpcRequestBody body = new();
 
-        Task reading = body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, reserveDeclaredLength, cancellationToken).AsTask();
+        int announced = 0;
+        Task reading = reserveDeclaredLength
+            ? body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, reserveDeclaredLength: true, cancellationToken).AsTask()
+            : body.ReadAsync(context, DeclaredLength, maxRequestBodySize: null, cancellationToken, count => announced = count).AsTask();
+        if (!reserveDeclaredLength) Assert.That(announced, Is.EqualTo(DeclaredLength));
 
         Assert.That(body.Capacity, reserveDeclaredLength ? Is.GreaterThanOrEqualTo(DeclaredLength) : Is.LessThanOrEqualTo(4096));
 
