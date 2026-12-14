@@ -2075,9 +2075,35 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         Assert.That(() => JsonSerializer.Serialize(inHostLists, options), Throws.TypeOf<JavaScriptResultDepthException>());
     }
 
+    [Test]
+    public void Javascript_result_host_value_limit_holds_after_a_rejected_result()
+    {
+        JsonSerializerOptions options = ReflectionOptions(JsonNumberHandling.Strict);
+        using Engine engine = new(Shanghai.Instance);
+        object rejected = HostValueResult(engine, InTurnWithHostListsResult.Replace("COUNT", "17"));
+        object inHostLists = HostValueResult(engine, InHostListsResult.Replace("COUNT", "17"));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => JsonSerializer.Serialize(rejected, options), Throws.TypeOf<JavaScriptResultDepthException>());
+            Assert.That(() => JsonSerializer.Serialize(inHostLists, options), Throws.TypeOf<JavaScriptResultDepthException>());
+        }
+    }
+
     private const string HostExceptionData = "function data() { try { toAddress('zz'); } catch (e) { return e.hostException.Data; } }";
 
     private const string HostDataChain = "var v = data(); for (var i = 1; i < COUNT; i++) { var d = data(); d.Add('k', v); v = d; } return v;";
+
+    private const string ScriptInHostData = "var v = {x: 1}; for (var i = 0; i < COUNT; i++) { var d = data(); d.Add('k', v); v = d; } return v;";
+
+    [Test]
+    public void Javascript_result_script_value_in_exception_data_at_the_limit_is_written([Values] bool capture)
+    {
+        using GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + ScriptInHostData.Replace("COUNT", "16"), capture);
+        using GethLikeTxTrace trace = tracer.BuildResult();
+
+        Assert.That(ResultJson(trace), Is.EqualTo(string.Concat(Enumerable.Repeat("{\"k\":", 16)) + """{"x":1}""" + new string('}', 16)));
+    }
 
     [Test]
     public void Javascript_result_host_value_at_the_depth_limit_is_written([Values] bool capture) =>
@@ -2093,19 +2119,27 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("var v = data(); for (var i = 1; i < 257; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
     [TestCase("var v = data(); for (var i = 1; i < 4000; i++) { var d = data(); d.Add('k', v); v = d; } return v;")]
     public void Javascript_result_nested_too_deep_in_host_values_fails_the_trace(string resultBody) =>
+        AssertHostResultFailure(resultBody, DepthError(256));
+
+    [Test]
+    public void Javascript_result_script_value_in_too_many_exception_data_levels_fails_the_trace() =>
+        AssertHostResultFailure(ScriptInHostData.Replace("COUNT", "17"),
+            "JavaScript tracer result holds a script value inside more than 16 nested host values (possibly cyclic)");
+
+    private void AssertHostResultFailure(string resultBody, string expectedError) =>
         Task.Run(() =>
         {
             using (GethLikeJavaScriptTxTracer tracer = CreateResultTracer(HostExceptionData + " " + resultBody, capture: false))
             {
                 JavaScriptTraceFailure failure = Assert.Throws<JavaScriptTraceFailure>(() => tracer.BuildResult())!;
-                Assert.That(failure.Message, Is.EqualTo(DepthError(256)));
+                Assert.That(failure.Message, Is.EqualTo(expectedError));
             }
 
             using GethLikeJavaScriptTxTracer captured = CreateResultTracer(HostExceptionData + " " + resultBody, capture: true);
             using GethLikeTxTrace trace = captured.BuildResult();
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(trace.TraceError, Is.EqualTo(DepthError(256)));
+                Assert.That(trace.TraceError, Is.EqualTo(expectedError));
                 Assert.That(trace.CustomTracerResult, Is.Null);
             }
         }).GetAwaiter().GetResult();

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Nethermind.Serialization.Json;
 
-/// <summary>A script value nests deeper than the serializer's maximum depth, or holds itself.</summary>
+/// <summary>A tracer result exceeds the depth limit, contains a cycle, or nests a script value inside too many host values.</summary>
 public sealed class JavaScriptResultDepthException(int maxDepth, bool inHostValues = false)
     : JsonException(inHostValues
         ? $"JavaScript tracer result holds a script value inside more than {maxDepth} nested host values (possibly cyclic)"
