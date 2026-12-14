@@ -794,6 +794,24 @@ public partial class EngineModuleTests
         Assert.That(chain.BlockTree.GetInfo(head.Number, head.Hash!).Info, Is.Null);
     }
 
+    [Test]
+    public async Task forkchoiceUpdatedV1_does_not_create_block_info_for_a_stored_parent_without_one()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain();
+        Block grandparent = chain.BlockTree.Head!;
+        Block parent = Build.A.Block.WithParent(grandparent).WithStateRoot(grandparent.StateRoot!).TestObject;
+        Block head = Build.A.Block.WithParent(parent).WithStateRoot(grandparent.StateRoot!).TestObject;
+        // An interrupted header insert leaves the parent header without its level.
+        chain.Container.Resolve<IHeaderStore>().Insert(parent.Header);
+        chain.BlockTree.Insert(head, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+
+        ForkchoiceStateV1 forkchoiceState = new(head.Hash!, grandparent.Hash!, grandparent.Hash!);
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+        Assert.That((await chain.EngineRpcModule.engine_forkchoiceUpdatedV1(forkchoiceState)).Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
+#pragma warning restore NUnit2045
+        Assert.That(chain.BlockTree.GetInfo(parent.Number, parent.Hash!).Info, Is.Null);
+    }
+
 
     [TestCase(true)]
     [TestCase(false)]

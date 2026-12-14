@@ -213,7 +213,8 @@ public class ForkchoiceUpdatedHandler(
                 return errorResult;
             }
 
-            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, blockNumber: newHeadHeader.Number - 1);
+            // A lookup must not write a level: a level without beacon data hides a gap from beacon sync.
+            BlockHeader? blockParent = _blockTree.FindHeader(newHeadHeader.ParentHash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded | BlockTreeLookupOptions.DoNotCreateLevelIfMissing, newHeadHeader.Number - 1);
             if (blockParent is null)
             {
                 if (_logger.IsInfo) _logger.Info($"Parent of block {newHeadHeader} not available. Starting new beacon header sync.");
