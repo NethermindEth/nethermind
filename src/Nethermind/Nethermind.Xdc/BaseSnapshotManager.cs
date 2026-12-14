@@ -62,7 +62,7 @@ internal abstract class BaseSnapshotManager<TSnapshot> : ISnapshotManager
     Snapshot? ISnapshotManager.GetSnapshotByBlockNumber(ulong blockNumber, IXdcReleaseSpec spec) => GetSnapshotByBlockNumber(blockNumber, spec);
     public abstract Snapshot CreateInitialSnapshot(ulong number, Hash256 hash, Address[] genesisMasterNodes);
 
-    public bool HasSnapshot(Hash256 headerHash) => GetSnapshot(headerHash) is not null;
+    public bool HasSnapshot(Hash256 headerHash) => _snapshotCache.Contains(headerHash) || _snapshotDb.KeyExists(headerHash.Bytes);
 
     void ISnapshotManager.StoreSnapshot(Snapshot snapshot)
     {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -113,6 +114,7 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
                 IBlockTree blockTree = Substitute.For<IBlockTree>();
                 blockTree.FindHeader(xdcFinalPivot.Number).Returns(xdcFinalPivot);
+                blockTree.IsMainChain(Arg.Any<BlockHeader>()).Returns(call => canonicalBlockTree.IsMainChain(call.Arg<BlockHeader>()));
 
                 ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
                 syncConfig.PivotNumber.Returns(xdcFinalPivot.Number);
@@ -208,11 +210,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
+        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
 
         // Pivot inserted, but the gap blocks below it have not arrived
         blockTree.FindHeader(pivot.Number).Returns(pivot);
         snapshotManager.GetGapBlocks(pivot).Returns((XdcBlockHeader[]?)null);
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
+        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
 
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
@@ -227,5 +231,31 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(pivot));
         statePivot.OnStateSynced(gapBlock);
         snapshotManager.Received(1).StoreSnapshot(gapBlock);
+    }
+
+    [Test]
+    public void UpdateHeaderForcefully_StopsWhenFixedTargetIsReorgedOut([Values] bool orphanGap)
+    {
+        XdcBlockHeader pivot = new XdcBlockHeaderBuilder().WithNumber(100).TestObject;
+        XdcBlockHeader gapBlock = new XdcBlockHeaderBuilder().WithNumber(50).TestObject;
+        IBlockTree blockTree = Substitute.For<IBlockTree>();
+        blockTree.FindHeader(pivot.Number).Returns(pivot);
+        blockTree.IsMainChain(pivot).Returns(true);
+        blockTree.IsMainChain(gapBlock).Returns(true);
+        ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+        syncConfig.PivotNumber.Returns(pivot.Number);
+        IXdcStateSyncSnapshotManager snapshotManager = Substitute.For<IXdcStateSyncSnapshotManager>();
+        snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
+        XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
+
+        Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
+        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
+
+        XdcBlockHeader orphan = orphanGap ? gapBlock : pivot;
+        blockTree.IsMainChain(orphan).Returns(false);
+
+        Assert.That(statePivot.UpdateHeaderForcefully, Throws.TypeOf<InvalidOperationException>()
+            .With.Message.Contains($"{orphan.Number} ({orphan.Hash}) is no longer canonical"));
+        snapshotManager.DidNotReceive().StoreSnapshot(Arg.Any<XdcBlockHeader>());
     }
 }

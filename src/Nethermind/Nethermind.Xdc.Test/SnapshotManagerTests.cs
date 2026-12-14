@@ -56,8 +56,10 @@ internal class SnapshotManagerTests
         using SnapshotManager restarted = new(_snapshotDb, _blockTree, _votingContract, _specProvider, _stateReader, LimboLogs.Instance);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(_snapshotManager.HasSnapshot(header.Hash!), Is.EqualTo(stored));
             Assert.That(restarted.HasSnapshot(header.Hash!), Is.EqualTo(stored));
             Assert.That(restarted.HasSnapshot(TestItem.KeccakA), Is.False);
+            Assert.That(((MemDb)_snapshotDb).ReadsCount, Is.Zero);
         }
         _votingContract.DidNotReceive().GetCandidatesByStake(Arg.Any<BlockHeader>());
     }

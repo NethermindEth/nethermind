@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
@@ -50,7 +51,19 @@ public class XdcStateSyncPivot(
         }
     }
 
-    public void UpdateHeaderForcefully() { }
+    public void UpdateHeaderForcefully()
+    {
+        if (_pivotHeader is null) return;
+
+        EnsureCanonical(_pivotHeader);
+        if (_targets.TryPeek(out XdcBlockHeader? target)) EnsureCanonical(target);
+    }
+
+    private void EnsureCanonical(XdcBlockHeader header)
+    {
+        if (!_blockTree.IsMainChain(header))
+            throw new InvalidOperationException($"XDC state sync target {header.Number} ({header.Hash}) is no longer canonical. Restart with a canonical sync pivot.");
+    }
     public ConcurrentHashSet<Hash256> UpdatedStorages { get; } = [];
     public ulong Diff => (_blockTree.BestSuggestedHeader?.Number ?? 0UL).SaturatingSub(_pivotHeader?.Number ?? 0UL);
     public bool CanFinalize(BlockHeader pivot)
