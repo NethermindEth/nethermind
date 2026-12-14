@@ -20,7 +20,8 @@ namespace Ethereum.Blockchain.Pyspec.Test.StorageOnlyAccounts;
 /// The fixtures were filled with <c>fill --fork Amsterdam</c> on ethereum/execution-specs at d62ed50 from blockchain
 /// tests written for this case, which are not upstream: <c>create_onto_storage_only_account</c> deploys onto the
 /// account with init code that touches no slot, overwrites a stored slot, or reads one, and
-/// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then funds it in the next block.
+/// <c>zero_withdrawal_then_fund_next_block</c> credits it with a zero withdrawal, then sends it 1 wei in the next block, so the
+/// post state expects an account with 1 wei and no storage.
 /// </remarks>
 [TestFixture(false, null)]
 [TestFixture(false, PreWarmMode.Block)]
