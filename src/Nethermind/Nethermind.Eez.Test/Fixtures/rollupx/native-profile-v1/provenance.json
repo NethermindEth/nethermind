@@ -1,0 +1,9 @@
+{
+  "own_independent_oracles": [
+    "merge-rule-vectors.json"
+  ],
+  "sha256": {
+    "merge-rule-vectors.json": "ff1371b93207dbc977537d6e1492fe6fc9788c10287e10746e21c3f744b6b0c0"
+  },
+  "scope": "Independent L1 merge-rule vectors only; not execution or settlement authorization."
+}

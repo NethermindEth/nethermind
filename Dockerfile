@@ -9,19 +9,25 @@ ARG CI=true
 ARG COMMIT_HASH
 ARG SOURCE_DATE_EPOCH
 ARG TARGETARCH
+ARG EEZ_ROLE
 
 WORKDIR /nethermind
 
 COPY global.json nuget.config Directory.Build.props Directory.Build.targets Directory.Packages.props ./
-COPY --parents src/Nethermind/**/*.csproj src/Nethermind/Directory.Build.props src/Nethermind/Directory.Build.targets src/Nethermind/Nethermind.Runner/packages.lock.json ./
-RUN cd src/Nethermind/Nethermind.Runner && dotnet restore --locked-mode
+COPY --parents src/Nethermind/**/*.csproj src/Nethermind/Directory.Build.props src/Nethermind/Directory.Build.targets src/Nethermind/Nethermind.Runner/Directory.Build.props src/Nethermind/Nethermind.Runner/packages.lock.json ./
+RUN cd src/Nethermind/Nethermind.Runner && dotnet restore --locked-mode -p:EezRole="$EEZ_ROLE"
 
 COPY src/Nethermind src/Nethermind
 
 RUN arch=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
   cd src/Nethermind/Nethermind.Runner && \
   dotnet publish -c $BUILD_CONFIG -a $arch -o /publish --no-restore --no-self-contained \
-    -p:SourceRevisionId=$COMMIT_HASH
+    -p:SourceRevisionId=$COMMIT_HASH -p:EezRole="$EEZ_ROLE"
+
+RUN if [ -n "$EEZ_ROLE" ]; then \
+      role="$(printf '%s' "$EEZ_ROLE" | tr '[:upper:]' '[:lower:]')" && \
+      test -x "/publish/nethermind-eez-$role" && ln -s "nethermind-eez-$role" /publish/nethermind; \
+    fi
 
 # A temporary symlink to support the old executable name
 RUN ln -sr /publish/nethermind /publish/Nethermind.Runner

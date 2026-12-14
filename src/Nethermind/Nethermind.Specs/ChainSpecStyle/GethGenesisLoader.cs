@@ -32,7 +32,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         {
             GethGenesisJson? gethGenesis = serializer.Deserialize<GethGenesisJson>(streamData);
             ArgumentNullException.ThrowIfNull(gethGenesis);
-            return ConvertToChainSpec(gethGenesis);
+            return Load(gethGenesis);
         }
         catch (Exception e)
         {
@@ -40,7 +40,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         }
     }
 
-    private ChainSpec ConvertToChainSpec(GethGenesisJson gethGenesisJson)
+    public ChainSpec Load(GethGenesisJson gethGenesisJson)
     {
         ArgumentNullException.ThrowIfNull(gethGenesisJson);
         GethGenesisConfigJson config = gethGenesisJson.Config

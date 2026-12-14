@@ -1,0 +1,118 @@
+name: EEZ live L1/L2 integration
+
+on:
+  pull_request:
+    paths:
+      - src/Nethermind/Nethermind.Eez**
+      - scripts/eez/**
+      - .github/workflows/eez-*
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream source to test
+        type: choice
+        options: [pinned, main]
+        default: pinned
+      capture:
+        description: Capture a native RollupX replay in rollupx / wave-mixed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eez-live-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_REF: ${{ github.event_name == 'schedule' && 'main' || inputs.upstream_ref || 'pinned' }}
+
+jobs:
+  conformance:
+    name: Eez.Test with upstream vectors (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: rollupx
+            filter: FullyQualifiedName~Nethermind.Eez.Test.RollupX
+          - shard: core
+            filter: FullyQualifiedName!~Nethermind.Eez.Test.RollupX
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select upstream revisions
+        id: upstream
+        run: |
+          if [[ "$UPSTREAM_REF" == main ]]; then printf 'rollup0=main\nrollupx=main\n'; else cat scripts/eez/devnet/upstream-revisions.txt; fi >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/eez-rollup0
+          ref: ${{ steps.upstream.outputs.rollup0 }}
+          path: upstream/rollup0
+          sparse-checkout: |
+            crates/eez-control-rpc/conformance
+            crates/eez-payload-codec/tests/fixtures
+            crates/eez-proof-signer/tests/fixtures
+            crates/eez-protocol/tests/fixtures
+          persist-credentials: false
+      - name: Select the provers submodule revision
+        id: provers
+        run: printf 'revision=%s\n' "$(git -C upstream/rollup0 rev-parse HEAD:provers)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/provers
+          ref: ${{ steps.provers.outputs.revision }}
+          path: upstream/rollup0/provers
+          sparse-checkout: stateless-ecdsa/crates/eez-prover-stateless/tests/fixtures
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: eez-association/eez-rollupX
+          ref: ${{ steps.upstream.outputs.rollupx }}
+          path: upstream/rollupx
+          sparse-checkout: |
+            crates/eez-control-rpc/conformance
+            crates/eez-payload-codec/tests/fixtures
+            crates/eez-proof-signer/tests/fixtures
+            crates/eez-protocol/tests/call_patterns/fixtures
+            crates/eez-protocol/tests/fixtures
+            deployments/chiado-699169
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+      - name: Run Eez.Test
+        env:
+          EEZ_REQUIRE_UPSTREAM_VECTORS: 'true'
+          EEZ_UPSTREAM_ROLLUP0_DIR: ${{ github.workspace }}/upstream/rollup0
+          EEZ_UPSTREAM_ROLLUPX_DIR: ${{ github.workspace }}/upstream/rollupx
+          FILTER: ${{ matrix.filter }}
+        run: |
+          dotnet build src/Nethermind/Nethermind.Eez.Test/Nethermind.Eez.Test.csproj -c Release
+          dotnet src/Nethermind/artifacts/bin/Nethermind.Eez.Test/release/Nethermind.Eez.Test.dll --filter "$FILTER" --minimum-expected-tests 1
+
+  profiles:
+    name: ${{ matrix.profile }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: rollup0
+            suites: >-
+              ["wave-mixed", "wave-mixed-pure", "wave-state-chaining", "recovery", "protocol", "ingress", "faults", "contracts", "quorum",
+               "embedded-durability", "embedded-resumption", "embedded-resumption_append", "embedded-contract_post",
+               "embedded-partial_consumption", "embedded-native_system"]
+          - profile: rollupx
+            suites: >-
+              ["wave-mixed", "wave-mixed-pure", "wave-state-chaining", "recovery", "composer", "protocol", "quorum", "embedded-queue_reorg"]
+    uses: ./.github/workflows/eez-devnet-profile.yml
+    with:
+      profile: ${{ matrix.profile }}
+      upstream_ref: ${{ github.event_name == 'schedule' && 'main' || inputs.upstream_ref || 'pinned' }}
+      suites: ${{ matrix.suites }}
+      capture: ${{ github.event_name == 'workflow_dispatch' && inputs.capture == true }}

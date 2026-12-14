@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Google.Protobuf;
+using Grpc.Core;
+using Nethermind.Consensus.Stateless;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Eez.Execution;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Eez.Attester;
+using Nethermind.Eez.Prove;
+using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Logging;
+using NUnit.Framework;
+using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
+
+namespace Nethermind.Eez.Test;
+
+/// <summary>Attester settings, keys, failure statuses and the recorded devnet windows as a composer streams them.</summary>
+public class AttesterTests
+{
+    private const string EffectWindow = "captured-devnet-window-468";
+
+    [TestCase(EezSettlementFailure.InvalidPostBatch, StatusCode.InvalidArgument, "invalid PostBatch calldata")]
+    [TestCase(EezSettlementFailure.InvalidDaPayload, StatusCode.InvalidArgument, "invalid batch callData")]
+    [TestCase(EezSettlementFailure.InternalInvariant, StatusCode.Internal, "validation backend returned invalid output")]
+    [TestCase(EezSettlementFailure.Rejected, StatusCode.FailedPrecondition, "settlement validation rejected")]
+    public void ToStatus_SettlementFailure_IsTheReferenceStatus(EezSettlementFailure failure, StatusCode code, string message)
+    {
+        RpcException e = AttestationPipeline.ToStatus(new EezSettlementException(failure, "detail"), [], Build.A.Block.TestObject);
+        Assert.That((e.StatusCode, e.Status.Detail, e.Trailers.Count), Is.EqualTo((code, message, 0)), "the detailed reason is logged, never sent");
+    }
+
+    [Test]
+    public void ToStatus_RevertedDelivery_CarriesTheEntryToEvict()
+    {
+        byte[] calldata = StatelessFixtures.ReadPostBatch(EffectWindow);
+        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(calldata);
+        RpcException e = AttestationPipeline.ToStatus(new EezSettlementException("reverted") { PoisonedEntryIndex = 2 }, calldata,
+            Build.A.Block.TestObject);
+        ProveFailure details = ProveFailure.Parser.ParseFrom(e.Trailers.GetValueBytes("grpc-status-details-bin"));
+        Assert.That((details.Inbound.EntryIndex, details.Inbound.EntryHash.ToByteArray()), Is.EqualTo(((uint)2, EezCalldata.EntryHash(batch.Entries[2]).ToByteArray())),
+            "raw ProveFailure bytes, the entry hashed as abi.encode(entry)");
+    }
+
+    [Test]
+    public void ToStatus_UnloadableOutboundCall_CarriesTheUserTransactionToEvict()
+    {
+        Transaction user = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        Block settling = Build.A.Block.WithTransactions(user).TestObject;
+        RpcException e = AttestationPipeline.ToStatus(new EezSettlementException("missing event") { PoisonedTransactionIndex = 0 }, [], settling);
+        ProveFailure details = ProveFailure.Parser.ParseFrom(e.Trailers.GetValueBytes("grpc-status-details-bin"));
+        Assert.That((details.Outbound.TransactionIndex, details.Outbound.TransactionHash.ToByteArray()), Is.EqualTo(((uint)0, user.Hash!.BytesToArray())));
+    }
+
+    [Test]
+    public void KeyStore_ImportedKey_UnlocksAsTheAttester()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"eez-keystore-{Guid.NewGuid():N}");
+        string password = Path.Combine(directory, "password.txt");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(password, "devnet\n");
+        try
+        {
+            Address imported = AttestationKeyStore.Import(directory, password, "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d\n", LimboLogs.Instance);
+            Assert.That(AttestationKeyStore.Unlock(directory, password, imported, LimboLogs.Instance).Address, Is.EqualTo(AttesterServer.AttesterKey.Address));
+            Assert.Throws<InvalidOperationException>(() => AttestationKeyStore.Unlock(directory, password, Address.Zero, LimboLogs.Instance));
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    [Test]
+    public void ChainConfigLoader_ConfiguredCollector_ReachesAttesterSpecs()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"eez-collector-{Guid.NewGuid():N}.json");
+        JsonNode config = JsonNode.Parse(File.ReadAllText(StatelessFixtures.PathOf(EffectWindow, "chain-config.json")))!;
+        config["feeCollector"] = TestItem.AddressD.ToString();
+        JsonNode document = new JsonObject
+        {
+            ["config"] = config,
+            ["alloc"] = new JsonObject(),
+            ["gasLimit"] = "0x1c9c380",
+            ["difficulty"] = "0x0",
+            ["nonce"] = "0x0",
+            ["timestamp"] = "0x0",
+            ["extraData"] = "0x",
+            ["coinbase"] = Address.Zero.ToString(),
+            ["mixHash"] = Keccak.Zero.ToString(),
+        };
+        File.WriteAllText(path, document.ToJsonString());
+        try
+        {
+            ISpecProvider provider = ChainConfigLoader.LoadProfile(path).Specs;
+            using IDisposable scope = Assert.EnterMultipleScope();
+            Assert.That(provider.GenesisSpec.FeeCollector, Is.EqualTo(TestItem.AddressD));
+            Assert.That(provider.GetSpec(new ForkActivation(1, 1)).FeeCollector, Is.EqualTo(TestItem.AddressD));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Test]
+    public async Task StopAndDrain_HeldBackendLease_WaitsForWorkerCleanupAfterAppDisposal()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        WebApplication app = builder.Build();
+        BackendAdmission admission = new(NullLogger<BackendAdmission>.Instance);
+        using BackendAdmission.BackendLease slot = admission.TryAcquire()!;
+        TaskCompletionSource worker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cleaned = false;
+        Task release = slot.ReleaseAfter(worker.Task, () => cleaned = true);
+        Task stop = Program.StopAndDrain(app, admission);
+        try
+        {
+            Assert.That(() => app.Services.GetService<object>(), Throws.TypeOf<ObjectDisposedException>(), "app disposal must precede the final backend drain");
+            Assert.That(stop.IsCompleted, Is.False, "shutdown cannot complete while the controlled worker still holds admission");
+            worker.SetResult();
+            await stop;
+            Assert.That(cleaned, Is.True, "runtime disposal is permitted only after worker cleanup releases admission");
+        }
+        finally
+        {
+            worker.TrySetResult();
+            await release;
+            await stop;
+        }
+    }
+
+    [Test]
+    public async Task InitializeAsync_RollupXProfile_LoadsKzg()
+    {
+        await StreamingProfile.Select(ChainConfigLoader.LoadProfile(StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json")).Rules).InitializeAsync();
+        Assert.That(KzgPolynomialCommitments.IsInitialized, Is.True, "startup must load KZG before accepting blob-backed finalization");
+    }
+
+    [TestCaseSource(nameof(InvalidSettings))]
+    public void Parse_InvalidSetting_Throws(string[] args, string error) =>
+        Assert.That(Assert.Throws<FormatException>(() => Parse([.. ValidArgs().Where(valid => !args.Any(arg => arg.Split('=')[0] == valid.Split('=')[0])), .. args]))!.Message,
+            Does.Contain(error));
+
+    [Test]
+    public void Parse_ValidSettings_ReadsEverySetting()
+    {
+        AttesterOptions options = Parse(ValidArgs());
+        Assert.That((options.ListenAddress, options.RollupId, options.BlockTimeSeconds, options.Limits),
+            Is.EqualTo((IPEndPoint.Parse("0.0.0.0:50061"), 1UL, 2UL, WindowLimits.Default)));
+    }
+
+    [Test]
+    public void Parse_UpstreamProverFlags_ReachTheOptions([Values] bool present)
+    {
+        string[] args = present
+            ? [.. ValidArgs(), "--tls-dir=/etc/eez/tls", "--l1-chain-config=chiado", "--registry-address=" + TestItem.AddressA,
+                "--manager-address=" + TestItem.AddressB]
+            : ValidArgs();
+        AttesterOptions options = Parse(args);
+        Assert.That((options.TlsDirectory, options.L1ChainConfigPath, options.Registry, options.Manager), Is.EqualTo(present
+            ? ("/etc/eez/tls", "chiado", TestItem.AddressA, TestItem.AddressB)
+            : ((string?)null, (string?)null, (Address?)null, (Address?)null)));
+    }
+
+    [TestCase(null, false)]
+    [TestCase("true", true)]
+    [TestCase("false", false)]
+    public void Parse_ConsensusSystemCalls_RequiresExplicitSelection(string? selection, bool expected) =>
+        Assert.That(Parse(selection is null ? ValidArgs() : [.. ValidArgs(), "--skip-consensus-layer-calls=" + selection]).SkipConsensusLayerCalls, Is.EqualTo(expected));
+
+    [Test]
+    public void Parse_SystemIdentity_MatchesTheSelectedGenesis([Values] bool native,
+        [Values("default", "matching", "other", "zero")] string selection)
+    {
+        string path = native ? StatelessFixtures.PathOf(UpstreamVectors.RollupXSigner + "native-offline-bidirectional", "l2-genesis.json") : "genesis.json";
+        EezChainRules rules = native ? ChainConfigLoader.LoadProfile(path).Rules : EezChainRules.Rollup0;
+        string[] args = [.. ValidArgs().Where(arg => !arg.StartsWith("--chain-config=", StringComparison.Ordinal)), "--chain-config=" + path];
+        Address address = selection switch
+        {
+            "matching" => rules.SystemAddress,
+            "other" => TestItem.AddressA,
+            _ => Address.Zero,
+        };
+        if (selection != "default") args = [.. args, "--l2-system-address=" + address];
+        if (selection is "other" or "zero")
+            Assert.That(() => Parse(args, rules), Throws.TypeOf<FormatException>());
+        else
+            Assert.That(Parse(args, rules).RollupId, Is.EqualTo(1UL));
+    }
+
+    private static AttesterOptions Parse(string[] args, EezChainRules? rules = null)
+    {
+        System.CommandLine.RootCommand root = [];
+        AttesterCommandLine.AddTo(root);
+        return AttesterCommandLine.Parse(root.Parse(args), rules);
+    }
+
+    private static string[] ValidArgs() =>
+    [
+        "--listen-addr=0.0.0.0:50061", "--chain-config=genesis.json", "--rollup-id=1", $"--vkey=0x{new string('0', 24)}70997970c51812dc3a010c7d01b50e0d17dc79c8",
+        "--attester-address=0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "--proof-system=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512", "--password-file=password.txt",
+        "--l2-block-time-secs=2",
+    ];
+
+    private static TestCaseData[] InvalidSettings() =>
+    [
+        new(new[] { "--skip-consensus-layer-calls=auto" }, "must be true or false") { TestName = "InvalidConsensusSystemCalls" },
+        new(new[] { "--rollup-id=0" }, "--rollup-id must be a positive integer") { TestName = "ZeroRollupId" },
+        new(new[] { $"--vkey=0x{new string('0', 64)}" }, "vkey must be non-zero") { TestName = "ZeroVerificationKey" },
+        new(new[] { $"--proof-system=0x{new string('0', 40)}" }, "proof-system address must be non-zero") { TestName = "ZeroProofSystem" },
+        new(new[] { $"--l2-system-address=0x{new string('0', 40)}" }, "reserved EEZ system address") { TestName = "OtherSystemAddress" },
+        new(new[] { "--l2-block-time-secs=0" }, "--l2-block-time-secs must be a positive integer") { TestName = "ZeroBlockTime" },
+        new(new[] { "--registry-address=0x1234" }, "--registry-address must be a 20-byte hex address") { TestName = "MalformedRegistryAddress" },
+        new(new[] { "--manager-address=0xzz" }, "invalid hex string") { TestName = "MalformedManagerAddress" },
+    ];
+
+    /// <summary>The window as the composer streams it: the batch calldata, then each block with its witness.</summary>
+    internal static RecordedWindow Window(string fixture)
+    {
+        List<BlockWitness> blocks = [];
+        foreach (JsonElement block in StatelessFixtures.ReadJson(fixture, "blocks.json").EnumerateArray())
+        {
+            int number = block.GetProperty("number").GetInt32();
+            using Witness witness = StatelessFixtures.ReadWitness(fixture, $"witness-{number}.json");
+            blocks.Add(SettlementFixtures.StreamBlock((ulong)number, Bytes32(block.GetProperty("hash").GetString()!),
+                Bytes32(block.GetProperty("parent_hash").GetString()!), StatelessFixtures.ReadBlock(fixture, $"block-{number}.rlp.hex"), witness));
+        }
+
+        return new RecordedWindow(ByteString.CopyFrom(StatelessFixtures.ReadPostBatch(fixture)), blocks);
+    }
+
+    private static ByteString Bytes32(string hex) => ByteString.CopyFrom(Bytes.FromHexString(hex));
+}
+
+/// <summary>A recorded window: the batch calldata, the L1 parent a live batch binds, and each block with its witness.</summary>
+internal sealed class RecordedWindow(ByteString calldata, List<BlockWitness> blocks)
+{
+    public ByteString Calldata { get; set; } = calldata;
+
+    public List<BlockWitness> Blocks { get; } = blocks;
+}

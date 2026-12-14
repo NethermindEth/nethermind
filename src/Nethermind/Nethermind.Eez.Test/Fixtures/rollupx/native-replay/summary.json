@@ -1,0 +1,50 @@
+{
+  "window": {
+    "l1End": 25,
+    "l2End": 144,
+    "batches": 4
+  },
+  "bytes": 837932,
+  "batches": [
+    {
+      "l1Number": 10,
+      "l2Range": [
+        1,
+        54
+      ],
+      "crossChainEffects": 0,
+      "historyImports": 9,
+      "blobCount": 1
+    },
+    {
+      "l1Number": 15,
+      "l2Range": [
+        55,
+        84
+      ],
+      "crossChainEffects": 4,
+      "historyImports": 5,
+      "blobCount": 1
+    },
+    {
+      "l1Number": 20,
+      "l2Range": [
+        85,
+        114
+      ],
+      "crossChainEffects": 0,
+      "historyImports": 5,
+      "blobCount": 1
+    },
+    {
+      "l1Number": 25,
+      "l2Range": [
+        115,
+        144
+      ],
+      "crossChainEffects": 5,
+      "historyImports": 5,
+      "blobCount": 1
+    }
+  ]
+}

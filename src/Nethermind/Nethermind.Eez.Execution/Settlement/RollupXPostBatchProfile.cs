@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Int256;
+
+namespace Nethermind.Eez.Execution.Settlement;
+
+/// <summary>
+/// The L1 block a live batch must land in: its timestamp and its parent's hash, which the rollup contract returns as
+/// the batch's custom data, so a signature is good for that one L1 slot only.
+/// </summary>
+public readonly record struct L1PostingTarget(ulong Timestamp, Hash256 ParentHash)
+{
+    /// <summary><c>abi.encode(uint256 timestamp, bytes32 parentHash)</c>.</summary>
+    public byte[] CustomData()
+    {
+        byte[] data = new byte[2 * AbiWord.Size];
+        AbiWord.Write(data.AsSpan(0, AbiWord.Size), Timestamp);
+        ParentHash.Bytes.CopyTo(data.AsSpan(AbiWord.Size));
+        return data;
+    }
+}
+
+/// <summary>
+/// The batch shape a RollupX attester signs: one rollup verified by one proof system, its stream in every blob of the
+/// transaction and none in calldata, the posting block's custom data, no sender binding, static entries that each pin
+/// the rollup's root once, and immediate entries exactly the leading run of entries without a proxy entry.
+/// </summary>
+public static class RollupXPostBatchProfile
+{
+    /// <summary>The block number a batch carries to read its custom data from the block it lands in.</summary>
+    public const ulong CurrentBlock = ulong.MaxValue;
+
+    internal static void ValidateNative(PostBatch batch, Address proofSystem, int blobCount, NativeOfflineContext context)
+    {
+        Require(batch.ExpectedRoots is [{ } pin] && pin.RollupId == context.RollupId && pin.Root != default,
+            "expected state root must equal the selected accepted-root pin");
+        Require(batch.BlockNumber == context.Selector, "the block number must equal the selected anchor");
+        ValidateShared(batch, context.RollupId, proofSystem, blobCount);
+    }
+
+    private static void ValidateShared(PostBatch batch, ulong rollupId, Address proofSystem, int blobCount)
+    {
+        PostBatchRules.RequireAssignment(batch, rollupId, proofSystem);
+        PostBatchRules.RequireEntryDestinations(batch, rollupId);
+
+        for (int i = 0; i < batch.StaticEntries.Length; i++)
+        {
+            StaticExecutionEntry entry = batch.StaticEntries[i];
+            Require(entry.DestinationRollupId == rollupId && entry.ExpectedRoots is [{ } pin] && pin.RollupId == rollupId,
+                $"static entry {i} must pin rollup {rollupId} once");
+        }
+
+        PostBatchRules.RequireImmediateCounts(batch);
+        Require(!batch.BindMsgSenderInPublicInput, "the sender must not be bound into the public input");
+        Require(batch.CallData.Length == 0, "the stream must travel in blobs, not calldata", EezSettlementFailure.InvalidDaPayload);
+        Require(blobCount > 0 && SelectsEveryBlob(batch.BlobIndices, blobCount), "the batch must select every blob of its transaction once, in order", EezSettlementFailure.InvalidDaPayload);
+    }
+
+    /// <summary>The public inputs hash of a batch in the profile, for the proof system's verification key.</summary>
+    /// <param name="blobVersionedHashes">The versioned hashes of the transaction's blobs, which the batch selects in order.</param>
+    public static ValueHash256 PublicInputsHash(PostBatch batch, ulong rollupId, in ValueHash256 verificationKey, IReadOnlyList<Hash256> blobVersionedHashes,
+        L1PostingTarget target) => PublicInputsHash(batch, rollupId, in verificationKey, blobVersionedHashes, target.CustomData());
+
+    internal static ValueHash256 PublicInputsHash(PostBatch batch, ulong rollupId, in ValueHash256 verificationKey,
+        IReadOnlyList<Hash256> blobVersionedHashes, ReadOnlySpan<byte> customData)
+    {
+        ValueHash256[] staticEntryHashes = new ValueHash256[batch.StaticEntries.Length];
+        for (int i = 0; i < staticEntryHashes.Length; i++)
+        {
+            staticEntryHashes[i] = EezCalldata.StaticEntryHash(batch.StaticEntries[i]);
+        }
+
+        ValueHash256[] blobHashes = new ValueHash256[blobVersionedHashes.Count];
+        for (int i = 0; i < blobHashes.Length; i++) blobHashes[i] = blobVersionedHashes[i];
+
+        RollupProofAssignment[] assignments = [new(rollupId, [0], [verificationKey], customData.ToArray())];
+        return PublicInputs.Compute(PostBatchRules.EntryHashes(batch), staticEntryHashes, blobHashes, [], assignments, 1, Address.Zero)[0];
+    }
+
+    /// <summary>Whether <paramref name="indices"/> select each of the transaction's <paramref name="blobCount"/> blobs once, in order.</summary>
+    public static bool SelectsEveryBlob(UInt256[] indices, int blobCount)
+    {
+        if (indices.Length != blobCount) return false;
+
+        for (int i = 0; i < indices.Length; i++)
+        {
+            if (indices[i] != (ulong)i) return false;
+        }
+
+        return true;
+    }
+
+    private static void Require(bool condition, string rule, EezSettlementFailure failure = EezSettlementFailure.Rejected) =>
+        PostBatchRules.Require(condition, rule, failure);
+}

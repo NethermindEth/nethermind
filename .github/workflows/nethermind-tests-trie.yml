@@ -79,6 +79,7 @@ jobs:
           - name: Nethermind tests 3
             list: >-
               Nethermind.BalRecorder.Test
+              Nethermind.Eez.Test
               Nethermind.History.Test
               Nethermind.JsonRpc.TraceStore.Test
               Nethermind.Monitoring.Test

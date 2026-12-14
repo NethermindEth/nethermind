@@ -24,6 +24,17 @@
     <Project Path="Nethermind.Flashbots.Test/Nethermind.Flashbots.Test.csproj" />
     <Project Path="Nethermind.Flashbots/Nethermind.Flashbots.csproj" />
   </Folder>
+  <Folder Name="/Plugins/Eez/">
+    <Project Path="Nethermind.Eez.Attester/Nethermind.Eez.Attester.csproj" />
+    <Project Path="Nethermind.Eez.Core/Nethermind.Eez.Core.csproj" />
+    <Project Path="Nethermind.Eez.Test/Nethermind.Eez.Test.csproj" />
+    <Project Path="Nethermind.Eez.Execution/Nethermind.Eez.Execution.csproj" />
+    <Project Path="Nethermind.Eez.Prove/Nethermind.Eez.Prove.csproj" />
+    <Project Path="Nethermind.Eez.Rpc/Nethermind.Eez.Rpc.csproj" />
+    <Project Path="Nethermind.Eez/Nethermind.Eez.csproj" />
+    <Project Path="Nethermind.Eez.Rollup0/Nethermind.Eez.Rollup0.csproj" />
+    <Project Path="Nethermind.Eez.RollupX/Nethermind.Eez.RollupX.csproj" />
+  </Folder>
   <Folder Name="/Plugins/CensorshipDetector/">
     <Project Path="Nethermind.CensorshipDetector.Plugin.Test/Nethermind.CensorshipDetector.Plugin.Test.csproj" />
     <Project Path="Nethermind.CensorshipDetector.Plugin/Nethermind.CensorshipDetector.Plugin.csproj" />
