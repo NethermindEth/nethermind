@@ -13,19 +13,24 @@ namespace Nethermind.Consensus.Clique
         ISnapshotManager snapshotManager,
         ITimestamper timestamper,
         ILogManager logManager)
-        : ISealValidator
+        : ITimeDependentSealValidator
     {
         private const ulong AllowedFutureBlockTimeSeconds = 15;
         private readonly ICliqueConfig _cliqueConfig = cliqueConfig ?? throw new ArgumentNullException(nameof(cliqueConfig));
         private readonly ISnapshotManager _snapshotManager = snapshotManager ?? throw new ArgumentNullException(nameof(snapshotManager));
         private readonly ILogger _logger = logManager?.GetClassLogger<CliqueSealValidator>() ?? throw new ArgumentNullException(nameof(logManager));
 
-        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) =>
+            ValidateParams(parent, header, isUncle, out _);
+
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
         {
+            retryable = false;
             ulong now = timestamper.UnixTime.Seconds;
             if (header.Timestamp > now && header.Timestamp - now > AllowedFutureBlockTimeSeconds)
             {
                 if (_logger.IsWarn) _logger.Warn($"Block {header.ToString(BlockHeader.Format.FullHashAndNumber)} timestamp {header.Timestamp} is {header.Timestamp - now} seconds ahead of the local clock.");
+                retryable = true;
                 return false;
             }
 

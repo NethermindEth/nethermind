@@ -278,12 +278,12 @@ namespace Nethermind.Consensus.Validators
 
         protected virtual bool ValidateSeal(BlockHeader header, BlockHeader parent, bool isUncle, ref string? error)
         {
-            bool result = _sealValidator.ValidateParams(parent, header, isUncle);
+            bool result = _sealValidator.ValidateParams(parent, header, isUncle, out bool retryable);
 
             if (!result)
             {
                 if (_logger.IsWarn) _logger.Warn($"Invalid block header ({header.Hash}) - seal parameters incorrect");
-                error = BlockErrorMessages.InvalidSealParameters;
+                error = retryable ? BlockErrorMessages.FutureSealParameters : BlockErrorMessages.InvalidSealParameters;
             }
 
             return result;

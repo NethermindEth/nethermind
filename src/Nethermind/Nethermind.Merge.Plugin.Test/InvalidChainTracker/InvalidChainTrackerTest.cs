@@ -30,6 +30,27 @@ public class InvalidChainTrackerTest
         _tracker = new(NoPoS.Instance, blockFinder, blockCacheService, new TestLogManager());
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Child_inherits_only_permanent_seal_failures(bool retryable)
+    {
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        BlockHeader terminal = Build.A.BlockHeader.WithParent(parent).TestObject;
+        BlockHeader child = Build.A.BlockHeader.WithParent(terminal).TestObject;
+        ITimeDependentSealValidator seals = Substitute.For<ITimeDependentSealValidator>();
+        seals.ValidateParams(parent, terminal, false, out Arg.Any<bool>())
+            .Returns(call => { call[3] = retryable; return false; }, call => { call[3] = false; return true; });
+        MergeSealValidator merge = new(NoPoS.Instance, seals);
+        InvalidChainTracker.InvalidHeaderSealInterceptor validator = new(merge, _tracker, LimboLogs.Instance);
+        Assert.That(validator.ValidateParams(parent, terminal), Is.False);
+        if (retryable) Assert.That(validator.ValidateParams(parent, terminal), Is.True);
+
+        Hash256 terminalHash = terminal.Hash ?? throw new AssertionException("Missing terminal hash.");
+        Hash256 childHash = child.Hash ?? throw new AssertionException("Missing child hash.");
+        _tracker.SetChildParent(childHash, terminalHash);
+        Assert.That(_tracker.IsOnKnownInvalidChain(childHash, out _), Is.EqualTo(!retryable));
+    }
+
     private List<Hash256> MakeChain(int n, bool connectInReverse = false)
     {
         List<Hash256> hashList = [];

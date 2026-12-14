@@ -26,7 +26,7 @@ namespace Nethermind.Consensus.AuRa
         IEthereumEcdsa ecdsa,
         Lazy<IReportingValidator> reportingValidator,
         ITimestamper timestamper,
-        ILogManager logManager) : ISealValidator, IBlockAdmissionDelay
+        ILogManager logManager) : ITimeDependentSealValidator, IBlockAdmissionDelay
     {
         private const ulong MaxStepDrift = 4;
 
@@ -53,8 +53,12 @@ namespace Nethermind.Consensus.AuRa
             return step > current && step - current <= MaxStepDrift;
         }
 
-        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false)
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle = false) =>
+            ValidateParams(parent, header, isUncle, out _);
+
+        public bool ValidateParams(BlockHeader parent, BlockHeader header, bool isUncle, out bool retryable)
         {
+            retryable = false;
             if (header is not AuRaBlockHeader auraHeader)
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} is not an AuRa header.");
@@ -106,6 +110,7 @@ namespace Nethermind.Consensus.AuRa
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} step {step} is from the future. Current step is {currentStep}.");
                 ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                retryable = true;
                 return false;
             }
 
@@ -115,12 +120,14 @@ namespace Nethermind.Consensus.AuRa
             {
                 if (_logger.IsError) _logger.Error($"Block {header.Number}, hash {header.Hash} timestamp {header.Timestamp} is {header.Timestamp - unixTimeSeconds} seconds into the future.");
                 ReportingValidator.ReportBenign(header.Beneficiary, header.Number, IReportingValidator.BenignCause.FutureBlock);
+                retryable = true;
                 return false;
             }
 
             if (step > currentStep)
             {
                 if (_logger.IsDebug) _logger.Debug($"Block {header.Number} arrived before step {step}. Current step is {currentStep}.");
+                retryable = true;
                 return false;
             }
 

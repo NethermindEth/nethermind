@@ -206,7 +206,8 @@ internal class HeaderVerificationTests
     public async Task Block_From_Future_Fails()
     {
         Block block = GetLastBlock(false);
-        BlockHeader? parent = xdcTestBlockchain.BlockTree.FindHeader(block.ParentHash!);
+        BlockHeader parent = xdcTestBlockchain.BlockTree.FindHeader(block.ParentHash!)
+            ?? throw new AssertionException("Missing parent.");
         block.Header.Timestamp += 16;
         await xdcTestBlockchain.SealEngine.SealBlock(block, default);
 

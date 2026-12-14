@@ -75,6 +75,24 @@ namespace Nethermind.AuRa.Test
             Assert.That(_sealValidator.ShouldDefer(header), Is.False);
         }
 
+        [TestCase(11UL, NowSeconds + 36)]
+        [TestCase(12UL, NowSeconds)]
+        [TestCase(16UL, NowSeconds)]
+        public void Future_step_or_timestamp_is_retryable(ulong step, ulong timestamp)
+        {
+            BlockHeader parent = Build.A.BlockHeader.WithAura(10, []).TestObject;
+            BlockHeader header = Build.A.BlockHeader.WithAura(step, []).TestObject;
+            header.Timestamp = timestamp;
+            _validSealerStrategy.IsValidSealer(Arg.Any<IList<Address>>(), Arg.Any<Address>(), Arg.Any<ulong>(), out _).Returns(true);
+
+            bool valid = _sealValidator.ValidateParams(parent, header, false, out bool retryable);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(valid, Is.False);
+                Assert.That(retryable, Is.True);
+            }
+        }
+
         [Test]
         public void Near_future_block_becomes_valid_without_a_report()
         {
