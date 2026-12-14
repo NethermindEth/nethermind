@@ -53,6 +53,9 @@ public record GethTraceOptions
     [JsonConverter(typeof(LimitConverter))]
     public long Limit { get; init; }
 
+    /// <summary>Zero uses the full heap budget. A mux sets the number of runtimes sharing it across the tree.</summary>
+    internal int JavaScriptRuntimeCount { get; init; }
+
     internal long OpcodeStepLimit { get; init; }
 
     internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }

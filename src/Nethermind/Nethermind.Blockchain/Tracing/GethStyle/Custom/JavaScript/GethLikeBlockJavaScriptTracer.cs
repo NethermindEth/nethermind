@@ -37,7 +37,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
                 throw new ArgumentException("Specify a shipped tracer or enable JsonRpc.EnableInlineJsTracers.");
             }
 
-            return options.JavaScriptBatch?.Get(options.Tracer) ?? TracerRuntime.CreateValidated(options.Tracer);
+            return options.JavaScriptBatch?.Get(options.Tracer) ?? TracerRuntime.CreateValidated(options.Tracer, options.JavaScriptRuntimeCount);
         }
         catch (Exception exception) when (options.CaptureJavaScriptErrors && exception is ArgumentException or InvalidDataException)
         {
@@ -69,7 +69,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     protected override GethLikeJavaScriptTxTracer OnStart(Transaction? tx)
     {
         SetTransactionCtx(tx);
-        _runtime ??= new TracerRuntime();
+        _runtime ??= new TracerRuntime(options.JavaScriptRuntimeCount);
         Engine engine = new(spec, _runtime);
         try
         {
