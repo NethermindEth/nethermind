@@ -51,6 +51,9 @@ public class AutoReadOnlyTxProcessingEnvFactory(ILifetimeScope parentLifetime, I
 
     public class AutoReadOnlyTxProcessingEnv(ITransactionProcessor transactionProcessor, IWorldState worldState, ILifetimeScope lifetimeScope) : IReadOnlyTxProcessorSource
     {
+        internal IWorldState WorldState => worldState;
+        internal ITransactionProcessor TransactionProcessor => transactionProcessor;
+
         public bool TryBuild(BlockHeader? baseBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope) =>
             Wrap(worldState.TryBeginScope(baseBlock, out IDisposable? closer), closer, out scope);
 

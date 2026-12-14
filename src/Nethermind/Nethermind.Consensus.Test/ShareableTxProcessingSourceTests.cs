@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Autofac;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -94,6 +96,38 @@ public class ShareableTxProcessingSourceTests
         source.Build(IWorldState.PreGenesis).Dispose();
 
         Assert.That(decorator.CreateCalls, Is.EqualTo(1), "the shareable source must reach a registered factory decorator");
+    }
+
+    [Test]
+    public void Pooled_scope_returns_the_environment_after_close_throws()
+    {
+        IWorldState worldState = Substitute.For<IWorldState>();
+        ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
+        IDisposable closer = Substitute.For<IDisposable>();
+        closer.When(c => c.Dispose()).Do(_ => throw new InvalidOperationException());
+        worldState.TryBeginScope(IWorldState.PreGenesis, out Arg.Any<IDisposable>()).Returns(call =>
+        {
+            call[1] = closer;
+            return true;
+        });
+        IReadOnlyTxProcessingEnvFactory factory = Substitute.For<IReadOnlyTxProcessingEnvFactory>();
+        factory.Create(true).Returns(_ => new AutoReadOnlyTxProcessingEnvFactory.AutoReadOnlyTxProcessingEnv(
+            processor, worldState, Substitute.For<ILifetimeScope>()));
+        using ShareableTxProcessingSource source = new(factory);
+
+        for (int i = 0; i < 2; i++)
+        {
+            IReadOnlyTxProcessingScope scope = source.Build(IWorldState.PreGenesis);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(scope.WorldState, Is.SameAs(worldState));
+                Assert.That(scope.TransactionProcessor, Is.SameAs(processor));
+            }
+            Assert.Throws<InvalidOperationException>(scope.Dispose);
+        }
+
+        factory.Received(1).Create(true);
+        closer.Received(2).Dispose();
     }
 
     [Test]

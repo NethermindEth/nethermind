@@ -9,6 +9,7 @@ using Nethermind.Evm.TransactionProcessing;
 using System;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core.Cpu;
+using static Nethermind.Consensus.Processing.AutoReadOnlyTxProcessingEnvFactory;
 
 namespace Nethermind.Consensus.Processing;
 
@@ -29,15 +30,25 @@ public class ShareableTxProcessingSource(IReadOnlyTxProcessingEnvFactory envFact
     public bool TryBuild(BlockHeader? baseBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope)
     {
         IReadOnlyTxProcessorSource source = _envPool.Get();
-        if (!source.TryBuild(baseBlock, out IReadOnlyTxProcessingScope? innerScope))
+        // Only the built-in source wraps a plain world-state scope. Decorators own their TryBuild contract.
+        if (source.GetType() == typeof(AutoReadOnlyTxProcessingEnv))
         {
-            _envPool.Return(source);
-            scope = null;
-            return false;
+            AutoReadOnlyTxProcessingEnv env = (AutoReadOnlyTxProcessingEnv)source;
+            if (env.WorldState.TryBeginScope(baseBlock, out IDisposable? closer))
+            {
+                scope = new PooledScope(env, _envPool, closer);
+                return true;
+            }
+        }
+        else if (source.TryBuild(baseBlock, out IReadOnlyTxProcessingScope? innerScope))
+        {
+            scope = new ScopeWrapper(source, _envPool, innerScope);
+            return true;
         }
 
-        scope = new ScopeWrapper(source, _envPool, innerScope);
-        return true;
+        _envPool.Return(source);
+        scope = null;
+        return false;
     }
 
     public void Dispose() => (_envPool as IDisposable)?.Dispose();
@@ -47,6 +58,18 @@ public class ShareableTxProcessingSource(IReadOnlyTxProcessingEnvFactory envFact
         public IReadOnlyTxProcessorSource Create() => envFactory.Create(forReadOnlyQueries: true);
 
         public bool Return(IReadOnlyTxProcessorSource obj) => true;
+    }
+
+    private sealed class PooledScope(AutoReadOnlyTxProcessingEnv source, ObjectPool<IReadOnlyTxProcessorSource> pool, IDisposable closer) : IReadOnlyTxProcessingScope
+    {
+        public ITransactionProcessor TransactionProcessor => source.TransactionProcessor;
+        public IWorldState WorldState => source.WorldState;
+
+        public void Dispose()
+        {
+            try { closer.Dispose(); }
+            finally { pool.Return(source); }
+        }
     }
 
     private class ScopeWrapper(IReadOnlyTxProcessorSource source, ObjectPool<IReadOnlyTxProcessorSource> envPool, IReadOnlyTxProcessingScope scope) : IReadOnlyTxProcessingScope
