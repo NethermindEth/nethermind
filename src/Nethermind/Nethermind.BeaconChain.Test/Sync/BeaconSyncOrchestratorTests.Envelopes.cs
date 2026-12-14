@@ -12,6 +12,7 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Test.P2P;
+using Nethermind.BeaconChain.Test.Storage;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -594,9 +595,13 @@ public partial class BeaconSyncOrchestratorTests
     [Test]
     public async Task Envelope_is_marked_seen_and_pooled_only_after_its_payload_is_recorded([ValueSource(nameof(EveryEnvelopeResultAndAnUnknownOne))] ExecutionPayloadEnvelopeImportResult result)
     {
-        Harness harness = CreateHarness();
+        using MemColumnsDb<BeaconChainDbColumns> db = new();
+        Harness harness = CreateHarness(store: BeaconTestServices.CreateBeaconChainStore(db));
         harness.Importer.EnvelopeResult = result;
         SignedExecutionPayloadEnvelope envelope = EnvelopeFor(TestItem.KeccakA, EnvelopeBlockSlot);
+        // The importer writes the same store the pool reads, so an unreadable marker shows whether the orchestrator added the envelope.
+        db.GetColumnDb(BeaconChainDbColumns.ExecutionPayloadEnvelopes)[TestItem.KeccakA.Bytes] = BeaconChainStoreEnvelopeTests.CorruptRecord(BeaconChainStoreEnvelopeTests.Corruption.NotSnappy, SignedExecutionPayloadEnvelope.Encode(envelope));
+        Assert.That(harness.EnvelopePool.TryGet(TestItem.KeccakA, out _), Is.False, "fixture: the corrupt record marks the root unreadable");
 
         await harness.Orchestrator.ImportEnvelopeAsync(envelope, CancellationToken.None);
 
