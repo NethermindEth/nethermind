@@ -52,10 +52,10 @@ namespace Nethermind.Consensus.Producers
             BlockHeader targetBlock,
             ulong gasLimit,
             PayloadAttributes? payloadAttributes = null,
-            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null, payloadAttributes?.InclusionListTransactions is { Length: > 0 });
+            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null);
 
         internal IEnumerable<MempoolTransaction> GetTransactions(
-            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark, bool hasInclusionList = false)
+            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark, HashSet<(AddressAsKey, ulong)>? includedNonces = null)
         {
             IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             UInt256 baseFee = BaseFeeCalculator.Calculate(parent, spec);
@@ -95,7 +95,7 @@ namespace Nethermind.Consensus.Producers
             {
                 // An inclusion-list transaction can consume the underpriced nonce before the pool is picked.
                 // Keyed nonces can also share a sender bucket with an independent account nonce.
-                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled || hasInclusionList;
+                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled || includedNonces is not null;
                 UInt256 orderingBlobFee = checkBlobFeeAfterOrdering ? UInt256.Zero : feePerBlobGas;
                 bool BlobFilter(Transaction tx) => !(orderingBlobFee > tx.MaxFeePerBlobGas)
                     && tx is LightTransaction { BlobCellMask.IsFull: true } light && light.ProofVersion == spec.BlobProofVersion
@@ -104,7 +104,7 @@ namespace Nethermind.Consensus.Producers
                 IEnumerable<MempoolTransaction> blobTransactions = GetOrderedBlobTransactions(
                     pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec);
                 fullBlobTxs = SelectBlobTransactions(blobTransactions, spec, baseFee, feePerBlobGas,
-                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, hasInclusionList, watermark);
+                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, includedNonces, pendingBlobTransactionsEquivalences, watermark);
             }
 
             int selectedBlobIndex = 0;
@@ -170,7 +170,8 @@ namespace Nethermind.Consensus.Producers
             ulong maxBlobs,
             bool validateForkSensitiveState,
             bool checkBlobFeeAfterOrdering,
-            bool hasInclusionList,
+            HashSet<(AddressAsKey, ulong)>? includedNonces,
+            IReadOnlyDictionary<AddressAsKey, MempoolTransaction[]> buckets,
             BlockMarginalWatermark? watermark)
         {
             // Allow more rejected sidecar loads than valid candidates, but keep storage work bounded. Light-only
@@ -185,6 +186,12 @@ namespace Nethermind.Consensus.Producers
 
             ArrayPoolList<MempoolTransaction>? candidates = null;
             HashSet<AddressAsKey>? declined = null;
+
+            void DeclineUnlessIncluded(Transaction tx)
+            {
+                if (includedNonces is null || tx.SenderAddress is not { } sender || !includedNonces.Contains((sender, tx.Nonce)))
+                    Decline(tx);
+            }
 
             void Decline(Transaction tx)
             {
@@ -212,12 +219,15 @@ namespace Nethermind.Consensus.Producers
                     if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
                         || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas)))
                     {
-                        if (!hasInclusionList) Decline(blobTx);
+                        DeclineUnlessIncluded(blobTx);
                         continue;
                     }
 
                     // A frameless record only bounds max_gas from below, so a max_fee is checked exactly on the full tx.
-                    if (validateForkSensitiveState || (blobTx.SupportsFrames && blobTx.Frames is null))
+                    // Fork revalidation does not pin sidecars. Keep the full predecessor before
+                    // allowing another transaction in this bucket to compete for space.
+                    if (validateForkSensitiveState || (blobTx.SupportsFrames && blobTx.Frames is null)
+                        || (blobTx.SenderAddress is { } sender && buckets.TryGetValue(sender, out MempoolTransaction[]? bucket) && bucket.Length > 1))
                     {
                         if (validateForkSensitiveState
                             && blobTx is LightTransaction lightTransaction
@@ -241,7 +251,7 @@ namespace Nethermind.Consensus.Producers
                         {
                             rejectedBlobCount += txBlobCount;
                             if (rejectedBlobCount > maxRejectedBlobsToConsider) break;
-                            if (!hasInclusionList) Decline(blobTx);
+                            DeclineUnlessIncluded(blobTx);
                             continue;
                         }
 
