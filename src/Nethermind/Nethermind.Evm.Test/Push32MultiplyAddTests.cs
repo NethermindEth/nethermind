@@ -131,6 +131,35 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         }
     }
 
+    private static Prepare DiscardedProduct() => Prepare.EvmCode.PushData(7)
+        .PushData(UInt256.MaxValue.ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.POP);
+
+    [TestCase(13UL, 4)]
+    [TestCase(14UL, 5)]
+    [TestCase(15UL, 5)]
+    [TestCase(16UL, 6)]
+    public void Charges_for_a_discarded_product(ulong executionGas, int opcodes)
+    {
+        byte[] code = DiscardedProduct().Op(Instruction.STOP).Done;
+        AssertGasBoundary(code, executionGas, opcodes, 16);
+    }
+
+    [Test]
+    public void Reuses_the_original_word_after_a_discarded_product()
+    {
+        byte[] code = DiscardedProduct()
+            .PushData(new UInt256(5).ToBigEndian()).Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.ADD)
+            .Op(Instruction.PUSH0).Op(Instruction.SSTORE).Op(Instruction.STOP).Done;
+
+        TestAllTracerWithOutput result = Execute(code);
+        using (Assert.EnterMultipleScope())
+        {
+            AssertStorage(0, new BigInteger(42));
+            AssertGas(result, 43132UL);
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(12));
+        }
+    }
+
     [TestCase(16UL, 5)]
     [TestCase(17UL, 6)]
     [TestCase(20UL, 7)]
@@ -195,16 +224,18 @@ public class Push32MultiplyAddTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase(0, EvmExceptionType.StackUnderflow)]
-    [TestCase(1023, EvmExceptionType.StackOverflow)]
-    public void Preserves_duplicate_stack_faults(int initialDepth, EvmExceptionType fault)
+    [TestCase(0, EvmExceptionType.StackUnderflow, Instruction.ADD)]
+    [TestCase(0, EvmExceptionType.StackUnderflow, Instruction.POP)]
+    [TestCase(1023, EvmExceptionType.StackOverflow, Instruction.ADD)]
+    [TestCase(1023, EvmExceptionType.StackOverflow, Instruction.POP)]
+    public void Preserves_duplicate_stack_faults(int initialDepth, EvmExceptionType fault, Instruction consumer)
     {
         Prepare program = Prepare.EvmCode;
         for (int i = 0; i < initialDepth; i++)
             program.Op(Instruction.PUSH0);
 
         byte[] code = program.PushData(UInt256.MaxValue.ToBigEndian())
-            .Op(Instruction.DUP2).Op(Instruction.MUL).Op(Instruction.ADD).Done;
+            .Op(Instruction.DUP2).Op(Instruction.MUL).Op(consumer).Done;
         TestAllTracerWithOutput result = Execute(code);
 
         using (Assert.EnterMultipleScope())
