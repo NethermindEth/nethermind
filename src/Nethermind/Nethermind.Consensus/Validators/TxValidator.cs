@@ -47,18 +47,7 @@ public sealed class TxValidator : ITxValidator
             GasLimitCapTxValidator.Instance,
             IntrinsicGasTxValidator.Instance
         ]));
-        RegisterValidator(TxType.EIP1559, new CompositeTxValidator([
-            new ReleaseSpecTxValidator(static spec => spec.IsEip1559Enabled),
-            NonceCapTxValidator.Instance,
-            SignatureTxValidator.Instance,
-            expectedChainIdTxValidator,
-            GasFieldsTxValidator.Instance,
-            ContractSizeTxValidator.Instance,
-            NonBlobFieldsTxValidator.Instance,
-            NonSetCodeFieldsTxValidator.Instance,
-            GasLimitCapTxValidator.Instance,
-            IntrinsicGasTxValidator.Instance
-        ]));
+        RegisterValidator(TxType.EIP1559, new Eip1559TxValidator(expectedChainIdTxValidator));
         RegisterValidator(TxType.Blob, new CompositeTxValidator([
             new ReleaseSpecTxValidator(static spec => spec.IsEip4844Enabled),
             NonceCapTxValidator.Instance,
@@ -96,6 +85,30 @@ public sealed class TxValidator : ITxValidator
             FrameTxFieldsTxValidator.Instance,
             FrameTxNonceKeysTxValidator.Instance
         ]));
+    }
+
+    private sealed class Eip1559TxValidator(ExpectedChainIdTxValidator chainId) : ITxValidator
+    {
+        public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
+            IsWellFormed(transaction, releaseSpec, 0, TxValidationOptions.None);
+
+        public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit) =>
+            IsWellFormed(transaction, releaseSpec, blockGasLimit, TxValidationOptions.None);
+
+        public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit, TxValidationOptions options)
+        {
+            if (!releaseSpec.IsEip1559Enabled) return TxErrorMessages.InvalidTxType(releaseSpec.Name);
+
+            ValidationResult result = NonceCapTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = SignatureTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = chainId.IsWellFormed(transaction, releaseSpec);
+            if (result) result = GasFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = ContractSizeTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = NonBlobFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = NonSetCodeFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            if (result) result = GasLimitCapTxValidator.Instance.IsWellFormed(transaction, releaseSpec);
+            return result ? IntrinsicGasTxValidator.Instance.IsWellFormed(transaction, releaseSpec, blockGasLimit, options) : result;
+        }
     }
 
     public void RegisterValidator(TxType type, ITxValidator validator) => _validators[(byte)type] = validator;
