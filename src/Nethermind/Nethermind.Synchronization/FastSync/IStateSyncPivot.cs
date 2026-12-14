@@ -11,8 +11,9 @@ public interface IStateSyncPivot
 {
     BlockHeader? GetPivotHeader();
     void UpdateHeaderForcefully();
-    /// <summary>Signals that feeds must stop because the pivot cannot recover to a usable target.</summary>
-    bool IsInvalid => false;
+    /// <summary>Checks for and retains a terminally invalid target that requires state sync to stop.</summary>
+    /// <returns>The invalid target, or <c>null</c> if state sync may continue.</returns>
+    BlockHeader? CheckForInvalidTarget() => null;
     ConcurrentHashSet<Hash256> UpdatedStorages { get; }
     ulong Diff { get; }
     /// <summary>Returns <c>true</c> if state sync can be finalized at <paramref name="pivot"/>.</summary>

@@ -552,10 +552,9 @@ public class StateSyncRunner(
 
     private void ThrowIfPivotInvalid()
     {
-        if (stateSyncPivot.IsInvalid)
+        if (stateSyncPivot.CheckForInvalidTarget() is { } invalidTarget)
         {
-            BlockHeader? pivot = stateSyncPivot.GetPivotHeader();
-            throw new InvalidOperationException($"State sync target {pivot?.Number} ({pivot?.Hash}) is no longer usable. Restart with a canonical sync pivot.");
+            throw new InvalidOperationException($"State sync target {invalidTarget.Number} ({invalidTarget.Hash}) is no longer usable. Restart with a canonical sync pivot.");
         }
     }
 

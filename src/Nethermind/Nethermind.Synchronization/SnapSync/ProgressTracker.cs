@@ -218,7 +218,7 @@ namespace Nethermind.Synchronization.SnapSync
 
         public bool IsFinished(out SnapSyncBatch? nextBatch)
         {
-            if (_pivot.IsInvalid)
+            if (_pivot.CheckForInvalidTarget() is not null)
             {
                 nextBatch = null;
                 return true;

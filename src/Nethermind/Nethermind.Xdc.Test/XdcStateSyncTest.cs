@@ -213,13 +213,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.That(statePivot.IsInvalid, Is.False);
+        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
 
         // Pivot inserted, but the gap blocks below it have not arrived
         blockTree.FindHeader(pivot.Number).Returns(pivot);
         snapshotManager.GetGapBlocks(pivot).Returns((XdcBlockHeader[]?)null);
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.That(statePivot.IsInvalid, Is.False);
+        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
 
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
@@ -252,14 +252,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
 
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
-        Assert.That(statePivot.IsInvalid, Is.False);
+        Assert.That(statePivot.CheckForInvalidTarget(), Is.Null);
         XdcBlockHeader orphan = orphanGap ? gapBlock : pivot;
         int feedCalls = 0;
         void Reorg()
         {
             Interlocked.Increment(ref feedCalls);
             blockTree.IsMainChain(orphan).Returns(false);
-            statePivot.UpdateHeaderForcefully();
         }
         void RestoreCanonicality() => blockTree.IsMainChain(orphan).Returns(true);
 
@@ -274,14 +273,14 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
             .AddDecorator<ISimpleSyncFeed<SnapSyncBatch>>((_, inner) => new ReorgFeed<SnapSyncBatch>(inner, Reorg, RestoreCanonicality)));
 
         await Assert.ThatAsync(() => ActivateAndWait(container.Resolve<SafeContext>(), timeout: 5000, includeSnap: snapSync),
-            Throws.TypeOf<InvalidOperationException>().With.Message.Contains($"{gapBlock.Number} ({gapBlock.Hash})")
+            Throws.TypeOf<InvalidOperationException>().With.Message.Contains($"{orphan.Number} ({orphan.Hash})")
                 .And.Message.Contains("Restart with a canonical sync pivot"));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(feedCalls, Is.EqualTo(1), "the invalid pivot must end the feed without a retry loop or another sync phase");
             Assert.That(container.Resolve<IStateBoundary>().OldestStateBlock, Is.Null);
             Assert.That(blockTree.IsMainChain(orphan), Is.True);
-            Assert.That(statePivot.IsInvalid, Is.True, "restoring canonicality must not turn an aborted range phase into a successful one");
+            Assert.That(statePivot.CheckForInvalidTarget(), Is.SameAs(orphan), "restoring canonicality must not turn an aborted range phase into a successful one");
         }
         snapshotManager.DidNotReceive().StoreSnapshot(Arg.Any<XdcBlockHeader>());
     }

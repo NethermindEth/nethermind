@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Threading;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
@@ -25,7 +26,7 @@ public class XdcStateSyncPivot(
     private readonly Queue<XdcBlockHeader> _targets = new();
     private XdcBlockHeader? _pivotHeader;
     private bool _initialized;
-    private volatile bool _invalid;
+    private BlockHeader? _invalidTarget;
     private string? _pendingReason;
 
     private readonly IXdcStateSyncSnapshotManager _syncSnapshotManager = syncSnapshotManager;
@@ -52,17 +53,20 @@ public class XdcStateSyncPivot(
     }
 
     public void UpdateHeaderForcefully() { }
-    public bool IsInvalid
-    {
-        get
-        {
-            if (!_invalid && _pivotHeader is not null &&
-                (!_blockTree.IsMainChain(_pivotHeader) || _targets.TryPeek(out XdcBlockHeader? target) && !_blockTree.IsMainChain(target)))
-                _invalid = true;
 
-            return _invalid;
-        }
+    public BlockHeader? CheckForInvalidTarget()
+    {
+        BlockHeader? invalidTarget = Volatile.Read(ref _invalidTarget);
+        if (invalidTarget is not null || _pivotHeader is null) return invalidTarget;
+
+        if (!_blockTree.IsMainChain(_pivotHeader)) invalidTarget = _pivotHeader;
+        else if (_targets.TryPeek(out XdcBlockHeader? target) && !_blockTree.IsMainChain(target)) invalidTarget = target;
+
+        return invalidTarget is null
+            ? Volatile.Read(ref _invalidTarget)
+            : Interlocked.CompareExchange(ref _invalidTarget, invalidTarget, null) ?? invalidTarget;
     }
+
     public ConcurrentHashSet<Hash256> UpdatedStorages { get; } = [];
     public ulong Diff => (_blockTree.BestSuggestedHeader?.Number ?? 0UL).SaturatingSub(_pivotHeader?.Number ?? 0UL);
     public bool CanFinalize(BlockHeader pivot)

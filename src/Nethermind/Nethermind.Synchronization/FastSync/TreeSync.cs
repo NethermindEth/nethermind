@@ -331,7 +331,7 @@ namespace Nethermind.Synchronization.FastSync
 
         public bool IsSyncRoundFinished()
         {
-            if (_stateSyncPivot.IsInvalid) return true;
+            if (_stateSyncPivot.CheckForInvalidTarget() is not null) return true;
 
             if (_rootSaved == 1)
             {
