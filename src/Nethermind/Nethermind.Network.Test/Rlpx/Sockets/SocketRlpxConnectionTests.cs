@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -404,6 +405,7 @@ public class SocketRlpxConnectionTests
         int[] heldBuffers;
         long queuedBytes;
         bool closedWhilePaused;
+        long resumed;
         try
         {
             test.Start();
@@ -418,18 +420,20 @@ public class SocketRlpxConnectionTests
         }
         finally
         {
+            resumed = Stopwatch.GetTimestamp();
             handling.TrySetResult();
         }
 
         await test.WaitForEventsAsync(contents.Length);
-        await Task.Delay(readTimeout * 0.7);
+        await test.Connection.Closed.WaitAsync(Timeout);
+        TimeSpan openAfterPause = Stopwatch.GetElapsedTime(resumed);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
-            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
+            Assert.That(openAfterPause, Is.GreaterThanOrEqualTo(readTimeout * 0.9), "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
