@@ -37,8 +37,9 @@ public class XdcGasLimitCalculatorTests
         Assert.That(result, Is.EqualTo(targetGasLimit));
     }
 
-    [Test]
-    public void GetGasLimit_WhenDynamicGasLimitNotEnabledAndTargetBlockGasLimitIsNull_ReturnsDefaultXdcGasLimit()
+    [TestCase(84_000_000UL, 84_082_030UL)]
+    [TestCase(419_999_999UL, 420_000_000UL)]
+    public void GetGasLimit_BeforeActivationWithNoTarget_StepsTowardsTheXdcDefault(ulong parentLimit, ulong expected)
     {
         // Arrange
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
@@ -46,7 +47,7 @@ public class XdcGasLimitCalculatorTests
         blocksConfig.TargetBlockGasLimit.Returns((ulong?)null);
 
         XdcGasLimitCalculator calculator = new(specProvider, blocksConfig);
-        BlockHeader parentHeader = CreateParentHeader(1000UL, XdcConstants.DefaultTargetGasLimit - 1);
+        BlockHeader parentHeader = CreateParentHeader(1000UL, parentLimit);
         IXdcReleaseSpec xdcSpec = CreateXdcSpec(isDynamicGasLimitBlock: false);
 
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(xdcSpec);
@@ -55,7 +56,7 @@ public class XdcGasLimitCalculatorTests
         ulong result = calculator.GetGasLimit(parentHeader);
 
         // Assert
-        Assert.That(result, Is.EqualTo(XdcConstants.DefaultTargetGasLimit));
+        Assert.That(result, Is.EqualTo(expected));
     }
 
     [Test]

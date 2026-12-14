@@ -446,7 +446,10 @@ value, and forces blob base fee to zero, since XDC enables the `BLOBBASEFEE` opc
 
 - [`XdcGasLimitCalculator`](XdcGasLimitCalculator.cs) uses a fixed target (`TargetBlockGasLimit`, default
   420,000,000) until `DynamicGasLimitBlock`. After genesis, each step towards the target must satisfy the parent gas limit bound.
-  From the fork onwards, callers can override the target.
+  Before the fork, coordinate the same target across producers. A producer that uses a different fixed ceiling
+  can build an invalid successor after the gas limit moves towards another target.
+  From the fork onwards, an unset target keeps the parent limit. Callers can override the target, but the XDC
+  producer uses the configured value. The genesis exception for applying the raw target ends at the fork.
 - [`XdcBaseFeeCalculator`](XdcBaseFeeCalculator.cs) returns a constant **12.5 gwei** base fee when EIP-1559 is
   enabled, mirroring the reference client.
 
@@ -567,7 +570,7 @@ on the block number *and* the consensus round.
 | `BlackListHFNumber` | Blacklist enforcement |
 | `TIPUpgradeReward` | Fixed-rate masternode/protector/observer rewards and minted-record accounting |
 | `TIPUpgradePenalty` | New penalty comeback rules (`LimitPenaltyEpoch`, `MinimumSigningTx`) |
-| `DynamicGasLimitBlock` | Allow a per-block gas limit target |
+| `DynamicGasLimitBlock` | Keep the parent gas limit when the target is unset and allow caller overrides |
 
 ### `v2Configs` — round-scoped parameters
 
