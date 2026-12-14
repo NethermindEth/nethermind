@@ -120,7 +120,8 @@ namespace Nethermind.Merge.Plugin.Synchronization
                 if (_logger.IsInfo) _logger.Info($"BeaconPivot was null. Setting beacon pivot to {blockHeader.ToString(BlockHeader.Format.FullHashAndNumber)}");
             }
 
-            if (beaconPivotExists && blockHeader.Hash == PivotHash)
+            // A forced new sync for the same head must still restart the header download; else a gap below the pivot is never filled.
+            if (beaconPivotExists && blockHeader.Hash == PivotHash && !ShouldForceStartNewSync)
             {
                 return;
             }

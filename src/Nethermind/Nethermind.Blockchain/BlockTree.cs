@@ -278,14 +278,6 @@ namespace Nethermind.Blockchain
                 {
                     BestSuggestedBeaconHeader = header;
                 }
-
-                if (header.Number < (LowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
-                {
-                    if (Logger.IsTrace)
-                        Logger.Trace(
-                            $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header?.Number}");
-                    LowestInsertedBeaconHeader = header;
-                }
             }
 
             bool addBeaconHeaderMetadata = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
@@ -309,6 +301,15 @@ namespace Nethermind.Blockchain
 
             UpdateOrCreateLevel(header.Number, blockInfo, isOnMainChain);
 
+            // Moved only after the level is stored, so a crash cannot leave the pointer on a header without a level.
+            if (beaconInsert && header.Number < (LowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
+            {
+                if (Logger.IsTrace)
+                    Logger.Trace(
+                        $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header?.Number}");
+                LowestInsertedBeaconHeader = header;
+            }
+
             return AddBlockResult.Added;
         }
 
@@ -324,6 +325,7 @@ namespace Nethermind.Blockchain
             bool isOnMainChain = (headerOptions & BlockTreeInsertHeaderOptions.NotOnMainChain) == 0;
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
             using ArrayPoolListRef<(ulong, BlockInfo)> blockInfos = new(headers.Count);
+            BlockHeader? lowestInsertedBeaconHeader = null;
 
             foreach (BlockHeader? header in headers)
             {
@@ -353,12 +355,9 @@ namespace Nethermind.Blockchain
                         BestSuggestedBeaconHeader = header;
                     }
 
-                    if (header.Number < (LowestInsertedBeaconHeader?.Number ?? ulong.MaxValue))
+                    if (header.Number < ((lowestInsertedBeaconHeader ?? LowestInsertedBeaconHeader)?.Number ?? ulong.MaxValue))
                     {
-                        if (Logger.IsTrace)
-                            Logger.Trace(
-                                $"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {header?.Number}");
-                        LowestInsertedBeaconHeader = header;
+                        lowestInsertedBeaconHeader = header;
                     }
                 }
 
@@ -385,6 +384,13 @@ namespace Nethermind.Blockchain
             }
 
             UpdateOrCreateLevel(blockInfos, isOnMainChain);
+
+            // Moved only after the levels are stored, so a crash cannot leave the pointer below headers without levels.
+            if (lowestInsertedBeaconHeader is not null)
+            {
+                if (Logger.IsTrace) Logger.Trace($"LowestInsertedBeaconHeader changed, old: {LowestInsertedBeaconHeader?.Number}, new: {lowestInsertedBeaconHeader.Number}");
+                LowestInsertedBeaconHeader = lowestInsertedBeaconHeader;
+            }
         }
 
         public AddBlockResult Insert(Block block, BlockTreeInsertBlockOptions insertBlockOptions = BlockTreeInsertBlockOptions.None,

@@ -44,7 +44,8 @@ public partial class BlockTree
         while (current.ParentHash is not null)
         {
             BlockHeader? parent = FindHeader(current.ParentHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
-            if (parent?.Hash is null || IsKnownBlock(parent.Number, parent.Hash))
+            // A header without a beacon level was written by an interrupted bulk insert; the backfill must fetch it again.
+            if (parent?.Hash is null || IsKnownBlock(parent.Number, parent.Hash) || !IsKnownBeaconBlock(parent.Number, parent.Hash))
             {
                 break;
             }
