@@ -551,7 +551,8 @@ public class GethStyleTracerTests
     }
 
     [Test]
-    public void Streaming_deadline_completion_observes_cancellation_while_releasing_owner([Values] bool cancelDuringRelease)
+    public void Streaming_deadline_completion_observes_cancellation_while_releasing_owner(
+        [Values] bool beforeEmission, [Values] bool cancelDuringRelease)
     {
         using CancellationTokenSource external = new();
         DeadlineClock clock = new() { OnTimerDispose = cancelDuringRelease ? external.Cancel : null };
@@ -570,7 +571,11 @@ public class GethStyleTracerTests
             using ITxTracer transaction = tracer.StartNewTxTrace(Build.A.Transaction.TestObject);
             Assert.That(scope, Is.Not.Null);
             if (!cancelDuringRelease) external.Cancel();
-            failure = Assert.Throws<OperationCanceledException>(() => scope!.BeforeEmission!())!;
+            failure = Assert.Throws<OperationCanceledException>(() =>
+            {
+                if (beforeEmission) scope!.BeforeEmission!();
+                else tracer.EndTxTrace();
+            })!;
         }
         Assert.That(clock.Timers, Has.Count.EqualTo(1));
         using (Assert.EnterMultipleScope())
