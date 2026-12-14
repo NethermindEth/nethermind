@@ -22,7 +22,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Libp2p.Core;
-using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Pubsub;
@@ -1576,7 +1575,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
         if (info.Identify is { } identify)
         {
-            Volatile.Write(ref peer.IdentifyInfo, _p2p.RecordIdentify(session, identify));
+            peer.IdentifyRecorded = _p2p.RecordIdentify(session, identify);
         }
 
         Interlocked.Increment(ref Metrics.PeersConnectedCount);
@@ -1606,9 +1605,8 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     /// <summary>Keeps a gossipsub channel open with an admitted peer while its session lasts; a peer leaves the pool only as its session closes or is closed.</summary>
     /// <remarks>
-    /// The router opens its own channel only to a peer it is told of, which stock identify does and the probe replacing it does not, or in answer
-    /// to the remote's channel; without this, two such nodes never exchange gossip. A channel can end while the session lives, by a reset or the
-    /// remote closing it, and the router then drops the peer, so it is checked every <see cref="GossipChannelCheckInterval"/> and opened again,
+    /// The router answers an incoming stream on an existing session. The peer manager initiates streams after admission.
+    /// A reset or remote EOF can end a stream during a live session, so it is checked every <see cref="GossipChannelCheckInterval"/> and opened again,
     /// waiting longer after each new channel that does not last <see cref="MaxGossipRedialDelay"/> (see <see cref="NextGossipRedialDelay"/>).
     /// Each attempt is closed before the next, so a peer that never completes the negotiation holds at most one.
     /// </remarks>
@@ -1678,7 +1676,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         ISession session = peer.Session;
         try
         {
-            IReadOnlyList<string> protocols = peer.Identify?.Protocols ?? [];
+            IReadOnlyList<string> protocols = peer.KnownProtocols ?? [];
             if (protocols.Contains(PubsubRouter.GossipsubProtocolVersionV13))
             {
                 await session.DialAsync<GossipsubProtocolV13>(token);
@@ -2379,20 +2377,21 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public DialRecord? Dial { get; init; }
         /// <summary>The peer id the session's handshake established, read while the session is open so its removal finds the same key.</summary>
         public PeerId? RemotePeerId { get; } = session.RemotePeerId;
-        /// <summary>The session's verified identify answer, which a session the remote opened keeps only here.</summary>
+        /// <summary>The session's initial verified Identify answer.</summary>
         public IdentifyResult? Identify { get; init; }
-        internal PeerStore.PeerInfo? IdentifyInfo;
-        /// <inheritdoc/>
-        public IReadOnlyList<string>? AdvertisedProtocols
+        internal volatile bool IdentifyRecorded;
+        internal IReadOnlyList<string>? KnownProtocols
         {
             get
             {
                 if (Identify is null || IsSessionClosed || RemotePeerId is not { } peerId ||
                     !manager._admittedById.TryGetValue(peerId, out ManagedPeer? current) || !ReferenceEquals(current, this)) return null;
-                IReadOnlyList<string>? protocols = Volatile.Read(ref IdentifyInfo) is { } info ? info.SupportedProtocols : Identify.Protocols;
-                return protocols is { Count: >= BeaconP2P.MaxIdentifyProtocols } ? null : protocols;
+                return (IdentifyRecorded ? p2p.GetPeerMetadata(peerId)?.SupportedProtocols : null) ?? Identify.Protocols;
             }
         }
+        /// <inheritdoc/>
+        public IReadOnlyList<string>? AdvertisedProtocols =>
+            KnownProtocols is { Count: < BeaconP2P.MaxIdentifyProtocols } protocols ? protocols : null;
         public StatusMessageV2? Status => _status;
         /// <summary>Whether the libp2p layer has dropped <see cref="Session"/>; every further request to it fails.</summary>
         public bool IsSessionClosed => Session.Closed.IsCancellationRequested;

@@ -598,6 +598,30 @@ public class BeaconDiscoveryTests
     }
 
     [Test]
+    public void Discovery_filters_unspecified_and_broadcast_addresses_even_when_private_peers_are_allowed(
+        [Values("0.0.0.0", "255.255.255.255", "::", "::ffff:0.0.0.0")] string address)
+    {
+        IPAddress ip = IPAddress.Parse(address);
+        NodeRecord record = new();
+        record.SetEntry(new SecP256k1Entry(TestItem.PrivateKeyA.CompressedPublicKey));
+        record.SetEntry(new Eth2Entry(TestForkId.Encode()));
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            record.SetEntry(new Ip6Entry(ip));
+            record.SetEntry(new Tcp6Entry(9000));
+        }
+        else
+        {
+            record.SetEntry(new IpEntry(ip));
+            record.SetEntry(new TcpEntry(9000));
+        }
+        new NodeRecordSigner(new Ecdsa(), TestItem.PrivateKeyA).Sign(record);
+
+        Assert.That(BeaconDiscovery.TryCreateCandidate(NodeRecord.FromEnrString(record.ToString()), CurrentDigest, null,
+            out _, allowNonRoutable: true), Is.False);
+    }
+
+    [Test]
     public void Next_fork_mismatch_changes_preference_without_rejecting_a_current_peer([Values] bool matching)
     {
         BeaconNodeRecordProvider provider = new(TestItem.PrivateKeyA, PublicIp, 9000, 9001, TestForkId, 4, matching ? NextDigest : ForeignDigest);

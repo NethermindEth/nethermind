@@ -31,10 +31,10 @@ public abstract class BlocksProtocolBase(BeaconChainSpec spec) : ReqRespProtocol
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <param name="onBlock">Called with each block that passed every check, before the next is read; may throw <see cref="Eth2ReqRespException"/> to refuse the chunk.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<ForkedSignedBeaconBlock>> ReadBlockChunksAsync(Stream stream, int maxBlocks, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, Action<ForkedSignedBeaconBlock>? onBlock = null)
+    protected async Task<IReadOnlyList<ForkedSignedBeaconBlock>> ReadBlockChunksAsync(Stream stream, int maxBlocks, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, Action<ForkedSignedBeaconBlock>? onBlock = null, CancellationToken invocation = default)
     {
         List<ForkedSignedBeaconBlock> blocks = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxBlocksResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxBlocksResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         bool failureRecorded = false;
         try
@@ -86,7 +86,7 @@ public abstract class BlocksProtocolBase(BeaconChainSpec spec) : ReqRespProtocol
             RecordFailure(protocolId, ReqRespFailureReason.InvalidMessage);
             throw;
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cts.IsCancellationRequested && !invocation.IsCancellationRequested)
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(blocks.Count, e);

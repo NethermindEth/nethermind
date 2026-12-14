@@ -35,10 +35,10 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
     /// <param name="overallTimeout">Overrides <see cref="MaxEnvelopesResponseDuration"/>; test-only seam, production call sites omit it.</param>
     /// <param name="timing">Counts the chunks read, when the request is timed.</param>
     /// <exception cref="ReqRespTimeoutException">A bound fired, named in the message.</exception>
-    protected async Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> ReadEnvelopeChunksAsync(Stream stream, int maxEnvelopes, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null)
+    protected async Task<IReadOnlyList<SignedExecutionPayloadEnvelope>> ReadEnvelopeChunksAsync(Stream stream, int maxEnvelopes, string protocolId, TimeSpan? overallTimeout = null, RequestTiming? timing = null, CancellationToken invocation = default)
     {
         List<SignedExecutionPayloadEnvelope> envelopes = [];
-        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxEnvelopesResponseDuration);
+        using BoundedTimeout timeout = StartBoundedTimeout(TtfbTimeout + RespTimeout, overallTimeout ?? MaxEnvelopesResponseDuration, invocation);
         CancellationTokenSource cts = timeout.Cts;
         try
         {
@@ -84,7 +84,7 @@ public abstract class ExecutionPayloadEnvelopesProtocolBase(BeaconChainSpec spec
                 cts.CancelAfter(RespTimeout);
             }
         }
-        catch (OperationCanceledException e) when (cts.IsCancellationRequested)
+        catch (OperationCanceledException e) when (cts.IsCancellationRequested && !invocation.IsCancellationRequested)
         {
             RecordFailure(protocolId, ReqRespFailureReason.Timeout);
             throw timeout.Expired(envelopes.Count, e);

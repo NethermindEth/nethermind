@@ -10,6 +10,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.Core;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Logging;
 using NSubstitute;
@@ -49,31 +50,33 @@ public class PeerAdmissionMetadataTests
             Assert.That(peer.AdvertisedProtocols, Does.Contain(statusProtocol));
         }
 
-        client.P2P.PeerInfoForTest(other.P2P.LocalPeerId!).SupportedProtocols = [];
+        PeerId peerId = other.P2P.LocalPeerId ?? throw new InvalidOperationException("The listener has no peer identity");
+        client.P2P.SetSupportedProtocolsForTest(peerId, []);
         Assert.That(peer.AdvertisedProtocols, Is.Empty);
-        bool established = client.P2P.TryGetEstablishedSession(other.P2P.LocalPeerId!, out ISession? session);
-        Assert.That(established, Is.True);
+        ISession session = client.P2P.TryGetEstablishedSession(peerId, out ISession? established)
+            ? established
+            : throw new InvalidOperationException("The admitted peer has no session");
         string wanted = new LightClientBootstrapProtocol(BeaconChainSpec.Mainnet).Id;
         string[] saturated = [.. Enumerable.Range(0, BeaconP2P.MaxIdentifyProtocols).Select(static i => $"/other/{i}")];
-        client.P2P.RecordIdentify(session!, new IdentifyResult
+        client.P2P.RecordIdentify(session, new IdentifyResult
         {
-            PeerId = other.P2P.LocalPeerId!,
-            Protocols = [.. saturated, wanted],
+            PeerId = peerId,
+            Protocols = [.. saturated, wanted, PubsubRouter.GossipsubProtocolVersionV13],
         });
+        string[] retained = [PubsubRouter.GossipsubProtocolVersionV13, .. saturated.AsSpan(..^1)];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(client.P2P.PeerInfoForTest(other.P2P.LocalPeerId!).SupportedProtocols, Is.EqualTo(saturated));
+            Assert.That(client.P2P.GetPeerMetadata(peerId)?.SupportedProtocols, Is.EqualTo(retained),
+                "the bounded snapshot keeps a local protocol advertised after the first 64 IDs");
             Assert.That(peer.AdvertisedProtocols, Is.Null, "a truncated list cannot establish that bootstrap is unsupported");
         }
-        client.P2P.PeerInfoForTest(other.P2P.LocalPeerId!).SupportedProtocols = saturated;
+        client.P2P.SetSupportedProtocolsForTest(peerId, saturated);
         Assert.That(peer.AdvertisedProtocols, Is.Null, "a saturated pushed list is also incomplete");
-        client.P2P.PeerInfoForTest(other.P2P.LocalPeerId!).SupportedProtocols = null;
-        Assert.That(peer.AdvertisedProtocols, Is.Null);
         other.P2P.LocalPeerForTest!.ListenAddresses.Add(Multiaddress.Decode($"/ip4/127.0.0.1/tcp/1/p2p/{other.P2P.LocalPeerId}"));
         await PeerSessionNodes.WaitUntilAsync(() => peer.AdvertisedProtocols?.Contains(statusProtocol) == true,
             "the admitted peer did not observe the updated identify push", token);
 
-        await session!.DisconnectAsync();
+        await session.DisconnectAsync();
         Assert.That(peer.AdvertisedProtocols, Is.Null, "closed sessions cannot borrow later peer-store capabilities");
     }
 
@@ -83,7 +86,7 @@ public class PeerAdmissionMetadataTests
         Node client = CreateNode();
         await using PeerHostScope hosts = new(client);
         PeerId peerId = new Identity(privateKey: null, KeyType.Secp256K1).PeerId;
-        client.P2P.PeerInfoForTest(peerId).SupportedProtocols = [new StatusProtocolV2(client.StatusHolder).Id];
+        client.P2P.SetSupportedProtocolsForTest(peerId, [new StatusProtocolV2(client.StatusHolder).Id]);
         ISession session = Substitute.For<ISession>();
         session.RemotePeerId.Returns(peerId);
         PeerManager manager = new(client.P2P, client.Config, client.StatusHolder, LimboLogs.Instance);
