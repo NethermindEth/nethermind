@@ -44,6 +44,7 @@ internal sealed class BeaconPeerStore : IPeerStore
             lock (_storeLock)
             {
                 _onNewPeer += value;
+                // PeerStore replays retained addresses synchronously when a subscriber is added.
                 _store.OnNewPeer += retained.Add;
                 _store.OnNewPeer -= retained.Add;
             }
@@ -100,6 +101,7 @@ internal sealed class BeaconPeerStore : IPeerStore
         Multiaddress[]? changed;
         lock (_storeLock)
         {
+            _addressChange = null;
             PeerMetadata? prior = peerId is null ? null : PassiveRecord(peerId);
             _store.Discover(addrs, isTrusted);
             if (peerId is not null) RetainRecord(peerId, prior?.SignedPeerRecord, prior?.PeerRecordSequence);
@@ -125,6 +127,7 @@ internal sealed class BeaconPeerStore : IPeerStore
         Multiaddress[]? changed;
         lock (_storeLock)
         {
+            _addressChange = null;
             // Sequence checks include the passive record. The underlying store verifies the
             // envelope and applies configured, signed, and ordinary address precedence.
             if (PassiveRecord(peerId)?.PeerRecordSequence is { } prior)

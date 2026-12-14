@@ -446,6 +446,33 @@ public class ReqRespLimitsTests
             Assert.That(await protocol.DialAsync(channel, ReqRespTestChannel.Context(), new(0)), Is.EqualTo(Maximum));
     }
 
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Light_client_classifies_an_aborted_read_at_its_response_deadline_as_a_timeout([Values] bool deadlineExpired, CancellationToken token)
+    {
+        IChannel channel = Substitute.For<IChannel>();
+        channel.WriteEofAsync(Arg.Any<CancellationToken>()).Returns(new ValueTask<IOResult>(IOResult.Ok));
+        channel.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
+            .Returns(call => AbortAsync(call.Arg<CancellationToken>()));
+        LightClientSizeProbe protocol = new() { TtfbTimeout = ShortTtfbTimeout, RespTimeout = ShortRespTimeout };
+        ISessionContext context = ReqRespTestChannel.Context();
+        context.Token.Returns(token);
+
+        Assert.That(async () => await protocol.DialAsync(channel, context, new(0)), deadlineExpired
+            ? Throws.TypeOf<ReqRespTimeoutException>().With.InnerException.TypeOf<IOException>()
+            : Throws.TypeOf<IOException>());
+
+        async ValueTask<ReadResult> AbortAsync(CancellationToken deadline)
+        {
+            if (deadlineExpired)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, deadline).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            return ReadResult.Aborted;
+        }
+    }
+
     private sealed class LightClientSizeProbe() : LightClientProtocol<Uint64Request, int>(ReqRespLimitsTests.Spec)
     {
         public override string Id => "/test/light-client-response-size/1";
