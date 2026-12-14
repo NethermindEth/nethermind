@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
@@ -19,6 +20,8 @@ using Nethermind.Int256;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.SnapSync;
 using Nethermind.Synchronization.Test.FastSync;
 using NSubstitute;
 using NUnit.Framework;
@@ -210,13 +213,13 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
 
         // The header sync downloads the pivot itself, so it is not in the block tree when state sync starts
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
+        Assert.That(statePivot.IsInvalid, Is.False);
 
         // Pivot inserted, but the gap blocks below it have not arrived
         blockTree.FindHeader(pivot.Number).Returns(pivot);
         snapshotManager.GetGapBlocks(pivot).Returns((XdcBlockHeader[]?)null);
         Assert.That(statePivot.GetPivotHeader(), Is.Null);
-        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
+        Assert.That(statePivot.IsInvalid, Is.False);
 
         snapshotManager.GetGapBlocks(pivot).Returns([gapBlock]);
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
@@ -234,10 +237,10 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
     }
 
     [Test]
-    public void UpdateHeaderForcefully_StopsWhenFixedTargetIsReorgedOut([Values] bool orphanGap)
+    public async Task Runner_stops_when_a_fixed_target_is_reorged_during_feed_dispatch([Values] bool orphanGap, [Values] bool snapSync)
     {
         XdcBlockHeader pivot = new XdcBlockHeaderBuilder().WithNumber(100).TestObject;
-        XdcBlockHeader gapBlock = new XdcBlockHeaderBuilder().WithNumber(50).TestObject;
+        XdcBlockHeader gapBlock = new XdcBlockHeaderBuilder().WithNumber(50).WithStateRoot(TestItem.KeccakA).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindHeader(pivot.Number).Returns(pivot);
         blockTree.IsMainChain(pivot).Returns(true);
@@ -249,13 +252,50 @@ public class XdcStateSyncTest : StateSyncFeedTestsBase
         XdcStateSyncPivot statePivot = new(blockTree, syncConfig, snapshotManager, _logManager);
 
         Assert.That(statePivot.GetPivotHeader(), Is.EqualTo(gapBlock));
-        Assert.DoesNotThrow(statePivot.UpdateHeaderForcefully);
-
+        Assert.That(statePivot.IsInvalid, Is.False);
         XdcBlockHeader orphan = orphanGap ? gapBlock : pivot;
-        blockTree.IsMainChain(orphan).Returns(false);
+        int feedCalls = 0;
+        void Reorg()
+        {
+            Interlocked.Increment(ref feedCalls);
+            blockTree.IsMainChain(orphan).Returns(false);
+            statePivot.UpdateHeaderForcefully();
+        }
+        void RestoreCanonicality() => blockTree.IsMainChain(orphan).Returns(true);
 
-        Assert.That(statePivot.UpdateHeaderForcefully, Throws.TypeOf<InvalidOperationException>()
-            .With.Message.Contains($"{orphan.Number} ({orphan.Hash}) is no longer canonical"));
+        await using IContainer container = PrepareDownloader(new RemoteDbContext(_logManager), configureBuilder: builder => builder
+            .AddSingleton<IStateSyncPivot>(statePivot)
+            .AddDecorator<ISyncConfig>((_, config) =>
+            {
+                config.SnapSync = snapSync;
+                return config;
+            })
+            .AddDecorator<ISimpleSyncFeed<StateSyncBatch>>((_, inner) => new ReorgFeed<StateSyncBatch>(inner, Reorg, RestoreCanonicality))
+            .AddDecorator<ISimpleSyncFeed<SnapSyncBatch>>((_, inner) => new ReorgFeed<SnapSyncBatch>(inner, Reorg, RestoreCanonicality)));
+
+        await Assert.ThatAsync(() => ActivateAndWait(container.Resolve<SafeContext>(), timeout: 5000, includeSnap: snapSync),
+            Throws.TypeOf<InvalidOperationException>().With.Message.Contains($"{gapBlock.Number} ({gapBlock.Hash})")
+                .And.Message.Contains("Restart with a canonical sync pivot"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(feedCalls, Is.EqualTo(1), "the invalid pivot must end the feed without a retry loop or another sync phase");
+            Assert.That(container.Resolve<IStateBoundary>().OldestStateBlock, Is.Null);
+            Assert.That(blockTree.IsMainChain(orphan), Is.True);
+            Assert.That(statePivot.IsInvalid, Is.True, "restoring canonicality must not turn an aborted range phase into a successful one");
+        }
         snapshotManager.DidNotReceive().StoreSnapshot(Arg.Any<XdcBlockHeader>());
+    }
+
+    private sealed class ReorgFeed<T>(ISimpleSyncFeed<T> inner, Action reorg, Action restoreCanonicality) : ISimpleSyncFeed<T> where T : class
+    {
+        public async Task<T?> PrepareRequest(CancellationToken token)
+        {
+            reorg();
+            T? request = await inner.PrepareRequest(token);
+            if (request is null) restoreCanonicality();
+            return request;
+        }
+
+        public SyncResponseHandlingResult HandleResponse(T response, PeerInfo? peer = null) => inner.HandleResponse(response, peer);
     }
 }

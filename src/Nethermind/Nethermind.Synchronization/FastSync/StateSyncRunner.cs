@@ -147,10 +147,12 @@ public class StateSyncRunner(
         BlockHeader? pivot = stateSyncPivot.GetPivotHeader();
         while (pivot is null)
         {
+            ThrowIfPivotInvalid();
             await Task.Delay(1000, token);
             pivot = stateSyncPivot.GetPivotHeader();
         }
 
+        ThrowIfPivotInvalid();
         return pivot;
     }
 
@@ -188,8 +190,10 @@ public class StateSyncRunner(
     {
         await WaitForSnapSyncDispatch(token);
         token.ThrowIfCancellationRequested();
+        ThrowIfPivotInvalid();
         if (_logger.IsInfo) _logger.Info("Starting snap sync.");
         await snapSyncRunner.Run(token);
+        ThrowIfPivotInvalid();
         if (_logger.IsInfo) _logger.Info("Snap sync completed.");
     }
 
@@ -311,6 +315,7 @@ public class StateSyncRunner(
 
             stateSyncPivot.UpdateHeaderForcefully();
             BlockHeader roundPivot = stateSyncPivot.GetPivotHeader() ?? throw new InvalidOperationException("BAL healing failed - no new pivot available.");
+            ThrowIfPivotInvalid();
 
             // Healed up to the latest pivot — wait for it to move on, unless it is final and healing is done.
             // The pivot can also move back below it, which leaves nothing to apply; a reorg behind that is caught
@@ -397,6 +402,7 @@ public class StateSyncRunner(
             await StateSyncPrecursorWait(token);
 
             BlockHeader? roundPivot = treeSync.ResetStateRootToBestSuggested();
+            ThrowIfPivotInvalid();
             if (roundPivot is null)
             {
                 // Pivot not known yet — wait and retry. StateSyncPrecursorWait can return
@@ -411,6 +417,7 @@ public class StateSyncRunner(
                 continue;
 
             await stateSyncDispatcher.Run(token);
+            ThrowIfPivotInvalid();
 
             // If sync completed in this round, the pivot it committed against is roundPivot.
             // Capturing here avoids re-reading GetPivotHeader() (mutating) for FinalizeSync.
@@ -422,6 +429,7 @@ public class StateSyncRunner(
                 bool stagedRoot = treeSync.HasStagedRoot(roundPivot);
                 await VerifyBeforeFinalizing(roundPivot, token, force: stagedRoot);
                 token.ThrowIfCancellationRequested();
+                ThrowIfPivotInvalid();
                 if (!IsOnActiveBeaconBranch(roundPivot) || !blockTree.IsMainChain(roundPivot))
                 {
                     if (_logger.IsWarn) _logger.Warn($"Intermediate state sync pivot {roundPivot.Number} ({roundPivot.Hash}) was reorged out. Continuing state sync.");
@@ -444,6 +452,7 @@ public class StateSyncRunner(
             treeSync.VerifyPostSyncCleanUp();
             await VerifyBeforeFinalizing(roundPivot, token);
             token.ThrowIfCancellationRequested();
+            ThrowIfPivotInvalid();
 
             // Verification can take long enough for the pivot to be reorged out; the orphaned state would still
             // verify. The next round heals the synced state towards a new pivot. Check beacon metadata before the
@@ -541,9 +550,20 @@ public class StateSyncRunner(
     private sealed class PivotReorgedException(BlockHeader pivot)
         : Exception($"State sync pivot {pivot.Number} ({pivot.Hash}) was reorged out.");
 
+    private void ThrowIfPivotInvalid()
+    {
+        if (stateSyncPivot.IsInvalid)
+        {
+            BlockHeader? pivot = stateSyncPivot.GetPivotHeader();
+            throw new InvalidOperationException($"State sync target {pivot?.Number} ({pivot?.Hash}) is no longer usable. Restart with a canonical sync pivot.");
+        }
+    }
+
     private async Task StateSyncPrecursorWait(CancellationToken token)
     {
+        ThrowIfPivotInvalid();
         await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+        ThrowIfPivotInvalid();
 
         if (syncConfig.StaticSnapPivot) return;
 
@@ -555,6 +575,7 @@ public class StateSyncRunner(
 
         while (!token.IsCancellationRequested)
         {
+            ThrowIfPivotInvalid();
             ulong header = syncProgressResolver.FindBestHeader();
             ulong peerBlock = 0;
             foreach (PeerInfo p in syncPeerPool.InitializedPeers)

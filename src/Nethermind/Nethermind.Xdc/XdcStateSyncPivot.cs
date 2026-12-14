@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
@@ -26,6 +25,7 @@ public class XdcStateSyncPivot(
     private readonly Queue<XdcBlockHeader> _targets = new();
     private XdcBlockHeader? _pivotHeader;
     private bool _initialized;
+    private volatile bool _invalid;
     private string? _pendingReason;
 
     private readonly IXdcStateSyncSnapshotManager _syncSnapshotManager = syncSnapshotManager;
@@ -51,18 +51,17 @@ public class XdcStateSyncPivot(
         }
     }
 
-    public void UpdateHeaderForcefully()
+    public void UpdateHeaderForcefully() { }
+    public bool IsInvalid
     {
-        if (_pivotHeader is null) return;
+        get
+        {
+            if (!_invalid && _pivotHeader is not null &&
+                (!_blockTree.IsMainChain(_pivotHeader) || _targets.TryPeek(out XdcBlockHeader? target) && !_blockTree.IsMainChain(target)))
+                _invalid = true;
 
-        EnsureCanonical(_pivotHeader);
-        if (_targets.TryPeek(out XdcBlockHeader? target)) EnsureCanonical(target);
-    }
-
-    private void EnsureCanonical(XdcBlockHeader header)
-    {
-        if (!_blockTree.IsMainChain(header))
-            throw new InvalidOperationException($"XDC state sync target {header.Number} ({header.Hash}) is no longer canonical. Restart with a canonical sync pivot.");
+            return _invalid;
+        }
     }
     public ConcurrentHashSet<Hash256> UpdatedStorages { get; } = [];
     public ulong Diff => (_blockTree.BestSuggestedHeader?.Number ?? 0UL).SaturatingSub(_pivotHeader?.Number ?? 0UL);

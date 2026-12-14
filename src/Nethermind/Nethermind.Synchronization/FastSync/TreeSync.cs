@@ -331,6 +331,8 @@ namespace Nethermind.Synchronization.FastSync
 
         public bool IsSyncRoundFinished()
         {
+            if (_stateSyncPivot.IsInvalid) return true;
+
             if (_rootSaved == 1)
             {
                 if (_logger.IsInfo) _logger.Info("StateNode sync: falling asleep - root saved");
