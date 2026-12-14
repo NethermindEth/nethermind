@@ -100,6 +100,7 @@ public class XdcModule : Module
             .AddSingleton<IForensicsProcessor, NullForensicsProcessor>()
 
             // Validators
+            .AddSingleton<ITxValidator, XdcTxValidator>()
             .AddSingleton<IBlockValidator, XdcBlockValidator>()
             .AddSingleton<IHeaderValidator, XdcHeaderValidator>()
             .AddSingleton<ISealValidator, XdcSealValidator>()
