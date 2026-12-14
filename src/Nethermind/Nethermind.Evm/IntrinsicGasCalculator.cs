@@ -46,7 +46,8 @@ public static class IntrinsicGasCalculator
     internal static ulong CalculateTokensInCallData(Transaction transaction, IReleaseSpec spec)
     {
         ReadOnlySpan<byte> data = transaction.Data.Span;
-        int totalZeros = data.CountZeros();
+        int totalZeros = transaction.DataZerosPlusOne - 1;
+        if (totalZeros < 0) totalZeros = data.CountZeros();
         return (ulong)totalZeros + (ulong)(data.Length - totalZeros) * spec.GasCosts.TxDataNonZeroMultiplier;
     }
 
