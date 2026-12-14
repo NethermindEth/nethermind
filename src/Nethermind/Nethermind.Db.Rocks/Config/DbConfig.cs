@@ -166,6 +166,7 @@ public class DbConfig : IDbConfig
 
     public string BlockInfoSkipListDbRocksDbOptions { get; set; } =
         "write_buffer_size=8000000;" +
+        "max_write_buffer_number=8;" +
         "max_bytes_for_level_base=32000000;" +
         "block_based_table_factory.block_cache=16000000;" +
         "block_based_table_factory.block_size=32000;" +
