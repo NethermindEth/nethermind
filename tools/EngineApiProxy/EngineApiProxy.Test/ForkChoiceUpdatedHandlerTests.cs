@@ -17,8 +17,10 @@ public class ForkChoiceUpdatedHandlerTests
 {
     private const string ParentBeaconBlockRoot = "0x2222222222222222222222222222222222222222222222222222222222222222";
 
-    [Test]
-    public async Task HandleRequest_WithPayloadAttributes_TracksParentBeaconBlockRootOnlyWhenExecutionClientAccepts([Values] bool accepted)
+    [TestCase("VALID", "0x0000000000000001")]
+    [TestCase("SYNCING", null)]
+    [TestCase(null, null)]
+    public async Task HandleRequest_TracksParentBeaconBlockRootOnlyWithPayloadId(string? status, string? payloadId)
     {
         ProxyConfig config = new();
         using HttpClient httpClient = new() { BaseAddress = new Uri("http://127.0.0.1:1") };
@@ -26,7 +28,7 @@ public class ForkChoiceUpdatedHandlerTests
         MessageQueue messageQueue = new(LimboLogs.Instance);
         RequestOrchestrator orchestrator = new(httpClient, new BlockDataFetcher(httpClient, LimboLogs.Instance),
             new PayloadAttributesGenerator(config, LimboLogs.Instance), messageQueue, payloadTracker, config, LimboLogs.Instance);
-        using ForkChoiceUpdatedHandler handler = new(config, new FixedResponseForwarder(httpClient, config, accepted), messageQueue,
+        using ForkChoiceUpdatedHandler handler = new(config, new FixedResponseForwarder(httpClient, config, status, payloadId), messageQueue,
             payloadTracker, orchestrator, LimboLogs.Instance);
         Hash256 headBlockHash = Keccak.Compute("head");
 
@@ -34,10 +36,11 @@ public class ForkChoiceUpdatedHandlerTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(response.Error is null, Is.EqualTo(accepted), "the execution client's answer is passed through");
-            Assert.That(payloadTracker.TryGetParentBeaconBlockRoot(headBlockHash, out string? tracked), Is.EqualTo(accepted),
-                "a request the execution client rejects leaves nothing behind");
-            Assert.That(tracked, Is.EqualTo(accepted ? ParentBeaconBlockRoot : null));
+            Assert.That(response.Error is null, Is.EqualTo(status is not null));
+            Assert.That(payloadTracker.TryGetPayloadId(headBlockHash, out string? trackedId), Is.EqualTo(payloadId is not null));
+            Assert.That(trackedId, Is.EqualTo(payloadId));
+            Assert.That(payloadTracker.TryGetParentBeaconBlockRoot(headBlockHash, out string? tracked), Is.EqualTo(payloadId is not null));
+            Assert.That(tracked, Is.EqualTo(payloadId is null ? null : ParentBeaconBlockRoot));
         }
     }
 
@@ -60,15 +63,15 @@ public class ForkChoiceUpdatedHandlerTests
             }
         ], 1);
 
-    private sealed class FixedResponseForwarder(HttpClient httpClient, ProxyConfig config, bool accepted)
+    private sealed class FixedResponseForwarder(HttpClient httpClient, ProxyConfig config, string? status, string? payloadId)
         : RequestForwarder(httpClient, config, LimboLogs.Instance)
     {
         public override Task<JsonRpcResponse> ForwardRequestToExecutionClient(JsonRpcRequest request, bool logResponse = true) =>
-            Task.FromResult(accepted
+            Task.FromResult(status is not null
                 ? new JsonRpcResponse(request.Id, new JsonObject
                 {
-                    ["payloadStatus"] = new JsonObject { ["status"] = "VALID" },
-                    ["payloadId"] = "0x0000000000000001"
+                    ["payloadStatus"] = new JsonObject { ["status"] = status },
+                    ["payloadId"] = payloadId
                 })
                 : JsonRpcResponse.CreateErrorResponse(request.Id, -32000, "Unauthorized"));
     }
