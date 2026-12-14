@@ -183,6 +183,8 @@ internal sealed partial class SequentialDriver(Func<string, string?> environment
         foreach (var flag in extra) flags.Add((JsonNode?)JsonValue.Create(flag));
         var extraEnvironment = (scenario["extra_env"] ??= new JsonObject()).AsObject();
         foreach (var (key, value) in ParsePairs(Get("CLIENT_ENV"))) extraEnvironment[key] = value;
+        if (client == "nethermind" && run is 2 or 3 or 6 or 7)
+            extraEnvironment["DOTNET_ThreadPool_UnfairSemaphoreSpinLimit"] = "0";
         if (Get("TRACE_BLOCKS").Length > 0) extraEnvironment["NETHERMIND_PROFILE_BLOCKS"] = Get("TRACE_BLOCKS");
         // Without a snapshot checkpoint, wait for the client head instead: JSON-RPC opens while the startup fixer
         // still replays blocks, and a payload sent then is answered SYNCING.
