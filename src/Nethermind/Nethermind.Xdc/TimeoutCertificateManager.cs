@@ -144,7 +144,7 @@ public class TimeoutCertificateManager : ITimeoutCertificateManager
         List<Signature> signatures = [];
         foreach (Timeout timeout in timeouts)
         {
-            if (timeout.Signature is not null && timeout.Signature.HasLowS() && timeout.Signer is not null && masternodeSet.Remove(timeout.Signer))
+            if (timeout.Signature is not null && timeout.Signature.IsCanonical() && timeout.Signer is not null && masternodeSet.Remove(timeout.Signer))
                 signatures.Add(timeout.Signature);
         }
         return signatures;
